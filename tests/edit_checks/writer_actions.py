@@ -1114,6 +1114,38 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 # --- Look actions -----------------------------------------------------------
 
 
+def _coalesced_run_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[tuple[str, Any]]:
+    """Coalesce adjacent text runs carrying the same *prop* value, keeping only runs where *prop* is set."""
+    spans: list[tuple[str, Any]] = []
+    for run in runs:
+        if run[0] != "text":
+            continue
+        val = dict(run[1]).get(prop)
+        if spans and spans[-1][1] == val:
+            spans[-1] = (spans[-1][0] + run[2], val)
+        else:
+            spans.append((run[2], val))
+    return [(text, val) for text, val in spans if val is not None]
+
+
+def _visible_style_color(val: Any) -> int | None:
+    """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
+    return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
+
+
+def _nonspace_char_colors(runs: Sequence[tuple[Any, ...]]) -> list[int | None]:
+    """Per-non-whitespace-character visible ``CharColor`` across text runs (``None`` when automatic/black)."""
+    colors: list[int | None] = []
+    for run in runs:
+        if run[0] != "text":
+            continue
+        color = dict(run[1]).get("CharColor")
+        for ch in run[2]:
+            if not ch.isspace():
+                colors.append(color)
+    return colors
+
+
 def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     candidates: list[tuple[int, dict[str, Any], str]] = []
     for idx, block in _plain_unique_paragraphs(
@@ -1128,7 +1160,7 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
     target_idx, block, target_style = rng.choice(candidates)
     para_text = block["text"]
 
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+    def landed(before: WriterSnap, after: WriterSnap, result: Mapping[str, Any] | None = None) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
         before_para = before["body"][target_idx]
@@ -1144,11 +1176,24 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
         after_text_from_runs = "".join(r[2] for r in after_para["runs"] if r[0] == "text")
         if after_text_from_runs != para_text:
             return False
-        # Direct hyperlinks and explicit colors on runs survive apply_style(clear_direct="style_props").
-        for prop in ("HyperLinkURL", "CharColor"):
-            before_marked = [(r[2], dict(r[1])[prop]) for r in before_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            after_marked = [(r[2], dict(r[1])[prop]) for r in after_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            if before_marked != after_marked:
+        # Direct hyperlinks and explicit colors survive apply_style(clear_direct="style_props") unless
+        # the tool explicitly reports clearing them; runs may merge when cleared fonts or the new style's
+        # bold/italic align across adjacent words, and inherited colors follow the new style.
+        cleared = frozenset(result.get("cleared_char_properties") or ()) if result else frozenset()
+        if "HyperLinkURL" not in cleared:
+            if _coalesced_run_prop(before_para["runs"], "HyperLinkURL") != _coalesced_run_prop(
+                after_para["runs"], "HyperLinkURL"
+            ):
+                return False
+        if "CharColor" not in cleared:
+            para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
+            old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
+            new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
+            expected_colors = [
+                new_style_color if c == old_style_color else c
+                for c in _nonspace_char_colors(before_para["runs"])
+            ]
+            if _nonspace_char_colors(after_para["runs"]) != expected_colors:
                 return False
         return True
 

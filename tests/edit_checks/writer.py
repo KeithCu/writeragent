@@ -107,6 +107,54 @@ _DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
 _DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
 _DOCX_HELPER_NUM_STYLE_PREFIX = "WWNum"
 _STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "FrameStyles", "PageStyles", "NumberingStyles")
+# ODT export rounds untouched style lengths (1/100 mm) by up to 2 units (e.g. margin 100 -> 101, border width 5 -> 7).
+_STYLE_LENGTH_TOLERANCE = 2
+_STYLE_LENGTH_PROPS = frozenset({
+    "CharKerning",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "ParaFirstLineIndent",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "HoriOrientPosition",
+    "VertOrientPosition",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "GutterMargin",
+    "Width",
+    "Height",
+    "BorderDistance",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+    "LeftBorderDistance",
+    "RightBorderDistance",
+    "HeaderHeight",
+    "HeaderBodyDistance",
+    "HeaderLeftMargin",
+    "HeaderRightMargin",
+    "FooterHeight",
+    "FooterBodyDistance",
+    "FooterLeftMargin",
+    "FooterRightMargin",
+    "FootnoteHeight",
+    "AutomaticDistance",
+    "SeparatorLineWidth",
+    "IndentAt",
+    "FirstLineIndent",
+    "ListtabStopPosition",
+})
+_STYLE_BORDER_PROPS = frozenset({
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+    "CharTopBorder",
+    "CharBottomBorder",
+    "CharLeftBorder",
+    "CharRightBorder",
+})
 _SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 _SAVE_WORD_RE = re.compile(r"\w+")
 _LINE_END_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
@@ -1255,6 +1303,90 @@ def _save_normalised_page(
     return {"first": page["first"], "styles": styles}
 
 
+def _within_length_tolerance(a: Any, b: Any, tol: int = _STYLE_LENGTH_TOLERANCE) -> bool:
+    return type(a) is int and type(b) is int and abs(a - b) <= tol
+
+
+def _style_prop_equal_for_save(prop: str, a: Any, b: Any, tol: int = _STYLE_LENGTH_TOLERANCE) -> bool:
+    """True when style property *prop* matches within *tol* (1/100 mm) on length slots for saved-copy comparison."""
+    if a == b:
+        return True
+    if prop in _STYLE_LENGTH_PROPS:
+        return _within_length_tolerance(a, b, tol)
+    if prop in _STYLE_BORDER_PROPS:
+        # BorderLine / BorderLine2 tuple: (Color, InnerLineWidth, OuterLineWidth, LineDistance, LineStyle, LineWidth).
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 6):
+            return False
+        return (
+            a[0] == b[0]
+            and a[4] == b[4]
+            and all(a[i] == b[i] or _within_length_tolerance(a[i], b[i], tol) for i in (1, 2, 3, 5))
+        )
+    if prop == "ParaTabStops":
+        # Tuple of (Position, Alignment, FillChar); Position is 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b)):
+            return False
+        return all(
+            isinstance(x, tuple)
+            and isinstance(y, tuple)
+            and len(x) == len(y) == 3
+            and (x[0] == y[0] or _within_length_tolerance(x[0], y[0], tol))
+            and x[1:] == y[1:]
+            for x, y in zip(a, b)
+        )
+    if prop == "ParaLineSpacing":
+        # (Mode, Height); Height is 1/100 mm unless Mode == 0 (proportional percentage).
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 2):
+            return False
+        return a[0] == b[0] and a[0] != 0 and _within_length_tolerance(a[1], b[1], tol)
+    if prop == "DropCapFormat":
+        # (Lines, Count, Distance); Distance is 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 3):
+            return False
+        return a[:2] == b[:2] and _within_length_tolerance(a[2], b[2], tol)
+    if prop == "columns":
+        # TextColumns.columns: tuple of (Width, LeftMargin, RightMargin) where margins are 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b)):
+            return False
+        return all(
+            isinstance(x, tuple)
+            and isinstance(y, tuple)
+            and len(x) == len(y) == 3
+            and x[0] == y[0]
+            and (x[1] == y[1] or _within_length_tolerance(x[1], y[1], tol))
+            and (x[2] == y[2] or _within_length_tolerance(x[2], y[2], tol))
+            for x, y in zip(a, b)
+        )
+    return False
+
+
+def _save_style_diffs(a: Any, b: Any, path: str, out: list[str]) -> None:
+    """Compare untouched style mappings/level-tuples on saved copies, tolerating 1/100 mm length rounding."""
+    if a == b:
+        return
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in list(a) + [k for k in b if k not in a]:
+            subpath = f"{path}.{key}" if path else str(key)
+            if key not in a or key not in b:
+                out.append(f"{subpath}: {a.get(key, '<absent>')!r} -> {b.get(key, '<absent>')!r}")
+                continue
+            va, vb = a[key], b[key]
+            if _style_prop_equal_for_save(key, va, vb):
+                continue
+            if isinstance(va, dict) and isinstance(vb, dict):
+                _save_style_diffs(va, vb, subpath, out)
+            elif isinstance(va, tuple) and isinstance(vb, tuple) and all(isinstance(el, dict) for el in (*va, *vb)):
+                if len(va) != len(vb):
+                    out.append(f"{subpath}: length {len(va)} -> {len(vb)} ({va!r} -> {vb!r})")
+                else:
+                    for idx, (xa, xb) in enumerate(zip(va, vb)):
+                        _save_style_diffs(xa, xb, f"{subpath}[{idx}]", out)
+            else:
+                out.append(f"{subpath}: {va!r} -> {vb!r}")
+        return
+    out.append(f"{path}: {a!r} -> {b!r}")
+
+
 def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
@@ -1312,7 +1444,26 @@ def writer_save_differences(
 
         if open_part == open_init_part:
             if s_init != s_final:
-                diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
+                if part_name == "styles":
+                    _save_style_diffs(s_init, s_final, "styles", diffs)
+                elif part_name == "page":
+                    if s_init["first"] != s_final["first"]:
+                        diffs.extend(
+                            roundtrip_differences({"page.first": s_init["first"]}, {"page.first": s_final["first"]})
+                        )
+                    _save_style_diffs(s_init["styles"], s_final["styles"], "page.styles", diffs)
+                elif part_name in ("header", "footer"):
+                    for sub in ("on", "regions", "objects"):
+                        if s_init[sub] != s_final[sub]:
+                            diffs.extend(
+                                roundtrip_differences(
+                                    {f"{part_name}.{sub}": s_init[sub]},
+                                    {f"{part_name}.{sub}": s_final[sub]},
+                                )
+                            )
+                    _save_style_diffs(s_init.get("props", {}), s_final.get("props", {}), f"{part_name}.props", diffs)
+                else:
+                    diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):
             o0_set, o1_set = _region_text_set(open_init_part), _region_text_set(open_part)
             s0_set, s1_set = _region_text_set(s_init), _region_text_set(s_final)

@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
-from tests.edit_checks.writer import EMPTY_ANCHORS, writer_differences
+from tests.edit_checks.writer import EMPTY_ANCHORS, sample_writer_snapshot, writer_differences, writer_save_differences
 from tests.edit_checks.writer_actions import Allowed
 
 
@@ -88,3 +89,84 @@ def test_writer_differences_allows_break_transfer_to_added_block() -> None:
         _para("Closing."),
     ])
     assert writer_differences(before, mutated_next, Allowed(added=1)) != []
+
+
+def test_save_style_length_rounding_tolerated_only_in_saved_copies() -> None:
+    """Saved copies allow +/-2 (1/100 mm) on untouched style lengths; open diffs and non-lengths stay strict."""
+
+    def _base_with_styles() -> dict[str, Any]:
+        snap = sample_writer_snapshot()
+        snap["anchor_blocks"] = EMPTY_ANCHORS
+        snap["region_heights"] = {}
+        snap["parts"]["styles"]["ParagraphStyles"] = {
+            "Normal": {
+                "ParaLeftMargin": 100,
+                "TopBorder": (0x000000, 0, 5, 0, 0, 5),
+                "ParaTabStops": ((1000, "LEFT", " "),),
+                "ParaLineSpacing": (3, 400),
+                "DropCapFormat": (2, 1, 50),
+                "CharColor": 0x112233,
+                "CharHeight": 12.0,
+            }
+        }
+        snap["parts"]["styles"]["NumberingStyles"] = {
+            "List 1": ({"IndentAt": 720, "FirstLineIndent": -360},)
+        }
+        snap["parts"]["page"]["styles"]["Standard"] = {
+            "LeftMargin": 2000,
+            "TopBorder": (0x000000, 0, 5, 0, 0, 5),
+            "TextColumns": {"count": 2, "columns": ((5000, 100, 100),), "AutomaticDistance": 200},
+        }
+        snap["parts"]["header"]["props"]["Standard"] = {"HeaderHeight": 500}
+        return snap
+
+    open_0 = _base_with_styles()
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0]["text"] = "Edited Charter"
+    open_1["body"][0]["runs"] = [("text", (), "Edited Charter")]
+
+    saved_0 = copy.deepcopy(open_0)
+    saved_1 = copy.deepcopy(open_1)
+    # Within +/-2 (1/100 mm) on untouched style lengths: passes save check.
+    saved_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLeftMargin"] = 101
+    saved_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["TopBorder"] = (0x000000, 0, 7, 0, 0, 7)
+    saved_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaTabStops"] = ((1002, "LEFT", " "),)
+    saved_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (3, 398)
+    saved_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["DropCapFormat"] = (2, 1, 52)
+    saved_1["parts"]["styles"]["NumberingStyles"]["List 1"] = ({"IndentAt": 722, "FirstLineIndent": -358},)
+    saved_1["parts"]["page"]["styles"]["Standard"]["LeftMargin"] = 2002
+    saved_1["parts"]["page"]["styles"]["Standard"]["TextColumns"]["columns"] = ((5000, 101, 99),)
+    saved_1["parts"]["page"]["styles"]["Standard"]["TextColumns"]["AutomaticDistance"] = 202
+    saved_1["parts"]["header"]["props"]["Standard"]["HeaderHeight"] = 498
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) == []
+
+    # Open-document comparison stays strict even for a 1-unit margin change.
+    open_rounded = copy.deepcopy(open_0)
+    open_rounded["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLeftMargin"] = 101
+    assert writer_differences(open_0, open_rounded, None) != []
+
+    # A 3-unit difference on a style length fails saved comparison.
+    saved_margin_3 = copy.deepcopy(open_1)
+    saved_margin_3["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLeftMargin"] = 103
+    assert writer_save_differences([open_0, open_1], saved_0, saved_margin_3) != []
+
+    saved_border_3 = copy.deepcopy(open_1)
+    saved_border_3["parts"]["styles"]["ParagraphStyles"]["Normal"]["TopBorder"] = (0x000000, 0, 8, 0, 0, 5)
+    assert writer_save_differences([open_0, open_1], saved_0, saved_border_3) != []
+
+    # Non-length properties stay strict even for a 1-unit difference.
+    saved_color = copy.deepcopy(open_1)
+    saved_color["parts"]["styles"]["ParagraphStyles"]["Normal"]["CharColor"] = 0x112234
+    assert writer_save_differences([open_0, open_1], saved_0, saved_color) != []
+
+    saved_border_color = copy.deepcopy(open_1)
+    saved_border_color["parts"]["styles"]["ParagraphStyles"]["Normal"]["TopBorder"] = (0x000001, 0, 5, 0, 0, 5)
+    assert writer_save_differences([open_0, open_1], saved_0, saved_border_color) != []
+
+    # Proportional line spacing (Mode == 0) is a percentage, not 1/100 mm, so it stays strict.
+    saved_prop_ls = copy.deepcopy(open_1)
+    saved_0["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 115)
+    open_0["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 115)
+    open_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 115)
+    saved_prop_ls["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 116)
+    assert writer_save_differences([open_0, open_1], saved_0, saved_prop_ls) != []

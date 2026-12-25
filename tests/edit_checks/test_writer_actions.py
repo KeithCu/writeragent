@@ -691,3 +691,114 @@ def test_add_paragraph_start_and_end_reuse_empty_edge_paragraph() -> None:
     end_non_empty = ACTIONS_BY_NAME["add a paragraph at the end"].make(non_empty, random.Random(0))
     assert start_non_empty is not None and start_non_empty.allowed == Allowed(added=1)
     assert end_non_empty is not None and end_non_empty.allowed == Allowed(added=1)
+
+
+def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_style_color() -> None:
+    """Apply a paragraph style tolerates run merges after clearing fonts/bold, style color shifts, and cleared_char_properties."""
+    before_runs = [
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 100.0)), "Alpha "),
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 150.0)), "bold"),
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharPosture", "ITALIC")), " italic"),
+    ]
+    doc = _snap(
+        [_para("Alpha bold italic", style="Text body", runs=before_runs)],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    call = ACTIONS_BY_NAME["apply a paragraph style"].make(doc, random.Random(0))
+    assert call is not None
+    assert call.args["style"] == "Heading 2"
+
+    # Whole-paragraph font cleared and direct bold aligned with Heading 2 -> runs merge while direct color stays.
+    merged_after = _snap(
+        [
+            _para(
+                "Alpha bold italic",
+                style="Heading 2",
+                runs=[
+                    ("text", (("CharColor", 0x333333), ("CharFontName", "Liberation Sans"), ("CharWeight", 150.0)), "Alpha bold"),
+                    (
+                        "text",
+                        (("CharColor", 0x333333), ("CharFontName", "Liberation Sans"), ("CharPosture", "ITALIC"), ("CharWeight", 150.0)),
+                        " italic",
+                    ),
+                ],
+            )
+        ],
+        styles=doc["parts"]["styles"],
+    )
+    assert call.landed(doc, merged_after, {"status": "ok", "cleared_char_properties": ["CharFontName", "CharHeight"]})
+
+    # Dropping direct CharColor still fails unless the tool explicitly reports clearing CharColor.
+    dropped_color = _snap(
+        [_para("Alpha bold italic", style="Heading 2", runs=[("text", (("CharColor", 0x2F5496),), "Alpha bold italic")])],
+        styles=doc["parts"]["styles"],
+    )
+    assert not call.landed(doc, dropped_color, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+    assert call.landed(doc, dropped_color, {"status": "ok", "cleared_char_properties": ["CharFontName", "CharColor"]})
+
+    # Inherited paragraph color follows the target style while a single direct colored word stays.
+    inherited_doc = _snap(
+        [
+            _para(
+                "Plain crimson end",
+                style="Text body",
+                runs=[
+                    ("text", (("CharFontName", "Arial"),), "Plain "),
+                    ("text", (("CharColor", 0xC00000), ("CharFontName", "Arial")), "crimson"),
+                    ("text", (("CharFontName", "Arial"),), " end"),
+                ],
+            )
+        ],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    inh_call = ACTIONS_BY_NAME["apply a paragraph style"].make(inherited_doc, random.Random(0))
+    assert inh_call is not None
+    inh_after = _snap(
+        [
+            _para(
+                "Plain crimson end",
+                style="Heading 2",
+                runs=[
+                    ("text", (("CharColor", 0x2F5496),), "Plain "),
+                    ("text", (("CharColor", 0xC00000),), "crimson"),
+                    ("text", (("CharColor", 0x2F5496),), " end"),
+                ],
+            )
+        ],
+        styles=inherited_doc["parts"]["styles"],
+    )
+    assert inh_call.landed(inherited_doc, inh_after, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+
+    # Hyperlink split across two fonts merges cleanly after clearing CharFontName, and dropping it still fails.
+    link_doc = _snap(
+        [
+            _para(
+                "See portal guide now",
+                style="Text body",
+                runs=[
+                    ("text", (), "See "),
+                    ("text", (("CharFontName", "Arial"), ("HyperLinkURL", "https://example.com")), "portal "),
+                    ("text", (("CharFontName", "Calibri"), ("HyperLinkURL", "https://example.com")), "guide"),
+                    ("text", (), " now"),
+                ],
+            )
+        ],
+    )
+    link_call = ACTIONS_BY_NAME["apply a paragraph style"].make(link_doc, random.Random(0))
+    assert link_call is not None
+    link_merged = _snap(
+        [
+            _para(
+                "See portal guide now",
+                style="Heading 2",
+                runs=[
+                    ("text", (), "See "),
+                    ("text", (("HyperLinkURL", "https://example.com"),), "portal guide"),
+                    ("text", (), " now"),
+                ],
+            )
+        ]
+    )
+    assert link_call.landed(link_doc, link_merged, {"status": "ok", "cleared_char_properties": ["CharFontName"]})
+    link_dropped = _snap([_para("See portal guide now", style="Heading 2")])
+    assert not link_call.landed(link_doc, link_dropped, {"status": "ok", "cleared_char_properties": ["CharFontName"]})

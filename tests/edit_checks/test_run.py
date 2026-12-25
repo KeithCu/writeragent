@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -22,27 +24,38 @@ import plugin
 import plugin.framework.config as config_mod
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
+from tests.edit_checks.core import Failure
 from tests.edit_checks.run import (
     TARGETS,
+    VALID_TAGS,
     SequenceRecord,
     _format_exception_details,
     _run_worker,
+    discover_files,
     filter_known_failures,
     format_record_line,
     format_summary,
     group_failures,
+    group_file_failures,
     load_jsonl,
     load_sequence_list,
     main,
     parse_action_names,
     partition_sequences,
     plan_sequences,
+    property_kind,
     reconcile_worker_results,
     replay_command,
+    run_file_sequences,
+    run_files_in_session,
     run_sequences,
     select_actions,
+    snapshot_tags,
+    tag_failure_counts,
+    validate_tag,
     write_jsonl,
 )
+from tests.edit_checks.writer import sample_writer_snapshot
 from tests.edit_checks.writer_actions import ACTIONS
 
 
@@ -714,3 +727,326 @@ def test_exception_details_keep_full_traceback_and_short_headline() -> None:
     )
     line = format_record_line(rec)
     assert "[worker] write_value: RuntimeError: snapshot exploded" in line
+
+
+def test_discover_files_filters_extensions_lock_files_and_validates_path(tmp_path: Path) -> None:
+    sub = tmp_path / "nested"
+    sub.mkdir()
+    for rel in (
+        "alpha.docx",
+        "BETA.DOC",
+        "notes.odt",
+        "nested/memo.rtf",
+        "readme.txt",
+        "sheet.xlsx",
+        "~$lock.docx",
+        ".~lock.alpha.docx#",
+    ):
+        (tmp_path / rel).write_bytes(b"data")
+
+    found = discover_files(tmp_path)
+    assert [p.relative_to(tmp_path.resolve()).as_posix() for p in found] == [
+        "BETA.DOC",
+        "alpha.docx",
+        "nested/memo.rtf",
+        "notes.odt",
+    ]
+    assert discover_files(tmp_path / "alpha.docx") == [(tmp_path / "alpha.docx").resolve()]
+    with pytest.raises(ValueError, match="does not exist"):
+        discover_files(tmp_path / "missing")
+
+
+def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
+    sample = sample_writer_snapshot()
+    assert snapshot_tags(sample) == ("tables", "lists", "footnotes", "comments")
+
+    # Build a snapshot containing every single one of the 14 supported tags.
+    rich = copy.deepcopy(sample)
+    inner_table = copy.deepcopy(rich["body"][10])
+    # Nest inner_table inside outer table cell A1.
+    rich["body"][10]["cells"][0][2].append(inner_table)
+    # Add a TextField run to a body paragraph.
+    rich["body"][0]["runs"].append(("TextField", ("PageNumber",), None, ()))
+    # Add a table inside the header region and a picture inside header objects.
+    rich["parts"]["header"]["regions"]["Standard/HeaderText"].append(copy.deepcopy(inner_table))
+    rich["parts"]["header"]["objects"]["Standard/HeaderText"] = (("graphic", ("AT_PARAGRAPH", 100, 100, {})),)
+    # Add a frame, a non-FrameShape draw shape, a section, a second page style, an index, and redlines.
+    rich["parts"]["frames"] = [("AT_PARAGRAPH", {}, [])]
+    rich["parts"]["shapes"] = (
+        {"type": "FrameShape", "AnchorType": "AT_PARAGRAPH"},
+        {"type": "com.sun.star.drawing.CustomShape", "AnchorType": "AT_PARAGRAPH"},
+    )
+    rich["parts"]["sections"] = [{"IsVisible": True}]
+    rich["parts"]["page"]["styles"]["Landscape"] = {"LeftMargin": 1500}
+    rich["parts"]["indexes"] = 1
+    rich["parts"]["redlines"] = 3
+
+    assert snapshot_tags(rich) == VALID_TAGS
+
+    # FrameShape alone must not trigger the shapes tag.
+    frame_shape_only = copy.deepcopy(sample)
+    frame_shape_only["parts"]["shapes"] = ({"type": "FrameShape", "AnchorType": "AT_PARAGRAPH"},)
+    assert "shapes" not in snapshot_tags(frame_shape_only)
+
+    # Form field markers trigger the fields tag.
+    form_field_snap = copy.deepcopy(sample)
+    form_field_snap["body"][0]["runs"].append(("TextFieldStart", "", True, False))
+    assert "fields" in snapshot_tags(form_field_snap)
+
+
+def test_file_mode_summary_groups_by_check_edit_property_smallest_file_and_tags(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert property_kind("neighbours", "body[12].ListLabelString: '•' -> ''") == "body.ListLabelString"
+    assert property_kind("save", "[.odt] styles.ParagraphStyles.Heading 1.ParaLeftMargin: 100 -> 105") == (
+        "styles.ParagraphStyles.ParaLeftMargin"
+    )
+    assert property_kind("save", "[.docx] page.styles.First Page.TopMargin: 2000 -> 1500") == "page.TopMargin"
+    assert property_kind("landed", "unexpected refusal (code='PROTECTED_SECTION'): locked") == (
+        "refused:PROTECTED_SECTION"
+    )
+
+    records = [
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "neighbours", "action": "replace a word", "details": "body[9].ListLabelString: '•' -> ''"}],
+            seconds=0.5,
+            skipped=[],
+            seed=3,
+            file="/docs/large.docx",
+            file_size=50000,
+            tags=("lists", "tables"),
+        ),
+        SequenceRecord(
+            names=["replace a word"],
+            failures=[{"check": "neighbours", "action": "replace a word", "details": "body[2].ListLabelString: '1.' -> ''"}],
+            seconds=0.3,
+            skipped=[],
+            seed=3,
+            file="/docs/small.docx",
+            file_size=4000,
+            tags=("lists",),
+        ),
+        SequenceRecord(
+            names=["add a paragraph after"],
+            failures=[],
+            seconds=0.2,
+            skipped=[],
+            seed=3,
+            file="/docs/clean.docx",
+            file_size=3000,
+            tags=("lists", "tables"),
+        ),
+        SequenceRecord(
+            names=[],
+            failures=[],
+            seconds=0.1,
+            skipped=[],
+            seed=3,
+            file="/docs/broken.docx",
+            file_size=128,
+            tags=(),
+            unusable="cannot open (damaged)",
+        ),
+    ]
+
+    groups = group_file_failures(records)
+    assert len(groups) == 1
+    assert groups[0].check == "neighbours"
+    assert groups[0].action == "replace a word"
+    assert groups[0].property_kind == "body.ListLabelString"
+    assert groups[0].file_count == 2
+    assert groups[0].smallest_file == "/docs/small.docx"
+    assert groups[0].smallest_size == 4000
+
+    assert tag_failure_counts(records) == [("lists", 2, 3, 2), ("tables", 1, 2, 1)]
+
+    jsonl = tmp_path / "files.jsonl"
+    write_jsonl(jsonl, records)
+    loaded = load_jsonl(jsonl)
+    assert loaded[0].file == "/docs/large.docx"
+    assert loaded[0].file_size == 50000
+    assert loaded[0].tags == ("lists", "tables")
+    assert loaded[3].unusable == "cannot open (damaged)"
+    assert format_record_line(loaded[3]) == "UNUSABLE  broken.docx (128 B): cannot open (damaged)"
+
+    rc = main(["--summary", str(jsonl)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert (
+        'neighbours | replace a word | body.ListLabelString | 2 file(s) | smallest: small.docx (4000 B) | '
+        'python tests/edit_checks/run.py --files "/docs/small.docx" --actions "replace a word" --seed 3'
+    ) in out
+    assert "Failures by tag:" in out
+    assert "  lists: 2/3 file(s) (2 failure(s))" in out
+    assert "  tables: 1/2 file(s) (1 failure(s))" in out
+    assert "unusable | 1 file(s) could not be opened" in out
+
+
+def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(tmp_path: Path) -> None:
+    f_ok = tmp_path / "ok.docx"
+    f_bad = tmp_path / "bad.docx"
+    f_crash = tmp_path / "crash.docx"
+    f_skip_tag = tmp_path / "no_tables.docx"
+    for f, content in ((f_ok, b"ok"), (f_bad, b"bad"), (f_crash, b"crash"), (f_skip_tag, b"plain")):
+        f.write_bytes(content)
+
+    sample = sample_writer_snapshot()
+    no_tables_snap = copy.deepcopy(sample)
+    no_tables_snap["body"] = [b for b in no_tables_snap["body"] if "cells" not in b]
+
+    open_calls: list[tuple[str, str]] = []
+    restarts: list[int] = []
+    save_calls: list[str] = []
+
+    def fake_open(_ctx: Any, path: Path) -> tuple[Any | None, str]:
+        content = path.read_bytes().decode("ascii")
+        open_calls.append((content, path.name))
+        if content == "bad":
+            return None, "cannot open (damaged)"
+        doc = MagicMock()
+        doc.tag_key = content
+        return doc, ""
+
+    def fake_snapshot(doc: Any) -> dict[str, Any]:
+        return no_tables_snap if doc.tag_key == "plain" else sample
+
+    def fake_save_snapshots(_ctx: Any, doc: Any) -> dict[str, Any]:
+        save_calls.append(doc.tag_key)
+        return {".odt": sample}
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=fake_snapshot,
+        save_snapshots=fake_save_snapshots,
+        undo_cleared=lambda res: bool(res.get("cleared")),
+    )
+
+    # Sequence calls on f_ok:
+    # 1. pass -> reuse same doc
+    # 2. pass with undo_cleared -> reopen fresh copy before #3
+    # 3. fail -> reopen fresh copy before #4
+    # 4. pass -> done
+    # On f_crash: raise DisposedException-like error -> restart office and move on.
+    call_idx = 0
+
+    def fake_check_edits(_ctx: Any, doc: Any, app: Any, seq_actions: Any, **_kw: Any) -> list[Failure]:
+        nonlocal call_idx
+        if doc.tag_key == "crash":
+            raise RuntimeError("Binary URP bridge disposed during call")
+        call_idx += 1
+        if call_idx == 2:
+            app.undo_cleared({"cleared": True})
+            return []
+        if call_idx == 3:
+            return [Failure("neighbours", seq_actions[0].name, "body[0].text: 'a' -> 'b'")]
+        return []
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+        patch("plugin.framework.errors.is_disposal", side_effect=lambda exc: "disposed" in str(exc)),
+    ):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_ok, f_bad, f_crash, f_skip_tag],
+            [["replace a word"], ["add a paragraph after"], ["set a cell"], ["add a comment"]],
+            tag="tables",
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=fake_restart,
+            open_file=fake_open,
+            close_doc=lambda _d: None,
+        )
+
+    # f_ok opened 3 times: initial + after undo_cleared (#2) + after failure (#3), NOT after pass (#1).
+    assert [c for c, _name in open_calls if c == "ok"] == ["ok", "ok", "ok"]
+    # f_skip_tag lacked 'tables', so save_snapshots was never called for it.
+    assert save_calls == ["ok", "crash"]
+    # f_crash triggered one office restart and emitted one worker failure, stopping remaining chains on f_crash.
+    assert len(restarts) == 1
+    assert len([r for r in recs if r.file == str(f_ok)]) == 4
+    assert [r.unusable for r in recs if r.file == str(f_bad)] == ["cannot open (damaged)"]
+    assert len([r for r in recs if r.file == str(f_crash)]) == 1
+    assert [r for r in recs if r.file == str(f_skip_tag)] == []
+
+
+def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    doc_a = tmp_path / "a.docx"
+    doc_b = tmp_path / "b.docx"
+    doc_a.write_bytes(b"a")
+    doc_b.write_bytes(b"b")
+
+    with pytest.raises(ValueError, match="unknown tag"):
+        validate_tag("no_such_tag")
+
+    # --files rejected for non-writer apps, --tag rejected without --files.
+    assert main(["--app", "calc", "--files", str(tmp_path), "--each"]) == 2
+    assert "--files is only supported for --app writer" in capsys.readouterr().err
+    assert main(["--tag", "tables", "--each"]) == 2
+    assert "--tag requires --files" in capsys.readouterr().err
+
+    # --files with --summary is rejected by parser.error (SystemExit(2)).
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--summary", str(tmp_path / "out.jsonl"), "--files", str(tmp_path)])
+    assert exc_info.value.code == 2
+
+    # Coordinator partitions files across workers and preserves file order in --out.
+    seen_plans: list[dict[str, Any]] = []
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], None]:
+        try:
+            results: list[WorkerResult] = []
+            for spec in specs:
+                plan_path = Path(spec.cmd[spec.cmd.index("--worker-plan") + 1])
+                out_path = Path(spec.cmd[spec.cmd.index("--worker-out") + 1])
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                seen_plans.append(plan)
+                write_jsonl(
+                    out_path,
+                    [
+                        SequenceRecord(
+                            names=seq,
+                            failures=[],
+                            seconds=0.1,
+                            skipped=[],
+                            seed=0,
+                            file=fpath,
+                            file_size=1,
+                            tags=("tables",),
+                        )
+                        for fpath in plan["files"]
+                        for seq in plan["sequences"]
+                    ],
+                )
+                results.append(WorkerResult(index=spec.index, files=[], returncode=0))
+            return results, None
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    out_file = tmp_path / "out.jsonl"
+    with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+    ):
+        recs, rc = run_file_sequences(
+            [doc_a, doc_b],
+            [["replace a word"]],
+            workers=2,
+            tag="tables",
+            out_file=out_file,
+            lo_python="/fake/python",
+        )
+    assert rc == 0
+    assert len(seen_plans) == 2
+    assert all(p["tag"] == "tables" for p in seen_plans)
+    assert [r.file for r in recs] == [str(doc_a), str(doc_b)]
+    assert len(load_jsonl(out_file)) == 2
