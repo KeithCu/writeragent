@@ -960,6 +960,42 @@ def test_collection_with_confirm_delete_emits_method_and_delitem():
     doc = type(sheet).__delitem__.__doc__ or ""
     assert "wa.sheet.delete(sheet, confirm=True)" in doc
     assert "filter the items" not in doc
+    assert ns["TOOL_METHODS"]["sheet_delete"] == ("sheet", "delete")
+
+
+def test_collection_delitem_preserves_refs_would_break_for_case_mismatched_key():
+    tools = [
+        _as_tool(MockTool("sheet_list", "List sheets.", {"type": "object", "properties": {}}, specialized_domain="sheets")),
+        _as_tool(
+            MockTool(
+                "sheet_delete",
+                "Delete sheet.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "sheet": {"type": "string"},
+                        "confirm": {"type": "boolean", "default": False},
+                    },
+                    "required": ["sheet"],
+                },
+                specialized_domain="sheets",
+            )
+        ),
+    ]
+
+    def _handler(tool: str, kwargs: dict[str, object]):
+        if tool == "sheet_list":
+            return {"status": "ok", "result": [{"name": "Data"}]}
+        if tool == "sheet_delete":
+            return {"status": "error", "code": "REFS_WOULD_BREAK", "message": "Formula would break."}
+        raise AssertionError(tool)
+
+    ns, _calls = _exec_generated_proxy(tools, _handler)
+    sheet = ns["sheet"]
+
+    with pytest.raises(RuntimeError) as exc_info:
+        del sheet["data"]
+    assert getattr(exc_info.value, "code", None) == "REFS_WOULD_BREAK"
 
 
 def test_collection_drops_optional_arguments():

@@ -469,12 +469,19 @@ class CreatePivotTable(ToolCalcPivotBase):
 
         # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1833) skips
         # IsBlockEmpty when bApi=true on older LibreOffice (silently overwriting occupied
-        # cells) and collapses getOutputRange() to 1x1 on newer builds. When the destination
-        # quadrant overlaps the sheet's used area, measure on empty space first and refuse
-        # any occupied cell before inserting at dest_addr.
+        # cells) and collapses getOutputRange() to 1x1 on newer builds. A pivot placed
+        # inside its own source range would also count its own output on refresh. When
+        # the destination quadrant overlaps the sheet's used area or can reach the source
+        # range, measure on empty space first and refuse any occupied cell or source
+        # overlap before inserting at dest_addr.
         may_collide, used_end_col, used_end_row = _sheet_has_content_in_quadrant(dest_sheet, sc, sr)
+        may_reach_source = (
+            int(src_addr.Sheet) == int(ra.Sheet)
+            and sc <= int(src_addr.EndColumn)
+            and sr <= int(src_addr.EndRow)
+        )
         measured_size: tuple[int, int] | None = None
-        if may_collide:
+        if may_collide or may_reach_source:
             measured_size = _measure_pivot_size(
                 doc,
                 dest_sheet,
@@ -484,12 +491,23 @@ class CreatePivotTable(ToolCalcPivotBase):
                 _build_desc,
                 used_end=(used_end_col, used_end_row),
             )
-            if measured_size is not None:
-                ec = min(sc + measured_size[0] - 1, MAX_COL)
-                er = min(sr + measured_size[1] - 1, MAX_ROW)
-                refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
-            elif dest_sheet.getCellByPosition(sc, sr).getFormula():
-                refuse_occupied_cells(dest_sheet, sc, sr, sc, sr)
+            w, h = measured_size or (1, 1)
+            ec = min(sc + w - 1, MAX_COL)
+            er = min(sr + h - 1, MAX_ROW)
+            refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
+            if may_reach_source and ec >= int(src_addr.StartColumn) and er >= int(src_addr.StartRow):
+                _refuse_blocked_pivot(
+                    doc,
+                    dest_sheet,
+                    dp_tables,
+                    pivot_name,
+                    ra,
+                    dest_sheet_actual,
+                    dest_a1,
+                    _build_desc,
+                    size=(w, h),
+                    used_end=(used_end_col, used_end_row),
+                )
 
         # Raising inside the bracket undoes the insert so a failed rename check,
         # blocked output, or refresh leaves no stray pivot table or extra undo entries.
@@ -515,6 +533,9 @@ class CreatePivotTable(ToolCalcPivotBase):
                         raise _PivotRollback()
         except _PivotRollback:
             blocked = True
+        except UndoContextLeakError:
+            # The pivot is already in the document; leave it in place.
+            raise
         except Exception as exc:
             reraise_if_disposed(exc)
             # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1798-1817)

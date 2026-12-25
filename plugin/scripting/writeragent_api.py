@@ -142,6 +142,9 @@ def _raise_keyed_failure(res: Any, name: str, list_call: Callable[[], Any]) -> N
     absence via list_call before raising KeyError; otherwise they raise the
     original tool failure.
     """
+    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).
+    if isinstance(res, dict) and res.get("code") == "REFS_WOULD_BREAK":
+        raise _tool_failure(res)
     try:
         missing = _find_item(list_call(), name) is None
     except RuntimeError:
@@ -554,7 +557,7 @@ TOOL_METHODS = {   'apply_content': ('writer', 'apply_content'),
     'sheet_clear_filter': ('sheet', 'clear_filter'),
     'sheet_copy': ('sheet', 'copy'),
     'sheet_create': ('sheet', 'create'),
-    'sheet_delete': ('sheet', '__delitem__'),
+    'sheet_delete': ('sheet', 'delete'),
     'sheet_get_filter': ('sheet', 'get_filter'),
     'sheet_hide': ('sheet', 'hide'),
     'sheet_list': ('sheet', '__iter__'),

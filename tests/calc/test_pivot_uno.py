@@ -304,3 +304,79 @@ def test_pivot_create_refuses_occupied_destination_area_uno(ctx, doc):
         },
     )
     assert res_retry.get("status") == "ok", res_retry
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_create_refuses_source_range_overlap_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sn = sheet.getName()
+    rows = [["Month", "Sales"], ["Jan", "100"], ["Feb", "150"], ["Mar", "200"]]
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": "A1:B4", "values": rows}).get("status") == "ok"
+
+    # Destination inside the empty tail of the source range would count its own output on refresh.
+    res_inside = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_SelfOverlap",
+            "source_range": "A1:B100",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "A50",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_inside.get("status") == "error" and res_inside.get("code") == "SPILL_BLOCKED", res_inside
+    assert not sheet.getDataPilotTables().hasByName("WA_SelfOverlap")
+    assert sheet.getCellRangeByName("A50").getFormula() == ""
+
+    # Destination outside the source range still succeeds with the right totals.
+    res_ok = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OutsideSource",
+            "source_range": "A1:B100",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_ok.get("status") == "ok", res_ok
+    dp = sheet.getDataPilotTables().getByName("WA_OutsideSource")
+    ora = dp.getOutputRange()
+    out_rows = sheet.getCellRangeByPosition(ora.StartColumn, ora.StartRow, ora.EndColumn, ora.EndRow).getDataArray()
+    totals = {str(r[0]): r[1] for r in out_rows if len(r) >= 2}
+    assert totals.get("Feb") == 150.0, totals
+    assert totals.get("Total Result") == 450.0, totals
+
+    # Destination anchored to the left of the source range grows into it and must also be refused.
+    sheets.insertNewByName("PivotShift", sheets.getCount())
+    sheet2 = sheets.getByName("PivotShift")
+    assert (
+        _execute_calc_tool(doc, ctx, "write_range", {"range": "PivotShift.B1:C4", "values": rows}).get("status") == "ok"
+    )
+    res_grow = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_GrowOverlap",
+            "source_range": "B1:C100",
+            "source_sheet": "PivotShift",
+            "destination_sheet": "PivotShift",
+            "destination_cell": "A50",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_grow.get("status") == "error" and res_grow.get("code") == "SPILL_BLOCKED", res_grow
+    assert not sheet2.getDataPilotTables().hasByName("WA_GrowOverlap")
+    assert sheet2.getCellRangeByName("A50").getFormula() == ""

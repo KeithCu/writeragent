@@ -772,7 +772,7 @@ def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up(
     from plugin.calc.pivot import _measure_pivot_size
     from plugin.doc.compound_undo import RollbackFailedError
 
-    # Finding 5: _measure_pivot_size must let RollbackFailedError propagate.
+    # _measure_pivot_size must let RollbackFailedError propagate.
     dp_probe = MagicMock()
     dp_probe.hasByName.return_value = True
     sheet_probe = _sheet("Sheet1", dp=dp_probe)
@@ -784,7 +784,7 @@ def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up(
     with pytest.raises(RollbackFailedError):
         _measure_pivot_size(doc_probe, sheet_probe, dp_probe, "P", 0, MagicMock)
 
-    # Finding 6: insertNewByName raising after inserting leaves no stray table behind.
+    # insertNewByName raising after inserting leaves no stray table behind.
     src_range = MagicMock()
     src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
     cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
@@ -827,3 +827,56 @@ def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up(
     assert res["status"] == "error"
     assert "OverflowPivot" not in pivots
     dp_overflow.removeByName.assert_called_once_with("OverflowPivot")
+
+
+def test_pivot_create_keeps_pivot_on_undo_context_leak():
+    class _LeakingUndoManager(FakeUndoManager):
+        def leaveUndoContext(self) -> None:
+            raise RuntimeError("leave undo context failed")
+
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=3, EndRow=0)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    dpt = MagicMock()
+    dpt.getOutputRange.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=4, EndRow=4)
+    tbl = MagicMock()
+    tbl.queryInterface.return_value = dpt
+
+    pivots: dict[str, MagicMock] = {}
+    dp_tables = _dp_tables(pivots)
+    dp_tables.createDataPilotDescriptor.return_value = desc
+    dp_tables.insertNewByName.side_effect = lambda name, _addr, _d: pivots.__setitem__(name, tbl)
+
+    dest_sheet = _sheet("Sheet1", dp=dp_tables)
+    doc = _doc(dest_sheet)
+    doc.getUndoManager.return_value = _LeakingUndoManager()
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res = _run(
+            doc,
+            "pivot_table_create",
+            name="LeakPivot",
+            source_range="A1:B4",
+            destination_cell="D1",
+            data_fields=["Sales"],
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_CONTEXT_LEAK"
+    assert "LeakPivot" in pivots
+    dp_tables.removeByName.assert_not_called()

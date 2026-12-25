@@ -53,7 +53,6 @@ from plugin.calc.address_utils import (
     qualify_a1,
 )
 from plugin.calc.array_formula import CellRect, MAX_ARRAY_CELLS, nests_py_call, plan_target, returns_array
-from plugin.calc.bridge import is_agent_visible_sheet
 from plugin.calc.calc_utils import CELL_CONTENT_FLAGS, CELL_FLAG_FORMULA, NumberFormatCategories, elapsed_format_key, resolve_document_locale
 from plugin.calc.error_detector import formula_error_cells
 from plugin.calc.formula_dialect import FormulaDialects, make_cell_address
@@ -146,16 +145,14 @@ def _special_opcodes(doc: Any) -> tuple[int, int]:
 
 
 def _named_range_containers(doc: Any, *, skip_sheet_idx: int | None = None) -> list[tuple[str, Any]]:
-    """Return ``(scope, container)`` for global and each agent-visible sheet's named ranges."""
+    """Return ``(scope, container)`` for global and every sheet's named ranges."""
     containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
     sheets = doc.getSheets()
     for sheet_idx in range(sheets.getCount()):
         if sheet_idx == skip_sheet_idx:
             continue
         sheet = sheets.getByIndex(sheet_idx)
-        name = str(sheet.getName())
-        if is_agent_visible_sheet(name):
-            containers.append((name, sheet.NamedRanges))
+        containers.append((str(sheet.getName()), sheet.NamedRanges))
     return containers
 
 
@@ -179,8 +176,6 @@ def _iter_matching_formula_coords(
             continue
         sheet = sheets.getByIndex(sheet_idx)
         name = str(sheet.getName())
-        if not is_agent_visible_sheet(name):
-            continue
         formula_ranges = sheet.queryContentCells(CELL_FLAG_FORMULA)
         for ra in formula_ranges.getRangeAddresses():
             sc, sr, ec, er = int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)
@@ -195,7 +190,7 @@ def _iter_matching_formula_coords(
 
 
 def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
-    """Return ``(sheet_name, col, row)`` for every formula cell containing ``#REF!`` on visible sheets.
+    """Return ``(sheet_name, col, row)`` for every formula cell containing ``#REF!`` across all sheets.
 
     ``getFormulaArray`` formats formulas with the English API grammar
     (``sc/source/ui/unoobj/cellsuno.cxx``, ``lcl_GetInputString``), so ``#REF!``
@@ -208,11 +203,10 @@ def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
     """Return ``(scope, name)`` for every named range whose definition contains ``#REF!``.
 
     *scope* is ``"global"`` for workbook names, or the sheet name for sheet-local names on
-    agent-visible sheets. These are the same scope values ``named_range_list`` reports and
-    ``named_range_edit`` accepts. A row or column delete that removes every cell a name
-    points at leaves ``$Sheet1.$A$#REF!`` in its definition. Formulas that use the name
-    (``=MYNAME``) then show #REF! even though their own text has no ``#REF!``, so the
-    formula-cell scan alone would let such a delete through silently.
+    any sheet (including ``_``-prefixed sheets). A row or column delete that removes every
+    cell a name points at leaves ``$Sheet1.$A$#REF!`` in its definition. Formulas that use
+    the name (``=MYNAME``) then show #REF! even though their own text has no ``#REF!``, so
+    the formula-cell scan alone would let such a delete through silently.
     ``XNamedRange.getContent`` formats with the English API grammar
     (``sc/source/ui/unoobj/nameuno.cxx``, ``ScNamedRangeObj::getContent``, ``GRAM_API``),
     so the check does not depend on the UI language.

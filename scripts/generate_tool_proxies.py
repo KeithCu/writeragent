@@ -545,6 +545,9 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     '    absence via list_call before raising KeyError; otherwise they raise the',
     '    original tool failure.',
     '    """',
+    '    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).',
+    '    if isinstance(res, dict) and res.get("code") == "REFS_WOULD_BREAK":',
+    '        raise _tool_failure(res)',
     '    try:',
     '        missing = _find_item(list_call(), name) is None',
     '    except RuntimeError:',
@@ -758,7 +761,7 @@ class CollectionPlan(NamedTuple):
             return "__iter__"
         if tool is self.get_tool:
             return "__getitem__"
-        if tool is self.delete_tool:
+        if tool is self.delete_tool and not self.emit_delete_method:
             return "__delitem__"
         return None
 
@@ -1097,7 +1100,7 @@ def generate_module(tools: list["ToolBase"]) -> str:
         emitted_tools = [
             (method, tool)
             for method, tool in tool_list
-            if plan is None or plan.dunder(tool) is None or (plan.emit_delete_method and tool is plan.delete_tool)
+            if plan is None or plan.dunder(tool) is None
         ]
         proxy_method_names = frozenset(n for n, _unused in emitted_tools)
         shadowed_names = proxy_method_names & set(dir(_builtins_mod))

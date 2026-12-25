@@ -1536,7 +1536,7 @@ def test_delete_structure_failed_rollback_keeps_refs_details():
     assert "undo broke" in str(exc_info.value)
 
 
-def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
+def test_ref_named_ranges_scans_global_and_all_sheet_scopes():
     class _FakeNamedRanges:
         def __init__(self, entries: dict[str, str]) -> None:
             self._entries = entries
@@ -1564,7 +1564,7 @@ def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
         getSheets=lambda: sheets,
     )
 
-    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
+    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD"), ("_Hidden", "H_BAD")}
 
 
 def test_merge_cells_refuses_single_cell():

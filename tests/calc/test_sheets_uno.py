@@ -124,3 +124,19 @@ def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
             named_ranges.removeByName("RelSrc")
         if sheets.hasByName("Old"):
             sheets.removeByName("Old")
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_sheet_referenced_by_internal_sheet_requires_confirm_uno(ctx, doc):
+    sheets = doc.getSheets()
+    assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "Src"}).get("status") == "ok"
+    sheets.insertNewByName("_Data", sheets.getCount())
+    sheets.getByName("Src").getCellRangeByName("A1").setValue(42)
+    sheets.getByName("_Data").getCellRangeByName("A1").setFormula("=$Src.A1")
+    doc.calculate()
+
+    refused = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src"})
+    assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
+    assert "_Data.A1" in refused.get("details", {}).get("broken_cells", []), refused
+    assert sheets.hasByName("Src")
