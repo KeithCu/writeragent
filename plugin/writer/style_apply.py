@@ -75,6 +75,7 @@ from plugin.writer.table_protection import edit_lock
 from plugin.writer.specialized_base import INSERT_TARGETS, ToolWriterStyleBase, enum_param
 from .style_values import convert_direct_properties, schema_prop_value, set_cursor_properties
 from .styles import (
+    NO_CHAR_STYLE_NAME,
     ROOT_CHAR_STYLE,
     TEXT_STYLE_FAMILIES,
     close_style_names,
@@ -584,7 +585,7 @@ class ApplyStyle(ToolBase):
         target = kwargs.get("target", "selection")
 
         # The clear token writes the root style; see ROOT_CHAR_STYLE.
-        uno_value = ROOT_CHAR_STYLE if (family == "CharacterStyles" and style_name == "No Character Style") else style_name
+        uno_value = ROOT_CHAR_STYLE if (family == "CharacterStyles" and style_name == NO_CHAR_STYLE_NAME) else style_name
 
         miss = self._style_not_found(ctx, style_name, family, uno_value, kwargs)
         if miss is not None:

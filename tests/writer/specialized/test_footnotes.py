@@ -406,6 +406,7 @@ def test_footnotes_settings_update_rejects_unknown_and_unapplied_style_names():
     assert "Emphasis" in res_ignored["message"], res_ignored
     assert "Footnote Characters" in res_ignored["message"], res_ignored
     assert "did not keep" in res_ignored["message"], res_ignored
+    assert "serve only one" in res_ignored["message"], res_ignored
     assert "not a valid" not in res_ignored["message"], res_ignored
     assert "Did you mean" not in res_ignored["message"], res_ignored
     assert "style_list" in res_ignored["message"], res_ignored

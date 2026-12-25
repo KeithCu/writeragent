@@ -1431,7 +1431,8 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
 
     # Setting both CharStyleName and AnchorCharStyleName to the same character style causes
     # LibreOffice to revert CharStyleName; post-write readback catches it and drops it from
-    # updated_properties.
+    # updated_properties, whether both are changed together, the reset slot was sent unchanged,
+    # or the reset slot was omitted (in either direction).
     for note_kind in ("footnote", "endnote"):
         same_style = FootnotesSettingsUpdate().execute(
             tctx,
@@ -1441,8 +1442,33 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
         assert same_style["status"] == "error" and same_style.get("code") == "STYLE_NOT_FOUND", (note_kind, same_style)
         assert same_style.get("updated_properties") == ["AnchorCharStyleName"], (note_kind, same_style)
         assert "CharStyleName" in same_style["message"] and "did not keep" in same_style["message"], same_style
+        assert "serve only one" in same_style["message"], same_style
         assert "Did you mean" not in same_style["message"], same_style
         assert "style_list" in same_style["message"], same_style
+
+    # Sent unchanged: CharStyleName is already "Emphasis", then AnchorCharStyleName is also set to "Emphasis".
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
+        ftctx = native_writer_tool_context(fresh, ctx)
+        assert FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={"CharStyleName": "Emphasis"})["status"] == "ok"
+        sent_unchanged = FootnotesSettingsUpdate().execute(
+            ftctx,
+            note="footnote",
+            properties={"CharStyleName": "Emphasis", "AnchorCharStyleName": "Emphasis"},
+        )
+        assert sent_unchanged["status"] == "error" and sent_unchanged.get("code") == "STYLE_NOT_FOUND", sent_unchanged
+        assert sent_unchanged.get("updated_properties") == ["AnchorCharStyleName"], sent_unchanged
+        assert "CharStyleName" in sent_unchanged["message"] and "did not keep" in sent_unchanged["message"], sent_unchanged
+
+    # Omitted slot in both directions: writing one character style resets the other already-set slot.
+    for first_prop, second_prop in (("CharStyleName", "AnchorCharStyleName"), ("AnchorCharStyleName", "CharStyleName")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
+            ftctx = native_writer_tool_context(fresh, ctx)
+            res_first = FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={first_prop: "Emphasis"})
+            assert res_first["status"] == "ok", (first_prop, res_first)
+            omitted = FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={second_prop: "Emphasis"})
+            assert omitted["status"] == "error" and omitted.get("code") == "STYLE_NOT_FOUND", (first_prop, omitted)
+            assert omitted.get("updated_properties") == [second_prop], (first_prop, omitted)
+            assert first_prop in omitted["message"] and "did not keep" in omitted["message"], (first_prop, omitted)
 
     # Endnote settings enforce the same upfront check.
     bad_end = FootnotesSettingsUpdate().execute(

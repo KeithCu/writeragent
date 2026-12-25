@@ -54,7 +54,7 @@ from plugin.writer.replace_refusals import (
 )
 from plugin.writer.search_find import occurrence_range_or_error
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
-from plugin.writer.styles import ROOT_CHAR_STYLE, missing_style_error
+from plugin.writer.styles import NO_CHAR_STYLE_NAME, ROOT_CHAR_STYLE, missing_style_error
 from plugin.writer.target_resolver import require_selection_range
 
 
@@ -386,7 +386,6 @@ _NOTE_SETTING_NAMES: dict[str, tuple[str, ...]] = {
     + ("BeginNotice", "EndNotice", "PositionEndOfDoc", "FootnoteCounting"),
 }
 _START_AT_MAX = 32768  # UNO StartAt is sal_Int16 offset 0..32767 (unosett.cxx WID_START_AT).
-_NO_CHAR_STYLE_NAME = "No Character Style"
 _NOTE_STYLE_FAMILIES: dict[str, str] = {
     "CharStyleName": "CharacterStyles",
     "AnchorCharStyleName": "CharacterStyles",
@@ -415,7 +414,12 @@ def _unkept_note_styles_error(
     ]
     families = list(dict.fromkeys(family for _prop, family, _req, _act in not_kept))
     fam_hint = ", ".join(f"family='{f}'" for f in families)
-    msg = f"{'; '.join(parts)}. Call style_list with {fam_hint} to see the available styles."
+    reason = (
+        " LibreOffice lets a character style serve only one footnote or endnote setting; choose a different one."
+        if "CharacterStyles" in families
+        else ""
+    )
+    msg = f"{'; '.join(parts)}.{reason} Call style_list with {fam_hint} to see the available styles."
     if kept:
         msg = f"{msg} Updated: {', '.join(kept)}."
     return make_tool_error(
@@ -518,7 +522,7 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
             # style is already set is still refused below because LibreOffice cannot clear it.
             if prop_val == settings.getPropertyValue(prop_name):
                 continue
-            if family == "CharacterStyles" and prop_val in (ROOT_CHAR_STYLE, _NO_CHAR_STYLE_NAME):
+            if family == "CharacterStyles" and prop_val in (ROOT_CHAR_STYLE, NO_CHAR_STYLE_NAME):
                 return _root_char_style_error(prop_name, prop_val)
             # Non-string and blank names must not reach missing_style_error / close_style_names
             # (non-strings lack .lower(), and "" matches every style name as a prefix).
@@ -549,6 +553,15 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                 return _root_char_style_error(prop_name, prop_val)
             expected_styles[prop_name] = (family, prop_val, expected_name)
 
+        # Also watch any already-set character style across the writes: writing one of
+        # CharStyleName / AnchorCharStyleName can reset the other even when the other was
+        # sent unchanged or omitted (lcl_ResetPoolIdForDocAndSync, sw/source/core/doc/docftn.cxx).
+        # Skip empty values because LibreOffice fills unset defaults during writes.
+        for prop_name in ("CharStyleName", "AnchorCharStyleName"):
+            current = settings.getPropertyValue(prop_name)
+            if current and prop_name not in expected_styles:
+                expected_styles[prop_name] = ("CharacterStyles", current, current)
+
         updated_props: list[str] = []
         for prop_name, prop_val in props_to_update.items():
             # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
@@ -564,9 +577,8 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                 return self._tool_error(msg, top_level={"updated_properties": updated_props})
             updated_props.append(prop_name)
 
-        # Read back every changed style after all writes finish: setting AnchorCharStyleName to the
-        # same character style as CharStyleName moves the pool id and reverts CharStyleName
-        # (lcl_ResetPoolIdForDocAndSync, sw/source/core/doc/docftn.cxx).
+        # Read back every changed style and any previously set character style after all writes
+        # finish so a later write that resets another slot is never reported as success.
         not_kept: list[tuple[str, str, str, Any]] = []
         for prop_name, (family, requested, expected_name) in expected_styles.items():
             actual = settings.getPropertyValue(prop_name)
