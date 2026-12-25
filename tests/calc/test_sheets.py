@@ -290,6 +290,59 @@ def test_delete_sheet_last_visible_sheet_guard():
         sheets.removeByName.assert_not_called()
 
 
+def test_delete_sheet_refuses_only_visible_sheet_and_names_hidden():
+    doc, sheets = _doc_with_named_sheets("Visible", "SecretA", "SecretB")
+    sheets.getByName("SecretA").getPropertyValue.return_value = False
+    sheets.getByName("SecretB").getPropertyValue.return_value = False
+    ctx = SimpleNamespace(doc=doc)
+
+    with patch("plugin.calc.sheets.CalcBridge") as bridge_cls:
+        bridge_cls.return_value.get_sheet.side_effect = lambda n: sheets.getByName("Visible" if n.lower() == "visible" else n)
+        for spelling in ("Visible", "visible"):
+            res = calc_tool("sheet_delete").execute_safe(ctx, sheet=spelling)
+            assert res["status"] == "error"
+            assert res["code"] == "INVALID_PARAM"
+            assert "only visible sheet" in res["message"]
+            assert "SecretA" in res["message"] and "SecretB" in res["message"]
+        sheets.removeByName.assert_not_called()
+
+        # Deleting a hidden sheet while one visible sheet remains is allowed.
+        sheets.getByName("SecretA").getRangeAddress.return_value = SimpleNamespace(Sheet=1)
+        with patch("plugin.calc.sheets.refs_to_sheet", return_value=([], [])):
+            res_hidden = calc_tool("sheet_delete").execute_safe(ctx, sheet="SecretA")
+        assert res_hidden["status"] == "ok"
+        sheets.removeByName.assert_called_once_with("SecretA")
+
+
+def test_delete_sheet_refuses_when_formulas_reference_it_until_confirm():
+    doc, sheets = _doc_with_named_sheets("Sheet1", "Data")
+    sheets.getByName("Data").getRangeAddress.return_value = SimpleNamespace(Sheet=1)
+    ctx = SimpleNamespace(doc=doc)
+
+    with (
+        patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
+        patch("plugin.calc.sheets.refs_to_sheet", return_value=([("Sheet1", 0, 0)], [("global", "DataRange")])),
+    ):
+        bridge_cls.return_value.get_sheet.return_value = sheets.getByName("Data")
+
+        refused = calc_tool("sheet_delete").execute_safe(ctx, sheet="Data")
+        assert refused["status"] == "error"
+        assert refused["code"] == "REFS_WOULD_BREAK"
+        assert refused["details"]["sheet"] == "Data"
+        assert refused["details"]["refs_broken"] == 2
+        assert refused["details"]["broken_cells"] == ["Sheet1.A1"]
+        assert refused["details"]["broken_names"] == [{"name": "DataRange", "scope": "global"}]
+        assert "confirm=true" in refused["message"]
+        sheets.removeByName.assert_not_called()
+
+        confirmed = calc_tool("sheet_delete").execute_safe(ctx, sheet="Data", confirm=True)
+        assert confirmed["status"] == "ok"
+        assert confirmed["refs_broken"] == 2
+        assert confirmed["broken_cells"] == ["Sheet1.A1"]
+        assert confirmed["warnings"][0]["code"] == "REFS_BROKEN"
+        sheets.removeByName.assert_called_once_with("Data")
+
+
 def test_protect_sheet_already_in_target_state():
     doc, _ = _make_doc_with_sheets()
     sheet = MagicMock()
