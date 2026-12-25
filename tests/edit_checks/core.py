@@ -29,6 +29,7 @@ class Failure:
     check: CheckName
     action: str
     details: str
+    chain: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,13 @@ class AppTarget(Generic[SnapT, AllowT]):
     actions: Sequence[Action[SnapT, AllowT]]
     known_failures: Mapping[tuple[str, CheckName], str]
     open_doc: Callable[[Any], AbstractContextManager[tuple[Any, Callable[[], None]]]]
+    known_failures_for_version: Callable[[tuple[int, ...]], Mapping[tuple[str, CheckName], str]] | None = None
+
+    def known_for_version(self, lo_ver: tuple[int, ...] = ()) -> Mapping[tuple[str, CheckName], str]:
+        """Return known failures for *lo_ver* when available, falling back to version-independent entries."""
+        if lo_ver and self.known_failures_for_version is not None:
+            return self.known_failures_for_version(lo_ver)
+        return self.known_failures
 
 
 @dataclass(frozen=True)
@@ -273,7 +281,7 @@ def check_edits(
                 and titles_after == titles_before
                 and (before == after or not app.differences(before, after, None))
             ):
-                # No-op edits (e.g. writing the same Calc values twice) leave no undo step.
+                # An edit that leaves equal snapshots (e.g. writing the same Calc values twice) may leave no undo step.
                 pass
             elif added_steps != 1 or titles_after[1:] != titles_before:
                 if not titles_after:
@@ -299,7 +307,7 @@ def check_edits(
                 for diff in app.save_differences(history, init_snap, final_saved[fmt]):
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
-                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20])))
+                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20]), chain=True))
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None
@@ -309,12 +317,12 @@ def check_edits(
                     break
                 um.undo()
             if undo_err is not None:
-                failures.append(Failure("undo", last_edit_action, undo_err))
+                failures.append(Failure("undo", last_edit_action, undo_err, chain=True))
             else:
                 undone = app.snapshot(doc)
                 undo_diffs = app.differences(undo_base, undone, app.undo_allowed)
                 if undo_diffs:
-                    failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20])))
+                    failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20]), chain=True))
 
     return failures
 

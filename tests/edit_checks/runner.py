@@ -18,7 +18,7 @@ from tests.edit_checks.calc import (
     CALC_ACTIONS,
     CALC_APP,
     CALC_KNOWN_FAILURES,
-    build_basic_document,
+    reset_basic_calc,
     sample_calc_snapshot,
 )
 from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits, classify_known_failures
@@ -36,7 +36,6 @@ from tests.edit_checks.writer import (
     sample_writer_snapshot,
 )
 from tests.edit_checks.writer_actions import ACTIONS as WRITER_ALL_ACTIONS, KNOWN_FAILURES as WRITER_KNOWN_FAILURES
-from tests.testing_utils import reset_native_doc
 
 DEFAULT_SEED = 7
 
@@ -54,11 +53,7 @@ class AppSuite(Generic[SnapT, AllowT]):
 
 
 def _make_calc_preparer(ctx: Any, doc: Any) -> Callable[[], None]:
-    def _prepare() -> None:
-        reset_native_doc(doc, "calc", ctx)
-        build_basic_document(ctx, doc)
-
-    return _prepare
+    return lambda: reset_basic_calc(ctx, doc)
 
 
 def registered_suites() -> tuple[AppSuite[Any, Any], ...]:

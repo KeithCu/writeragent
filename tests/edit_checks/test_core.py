@@ -184,6 +184,8 @@ def test_check_edits_undo_step_counts_and_undo_cleared_reset() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=two_steps):
         failures_two = check_edits(None, doc_two, app_bad_save, [_edit_line_action(0, "A")])
     assert [f.check for f in failures_two] == ["undo", "save"]
+    assert failures_two[0].chain is False
+    assert failures_two[1].chain is True
     assert "got 2" in failures_two[0].details
 
     # Announced undo clear resets baseline to state after that edit.
@@ -297,6 +299,7 @@ def test_check_edits_undo_allowed_and_classify_known_failures() -> None:
         doc2 = _FakeDoc(["a", "b"])
         f_strict = check_edits(None, doc2, base_app, [_edit_line_action(0, "A")], check_save=False)
         assert [f.check for f in f_strict] == ["undo"]
+        assert f_strict[0].chain is True
 
     known = {("act_a", "undo"): "known limit"}
     assert classify_known_failures(["act_a"], [Failure("undo", "act_a", "empty")], known) == []

@@ -127,7 +127,7 @@ def test_impress_save_matches_slides_across_add_remove_move_and_multi_add() -> N
     corrupt_moved["slides"][1]["shapes"][0]["fill"]["color"] = 0xFF0000
     assert impress_save_differences([open_0, moved_1, moved_2], saved_0, corrupt_moved) != []
 
-    # 4. Edit slide 0 notes AND remove slide 1 (shifting Diagram from index 2 to 1): Diagram matches its baseline.
+    # 3. Edit slide 0 notes AND remove slide 1 (shifting Diagram from index 2 to 1): Diagram matches its baseline.
     rem_1 = copy.deepcopy(open_0)
     rem_1["slides"][0]["notes"] = "Edited before delete"
     rem_2 = _snap([copy.deepcopy(rem_1["slides"][0]), copy.deepcopy(rem_1["slides"][2])])
@@ -137,7 +137,7 @@ def test_impress_save_matches_slides_across_add_remove_move_and_multi_add() -> N
     saved_rem["slides"][0]["notes"] = "Edited before delete"
     assert impress_save_differences([open_0, rem_1, rem_2], saved_0, saved_rem) == []
 
-    # 3. Chain adding two slides passes cleanly (no "not supported"), while losing an added slide's text fails.
+    # 4. Chain adding two slides passes cleanly (no "not supported"), while losing an added slide's text fails.
     add_1 = _snap([copy.deepcopy(s0), copy.deepcopy(s1), copy.deepcopy(s2), _slide("Extra1", notes="N1")])
     add_2 = _snap([
         copy.deepcopy(s0),

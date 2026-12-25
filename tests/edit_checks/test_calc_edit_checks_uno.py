@@ -29,14 +29,13 @@ from tests.edit_checks.calc import (
     Allowed,
     CalcSnap,
     _rename_sheet_in_snap,
-    build_basic_document,
     calc_differences,
     calc_save_differences,
     calc_snapshot,
+    reset_basic_calc,
 )
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
 from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
-from tests.testing_utils import reset_native_doc
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
@@ -75,8 +74,7 @@ class _BaselineResult:
 
 
 def _rebuild(ctx: Any, doc: Any) -> None:
-    reset_native_doc(doc, "calc", ctx)
-    build_basic_document(ctx, doc)
+    reset_basic_calc(ctx, doc)
 
 
 def _ensure_baseline(

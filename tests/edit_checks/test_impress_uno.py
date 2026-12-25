@@ -74,11 +74,13 @@ _DRAW_SAVE_ACTIONS = frozenset({
     "slide_rename",
     "slide_delete",
     "slide_move_later",
+    "slide_move_earlier",
     "page_comment_add",
     "shape_create",
     "shape_fill",
     "table_set_cell",
     "table_insert_row",
+    "table_delete_col",
 })
 
 _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshots)

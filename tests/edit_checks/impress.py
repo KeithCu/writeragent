@@ -2347,6 +2347,7 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
     ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
     ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
+    ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
     ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
@@ -2356,6 +2357,7 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
     ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved .odg reloads taller",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
+    ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odg reloads narrower",
 }
 
 
@@ -2385,11 +2387,9 @@ IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
     name="impress",
     app=IMPRESS_APP,
     actions=IMPRESS_ACTIONS,
-    known_failures={
-        **impress_known_failures_for_version((26, 2)),
-        **impress_known_failures_for_version((26, 8)),
-    },
+    known_failures=IMPRESS_KNOWN_FAILURES,
     open_doc=open_basic_impress,
+    known_failures_for_version=impress_known_failures_for_version,
 )
 
 DRAW_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(

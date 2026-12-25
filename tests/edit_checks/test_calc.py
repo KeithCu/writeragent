@@ -193,17 +193,39 @@ def test_calc_sort_filtered_range_tracks_hidden_data_and_ignores_xlsx_cf_style_n
     lost_outside["by_sheet"]["Sales"]["hidden_rows"] = [1, 5]
     assert calc_differences(before, lost_outside, call.allowed) != []
 
-    # .xlsx save renumbers ConditionalStyle_1 -> ConditionalStyle_3 on reload.
-    xlsx_0 = copy.deepcopy(before)
-    xlsx_0["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style"] = "ConditionalStyle_1"
-    xlsx_1 = copy.deepcopy(sorted_snap)
-    xlsx_1["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style"] = "ConditionalStyle_3"
-    assert calc_save_differences([before, sorted_snap], xlsx_0, xlsx_1) == []
+    # .xlsx save renumbers ConditionalStyle_N / ExtConditionalStyle_N, only marks hidden rows inside
+    # the autofilter range in filtered_rows, and shifts chart cell anchors while keeping hidden_rows/place/size.
+    chart_shape = {"type": "OLE2Shape", "name": "", "place": (100, 200), "size": (400, 300), "anchor": (0, 2, 0, 2)}
+    before_with_shape = copy.deepcopy(before)
+    before_with_shape["by_sheet"]["Sales"]["shapes"] = [copy.deepcopy(chart_shape)]
+    sorted_with_shape = copy.deepcopy(sorted_snap)
+    sorted_with_shape["by_sheet"]["Sales"]["shapes"] = [copy.deepcopy(chart_shape)]
 
-    # Real style name drift on .ods (non-ConditionalStyle_N) is still caught.
+    xlsx_0 = copy.deepcopy(before_with_shape)
+    xlsx_0["format"] = ".xlsx"
+    xlsx_0["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style"] = "ConditionalStyle_1"
+    xlsx_1 = copy.deepcopy(sorted_with_shape)
+    xlsx_1["format"] = ".xlsx"
+    xlsx_1["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style"] = "ExtConditionalStyle_3"
+    xlsx_1["by_sheet"]["Sales"]["filtered_rows"] = [5]  # row 1 moved outside F3:G6
+    xlsx_1["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 3, 0, 3)
+    assert calc_save_differences([before_with_shape, sorted_with_shape], xlsx_0, xlsx_1) == []
+
+    # A wrong hidden_rows or moved shape place on .xlsx save is still caught.
+    xlsx_wrong_hidden = copy.deepcopy(xlsx_1)
+    xlsx_wrong_hidden["by_sheet"]["Sales"]["hidden_rows"] = [3, 5, 9]
+    assert calc_save_differences([before_with_shape, sorted_with_shape], xlsx_0, xlsx_wrong_hidden) != []
+    xlsx_wrong_place = copy.deepcopy(xlsx_1)
+    xlsx_wrong_place["by_sheet"]["Sales"]["shapes"][0]["place"] = (999, 200)
+    assert calc_save_differences([before_with_shape, sorted_with_shape], xlsx_0, xlsx_wrong_place) != []
+
+    # Real style name or filtered_rows drift on .ods (non-.xlsx) is still caught.
     ods_bad = copy.deepcopy(sorted_snap)
     ods_bad["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style"] = "Bad"
     assert calc_save_differences([before, sorted_snap], before, ods_bad) != []
+    ods_bad_filter = copy.deepcopy(sorted_snap)
+    ods_bad_filter["by_sheet"]["Sales"]["filtered_rows"] = [5]
+    assert calc_save_differences([before, sorted_snap], before, ods_bad_filter) != []
 
 
 def test_calc_differences_compares_conditional_formatting_by_cell() -> None:

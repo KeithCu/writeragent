@@ -71,7 +71,8 @@ _SHEET_DOT_RE = re.compile(
 )
 _REF_ERROR = 524  # formula error code for #REF!, seen live after delete_column
 _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
-_XLSX_CF_STYLE_RE = re.compile(r"^ConditionalStyle_\d+$")
+# OOXML import numbers conditional styles per load (sc/source/filter/oox/stylesbuffer.cxx:3309).
+_XLSX_CF_STYLE_RE = re.compile(r"^(?:Ext)?ConditionalStyle_\d+$")
 
 
 @dataclass(frozen=True)
@@ -1173,6 +1174,7 @@ def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
         out[".ods"] = calc_snapshot(ods_doc, materialize_comments=True)
     with reloaded_as(ctx, doc, ".xlsx", "Calc MS Excel 2007 XML") as xlsx_doc:
         snap = calc_snapshot(xlsx_doc, materialize_comments=True)
+        snap["format"] = ".xlsx"
         # .xlsx reload reports every named-range base on sheet 0, even after a sheet move.
         for item in snap["names"]:
             item.pop("base", None)
@@ -1439,6 +1441,21 @@ def _strip_edited_pivot_fields(open_0: CalcSnap, open_1: CalcSnap, saved_0: Calc
                     hit[1].pop("fields", None)
 
 
+def _is_xlsx_save(saved_0: CalcSnap, saved_1: CalcSnap) -> bool:
+    """True when the saved pair comes from an ``.xlsx`` reload."""
+    if saved_0.get("format") == ".xlsx" or saved_1.get("format") == ".xlsx":
+        return True
+    if _has_xlsx_cf_style(saved_0) or _has_xlsx_cf_style(saved_1):
+        return True
+    for snap in (saved_0, saved_1):
+        names = snap.get("names", [])
+        if any(_xlsx_builtin_name(str(item["name"])) for item in names):
+            return True
+        if names and not any("base" in item for item in names):
+            return True
+    return False
+
+
 def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap) -> list[str]:
     """Compare the saved-file delta against the open-document delta, using the unedited saved copy as the baseline."""
     diffs: list[str] = []
@@ -1446,16 +1463,24 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
     open_1 = _normalize_broken_refs(history[-1])
     saved_0 = _normalize_broken_refs(initial_saved)
     saved_1 = _normalize_broken_refs(final_saved)
-    # Excel built-in names exist only after an .xlsx reload; drop them on every side.
+    is_xlsx = _is_xlsx_save(saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
+        snap.pop("format", None)
+        # Excel built-in names exist only after an .xlsx reload; drop them on every side.
         snap["names"] = [item for item in snap["names"] if not _xlsx_builtin_name(str(item["name"]))]
     # An .xlsx snapshot has no named-range base, so leave it out of the open side too.
-    if not any("base" in item for item in saved_1["names"]):
+    if is_xlsx or not any("base" in item for item in saved_1["names"]):
         open_0, open_1 = _strip_name_base(open_0), _strip_name_base(open_1)
-    # .xlsx reload numbers conditional styles anew (ConditionalStyle_1, ConditionalStyle_2, ...) on each save.
-    if _has_xlsx_cf_style(saved_0) or _has_xlsx_cf_style(saved_1):
+    if is_xlsx:
+        # .xlsx reload numbers conditional styles anew on each save, marks hidden rows as filtered only
+        # inside the autofilter range (sc/source/filter/oox/worksheethelper.cxx:1268-1281), and shifts
+        # cell-anchored chart/shape anchors when rows above them hide; hidden_rows, filter, place, and size stay checked.
         for snap in (open_0, open_1, saved_0, saved_1):
             _strip_cf_style_names(snap)
+            for sheet in snap.get("by_sheet", {}).values():
+                sheet.pop("filtered_rows", None)
+                for shape in sheet.get("shapes", []):
+                    shape.pop("anchor", None)
     _strip_edited_pivot_fields(open_0, open_1, saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
@@ -2298,6 +2323,12 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
 }
 
 
+def reset_basic_calc(ctx: Any, doc: Any) -> None:
+    """Reset *doc* to an empty Calc workbook and rebuild the basic three-sheet fixture."""
+    reset_native_doc(doc, "calc", ctx)
+    build_basic_document(ctx, doc)
+
+
 @contextmanager
 def open_basic_calc(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
     """Open a visible Calc workbook, build the basic workbook, and yield ``(doc, reset)``."""
@@ -2306,8 +2337,7 @@ def open_basic_calc(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
     # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         def _reset() -> None:
-            reset_native_doc(doc, "calc", ctx)
-            build_basic_document(ctx, doc)
+            reset_basic_calc(ctx, doc)
 
         _reset()
         yield doc, _reset

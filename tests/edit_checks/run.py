@@ -5,14 +5,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Standalone runner for longer edit-check runs (single sequences, --each, --pairs, --list, --summary).
 
-Not used by CI. Spawns one headless LibreOffice per worker with its own throwaway profile
-(reusing ``plugin.testing_runner``, ``scripts.lo_paths``, and ``scripts.uno_parallel``) so
-single replays and parallel pair sweeps stay isolated from any open user LibreOffice session.
+Not used by CI. Requires a Python environment that can import ``uno`` (such as ``.venv/bin/python``
+on Linux or LibreOffice's Python) because the app adapters are imported at startup. Spawns one
+headless LibreOffice per worker with its own throwaway profile (reusing ``plugin.testing_runner``,
+``scripts.lo_paths``, and ``scripts.uno_parallel``) so single replays and parallel pair sweeps stay
+isolated from any open user LibreOffice session.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import functools
@@ -27,7 +30,7 @@ import sys
 import tempfile
 import time
 import traceback
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -35,9 +38,10 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc import CALC_TARGET  # noqa: E402
-from tests.edit_checks.core import Action, AppTarget, CheckName, check_edits  # noqa: E402
+from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, check_edits  # noqa: E402
 from tests.edit_checks.impress import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
+from tests.testing_utils import libreoffice_version  # noqa: E402
 
 TARGETS: dict[str, AppTarget[Any, Any]] = {
     target.name: target for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET)
@@ -45,10 +49,17 @@ TARGETS: dict[str, AppTarget[Any, Any]] = {
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
 _DEFAULT_BY_NAME: dict[str, Action[Any, Any]] = {act.name: act for act in _DEFAULT_CATALOG}
-_CHECK_NAMES: frozenset[str] = frozenset({"landed", "neighbours", "save", "undo", "refused"})
+_CHECK_NAMES: frozenset[str] = frozenset(get_args(CheckName))
 
 DEFAULT_SEQUENCE_TIMEOUT_SEC = 120
 log = logging.getLogger(__name__)
+
+
+def _failure_to_dict(failure: Failure) -> dict[str, Any]:
+    entry: dict[str, Any] = {"check": failure.check, "action": failure.action, "details": failure.details}
+    if failure.chain:
+        entry["chain"] = True
+    return entry
 
 
 @dataclass(frozen=True)
@@ -56,12 +67,14 @@ class SequenceRecord:
     """Result of running one planned action sequence."""
 
     names: list[str]
-    failures: list[dict[str, str]]
+    failures: list[dict[str, Any]]
     seconds: float
     skipped: list[str]
     seed: int = 0
     not_run: bool = False
     app: str = DEFAULT_APP
+    lo_version: tuple[int, ...] = ()
+    omitted_known: int = 0
 
     def to_json_line(self) -> str:
         payload: dict[str, Any] = {
@@ -75,6 +88,8 @@ class SequenceRecord:
             payload["not_run"] = True
         if self.app != DEFAULT_APP:
             payload["app"] = self.app
+        if self.lo_version:
+            payload["lo_version"] = list(self.lo_version)
         return json.dumps(payload, ensure_ascii=False)
 
     @classmethod
@@ -83,7 +98,12 @@ class SequenceRecord:
         return cls(
             names=[str(x) for x in raw["names"]],
             failures=[
-                {"check": str(f["check"]), "action": str(f["action"]), "details": str(f["details"])}
+                {
+                    "check": str(f["check"]),
+                    "action": str(f["action"]),
+                    "details": str(f["details"]),
+                    **({"chain": True} if f.get("chain") else {}),
+                }
                 for f in raw.get("failures", [])
             ],
             seconds=float(raw.get("seconds", 0.0)),
@@ -91,12 +111,13 @@ class SequenceRecord:
             seed=int(raw.get("seed", 0)),
             not_run=bool(raw.get("not_run", False)),
             app=str(raw.get("app", DEFAULT_APP)),
+            lo_version=tuple(int(x) for x in raw.get("lo_version", ())),
         )
 
 
 @dataclass(frozen=True)
 class FailureGroup:
-    """Failures grouped by ``(check, action)`` with the shortest sequence that reproduced them."""
+    """Failures grouped by ``(app, check, action)`` with the shortest sequence that reproduced them."""
 
     check: str
     action: str
@@ -217,40 +238,51 @@ def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[li
 
 def _is_known_failure(
     record: SequenceRecord,
-    fail: Mapping[str, str],
+    fail: Mapping[str, Any],
     known: Mapping[tuple[str, CheckName], str],
 ) -> bool:
-    check = fail["check"]
+    check = str(fail["check"])
     if check not in _CHECK_NAMES:
         return False
     check_name = cast("CheckName", check)
-    action = fail["action"]
-    if (action, check_name) in known:
+    if (str(fail["action"]), check_name) in known:
         return True
-    if check_name in ("save", "undo"):
-        # check_edits attributes post-chain save and final undo rollback failures to the last
-        # executed action in the chain, whichever earlier action caused them.
-        ran = [name for name in record.names if name not in record.skipped]
-        if action in ran:
-            return any((name, check_name) in known for name in ran[: ran.index(action) + 1])
+    if bool(fail.get("chain")):
+        # Chain-level save and final undo rollback failures are attributed to the last executed
+        # action, so any action that actually ran in the chain may explain them.
+        ran = Counter(record.names) - Counter(record.skipped)
+        return any((name, check_name) in known for name in ran)
     return False
 
 
 def filter_known_failures(
     records: Sequence[SequenceRecord],
-    known: Mapping[tuple[str, CheckName], str],
+    known: Mapping[tuple[str, CheckName], str] | None = None,
+    *,
+    targets: Mapping[str, AppTarget[Any, Any]] = TARGETS,
 ) -> tuple[list[SequenceRecord], int]:
-    """Drop failures listed in *known* from *records*, returning ``(filtered, omitted_count)``."""
+    """Drop known failures from *records*, returning ``(filtered, omitted_count)``.
+
+    When *known* is ``None``, each record uses its own app's and LibreOffice version's table
+    from *targets*.
+    """
     omitted = 0
     filtered: list[SequenceRecord] = []
     for rec in records:
-        kept: list[dict[str, str]] = []
+        if known is not None:
+            rec_known = known
+        else:
+            target = targets.get(rec.app)
+            rec_known = target.known_for_version(rec.lo_version) if target is not None else {}
+        kept: list[dict[str, Any]] = []
+        rec_omitted = 0
         for fail in rec.failures:
-            if _is_known_failure(rec, fail, known):
-                omitted += 1
+            if _is_known_failure(rec, fail, rec_known):
+                rec_omitted += 1
             else:
                 kept.append(fail)
-        filtered.append(replace(rec, failures=kept))
+        omitted += rec_omitted
+        filtered.append(replace(rec, failures=kept, omitted_known=rec.omitted_known + rec_omitted))
     return filtered, omitted
 
 
@@ -270,25 +302,34 @@ def format_record_line(record: SequenceRecord) -> str:
     if record.not_run:
         return f"NOT_RUN  {label}"
     if record.failures:
-        skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
-        lines = [f"FAIL  {label} ({record.seconds:.2f}s{skip_note})"]
+        notes: list[str] = []
+        if record.omitted_known:
+            notes.append(f"{record.omitted_known} known omitted")
+        if record.skipped:
+            notes.append(f"skipped: {', '.join(record.skipped)}")
+        extra = f"; {'; '.join(notes)}" if notes else ""
+        lines = [f"FAIL  {label} ({record.seconds:.2f}s{extra})"]
         for fail in record.failures:
-            detail_head = fail["details"].splitlines()[0] if fail["details"] else ""
+            details = str(fail["details"])
+            detail_head = details.splitlines()[0] if details else ""
             lines.append(f"  [{fail['check']}] {fail['action']}: {detail_head}")
         return "\n".join(lines)
+    if record.omitted_known:
+        skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
+        return f"KNOWN  {label} ({record.omitted_known} omitted; {record.seconds:.2f}s{skip_note})"
     if record.skipped:
         return f"SKIP  {label} (skipped by rule: {', '.join(record.skipped)}; {record.seconds:.2f}s)"
     return f"PASS  {label} ({record.seconds:.2f}s)"
 
 
 def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
-    """Group failures by ``(check, action)`` and keep the shortest reproducing sequence for each group."""
-    counts: dict[tuple[str, str], int] = {}
-    shortest: dict[tuple[str, str], tuple[int, tuple[str, ...], int, str]] = {}
+    """Group failures by ``(app, check, action)`` and keep the shortest reproducing sequence for each group."""
+    counts: dict[tuple[str, str, str], int] = {}
+    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int]] = {}
     for rec in records:
-        cand = (len(rec.names), tuple(rec.names), rec.seed, rec.app)
+        cand = (len(rec.names), tuple(rec.names), rec.seed)
         for fail in rec.failures:
-            key = (fail["check"], fail["action"])
+            key = (rec.app, str(fail["check"]), str(fail["action"]))
             counts[key] = counts.get(key, 0) + 1
             prev = shortest.get(key)
             if prev is None or cand < prev:
@@ -297,19 +338,19 @@ def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
         FailureGroup(
             check=check,
             action=action,
-            count=counts[(check, action)],
-            shortest_names=shortest[(check, action)][1],
-            shortest_seed=shortest[(check, action)][2],
-            app=shortest[(check, action)][3],
+            count=counts[(app, check, action)],
+            shortest_names=shortest[(app, check, action)][1],
+            shortest_seed=shortest[(app, check, action)][2],
+            app=app,
         )
-        for check, action in counts
+        for app, check, action in counts
     ]
-    groups.sort(key=lambda g: (-g.count, g.check, g.action))
+    groups.sort(key=lambda g: (-g.count, g.app, g.check, g.action))
     return groups
 
 
 def format_summary(records: Sequence[SequenceRecord]) -> str:
-    """Format ``--summary`` output: one line per ``(check, action)`` group with the shortest replay command."""
+    """Format ``--summary`` output: one line per ``(app, check, action)`` group with the shortest replay command."""
     groups = group_failures(records)
     not_run = sum(1 for rec in records if rec.not_run)
     if not groups:
@@ -417,7 +458,7 @@ def _start_worker_soffice(profile_dir: Path) -> Any:
     edit-check workers skip the slow OXT build/install (tools execute in the Python client
     process, not inside LibreOffice).
     """
-    # Host/child boundary: testing_runner UNO helpers require the LO_PYTHON runtime.
+    # Worker-only weight: avoid importing the native testing runner harness in the parent CLI.
     import plugin.testing_runner as tr
 
     soffice = tr._resolve_soffice_bin()
@@ -453,7 +494,7 @@ def _format_exception_details(exc: BaseException, tb_text: str) -> str:
 
 
 def _run_worker(plan_path: Path, out_path: Path) -> int:
-    # Host/child boundary: imports requiring UNO stay inside the LO_PYTHON worker.
+    # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
     import plugin.framework.config as config_mod
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
@@ -473,9 +514,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
     keeper: Any = None
     timed_out = False
+    worker_failed = False
     try:
         ctx = _start_worker_soffice(profile_dir)
         tr._rebootstrap_ctx(ctx)
+        lo_ver = libreoffice_version(ctx)
 
         # Keep review mode off regardless of user config, matching plugin.testing_runner.
         orig_get_config = config_mod.get_config
@@ -488,7 +531,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         setattr(config_mod, "get_config", _get_config)
         keeper = tr._open_keeper(ctx)
 
-        with target.open_doc(ctx) as (doc, reset_doc):
+        doc_cm = target.open_doc(ctx)
+        loop_finished = False
+        doc, reset_doc = doc_cm.__enter__()
+        doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
+        try:
             base_open = target.app.snapshot(doc)
             base_saved = target.app.save_snapshots(ctx, doc)
 
@@ -499,7 +546,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     step_skipped: list[str] = []
                     t0 = time.monotonic()
 
-                    def _write_record(rec_failures: list[dict[str, str]]) -> None:
+                    def _write_record(rec_failures: list[dict[str, Any]]) -> None:
                         rec = SequenceRecord(
                             names=seq_names,
                             failures=rec_failures,
@@ -507,6 +554,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                             skipped=step_skipped,
                             seed=seed,
                             app=app_name,
+                            lo_version=lo_ver,
                         )
                         handle.write(rec.to_json_line() + "\n")
                         handle.flush()
@@ -514,7 +562,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                     raised: Exception | None = None
                     raised_tb = ""
-                    failures: list[Any] = []
+                    failures: list[Failure] = []
                     try:
                         if idx > 0:
                             reset_doc()
@@ -554,10 +602,23 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                 }
                             ]
                         )
-                        return 1
-                    _write_record(
-                        [{"check": f.check, "action": f.action, "details": f.details} for f in failures]
-                    )
+                        worker_failed = True
+                        break
+                    _write_record([_failure_to_dict(f) for f in failures])
+            loop_finished = True
+        except BaseException:
+            doc_exc = sys.exc_info()
+            raise
+        finally:
+            try:
+                doc_cm.__exit__(*doc_exc)
+            except Exception:
+                # Once the sequence loop has written its records (or timed out after soffice was killed),
+                # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
+                if loop_finished or timed_out or worker_failed:
+                    log.warning("document close failed after worker loop finished", exc_info=True)
+                else:
+                    raise
     finally:
         if keeper is not None and not timed_out:
             try:
@@ -568,6 +629,8 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         shutil.rmtree(profile_dir, ignore_errors=True)
     if timed_out:
         return 124
+    if worker_failed:
+        return 1
     # Match plugin/testing_runner.py: skip pyuno destructor GC SIGABRT after clean completion.
     os._exit(0)
 
@@ -701,7 +764,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--known",
         action="store_true",
-        help="Leave out failures listed in the app's known failures and print how many were omitted.",
+        help="Leave out failures listed in each record's app known failures and print how many were omitted.",
     )
     parser.add_argument(
         "--shuffle",
@@ -740,6 +803,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_worker(args.worker_plan, args.worker_out)
 
     if args.summary is not None:
+        if args.app is not None:
+            parser.error("--app cannot be combined with --summary")
         if args.area is not None:
             parser.error("--area cannot be combined with --summary")
         if args.shuffle or args.limit is not None:
@@ -747,8 +812,7 @@ def main(argv: list[str] | None = None) -> int:
         records = load_jsonl(args.summary)
         omitted = 0
         if args.known:
-            summary_app = args.app or (records[0].app if records else DEFAULT_APP)
-            records, omitted = filter_known_failures(records, TARGETS[summary_app].known_failures)
+            records, omitted = filter_known_failures(records)
         print(format_summary(records))
         if args.known:
             print(f"Known failures omitted: {omitted}")
@@ -787,16 +851,22 @@ def main(argv: list[str] | None = None) -> int:
 
     omitted = 0
     if args.known:
-        records, omitted = filter_known_failures(records, target.known_failures)
+        records, omitted = filter_known_failures(records)
 
     for rec in records:
         print(format_record_line(rec))
 
-    passed = sum(1 for r in records if not r.failures and not r.skipped and not r.not_run)
-    skipped = sum(1 for r in records if not r.failures and r.skipped and not r.not_run)
+    passed = sum(1 for r in records if not r.failures and not r.skipped and not r.not_run and not r.omitted_known)
+    known_only = sum(1 for r in records if not r.failures and r.omitted_known and not r.not_run)
+    skipped = sum(1 for r in records if not r.failures and not r.omitted_known and r.skipped and not r.not_run)
     failed = sum(1 for r in records if r.failures)
     not_run = sum(1 for r in records if r.not_run)
-    extra = f", {not_run} not run" if not_run else ""
+    extras: list[str] = []
+    if known_only:
+        extras.append(f"{known_only} known")
+    if not_run:
+        extras.append(f"{not_run} not run")
+    extra = f", {', '.join(extras)}" if extras else ""
     print(f"Summary: {passed} passed, {skipped} skipped, {failed} failed{extra} ({len(records)} sequence(s))")
     if args.known:
         print(f"Known failures omitted: {omitted}")

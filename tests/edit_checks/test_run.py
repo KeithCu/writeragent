@@ -6,21 +6,27 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
-from unittest.mock import patch
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+import plugin
+import plugin.framework.config as config_mod
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.run import (
     TARGETS,
     SequenceRecord,
     _format_exception_details,
+    _run_worker,
     filter_known_failures,
     format_record_line,
     format_summary,
@@ -455,7 +461,6 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
 
 
 def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    known = TARGETS["calc"].known_failures
     records = [
         # Direct known failure on sheet_copy.
         SequenceRecord(
@@ -465,52 +470,211 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
             skipped=[],
             app="calc",
         ),
-        # Post-chain undo rollback attributed to write_value, caused by earlier write_text_007.
+        # Chain-level undo rollback attributed to write_value, caused by earlier write_text_007.
         SequenceRecord(
             names=["write_text_007", "write_value"],
-            failures=[{"check": "undo", "action": "write_value", "details": "H1 left behind"}],
+            failures=[{"check": "undo", "action": "write_value", "details": "H1 left behind", "chain": True}],
             seconds=0.5,
             skipped=[],
             app="calc",
         ),
-        # Step-1 undo failure on write_value must NOT be hidden just because sheet_copy is second.
+        # Per-step undo bug on step 2 (shape_delete) must NOT be hidden by step 1's known undo failure.
         SequenceRecord(
-            names=["write_value", "sheet_copy"],
-            failures=[{"check": "undo", "action": "write_value", "details": "real bug on step 1"}],
+            names=["slide_set_notes", "shape_delete"],
+            failures=[
+                {"check": "undo", "action": "slide_set_notes", "details": "undo list is empty after edit"},
+                {"check": "undo", "action": "shape_delete", "details": "expected 1 undo step, got 2"},
+            ],
             seconds=0.5,
             skipped=[],
-            app="calc",
+            app="impress",
+            lo_version=(26, 8),
         ),
-        # Skipped write_text_007 must NOT hide an undo failure on write_value.
+        # Skipped write_text_007 must NOT hide a chain-level undo failure on write_value.
         SequenceRecord(
             names=["write_text_007", "write_value"],
-            failures=[{"check": "undo", "action": "write_value", "details": "real bug after skip"}],
+            failures=[{"check": "undo", "action": "write_value", "details": "real bug after skip", "chain": True}],
             seconds=0.5,
             skipped=["write_text_007"],
             app="calc",
         ),
+        # Repeated action in chain: chain-level save failure still sees table_insert_row between two shape_moves.
+        SequenceRecord(
+            names=["shape_move", "table_insert_row", "shape_move"],
+            failures=[{"check": "save", "action": "shape_move", "details": "height diff", "chain": True}],
+            seconds=0.5,
+            skipped=[],
+            app="draw",
+        ),
+        # Action that ran once and was skipped once still counts as having run for chain-level rollback.
+        SequenceRecord(
+            names=["write_text_007", "delete_column", "delete_column"],
+            failures=[{"check": "undo", "action": "delete_column", "details": "H1 left", "chain": True}],
+            seconds=0.5,
+            skipped=["delete_column"],
+            app="calc",
+        ),
     ]
-    filtered, omitted = filter_known_failures(records, known)
-    assert omitted == 2
-    assert filtered[0].failures == []
-    assert filtered[1].failures == []
-    assert len(filtered[2].failures) == 1
+    filtered, omitted = filter_known_failures(records)
+    assert omitted == 5
+    assert filtered[0].failures == [] and filtered[0].omitted_known == 1
+    assert format_record_line(filtered[0]).startswith("KNOWN  sheet_copy, write_value (1 omitted;")
+    assert filtered[1].failures == [] and filtered[1].omitted_known == 1
+    assert [f["action"] for f in filtered[2].failures] == ["shape_delete"]
     assert len(filtered[3].failures) == 1
+    assert filtered[4].failures == []
+    assert filtered[5].failures == []
 
-    jsonl_path = tmp_path / "calc.jsonl"
-    write_jsonl(jsonl_path, records[:2])
+    # Version-aware Impress known failures: 26.8 hides shape_fill/save but not slide_delete/undo; 26.2 is the reverse.
+    ver_records = [
+        SequenceRecord(
+            names=["shape_fill"],
+            failures=[{"check": "save", "action": "shape_fill", "details": "pptx fill", "chain": True}],
+            seconds=0.5,
+            skipped=[],
+            app="impress",
+            lo_version=(26, 8),
+        ),
+        SequenceRecord(
+            names=["slide_delete"],
+            failures=[{"check": "undo", "action": "slide_delete", "details": "BoxB 1", "chain": True}],
+            seconds=0.5,
+            skipped=[],
+            app="impress",
+            lo_version=(26, 8),
+        ),
+        SequenceRecord(
+            names=["shape_fill"],
+            failures=[{"check": "save", "action": "shape_fill", "details": "pptx fill", "chain": True}],
+            seconds=0.5,
+            skipped=[],
+            app="impress",
+            lo_version=(26, 2),
+        ),
+        SequenceRecord(
+            names=["slide_delete"],
+            failures=[{"check": "undo", "action": "slide_delete", "details": "BoxB 1", "chain": True}],
+            seconds=0.5,
+            skipped=[],
+            app="impress",
+            lo_version=(26, 2),
+        ),
+    ]
+    ver_filtered, ver_omitted = filter_known_failures(ver_records)
+    assert ver_omitted == 2
+    assert ver_filtered[0].failures == []
+    assert len(ver_filtered[1].failures) == 1
+    assert len(ver_filtered[2].failures) == 1
+    assert ver_filtered[3].failures == []
+
+    # JSONL roundtrips chain and lo_version, while older lines without them default cleanly.
+    jsonl_path = tmp_path / "mixed.jsonl"
+    write_jsonl(jsonl_path, [records[1], ver_records[0]])
+    loaded = load_jsonl(jsonl_path)
+    assert loaded[0].failures[0].get("chain") is True
+    assert loaded[1].lo_version == (26, 8)
     rc = main(["--summary", str(jsonl_path), "--known"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "No failures" in out
     assert "Known failures omitted: 2" in out
 
-    # Live run with --known exits 0 when all failures were known and prints omitted count.
+    # Mixed-app summary keeps same (check, action) from different apps as separate groups and rejects --app.
+    mixed_groups = group_failures([
+        SequenceRecord(
+            names=["shape_move"],
+            failures=[{"check": "landed", "action": "shape_move", "details": "x"}],
+            seconds=0.2,
+            skipped=[],
+            app="draw",
+        ),
+        SequenceRecord(
+            names=["shape_move"],
+            failures=[{"check": "landed", "action": "shape_move", "details": "x"}],
+            seconds=0.2,
+            skipped=[],
+            app="impress",
+        ),
+    ])
+    assert [(g.app, g.count) for g in mixed_groups] == [("draw", 1), ("impress", 1)]
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--summary", str(jsonl_path), "--app", "calc"])
+    assert exc_info.value.code == 2
+
+    # Live run with --known exits 0 when all failures were known, prints KNOWN line and omitted count.
     with patch("tests.edit_checks.run.run_sequences", return_value=(records[:1], 0)):
         rc_live = main(["--app", "calc", "--actions", "sheet_copy,write_value", "--known"])
     assert rc_live == 0
     live_out = capsys.readouterr().out
+    assert "KNOWN  sheet_copy, write_value (1 omitted;" in live_out
     assert "Known failures omitted: 1" in live_out
+
+
+def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Close-time RuntimeError after all sequences finish is logged, not fatal; errors before the loop still fail."""
+    plan_path = tmp_path / "plan.json"
+    out_path = tmp_path / "out.jsonl"
+    plan_path.write_text(json.dumps({"app": "draw", "sequences": [["shape_rename"]], "seed": 0, "timeout": 30}), encoding="utf-8")
+
+    @contextmanager
+    def _close_aborts(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        try:
+            yield MagicMock(), lambda: None
+        finally:
+            raise RuntimeError("Binary URP bridge disposed during call")
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["draw"].actions
+    fake_target.open_doc = _close_aborts
+    fake_target.app.snapshot.return_value = {"snap": 1}
+    fake_target.app.save_snapshots.return_value = {".odg": {"snap": 1}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"draw": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+    assert exit_info.value.code == 0
+    done = load_jsonl(out_path)
+    assert len(done) == 1 and done[0].lo_version == (26, 8) and done[0].failures == []
+
+    # Timeout returns 124 even when closing the document after soffice was killed raises.
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = True
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"draw": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.check_edits", side_effect=RuntimeError("killed")),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        assert _run_worker(plan_path, out_path) == 124
+
+    # An error during baseline snapshot before the loop still propagates.
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_target.app.snapshot.side_effect = RuntimeError("baseline failed")
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"draw": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+        pytest.raises(RuntimeError, match="Binary URP bridge disposed|baseline failed"),
+    ):
+        _run_worker(plan_path, out_path)
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
