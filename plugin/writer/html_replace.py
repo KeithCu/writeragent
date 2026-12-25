@@ -554,14 +554,15 @@ def _lost_shape_names(model: Any, text_obj: Any, shapes: list[tuple[Any, str]]) 
 
 
 def _anchor_paragraph(text_obj: Any, shape: Any) -> int:
-    """Index of the paragraph of *text_obj* that *shape* is anchored in; -1 when it is in a table cell."""
+    """Position of *shape*'s anchor paragraph among the paragraphs and tables of *text_obj*; -1 in a table cell."""
     anchor = shape.getAnchor()
     if not uno_same(anchor.getText(), text_obj):
         return -1
-    return sum(
-        text_obj.compareRegionStarts(el.getStart(), anchor.getStart()) >= 0
-        for el in iter_elements(text_obj.createEnumeration())
+    return max(
+        idx
+        for idx, el in enumerate(iter_elements(text_obj.createEnumeration()))
         if supports_service(el, "com.sun.star.text.Paragraph")
+        and text_obj.compareRegionStarts(el.getStart(), anchor.getStart()) >= 0
     )
 
 
@@ -741,16 +742,18 @@ def replace_xtext_with_html(
     recording = record_changes.is_recording_changes(model)
     clearing = not html.strip()
     uncarried = _uncarried_shapes(model, text_obj)
-    # LibreOffice 26.8 crashes or hangs when a content control is cleared around a kept shape
-    # while anything still holds the control's UNO object, which Python can do until its next
-    # garbage collection. So refuse before anything is touched.
+    # LibreOffice 26.8 crashes or hangs when a content control or in-content metadata field is
+    # cleared around a kept shape while anything still holds its UNO object, which Python can do
+    # until its next garbage collection. So refuse before anything is touched. The refusal can go
+    # once test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno, which holds those
+    # objects, survives the write without it.
     if uncarried and not clearing and any(
-        obj.kind == "content_control"
+        obj.kind in ("content_control", "metadata")
         for obj in inventory_range_objects(model, text_obj, check_sections=False, recurse_tables=True)
     ):
         raise ToolExecutionError(
-            "This write cannot keep %s, because the region also holds a content control. Nothing was "
-            "changed. Use page_replace_header_footer_text to change the text around them."
+            "This write cannot keep %s, because the region also holds a content control or "
+            "metadata field. Nothing was changed. To change only text, use page_replace_header_footer_text."
             % ", ".join(repr(name) for _shape, name in uncarried),
             code="OBJECT_IN_REPLACE_RANGE",
         )
@@ -931,15 +934,16 @@ def replace_xtext_with_html(
             # (sw/source/core/unocore/unoframe.cxx), a drawing shape's move is not in the undo
             # history, and Reject All would delete the shape with the new text.
             cause = (
-                "Track Changes is recording, and accepting the rewrite would delete the old text they are "
-                "anchored in (the region has more than one paragraph or a table, or they sit inside the text)"
+                "Track Changes is recording, and accepting the rewrite would delete the old text at the "
+                "anchor (the region has more than one paragraph or a table, or the anchor is inside the "
+                "text), or the anchor is as a character"
                 if recording
-                else "they are anchored as a character or sit inside a table cell"
+                else "the anchor is as a character, inside a table cell, or between form fields"
             )
             raise ToolExecutionError(
                 "This write would delete %s, which the HTML does not hold: %s. Nothing was changed. "
-                "Use page_replace_header_footer_text to change the text around them. "
-                "content='' would remove them too." % (", ".join(repr(name) for name in lost), cause),
+                "To change only text, use page_replace_header_footer_text. "
+                "content='' would also remove every shape in the region." % (", ".join(repr(name) for name in lost), cause),
                 code="OBJECT_IN_REPLACE_RANGE",
             )
         else:

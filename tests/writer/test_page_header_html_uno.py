@@ -2846,22 +2846,28 @@ def test_header_rewrite_refuses_when_a_shape_cannot_stay_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_header_rewrite_refuses_content_control_beside_a_shape_uno(ctx, doc):
-    """LibreOffice dies when the control is cleared around a frame while *control* is still held."""
+def test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno(ctx, doc):
+    """LibreOffice dies when the object is cleared around a frame while *held* still refers to it."""
     assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
     header = _region_text(doc, "header")
     _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
-    word = header.createTextCursorByRange(header.getStart())
-    word.goRight(6, False)
-    word.goRight(5, True)
-    control = doc.createInstance("com.sun.star.text.ContentControl")
-    header.insertTextContent(word, control, True)
-    res = _set(doc, ctx, "header", "<p>New</p>")
-    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
-    assert "content control" in res["message"] and "'Fr'" in res["message"], res
-    assert header.getString() == "Hello world"
-    assert _shape_names(doc) == ["Fr"]
-    assert control.getAnchor() is not None
+    for service in ("ContentControl", "InContentMetadata"):
+        middle = header.createTextCursorByRange(header.getStart())
+        middle.goRight(3, False)
+        middle.goRight(4, True)
+        held = doc.createInstance("com.sun.star.text." + service)
+        header.insertTextContent(middle, held, True)
+        res = _set(doc, ctx, "header", "<p>New</p>")
+        assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+        assert "'Fr'" in res["message"], res
+        assert header.getString() == "Hello world"
+        assert _shape_names(doc) == ["Fr"]
+        assert held.getAnchor() is not None
+        # Without the frame the same write goes through, so the next service starts clean.
+        doc.getTextFrames().getByName("Fr").dispose()
+        del held
+        assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
+        _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
 
 
 @native_test
@@ -2892,6 +2898,11 @@ def test_header_rewrite_warns_when_a_frame_changes_paragraph_uno(ctx, doc):
     res = _set(doc, ctx, "header", "<p>One</p><p>Two</p>")
     moved = [w["message"] for w in res["warnings"] if w["code"] == "SHAPES_MOVED"]
     assert len(moved) == 1 and "'Fr'" in moved[0] and "WaterMark" not in moved[0], res
+
+    # A frame that ends up below a new table moved too.
+    assert _set(doc, ctx, "header", "<p>Solo</p>")["status"] == "ok"
+    res = _set(doc, ctx, "header", "<table><tr><td>A</td></tr></table>")
+    assert [w["code"] for w in res["warnings"]] == ["SHAPES_MOVED"], res
 
 
 @native_test
