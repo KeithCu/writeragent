@@ -27,7 +27,7 @@ from unittest.mock import MagicMock
 
 from plugin.framework.service import ServiceRegistry
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
-from tests.mcp.writer_full_layout import (
+from tests.mcp_server.writer_full_layout import (
     extract_full_writer_layout,
     get_writer_tool_registry,
     run_randomized_mcp_fuzz,
@@ -85,7 +85,7 @@ def main():
     services.register("events", MagicMock())
 
     if doc_type == "calc":
-        from tests.mcp.calc_full_layout import extract_full_calc_layout, get_calc_tool_registry
+        from tests.mcp_server.calc_full_layout import extract_full_calc_layout, get_calc_tool_registry
 
         services, tool_reg = get_calc_tool_registry(services)
         layout = extract_full_calc_layout(tool_reg)

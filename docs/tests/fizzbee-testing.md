@@ -82,8 +82,8 @@ The layout extraction helpers inspect, categorize, and validate all tools for Wr
 - **Calc Layout Helper**: [`tests/mcp_server/calc_full_layout.py`](../../tests/mcp_server/calc_full_layout.py)
 
 ```python
-from tests.mcp.writer_full_layout import extract_full_writer_layout, validate_mcp_schema
-from tests.mcp.calc_full_layout import extract_full_calc_layout
+from tests.mcp_server.writer_full_layout import extract_full_writer_layout, validate_mcp_schema
+from tests.mcp_server.calc_full_layout import extract_full_calc_layout
 
 writer_layout = extract_full_writer_layout()
 calc_layout = extract_full_calc_layout()
