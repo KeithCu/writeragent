@@ -348,6 +348,61 @@ def test_footnotes_settings_update_runtime_value_failure():
     assert "ParaStyleName" in res["message"]
 
 
+def test_footnotes_settings_update_rolls_back_on_later_failure():
+    class _FakeUndoManager:
+        def __init__(self) -> None:
+            self._stack: list[str] = []
+            self._open: str | None = None
+            self.undone = False
+
+        def isLocked(self) -> bool:
+            return False
+
+        def isUndoPossible(self) -> bool:
+            return self._open is None and bool(self._stack)
+
+        def getAllUndoActionTitles(self) -> tuple[str, ...]:
+            return tuple(self._stack)
+
+        def enterUndoContext(self, title: str) -> None:
+            self._open = title
+
+        def leaveUndoContext(self) -> None:
+            assert self._open is not None
+            self._stack.insert(0, self._open)
+            self._open = None
+
+        def undo(self) -> None:
+            self._stack.pop(0)
+            self.undone = True
+
+        def clearRedo(self) -> None:
+            pass
+
+    um = _FakeUndoManager()
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getUndoManager.return_value = um
+
+    settings = MagicMock()
+
+    def fake_set_property_value(name, val):
+        if name == "ParaStyleName":
+            raise RuntimeError("Unknown style")
+
+    settings.setPropertyValue.side_effect = fake_set_property_value
+    doc.getFootnoteSettings.return_value = settings
+
+    res = FootnotesSettingsUpdate().execute(
+        FakeCtx(doc), note="footnote", properties={"Prefix": "[", "ParaStyleName": "NoSuchStyle"}
+    )
+
+    assert res["status"] == "error"
+    assert um.undone is True
+    assert res["updated_properties"] == []
+    assert "Already updated" not in res["message"]
+
+
 def test_footnotes_settings_update_rejects_unknown_and_unapplied_style_names():
     doc = MagicMock()
     doc.supportsService.return_value = True
@@ -411,6 +466,18 @@ def test_footnotes_settings_update_rejects_unknown_and_unapplied_style_names():
     assert "Did you mean" not in res_ignored["message"], res_ignored
     assert "style_list" in res_ignored["message"], res_ignored
     assert res_ignored["updated_properties"] == [], res_ignored
+
+    # Round-tripping an unset ("") character style must not write the default style or add a custom undo action.
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.return_value = ()
+    doc.getUndoManager.return_value = um
+    settings.setPropertyValue.reset_mock()
+    settings.getPropertyValue.return_value = ""
+    res_rt = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "CharStyleName": ""})
+    assert res_rt["status"] == "ok", res_rt
+    assert ("CharStyleName", "Footnote Symbol") not in [c.args for c in settings.setPropertyValue.call_args_list]
+    um.addUndoAction.assert_not_called()
 
 
 def test_footnotes_out_of_range_index():

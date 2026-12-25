@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
+from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -1632,8 +1632,8 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
     return style_name, restart
 
 
-def _apply_page_break(para: Any, page_style: str | None, restart: int | None) -> None:
-    """Set BreakType, then PageDescName, then PageNumberOffset.
+def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
+    """Set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
     PageDescName is how Writer switches page style at a break
     (css.style.ParagraphProperties: setting it also requests a page break
@@ -1642,11 +1642,12 @@ def _apply_page_break(para: Any, page_style: str | None, restart: int | None) ->
     the current sequence, so this function does not write 0. The offset is
     written after PageDescName. Nothing is read back.
     """
-    para.setPropertyValue("BreakType", PAGE_BEFORE)
-    if page_style is not None:
-        para.setPropertyValue("PageDescName", page_style)
-    if restart is not None:
-        para.setPropertyValue("PageNumberOffset", restart)
+    with UndoStepOrRollback(doc, _("WriterAgent: Insert page break")):
+        para.setPropertyValue("BreakType", PAGE_BEFORE)
+        if page_style is not None:
+            para.setPropertyValue("PageDescName", page_style)
+        if restart is not None:
+            para.setPropertyValue("PageNumberOffset", restart)
 
 
 def _page_break_ok(message: str, page_style: str | None, restart: int | None) -> dict[str, Any]:
@@ -1730,6 +1731,7 @@ class PageInsertBreak(ToolWriterPageBase):
 
     def _break_at_match(
         self,
+        doc: Any,
         found: Any,
         before_text: Any,
         page_style: str | None,
@@ -1749,7 +1751,7 @@ class PageInsertBreak(ToolWriterPageBase):
             )
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        _apply_page_break(cursor, page_style, restart)
+        _apply_page_break(doc, cursor, page_style, restart)
         success_text = "Page break inserted %s the anchor." % ("before" if before_text else "after")
         return _page_break_ok(success_text, page_style, restart)
 
@@ -1780,7 +1782,7 @@ class PageInsertBreak(ToolWriterPageBase):
             assert err is not None
             res = err
         else:
-            res = self._break_at_match(found, before_text, page_style, restart)
+            res = self._break_at_match(doc, found, before_text, page_style, restart)
         mode.apply_result_fields(res)
         return res
 
@@ -1799,5 +1801,5 @@ class PageInsertBreak(ToolWriterPageBase):
         cursor = rng.getText().createTextCursorByRange(rng.getStart())
         if _in_text_table(cursor):
             return self._table_cell_break_error()
-        _apply_page_break(cursor, page_style, restart)
+        _apply_page_break(ctx.doc, cursor, page_style, restart)
         return _page_break_ok("Page break inserted.", page_style, restart)
