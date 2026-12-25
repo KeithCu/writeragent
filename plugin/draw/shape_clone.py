@@ -12,6 +12,7 @@ import tempfile
 from typing import Any, NamedTuple
 
 from plugin.doc.text_helpers import iter_elements
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import best_effort, is_disposal
 from plugin.framework.uno_context import create_property_value, get_service_manager
 from plugin.framework.url_utils import path_to_file_url
@@ -241,6 +242,10 @@ def _fill_clone(
         res = copy_prop(clone, src_shape, prop)
         if res == "rejected":
             warn(f"rejected {prop} on shape {shape_index}")
+        elif res == "copied" and prop in ("FillColor", "LineColor"):
+            # The clone inherits the default drawing style's theme colour, which
+            # .pptx export would write instead of the copied RGB.
+            clear_complex_color(clone, "FillComplexColor" if prop == "FillColor" else "LineComplexColor")
         elif res == "copied" and prop == "FillStyle":
             fill_kind = fill_style_kind(read_prop(src_shape, "FillStyle"))
             # Solid needs nothing here because FillColor is already in SHAPE_CLONE_PROPS;

@@ -543,3 +543,38 @@ def test_read_prop_fallback_and_disposal():
 
     with pytest.raises(DisposedException):
         read_prop(DisposedAttr(), "FillStyle")
+
+
+def test_clone_shape_clears_complex_colors_after_copying_rgb():
+    source = FakeShape(
+        "com.sun.star.drawing.RectangleShape",
+        {"FillColor": 0xCC3300, "LineColor": 0x0055AA},
+    )
+
+    class ComplexColorFakeShape(FakeShape):
+        def getPropertySetInfo(self) -> Any:
+            info = MagicMock()
+            info.hasPropertyByName.side_effect = lambda name: name in {"FillComplexColor", "LineComplexColor"}
+            return info
+
+    dest = ComplexColorFakeShape("com.sun.star.drawing.RectangleShape")
+    doc = MagicMock()
+    doc.createInstance.return_value = dest
+
+    cleared: set[tuple[Any, str, Any]] = set()
+
+    def _fake_invoke(obj: Any, method: str, args: Any) -> None:
+        cleared.add((obj, method, args))
+
+    with (
+        patch("plugin.doc.visual_helpers.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.doc.visual_helpers.uno_any", side_effect=lambda t, v: ("any", t, v)),
+    ):
+        clone_shape(doc, FakePage(), source)
+
+    assert dest.props["FillColor"] == 0xCC3300
+    assert dest.props["LineColor"] == 0x0055AA
+    assert cleared == {
+        (dest, "setPropertyValue", ("FillComplexColor", ("any", "com.sun.star.util.XComplexColor", None))),
+        (dest, "setPropertyValue", ("LineComplexColor", ("any", "com.sun.star.util.XComplexColor", None))),
+    }

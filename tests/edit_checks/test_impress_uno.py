@@ -145,23 +145,14 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved files reload taller",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odp reloads narrower",
 }
 
 
 def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
     """Return IMPRESS_KNOWN_FAILURES adjusted for LibreOffice version differences."""
     known = dict(IMPRESS_KNOWN_FAILURES)
-    if lo_ver >= (26, 8):
-        # sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates (LO 26.8, commit 6b3ba34d3ae7)
-        # puts a theme FillComplexColor on the default drawing style; oox/source/export/drawingml.cxx:
-        # DrawingML::WriteSolidFill exports that theme colour instead of the updated FillColor.
-        known[("shape_fill", "save")] = (
-            "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that"
-        )
-    else:
+    if lo_ver < (26, 8):
         # svx/source/svdraw/svdmodel.cxx:SdrModel::InsertPage (called by SdrModel::MovePage and
         # slide-delete undo) calls svx/source/svdraw/svdpage.cxx:SdrPage::MakePageObjectsNamesUnique,
         # which calls svx/source/svdraw/svdobj.cxx:SdrObject::MakeNameUnique. Before LO 26.8
@@ -203,7 +194,6 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved .odg reloads taller",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
 }
 
@@ -872,7 +862,6 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
         ("slide_move_earlier", "undo"),
     ):
         assert key in kf_262 and key not in kf_268
-    assert ("shape_fill", "save") in kf_268 and ("shape_fill", "save") not in kf_262
 
     # Master allowances: assign, design, and edit_hf permit only their intended fields, and page=0 inherits slide 0's master.
     m_snap = _pure_snap([_pure_slide("One", master=0, shapes=[_pure_shape("RectangleShape", "B", text="Keep")]), _pure_slide("Two", master=1)])
