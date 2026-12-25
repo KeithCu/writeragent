@@ -13,6 +13,8 @@ from plugin.writer.page import REGION_PROPS, PageSetHeaderFooterText
 from plugin.writer.specialized.tables import TableInsert
 from tests.writer.doc_builders import (
     accept_all_changes,
+    body_elements,
+    body_paragraphs,
     body_structure,
     insert_named_table,
     list_redlines,
@@ -223,6 +225,78 @@ def test_insert_after_another_authors_pending_table_keeps_their_insertion_whole_
         assert (body_structure(text), _rows(theirs), list_redlines(doc)) == before, recording
         reject_all_changes(doc, ctx)
         assert body_structure(text) == ["Paragraph:Tail"], recording
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_replace_of_leading_table_leaves_no_paragraph_uno(ctx: Any, doc: Any) -> None:
+    text = doc.getText()
+    text.setString("Out")
+    old = doc.createInstance("com.sun.star.text.TextTable")
+    old.initialize(1, 1)
+    text.insertTextContent(text.getStart(), old, False)
+    old.getCellByName("A1").setString("old")
+    doc.setPropertyValue("RecordChanges", True)
+    _apply(ctx, doc, _table("n") + "<p>new</p>", "full_document")
+    doc.setPropertyValue("RecordChanges", False)
+    accept_all_changes(doc, ctx)
+    assert body_structure(text) == ["TextTable", "Paragraph:new", "Paragraph:"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_after_struck_table_keeps_the_deletion_whole_uno(ctx: Any, doc: Any) -> None:
+    """The deletion covers "A" and the table; in the second round it also covers "Mid"."""
+    text = doc.getText()
+    text.setString("A")
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    insert_named_table(doc, "Struck", 1, 1, {"A1": "e"})
+    text.insertString(text.getEnd(), "Mid", False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Out", False)
+    original = ["Paragraph:A", "TextTable", "Paragraph:Mid", "Paragraph:Out"]
+    assert body_structure(text) == original
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def state() -> Any:
+        return body_structure(text), _rows(doc.getTextTables().getByName("Struck")), list_redlines(doc)
+
+    def insert_before_mid() -> dict[str, Any]:
+        return ApplyDocumentContent().execute(
+            tctx, content=[_table("n")], target="search", old_content="Mid", position="before"
+        )
+
+    def insert_at_struck_mid() -> dict[str, Any]:
+        controller = doc.getCurrentController()
+        controller.getViewCursor().gotoRange(body_paragraphs(text)[1].getStart(), False)
+        return TableInsert().execute(tctx, rows=1, columns=1, data=[["n"]])
+
+    for write, to_mid_end in ((insert_before_mid, False), (insert_at_struck_mid, True)):
+        for recording in (True, False):
+            for undo in (True, False):
+                case = (write.__name__, recording, undo)
+                with recording_as(doc, ctx, "Alice"):
+                    first, mid = body_paragraphs(text)[:2]
+                    struck = text.createTextCursorByRange(first.getStart())
+                    struck.gotoRange(mid.getEnd() if to_mid_end else mid.getStart(), True)
+                    struck.setString("")
+                before = state()
+                assert [rl["type"] for rl in before[2]] == ["Delete"], case
+                doc.setPropertyValue("RecordChanges", recording)
+                res = write()
+                doc.setPropertyValue("RecordChanges", False)
+                assert res.get("status") == "ok", (case, res)
+                if undo:
+                    doc.getUndoManager().undo()
+                    # Any insert inside a deletion splits it, and LibreOffice's Undo keeps the two halves.
+                    compared = 2 if to_mid_end else 3
+                    assert state()[:compared] == before[:compared], case
+                reject_all_changes(doc, ctx)
+                if undo or recording:
+                    assert body_structure(text) == original, case
+                else:
+                    assert body_structure(text) == [*original[:2], "TextTable", *original[2:]], case
+                    text.removeTextContent(body_elements(text)[2])
 
 
 @native_test

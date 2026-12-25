@@ -26,6 +26,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.uno_context import create_property_value, supports_service
 from . import record_changes
+from .range_copy import table_is_struck
 
 
 def table_parent_text(table: Any) -> Any:
@@ -77,17 +78,20 @@ class TablesKeptApart:
             # Last pair first, so the element after *el* is a paragraph when a pair is separated.
             for prev, el in reversed(list(zip(elements, elements[1:]))):
                 if is_text_table(prev) and is_text_table(el) and (prev in added or el in added):
-                    self._separate(text, el, recording=recording, after_old=prev not in added)
+                    self._separate(text, el, recording=recording, old=None if prev in added else prev)
             seen.extend(el for el in elements if is_text_table(el))
 
-    def _separate(self, text: Any, table: Any, *, recording: bool, after_old: bool) -> None:
-        """Insert an empty paragraph before *table*; *after_old* means the table before it is not a new one.
+    def _separate(self, text: Any, table: Any, *, recording: bool, old: Any | None) -> None:
+        """Insert an empty paragraph before *table*; *old* is the table before it, or None when that one is new too.
 
         LibreOffice records or splits the change here from the last cell of the table before
         (``DocumentContentOperationsManager::AppendTextNode``,
         sw/source/core/doc/DocumentContentOperationsManager.cxx), so an old table needs care:
 
-        - One that is no pending insertion: recording would change its last row in ways Undo cannot
+        - One that is struck: accepting or rejecting the deletion leaves one of the two tables, in a
+          reopened .docx too, so they stay touching. A paragraph would be left over, and would split
+          a deletion that runs across the old table.
+        - One that has no pending change: recording would change its last row in ways Undo cannot
           restore (``GetAllValidRanges``, sw/source/core/doc/docredln.cxx), and Reject could delete
           the row. The paragraph goes in unrecorded, then it and *table* are marked as one insertion.
         - One that the same author has pending: a recorded paragraph folds into that insertion.
@@ -95,15 +99,23 @@ class TablesKeptApart:
           leave part of the table behind, so the two tables stay touching.
         """
         mark: str | None = None
-        if after_old:
+        if old is not None:
+            if table_is_struck(self._model, old, DeletionState()):
+                return
             before = own = None
             for rl in held_redlines(self._model.getRedlines()):
-                if rl.getPropertyValue("RedlineType") == "Insert":
-                    start, end = redline_endpoints(rl)
+                kind = rl.getPropertyValue("RedlineType")
+                if kind not in ("Insert", "Delete"):
+                    continue
+                start, end = redline_endpoints(rl)
+                if kind == "Delete":
+                    # Inserting *table* splits a deletion that runs across the old table, right here.
                     if end == table:
-                        before = rl.getPropertyValue("RedlineAuthor")
-                    elif start == table:
-                        own = rl.getPropertyValue("RedlineAuthor")
+                        return
+                elif end == table:
+                    before = rl.getPropertyValue("RedlineAuthor")
+                elif start == table:
+                    own = rl.getPropertyValue("RedlineAuthor")
             if before is not None and not (recording and own == before):
                 return
             if before is None:
