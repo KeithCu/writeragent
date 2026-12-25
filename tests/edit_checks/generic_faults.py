@@ -32,9 +32,10 @@ GenericFaultName = Literal[
 FaultStatus = Literal["caught", "missed", "inapplicable"]
 
 # Argument names that say where an edit goes (target object, cell, range, slide, search anchor, or slot).
-# wrong_place may change only these keys, and half_done must never drop one; any other name is treated as
-# payload so an unlisted target surfaces as "only targets one location" rather than a false catch.
-# "style" is added conditionally in _target_keys_for_call when the call also carries "content" (page header/footer).
+# wrong_place may change only these keys, so an unlisted target surfaces as "only targets one location"
+# rather than a false catch. "style" is added conditionally in _target_keys_for_call when the call also
+# carries "content" (page header/footer), and "name"/"sheet" only count in wrong_place when the call's
+# value already occurs in the before snapshot (distinguishing edits of existing objects from creates).
 _TARGET_KEYS = frozenset({
     "after_text",
     "base_cell",
@@ -48,7 +49,6 @@ _TARGET_KEYS = frozenset({
     "end_locator",
     "from_page",
     "ids",
-    "image_name",
     "index",
     "indices",
     "insert_after",
@@ -81,6 +81,21 @@ _TARGET_KEYS = frozenset({
     "target",
     "to_page",
 })
+
+# Optional selector/mode arguments that half_done must never drop (in addition to _TARGET_KEYS),
+# because dropping one redirects or alters how the edit matches rather than omitting one part of it.
+_HALF_DONE_PROTECTED_KEYS = frozenset({
+    "case_sensitive",
+    "family",
+    "is_master_page",
+    "kind",
+    "match",
+    "regex",
+    "style",
+})
+
+# Target keys that name a new object in create tools and an existing object in edit tools.
+_CREATED_NAME_KEYS = frozenset({"name", "sheet"})
 
 _MULTI_FLAG_KEYS = ("replace_all", "all", "all_matches")
 _COUNT_KEYS = ("rows", "cols", "columns", "count")
@@ -139,6 +154,19 @@ def _added_undo_steps(before: tuple[str, ...], after: tuple[str, ...]) -> int:
     return added
 
 
+def _value_in_snapshot(value: Any, node: Any) -> bool:
+    """True when *value* already appears anywhere inside *node* (including dict keys)."""
+    if value is None or value == "":
+        return False
+    if node == value:
+        return True
+    if isinstance(node, dict):
+        return any(k == value or _value_in_snapshot(value, v) for k, v in node.items())
+    if isinstance(node, (list, tuple, set, frozenset)):
+        return any(_value_in_snapshot(value, item) for item in node)
+    return False
+
+
 def _find_wrong_place_args(
     action: Action[Any, Any],
     before: Any,
@@ -156,6 +184,7 @@ def _find_wrong_place_args(
             key
             for key in (set(call.args) | set(alt.args)) & alt_target_keys
             if call.args.get(key) != alt.args.get(key)
+            and (key not in _CREATED_NAME_KEYS or _value_in_snapshot(call.args.get(key), before))
         ]
         if not diff_keys:
             continue
@@ -172,14 +201,14 @@ def _find_wrong_place_args(
 def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
     """Generate reduced-argument variants that omit one part of a multi-part call."""
     variants: list[dict[str, Any]] = []
-    target_keys = _target_keys_for_call(args)
+    protected_keys = _TARGET_KEYS | _HALF_DONE_PROTECTED_KEYS
 
     def _add(candidate: dict[str, Any]) -> None:
         if candidate != args and candidate not in variants:
             variants.append(candidate)
 
     for key, val in args.items():
-        if key in target_keys:
+        if key in protected_keys:
             continue
         if isinstance(val, list):
             if len(val) >= 2:
@@ -195,7 +224,7 @@ def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
             _add({**args, key: False})
 
     for key, val in args.items():
-        if key in target_keys or not isinstance(val, str):
+        if key in protected_keys or not isinstance(val, str):
             continue
         blocks = list(_HTML_BLOCK_RE.finditer(val))
         if len(blocks) >= 2:
@@ -211,7 +240,7 @@ def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(val, int) and not isinstance(val, bool) and val >= 2:
             _add({**args, key: val - 1})
 
-    prop_keys = [key for key in args if key not in target_keys and args[key] is not None]
+    prop_keys = [key for key in args if key not in protected_keys and args[key] is not None]
     if len(prop_keys) >= 2:
         for drop_key in reversed(prop_keys):
             _add({k: v for k, v in args.items() if k != drop_key})

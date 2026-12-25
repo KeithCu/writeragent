@@ -16,7 +16,7 @@ from plugin.framework.i18n import _
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits
+from tests.edit_checks.core import CheckName, Failure, check_edits
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
 from tests.edit_checks.generic_faults import GENERIC_FAULTS
 from tests.edit_checks.runner import (
@@ -35,7 +35,6 @@ from tests.edit_checks.writer import (
     WRITER_ACTIONS,
     WRITER_APP,
     WRITER_KNOWN_FAILURES,
-    WriterSnap,
     build_writer_fixture,
     make_writer_preparer,
     normalise_raw_snapshot,
@@ -80,6 +79,7 @@ def _ensure_baseline(ctx: Any, doc: Any, prepare: Any) -> _BaselineResult:
             action,
             seed=DEFAULT_SEED,
             initial_saved=base_saved,
+            base_open=base_open,
             prepare=prepare,
             needs_rebuild=needs_rebuild,
         )
@@ -167,41 +167,6 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
     assert failures == [], failures
 
 
-def _make_add_two_paragraphs(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    """Multi-part Writer action used as a smoke fallback until WRITER_ACTIONS includes a multi-part edit."""
-    candidates = [
-        (idx, block["text"])
-        for idx, block in enumerate(view["body"])
-        if "cells" not in block and block["text"] and "\x00" not in block["text"] and not block["ListLabelString"]
-    ]
-    if not candidates:
-        return None
-    target_idx, anchor_text = rng.choice(candidates)
-    first_text = f"Inserted part one {rng.randrange(1000, 9999)}."
-    second_text = f"Inserted part two {rng.randrange(1000, 9999)}."
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return (
-            len(after["body"]) == len(before["body"]) + 2
-            and after["body"][target_idx + 1]["text"] == first_text
-            and after["body"][target_idx + 2]["text"] == second_text
-        )
-
-    return Call(
-        args={
-            "target": "search",
-            "position": "after",
-            "old_content": anchor_text,
-            "content": f"<p>{first_text}</p><p>{second_text}</p>",
-        },
-        allowed=Allowed(added=2),
-        landed=landed,
-    )
-
-
-_ADD_TWO_PARAGRAPHS = Action("add_two_paragraphs", "apply_content", "text", _make_add_two_paragraphs)
-
-
 @native_test(timeout=60)
 def test_generic_faults_smoke_uno(ctx: Any) -> None:
     """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
@@ -216,13 +181,10 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
             baseline_failed_by_action: dict[str, frozenset[CheckName]] = {}
             baseline_checked_save: set[str] = set()
 
-            extra_actions: tuple[Action[Any, Any], ...] = (_ADD_TWO_PARAGRAPHS,) if suite.doc_type == "writer" else ()
-            candidates = (*suite.actions, *extra_actions)
-
             for fault in GENERIC_FAULTS:
                 fault_needs_save = "save" in fault.caught_by
                 ran_applicable = False
-                for action in candidates:
+                for action in suite.actions:
                     need_clean = action.name not in baseline_failed_by_action or (
                         fault_needs_save and action.name not in baseline_checked_save
                     )
@@ -234,6 +196,7 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
                             action,
                             seed=DEFAULT_SEED,
                             initial_saved=base_saved,
+                            base_open=base_open,
                             prepare=prepare,
                             needs_rebuild=needs_rebuild,
                             check_save=fault_needs_save,

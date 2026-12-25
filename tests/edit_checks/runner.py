@@ -85,6 +85,11 @@ def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
     return TestingFactory.native_doc(ctx, doc_type=doc_type)
 
 
+def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:
+    """True when *doc* no longer matches *base_open* or an undo/refusal check failed."""
+    return any(f.check in ("undo", "refused") for f in failures) or bool(app.differences(base_open, app.snapshot(doc), None))
+
+
 def run_clean_action(
     ctx: Any,
     doc: Any,
@@ -93,6 +98,7 @@ def run_clean_action(
     *,
     seed: int,
     initial_saved: dict[str, Any] | None,
+    base_open: Any,
     prepare: Callable[[], None],
     needs_rebuild: bool,
     check_save: bool = True,
@@ -111,8 +117,7 @@ def run_clean_action(
         initial_saved=initial_saved,
         check_save=check_save,
     )
-    next_rebuild = any(f.check in ("undo", "refused") for f in failures)
-    return failures, next_rebuild
+    return failures, _needs_doc_rebuild(doc, app, base_open, failures)
 
 
 def run_fault_step(
@@ -144,11 +149,7 @@ def run_fault_step(
         initial_saved=initial_saved,
         baseline_failed=baseline_failed,
     )
-    next_rebuild = (
-        any(f.check in ("undo", "refused") for f in outcome.failures)
-        or bool(app.differences(base_open, app.snapshot(doc), None))
-    )
-    return outcome, next_rebuild
+    return outcome, _needs_doc_rebuild(doc, app, base_open, outcome.failures)
 
 
 def run_fault_matrix(
@@ -182,6 +183,7 @@ def run_fault_matrix(
                     action,
                     seed=seed,
                     initial_saved=base_saved,
+                    base_open=base_open,
                     prepare=prepare,
                     needs_rebuild=needs_rebuild,
                     check_save=need_save,
@@ -223,6 +225,7 @@ def run_clean_checks(
         with doc_opener(ctx, suite.doc_type) as doc:
             prepare = suite.make_preparer(doc)
             prepare()
+            base_open = suite.app.snapshot(doc)
             base_saved = suite.app.save_snapshots(ctx, doc)
             all_failures: list[Failure] = []
             ran_names: list[str] = []
@@ -236,6 +239,7 @@ def run_clean_checks(
                     action,
                     seed=seed,
                     initial_saved=base_saved,
+                    base_open=base_open,
                     prepare=prepare,
                     needs_rebuild=needs_rebuild,
                 )

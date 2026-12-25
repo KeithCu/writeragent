@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -20,7 +21,7 @@ from tests.edit_checks.generic_faults import (
     perturb_neighbour,
     run_generic_fault,
 )
-from tests.edit_checks.runner import AppSuite, format_fault_report, main as runner_main, run_fault_matrix
+from tests.edit_checks.runner import AppSuite, format_fault_report, main as runner_main, run_clean_checks, run_fault_matrix
 from tests.edit_checks.writer import WRITER_APP, sample_writer_snapshot
 
 
@@ -613,3 +614,192 @@ def test_too_much_finds_neighbour_when_multiple_top_level_keys_change() -> None:
     assert perturbed["body"][2]["text"] != after["body"][2]["text"]
     assert perturbed["body"][1] == after["body"][1]
     assert perturbed["parts"] == after["parts"]
+
+
+def test_clean_run_and_fault_matrix_rebuild_after_undo_clearing_action() -> None:
+    """An action that intentionally clears undo triggers a rebuild before the next clean action or fault."""
+    app = replace(_make_fake_app(), undo_cleared=lambda res: bool(res.get("undo_cleared")))
+
+    def exec_with_clear(doc: _FakeDoc, ctx: Any, tool: str, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        if tool == "clears":
+            doc.state["parts"]["header"] = args["text"]
+            doc.um.clear()
+            return {"status": "ok", "undo_cleared": True}
+        return _fake_execute_tool(doc, ctx, tool, args, **kw)
+
+    clears = Action(
+        name="clears_undo",
+        tool="clears",
+        area="page",
+        make=lambda _v, _r: Call(
+            args={"text": "NEW"},
+            allowed={"items": 0, "parts": frozenset({"header"})},
+            landed=lambda _b, a: a["parts"]["header"] == "NEW",
+        ),
+    )
+    set_value = _make_actions()[1]
+
+    @contextlib.contextmanager
+    def opener(_ctx: Any, _doc_type: str) -> Iterator[_FakeDoc]:
+        yield _FakeDoc(_initial_state())
+
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_with_clear):
+        suite_pair = AppSuite("fake", app, (clears, set_value), lambda d: d.reset, _initial_state)
+        assert run_clean_checks(object(), [suite_pair], doc_opener=opener) == {"fake": []}
+
+        suite_single = AppSuite("fake", app, (clears,), lambda d: d.reset, _initial_state)
+        outcomes = run_fault_matrix(
+            object(),
+            [suite_single],
+            faults=[GENERIC_FAULTS_BY_NAME["too_much"]],
+            doc_opener=opener,
+        )
+    assert len(outcomes) == 1 and outcomes[0].status == "caught", outcomes
+
+
+def test_half_done_protects_style_and_selector_keys() -> None:
+    """half_done never drops style (even without content) or selector flags like is_master_page."""
+    app = _make_fake_app()
+
+    def exec_cols(doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if "column_count" not in args:
+            return {"status": "error", "code": "VALIDATION_ERROR", "message": "column_count required"}
+        prior = _clone_state(doc.state)
+        doc.state["parts"][args.get("style", "footer")] = args["column_count"]
+        doc.um.push("cols", prior)
+        return {"status": "ok"}
+
+    cols_action = Action(
+        name="set_columns",
+        tool="set_columns",
+        area="page",
+        make=lambda _v, _r: Call(
+            args={"style": "header", "column_count": 2},
+            allowed={"items": 0, "parts": frozenset({"header"})},
+            landed=lambda _b, a: a["parts"]["header"] == 2,
+        ),
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_cols):
+        out_cols = run_generic_fault(
+            None, _FakeDoc(_initial_state()), app, cols_action, GENERIC_FAULTS_BY_NAME["half_done"], seed=1
+        )
+    assert out_cols.status == "inapplicable"
+
+    def exec_master(doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = _clone_state(doc.state)
+        slot = "header" if args.get("is_master_page", False) else "footer"
+        doc.state["parts"][slot] = args["footer"]
+        doc.um.push("master", prior)
+        return {"status": "ok"}
+
+    master_action = Action(
+        name="set_master_footer",
+        tool="set_master_footer",
+        area="slides",
+        make=lambda _v, _r: Call(
+            args={"page": 0, "footer": "F", "is_master_page": True},
+            allowed={"items": 0, "parts": frozenset({"header"})},
+            landed=lambda _b, a: a["parts"]["header"] == "F",
+        ),
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_master):
+        out_master = run_generic_fault(
+            None, _FakeDoc(_initial_state()), app, master_action, GENERIC_FAULTS_BY_NAME["half_done"], seed=1
+        )
+    assert out_master.status == "inapplicable"
+
+
+def test_wrong_place_distinguishes_created_names_from_existing_object_names() -> None:
+    """name/sheet count as a wrong_place target only when the call's value already exists in before."""
+    app = _make_fake_app()
+
+    # Create tools pick a fresh random name/sheet not present in before -> inapplicable.
+    for key in ("name", "sheet"):
+
+        def exec_create(
+            doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], _k: str = key, **_kw: Any
+        ) -> dict[str, Any]:
+            prior = _clone_state(doc.state)
+            doc.state["items"][0]["made"] = args[_k]
+            doc.um.push("make", prior)
+            return {"status": "ok"}
+
+        def make_create(_v: dict[str, Any], r: Any, _k: str = key) -> Call[dict[str, Any], dict[str, Any]]:
+            fresh = f"new{r.randrange(100, 999)}"
+            return Call(
+                args={_k: fresh},
+                allowed={"items": 1, "parts": frozenset()},
+                landed=lambda _b, a, expected=fresh: a["items"][0].get("made") == expected,
+            )
+
+        with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_create):
+            out_new = run_generic_fault(
+                None,
+                _FakeDoc(_initial_state()),
+                app,
+                Action("create", "create", "items", make_create),
+                GENERIC_FAULTS_BY_NAME["wrong_place"],
+                seed=1,
+            )
+        assert out_new.status == "inapplicable", f"{key}: {out_new}"
+
+    # Edit tool targeting an existing object name already present in before -> caught.
+    def exec_edit_by_name(doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = _clone_state(doc.state)
+        for item in doc.state["items"]:
+            if item["text"] == args["name"]:
+                item["tag"] = args["tag"]
+                doc.um.push("tag", prior)
+                return {"status": "ok"}
+        return {"status": "error", "code": "NOT_FOUND", "message": args["name"]}
+
+    def make_edit_by_name(v: dict[str, Any], r: Any) -> Call[dict[str, Any], dict[str, Any]]:
+        target_name = r.choice([item["text"] for item in v["items"]])
+        return Call(
+            args={"name": target_name, "tag": "marked"},
+            allowed={"items": 1, "parts": frozenset()},
+            landed=lambda _b, a, t=target_name: any(it["text"] == t and it.get("tag") == "marked" for it in a["items"]),
+        )
+
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_edit_by_name):
+        out_existing = run_generic_fault(
+            None,
+            _FakeDoc(_initial_state()),
+            app,
+            Action("tag_item", "tag_item", "items", make_edit_by_name),
+            GENERIC_FAULTS_BY_NAME["wrong_place"],
+            seed=1,
+        )
+    assert out_existing.status == "caught", out_existing
+    assert out_existing.got & frozenset({"landed", "neighbours"})
+
+
+def test_half_done_drops_last_html_block() -> None:
+    """A multi-block HTML content argument drops its trailing block in half_done and is caught by landed."""
+    app = _make_fake_app()
+    seen_contents: list[str] = []
+
+    def exec_html(doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = _clone_state(doc.state)
+        seen_contents.append(args["content"])
+        doc.state["items"][0]["text"] = args["content"]
+        doc.um.push("html", prior)
+        return {"status": "ok"}
+
+    html_action = Action(
+        name="set_html",
+        tool="set_html",
+        area="items",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "content": "<p>a</p><p>b</p>"},
+            allowed={"items": 1, "parts": frozenset()},
+            landed=lambda _b, a: a["items"][0]["text"] == "<p>a</p><p>b</p>",
+        ),
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_html):
+        outcome = run_generic_fault(
+            None, _FakeDoc(_initial_state()), app, html_action, GENERIC_FAULTS_BY_NAME["half_done"], seed=0
+        )
+    assert outcome.status == "caught", outcome
+    assert "landed" in outcome.got
+    assert seen_contents == ["<p>a</p><p>b</p>", "<p>a</p>"]
