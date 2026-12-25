@@ -17,7 +17,9 @@ import os
 
 import pytest
 from unittest.mock import MagicMock, patch
-from plugin.writer.page import PageGetStyleProperties
+from plugin.framework.errors import ToolExecutionError
+from plugin.framework.i18n import _ as tr
+from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING, PageGetStyleProperties
 from plugin.doc.text_helpers import _STYLE_KEEPALIVE
 from plugin.writer.styles import (
     StyleList, StyleGetInfo,
@@ -902,3 +904,46 @@ def test_style_update_maps_para_adjust_start_to_left_when_enum_missing():
     assert res["status"] == "ok"
     style.setPropertyValue.assert_called_once_with("ParaAdjust", 0)
     assert res["after"]["ParaAdjust"] == "left"
+
+
+def test_style_clone_page_style_warns_when_undo_cleared():
+    page_family = _style_family({"Standard": MagicMock()})
+    ctx = _ctx_with_families(PageStyles=page_family)
+    um = MagicMock()
+    um.isLocked.return_value = True
+    ctx.doc.getUndoManager = MagicMock(return_value=um)
+
+    stats = {"properties_copied": 5, "skipped_properties": [], "shapes_copied": 0, "skipped_shapes": []}
+
+    um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    with patch("plugin.writer.styles.copy_page_style", return_value=stats):
+        res = StyleClone().execute(ctx, style="Standard", new_style="Copy1", family="PageStyles")
+    assert res["status"] == "ok"
+    assert res["warning"] == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    um.getAllUndoActionTitles.side_effect = [(), ()]
+    with patch("plugin.writer.styles.copy_page_style", return_value=stats):
+        res_empty = StyleClone().execute(ctx, style="Standard", new_style="Copy2", family="PageStyles")
+    assert res_empty["status"] == "ok"
+    assert "warning" not in res_empty
+
+    # A page-style clone that fails partway after clearing undo still warns and preserves ToolExecutionError code.
+    um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    with patch("plugin.writer.styles.copy_page_style", side_effect=RuntimeError("boom")):
+        res_fail = StyleClone().execute(ctx, style="Standard", new_style="CopyFail", family="PageStyles")
+    assert res_fail["status"] == "error"
+    assert res_fail["code"] == "TOOL_EXECUTION_ERROR"
+    assert "boom" in res_fail["message"]
+    assert res_fail["warning"] == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    with patch("plugin.writer.styles.copy_page_style", side_effect=ToolExecutionError("locked", code="UNDO_UNAVAILABLE")):
+        res_code = StyleClone().execute(ctx, style="Standard", new_style="CopyCode", family="PageStyles")
+    assert res_code["status"] == "error"
+    assert res_code["code"] == "UNDO_UNAVAILABLE"
+    assert res_code["warning"] == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    with patch("plugin.writer.styles.copy_page_style", side_effect=DisposedException("gone")):
+        with pytest.raises(DisposedException):
+            StyleClone().execute(ctx, style="Standard", new_style="CopyDisp", family="PageStyles")
