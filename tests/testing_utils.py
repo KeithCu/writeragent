@@ -1140,7 +1140,7 @@ def _reset_writer_style_families(doc) -> None:
 
 
 def _reset_writer_page_regions(doc) -> None:
-    """Clear leftover header/footer XText, restore FirstIsShared, and reset PageDescName to Standard."""
+    """Switch leftover headers and footers off and reset PageDescName to Standard."""
     try:
         styles = doc.getStyleFamilies().getByName("PageStyles")
     except Exception:
@@ -1155,55 +1155,17 @@ def _reset_writer_page_regions(doc) -> None:
                 style = styles.getByName(name)
             except Exception:
                 continue
-            # A style with header and footer both off has nothing to clear: FirstIsShared reads
-            # void and ignores writes, and switching a header on later builds a fresh, empty,
-            # shared one (sw/source/core/unocore/unostyle.cxx SwXPageStyle::GetPropertyValues_Impl
-            # and SetPropertyValues_Impl, via lcl_GetHeaderFooterItem).
-            try:
-                header_on, footer_on = style.getPropertyValues(("HeaderIsOn", "FooterIsOn"))
-                if not header_on and not footer_on:
-                    continue
-            except Exception:
-                pass
-            for flag in ("FirstIsShared", "HeaderIsShared", "FooterIsShared"):
-                try:
-                    style.setPropertyValue(flag, True)
-                except Exception:
-                    pass
-            for text_prop in (
-                "HeaderText",
-                "HeaderTextFirst",
-                "HeaderTextLeft",
-                "FooterText",
-                "FooterTextFirst",
-                "FooterTextLeft",
-            ):
-                try:
-                    text_obj = style.getPropertyValue(text_prop)
-                except Exception:
-                    continue
-                if text_obj is None:
-                    continue
-                try:
-                    text_obj.setString("")
-                except Exception:
-                    pass
-                try:
-                    enum = text_obj.createEnumeration()
-                except Exception:
-                    continue
-                while True:
-                    try:
-                        if enum.hasMoreElements() is not True:
-                            break
-                        el = enum.nextElement()
-                    except Exception:
-                        break
-                    try:
-                        if el.supportsService("com.sun.star.text.TextTable") is True:
-                            text_obj.removeTextContent(el)
-                    except Exception:
-                        continue
+            # Switching a header or footer off deletes its text, tables, paragraph formatting,
+            # height and sharing flags, and switching it on later builds a fresh, empty, shared
+            # one (sw/source/core/layout/atrfrm.cxx lcl_DelHFFormat; unostyle.cxx
+            # SwXPageStyle::SetPropertyValues_Impl). Emptying the text instead would leave the
+            # last paragraph's style, alignment and margins for the next test. If this raises,
+            # native_doc closes the document and opens a new one.
+            header_on, footer_on = style.getPropertyValues(("HeaderIsOn", "FooterIsOn"))
+            if header_on:
+                style.setPropertyValue("HeaderIsOn", False)
+            if footer_on:
+                style.setPropertyValue("FooterIsOn", False)
     try:
         body = doc.getText().createTextCursor()
         body.gotoStart(False)

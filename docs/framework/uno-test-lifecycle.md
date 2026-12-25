@@ -26,7 +26,7 @@ The Writer wipe (`_reset_writer_doc` in `tests/testing_utils.py`) runs about onc
 
 - The wipe does **not** run under `lockControllers()`. Deleting the body text empties sections such as a table of contents, and Writer keeps those section frames half-dead until the next layout pass (`sw/source/core/layout/sectfrm.cxx` `SwSectionFrame::DelEmpty` → `SwRootFrame::InsertEmptySct`, flushed by `SwLayAction` through `DeleteEmptySct` in `layact.cxx`). Unlocked, each UNO call ends its own layout action and the frames are gone before the next step. With the whole wipe locked they survive the dispatches and the section removal, and CI's LibreOffice 26.2.7 aborted (`VCL SalAbort`, `soffice_exit=134`) while wiping the pooled Writer after a test that built a 40-heading table of contents. That abort ended the UNO job and skipped every later suite (CI runs 45889454171 and 45892246020). LibreOffice 26.8 did not abort in the same suite order. `tests/test_testing_utils_uno.py` puts a table of contents in the document it dirties, so CI's office runs this wipe on every PR.
 - One `DispatchHelper` serves `.uno:AcceptAllTrackedChanges`, `.uno:SelectAll` and `.uno:ResetAttributes`. After the body text is deleted, the cursor resets only what `ResetAttributes` leaves alone: `ParaStyleName`, `NumberingRules` and `CharStyleName`.
-- `_reset_writer_page_regions` reads `HeaderIsOn` and `FooterIsOn` in one `getPropertyValues` call per page style and skips any style that has both off. On such a style, `FirstIsShared` reads as void and writes to it are ignored, and switching a header back on creates an empty, shared one (`sw/source/core/unocore/unostyle.cxx` `SwXPageStyle::GetPropertyValues_Impl` / `SetPropertyValues_Impl`).
+- `_reset_writer_page_regions` reads `HeaderIsOn` and `FooterIsOn` in one `getPropertyValues` call per page style and switches off whichever is on. That deletes the region's text, tables, paragraph formatting, height and sharing flags, and switching it back on creates an empty, shared one (`sw/source/core/layout/atrfrm.cxx` `lcl_DelHFFormat`, `sw/source/core/unocore/unostyle.cxx` `SwXPageStyle::SetPropertyValues_Impl`). Emptying the text instead would leave the last paragraph's style, alignment and margins for the next test.
 - `native_doc` still runs `_writer_pool_is_clean` each time it hands out the pooled Writer. If that check fails, the document is closed and a new one is opened. `tests/test_testing_utils_uno.py` dirties headers, styles, tables and tracked changes, then checks that the next pooled document is the same, clean object.
 
 `create_native_doc` is a thin `loadComponentFromURL`. Draw tests do **not**
@@ -807,8 +807,8 @@ close doc_type=impress`), then the peer file last (six peer
 GHA 35466498641 (`fd0ce933`, leftover_open=0 so the Hidden skips
 above did **not** fire): seven Writer UNO tests failed on Windows
 semantics / incomplete pool wipe, not #806 occurrence or
-nested-table product diffs. Body wipe now also resets page-style
-header/footer XText, `FirstIsShared`, and `PageDescName`.
+nested-table product diffs. The wipe also switches page-style
+headers and footers off and resets `PageDescName`.
 `page_set_style_properties` skips first/left **mirrors** when the
 matching `*IsShared` flag is true (stale `HeaderTextFirst` on
 Windows). Tree cache rebuilds when `CharacterCount` moves even if
