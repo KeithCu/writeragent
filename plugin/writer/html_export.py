@@ -117,6 +117,8 @@ _PICTURE_WRAPPER_RE = re.compile(
     re.IGNORECASE,
 )
 _NON_DATA_IMG_SRC_RE = re.compile(r'(\bsrc=")(?!data:)[^"]*(")', re.IGNORECASE)
+_STYLE_ATTR_RE = re.compile(r'\bstyle="([^"]*)"', re.IGNORECASE)
+_STYLE_DIM_RE = re.compile(r"(?:^|;)\s*((?:height|width)\s*:[^;]+)", re.IGNORECASE)
 # The XHTML filter rewrites a fragment such as ``#2.3.4.Title.|outline`` into
 # an HTML-safe id. The raw HyperLinkURL is put back on each exported anchor,
 # in the order the source portions were copied.
@@ -1536,6 +1538,17 @@ def _picture_titles_by_id(doc: Any) -> dict[str, str]:
     return uno_read(_collect, {})
 
 
+def _img_size_style_attr(open_tag: str) -> str:
+    """Return a `` style="height:…;width:…;"`` attribute copied from *open_tag*, or ``""``."""
+    style_match = _STYLE_ATTR_RE.search(open_tag)
+    if style_match is None:
+        return ""
+    dims = [m.group(1).strip() for m in _STYLE_DIM_RE.finditer(style_match.group(1))]
+    if not dims:
+        return ""
+    return f' style="{";".join(dims)};"'
+
+
 def _normalize_picture_wrappers(xhtml: str, doc: Any, *, include_images: bool) -> str:
     """Normalize exported ``draw:frame`` wrappers for live ``TextGraphicObject`` pictures.
 
@@ -1566,7 +1579,8 @@ def _normalize_picture_wrappers(xhtml: str, doc: Any, *, include_images: bool) -
                     return match.group(0)
             open_tag = match.group(1).rstrip()
             tag = match.group(2)
-            return f'{open_tag}><img alt="{html_escape(title, quote=True)}" src=""/></{tag}>'
+            size_attr = _img_size_style_attr(open_tag)
+            return f'{open_tag}><img{size_attr} alt="{html_escape(title, quote=True)}" src=""/></{tag}>'
         if include_images:
             return match.group(0)
         blanked = _NON_DATA_IMG_SRC_RE.sub(r"\1\2", img, count=1)

@@ -533,7 +533,7 @@ def test_search_edit_with_no_image_picture_leaves_no_extra_frame_or_paragraph_un
     tool_ctx = pinned_writer_tool_context(doc, ctx)
     read = get_tools().execute("get_content", tool_ctx, scope="full")
     assert read.get("status") == "ok", read
-    assert 'id="Logo"><img alt="" src=""/></div>' in read["content"], read["content"]
+    assert 'id="Logo"><img style="height:0.7874in;width:1.1811in;" alt="" src=""/></div>' in read["content"], read["content"]
 
     first_para_html = read["content"].split("<p ", 1)[0]
     assert "Second paragraph" not in first_para_html, first_para_html
@@ -631,4 +631,90 @@ def test_header_edit_with_titled_no_image_picture_keeps_picture_uno(ctx: Any, do
     assert wrote.get("status") == "ok", wrote
     assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
     assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+    size = doc.getGraphicObjects().getByName("Logo").getSize()
+    assert (size.Width, size.Height) == (2000, 1000), (size.Width, size.Height)
     assert header_text.getString() == "Acme Inc banner", repr(header_text.getString())
+
+
+_TEXTBOX_LINKED_PIC_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="4cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Caption</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_outside_textbox_with_linked_picture_and_include_images_uno(ctx: Any) -> None:
+    """Editing outside an untouched text box holding a linked picture read with include_images=true does not duplicate the box."""
+    with with_temp_buffer(_TEXTBOX_LINKED_PIC_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full", include_images=True)
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_search_edit_adding_linked_img_beside_default_read_textbox_uno(ctx: Any) -> None:
+    """Adding a linked <img> outside a default-read text box does not duplicate the untouched box."""
+    with with_temp_buffer(_TEXTBOX_LINKED_PIC_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace(
+            "world",
+            '<img alt="x" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="/> earth',
+        )
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert "Logo" in doc.getGraphicObjects().getElementNames(), doc.getGraphicObjects().getElementNames()
+        texts = body_texts(doc.getText())
+        assert len(texts) == 2 and "earth paragraph" in texts[0] and texts[1] == "Second paragraph", texts
+    finally:
+        TestingFactory.close_doc(doc)

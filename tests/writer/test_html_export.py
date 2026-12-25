@@ -1410,6 +1410,7 @@ def test_normalize_picture_wrappers_handles_empty_titled_linked_and_ambiguous() 
     titles = {
         "Logo": "",
         "Titled": "Acme & Co",
+        "Sized": "",
         "Linked": "Badge",
         "Embedded": "",
         "Pic 1": "",
@@ -1430,6 +1431,7 @@ def test_normalize_picture_wrappers_handles_empty_titled_linked_and_ambiguous() 
         '<div class="graphic-fr1" id="Logo"/>'
         '<span class="graphic-fr2" id="Titled">Acme &amp; Co</span>'
         '<div class="graphic-fr3" id="Titled">Other text</div>'
+        '<span style="height:0.7874in;width:1.1811in; padding:0; " class="graphic-fr8" id="Sized"/>'
         '<div class="graphic-fr4" id="Linked"><p><img alt="Badge" src="./../missing.png"/></p>Badge</div>'
         '<div class="graphic-fr5" id="Embedded"><img alt="" src="data:image/png;base64,AAAA"/></div>'
         '<div id="NotAPic"/>'
@@ -1441,6 +1443,10 @@ def test_normalize_picture_wrappers_handles_empty_titled_linked_and_ambiguous() 
     assert '<div class="graphic-fr1" id="Logo"><img alt="" src=""/></div>' in without_images
     assert '<span class="graphic-fr2" id="Titled"><img alt="Acme &amp; Co" src=""/></span>' in without_images
     assert '<div class="graphic-fr3" id="Titled">Other text</div>' in without_images
+    assert (
+        '<span style="height:0.7874in;width:1.1811in; padding:0; " class="graphic-fr8" id="Sized">'
+        '<img style="height:0.7874in;width:1.1811in;" alt="" src=""/></span>'
+    ) in without_images
     assert '<div class="graphic-fr4" id="Linked"><p><img alt="Badge" src=""/></p>Badge</div>' in without_images
     assert '<div class="graphic-fr5" id="Embedded"><img alt="" src="data:image/png;base64,AAAA"/></div>' in without_images
     assert '<div id="NotAPic"/>' in without_images
@@ -1450,4 +1456,8 @@ def test_normalize_picture_wrappers_handles_empty_titled_linked_and_ambiguous() 
     with_images = hx._normalize_picture_wrappers(xhtml, doc, include_images=True)
     assert '<div class="graphic-fr1" id="Logo"><img alt="" src=""/></div>' in with_images
     assert '<span class="graphic-fr2" id="Titled"><img alt="Acme &amp; Co" src=""/></span>' in with_images
+    assert (
+        '<span style="height:0.7874in;width:1.1811in; padding:0; " class="graphic-fr8" id="Sized">'
+        '<img style="height:0.7874in;width:1.1811in;" alt="" src=""/></span>'
+    ) in with_images
     assert '<div class="graphic-fr4" id="Linked"><p><img alt="Badge" src="./../missing.png"/></p>Badge</div>' in with_images

@@ -121,6 +121,10 @@ def _frame_image_re(img: str) -> re.Pattern[str]:
 _IMAGE_PLACEHOLDER_RE = _frame_image_re(r'<img\b[^>]*\bsrc=""[^>]*>')
 _FRAME_IMAGE_RE = _frame_image_re(r"(?P<img><img\b[^>]*>)")
 _IMG_SRC_ATTR_RE = re.compile(r"\ssrc\s*=", re.IGNORECASE)
+_NON_EMPTY_IMG_SRC_RE = re.compile(
+    r'<img\b[^>]*\ssrc\s*=\s*(?:"[^"]*\S[^"]*"|\'[^\']*\S[^\']*\')',
+    re.IGNORECASE,
+)
 _EMPTY_IMG_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*(["\'])\s*\1', re.IGNORECASE)
 _LINK_PROPS = ("HyperLinkURL", "HyperLinkName", "HyperLinkTarget")
 _MARKER_PAT = r"wa[0-9a-f]{8}img\d+"
@@ -597,12 +601,17 @@ def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str],
     return tuple(parser.tokens)
 
 
-def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
+def _exported_frame_inners(
+    model: Any,
+    ctx: Any,
+    *,
+    include_images: bool = False,
+) -> dict[str, str]:
     """Export *model* once and return ``{xhtml_id: inner_html}`` for unambiguous draw:text-box wrappers."""
     from .html_export import document_to_content  # cycle: html_export -> image_placeholders
 
     try:
-        exported = document_to_content(model, ctx, scope="full", include_images=False)
+        exported = document_to_content(model, ctx, scope="full", include_images=include_images)
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("image_placeholders: could not export frame skeletons")
@@ -1166,15 +1175,16 @@ def _capture_frame_wrappers(
         text_frames = uno_read(lambda: model.getTextFrames(), None)
         frame_ids = _container_id_map(text_frames)
         draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
-        exported_inners: dict[str, str] | None = None
+        exported_inners: dict[bool, dict[str, str]] = {}
 
-        def _exported_inner_for(xhtml_key: str) -> str | None:
-            nonlocal exported_inners
+        def _exported_inner_for(xhtml_key: str, *, include_images: bool) -> str | None:
             if ctx is None:
                 return None
-            if exported_inners is None:
-                exported_inners = _exported_frame_inners(model, ctx)
-            return exported_inners.get(xhtml_key)
+            by_id = exported_inners.get(include_images)
+            if by_id is None:
+                by_id = _exported_frame_inners(model, ctx, include_images=include_images)
+                exported_inners[include_images] = by_id
+            return by_id.get(xhtml_key)
 
         chunks: list[str] = []
         pos = 0
@@ -1213,8 +1223,12 @@ def _capture_frame_wrappers(
             anchor = uno_read(lambda: obj.getPropertyValue("AnchorType"), None)
             if anchor is None:
                 continue
+            box_has_img_src = bool(_NON_EMPTY_IMG_SRC_RE.search(inner_html))
             if not _frame_inner_unchanged(
-                obj, kind, inner_html, get_exported_inner=partial(_exported_inner_for, raw_id),
+                obj,
+                kind,
+                inner_html,
+                get_exported_inner=partial(_exported_inner_for, raw_id, include_images=box_has_img_src),
             ):
                 continue
             chunks.append(swapped[pos:match.start()])
