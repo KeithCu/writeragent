@@ -22,6 +22,7 @@ Property updates use UNO property names; struct-valued properties take a dict of
 from __future__ import annotations
 
 import copy
+from functools import partial
 import logging
 import os
 from typing import TYPE_CHECKING, Any, cast
@@ -31,7 +32,7 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
@@ -687,7 +688,7 @@ class StyleUpdate(ToolWriterStyleBase):
 
         before = snap()
 
-        with UndoStepOrRollback(doc, _("WriterAgent: Update style")):
+        with UndoStepOrRollback(doc, _("WriterAgent: Update style")) as group:
             if parent_style is not None:
                 try:
                     style.setParentStyle(parent_style)
@@ -697,6 +698,21 @@ class StyleUpdate(ToolWriterStyleBase):
                         raise
                     log.warning("Failed to set ParentStyle on %s: %s", style_name, e, exc_info=True)
                     failed["ParentStyle"] = str(e)
+                else:
+                    # SwDocStyleSheet::SetParent (sw/source/uibase/app/docstyle.cxx:1331)
+                    # records no undo, so add a custom action inside the group when the
+                    # parent changed. Look the style up by name so callbacks stay valid.
+                    old_parent = before["ParentStyle"]
+                    if old_parent != parent_style and group.entered:
+                        def _set_parent(target: str) -> None:
+                            doc.getStyleFamilies().getByName(family).getByName(style_name).setParentStyle(target)
+
+                        add_undo_action(
+                            doc.getUndoManager(),
+                            _("WriterAgent: Update style parent"),
+                            partial(_set_parent, old_parent),
+                            partial(_set_parent, parent_style),
+                        )
 
             applied_props, failed_props, skipped_inherited = _apply_style_updates(
                 style, updates, skip_unchanged_inherited=True

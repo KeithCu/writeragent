@@ -13,7 +13,7 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcCommentBase
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.manipulator import check_editable
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import add_undo_action
 from plugin.framework.errors import make_tool_ok
 from plugin.framework.i18n import _
 
@@ -107,17 +107,24 @@ class AddCellComment(ToolCalcCommentBase):
 
         cell = sheet.getCellByPosition(col, row)
         check_editable(ctx.doc, cell_range=cell)
-        was_visible = cell.getAnnotation().getIsVisible() is True
-        # ScAnnotationObj::setString writes through SvxUnoText without recording Calc undo
-        # (sc/source/ui/unoobj/notesuno.cxx:126). ScAnnotationsObj::insertNew routes through
-        # ScDocFunc::ReplaceNote (sc/source/ui/unoobj/docuno.cxx:5200,
-        # sc/source/ui/docshell/docfunc.cxx:1389), which replaces any existing note in one
-        # ScUndoReplaceNote action and leaves the replacement hidden, so visibility is
-        # restored inside the same undo step.
-        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Set cell comment")):
+        cell_ann, existing_text = _annotation_text(sheet, col, row)
+        if existing_text:
+            # ScAnnotationObj::setString writes through SvxUnoText without recording Calc undo
+            # (sc/source/ui/unoobj/notesuno.cxx:126), while ScAnnotationsObj::insertNew calls
+            # ReplaceNote with no author (sc/source/ui/unoobj/docuno.cxx:5200), replacing the
+            # author, date, box size/position, fill, and font. Keep setString and record the
+            # undo step directly; known limit: if only part of the old text was bold or
+            # formatted, Undo brings the text back without that partial formatting.
+            cell_ann.setString(text)
+            if text != existing_text:
+                add_undo_action(
+                    ctx.doc.getUndoManager(),
+                    _("WriterAgent: Update cell comment"),
+                    lambda: cell.getAnnotation().setString(existing_text),
+                    lambda: cell.getAnnotation().setString(text),
+                )
+        else:
             sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
-            if was_visible:
-                cell.getAnnotation().setIsVisible(True)
 
         return make_tool_ok(cell=cell_ref, text=text, sheet=sheet.getName())
 

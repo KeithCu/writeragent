@@ -133,19 +133,25 @@ def test_cell_comment_add_updates_lazy_xlsx_note():
 
     cell = MagicMock()
     cell.getSpreadsheet.return_value = sheet
-    cell_addr = MagicMock()
-    cell.getCellAddress.return_value = cell_addr
     cell_ann = MagicMock()
-    cell_ann.getString.return_value = ""  # empty getString (lazy xlsx caption)
-    cell_ann.getIsVisible.return_value = True
+    cell_ann.getString.return_value = ""  # empty getString
+    shape = MagicMock()
+    shape.getString.return_value = "old note"  # lazy note in shape
+    cell_ann.getAnnotationShape.return_value = shape
     cell.getAnnotation.return_value = cell_ann
     sheet.getCellByPosition.return_value = cell
 
     res = AddCellComment().execute(ctx, cell="A1", text="new text")
     assert res["status"] == "ok"
-    sheet.getAnnotations.return_value.insertNew.assert_called_once_with(cell_addr, "new text")
-    cell_ann.setString.assert_not_called()
-    cell_ann.setIsVisible.assert_called_once_with(True)
+    cell_ann.setString.assert_called_once_with("new text")
+    sheet.getAnnotations.return_value.insertNew.assert_not_called()
+    um = doc.getUndoManager.return_value
+    um.addUndoAction.assert_called_once()
+    action = um.addUndoAction.call_args.args[0]
+    action.undo()
+    assert cell_ann.setString.call_args.args == ("old note",)
+    action.redo()
+    assert cell_ann.setString.call_args.args == ("new text",)
 
 
 def test_cell_comment_add_inserts_new_when_no_note():
@@ -162,14 +168,15 @@ def test_cell_comment_add_inserts_new_when_no_note():
     cell_addr = MagicMock()
     cell.getCellAddress.return_value = cell_addr
     cell_ann = MagicMock()
-    cell_ann.getIsVisible.return_value = False
+    cell_ann.getString.return_value = ""
+    cell_ann.getAnnotationShape.return_value = None  # no shape either
     cell.getAnnotation.return_value = cell_ann
     sheet.getCellByPosition.return_value = cell
 
     res = AddCellComment().execute(ctx, cell="A1", text="fresh text")
     assert res["status"] == "ok"
     sheet.getAnnotations.return_value.insertNew.assert_called_once_with(cell_addr, "fresh text")
-    cell_ann.setIsVisible.assert_not_called()
+    doc.getUndoManager.return_value.addUndoAction.assert_not_called()
 
 
 def test_cell_comment_delete_found_and_not_found():
