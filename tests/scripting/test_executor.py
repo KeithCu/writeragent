@@ -1937,7 +1937,7 @@ def test_host_stop_in_thread_mode_passes_and_keeps_track_of_the_script(monkeypat
 
 def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
     entered, release = threading.Event(), threading.Event()
-    ex = Executor(interrupt="thread")
+    ex = Executor(timeout=60, interrupt="thread")
     begin = Runner.begin
 
     def slow_begin(self: Runner, *args: Any, **kwargs: Any) -> None:
@@ -1955,39 +1955,49 @@ def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: 
             with monkeypatch.context() as waiting:
                 waiting.setattr(concurrent.futures.Future, "result", interrupted)
                 with pytest.raises(KeyboardInterrupt):
-                    ex.run("1")
+                    ex.run(_SPIN)
             with pytest.raises(CodeError, match="still running"):
                 ex.run("2", variables={"y": 2})
             assert "y" not in ex.state
+            pending = ex.runner._pending
+            assert pending is not None
     finally:
         release.set()
         assert ex.runner.drain() is False
+    # Stopped at its first check, and not after the loop or the 60 seconds.
+    assert isinstance(pending[0].exception(), ExecutionTimeoutError)
     assert ex.run("3").value == 3
 
 
-def test_when_drained_runs_before_the_next_script(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def audited(monkeypatch: pytest.MonkeyPatch) -> list[Policy]:
+    """The policies of the audit windows that are open now."""
+    windows: list[Policy] = []
+
+    @contextlib.contextmanager
+    def window(policy: Policy) -> typing.Generator[None]:
+        windows.append(policy)
+        try:
+            yield
+        finally:
+            windows.pop()
+
+    monkeypatch.setattr(engine, "audit_window", window)
+    return windows
+
+
+def test_when_drained_runs_before_the_next_script(audited: list[Policy]) -> None:
     """Also before that script's *variables* are set and its audit window opens, which would block file access of the cleanup."""
     release = threading.Event()
     ex = Executor(
         functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread", runner=Runner(drain_on_timeout=False)
     )
-    window_open = False
     cleaned_in_window: list[bool] = []
 
-    @contextlib.contextmanager
-    def window(_policy: Policy) -> typing.Generator[None]:
-        nonlocal window_open
-        window_open = True
-        try:
-            yield
-        finally:
-            window_open = False
-
     def clean_up() -> None:
-        cleaned_in_window.append(window_open)
+        cleaned_in_window.append(bool(audited))
         ex.state.update(x="restored", y="restored")
 
-    monkeypatch.setattr(engine, "audit_window", window)
     try:
         with pytest.raises(CodeTimeout):
             ex.run("block()")
@@ -2013,6 +2023,16 @@ def test_returned_function_runs_in_time_limited_after_the_deadline() -> None:
     with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
         f(True)
     assert "in f" in exc_info.value.user_traceback
+
+
+def test_time_limited_applies_the_policy_and_opens_the_audit_window(audited: list[Policy]) -> None:
+    seen: list[Any] = []
+    ex = Executor(policy=Policy(imports=Block("email")), functions={"note": lambda: seen.append((engine.active_policy(), [*audited]))})
+    f = ex.run("def f(): note()\nf").value
+    with ex.time_limited(60):
+        f()
+    assert seen == [(ex.policy, [ex.policy])]
+    assert audited == []
 
 
 def test_time_limited_reports_a_call_that_returns_after_the_limit() -> None:
@@ -2069,6 +2089,35 @@ def test_system_exit_leaves_the_public_executor_as_code_error() -> None:
     for base in ("SystemExit", "Exception"):
         with pytest.raises(CodeError, match="str\\(\\) failed"):
             ex.run(f"class E({base}):\n    def __str__(self): raise SystemExit(9)\nraise E()")
+
+
+@pytest.mark.parametrize("found", ["{}", "{'_exit_error': 1}", "leave()"])
+@pytest.mark.parametrize("override", ["__getattribute__ = Call()", "__dict__ = Descriptor()"])
+def test_attributes_of_a_system_exit_are_read_in_the_audit_window(audited: list[Policy], override: str, found: str) -> None:
+    seen: list[Any] = []
+    ex = Executor(functions={"note": lambda: seen.append((engine.active_policy(), [*audited]))})
+    # An object and not a function: the guards check a function's ``self``, which looks up the attribute again without end.
+    script = f"""
+def leave(): raise SystemExit(9)
+def look():
+    note()
+    return {found}
+class Call:
+    def __call__(self, name): return look()
+class Descriptor:
+    def __get__(self, obj, kind=None): return look()
+class E(SystemExit):
+    {override}
+raise E
+"""
+    raised: type[BaseException] | None = None
+    try:
+        ex.run(script)
+    except BaseException as exc:  # not pytest.raises: pytest itself fails when it reports an E
+        raised = type(exc)
+    assert raised is CodeError
+    assert seen
+    assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
 
 
 def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:

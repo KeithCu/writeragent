@@ -12,9 +12,9 @@ standard-library wrappers that call ``open``, ``subprocess.Popen``, ``socket`` o
 internally reach the OS unless an audit hook watches the underlying events.
 
 The embedding application installs the hook once at startup by calling ``install()``. After that,
-``Executor.run`` opens an audit window automatically (and callers using ``CompiledPythonExecutor``
-directly open one with ``window(policy)``). Outside any open window and any script-owned thread,
-the hook is inert.
+``Executor.run`` and ``Executor.time_limited`` open an audit window automatically (and callers using
+``CompiledPythonExecutor`` directly open one with ``window(policy)``). Outside any open window and any
+script-owned thread, the hook is inert.
 
 Asker rule: for a mapped event, walk outward from the event skipping transparent frames
 (standard-library files and pseudo-files such as ``<frozen importlib._bootstrap>``). The first
@@ -416,7 +416,7 @@ def _hook(event: str, args: tuple[Any, ...], _kind: Any = _EVENT_KIND.get) -> No
 
 
 def install(reasons: Mapping[str, str] | None = None) -> None:
-    """Install the process-wide audit hook and wire it into ``Executor.run``.
+    """Install the process-wide audit hook and wire it into ``Executor.run`` and ``Executor.time_limited``.
 
     Call at startup; safe to call more than once (later calls are no-ops). A run already active
     when this is called has no window and stays unaudited; every later run opens one. If an
