@@ -609,7 +609,8 @@ def test_standalone_preview_adds_height_and_page0_controls() -> None:
         "config": {"x": {"type": "int", "widget": "number", "label": "X"}},
     }
     root = ET.fromstring(generate_standalone_config_dialog(base_mod))
-    assert root.get(f"{{{_DLG_NS}}}height") == str(130 + 200)
+    # One page, so no tab strip: the window is shorter by the strip height (26 - 5).
+    assert root.get(f"{{{_DLG_NS}}}height") == str(130 + 200 - 21)
     by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
     for cid in ("btn_run", "btn_preview", "sb_preview", "preview_area", "lbl_preview_status"):
         assert cid in by_id
@@ -664,6 +665,26 @@ def test_vision_paired_rows() -> None:
     for left, right in (("quality", "text_score"), ("delete_image_after_insert", "document_timeout")):
         assert geom(left, "top") == geom(right, "top")
         assert geom(left, "left") + geom(left, "width") <= geom(f"label_{right}", "left") < geom(right, "left")
+
+
+def test_vision_single_page_shifts_controls_up_into_tab_strip() -> None:
+    """With no tab strip, the first field starts where the tab was and everything below moves up with it."""
+    from manifest_xdl import generate_standalone_config_dialog
+    from plugin._manifest import MODULES
+
+    vision = next(module for module in MODULES if module["name"] == "vision")
+    root = ET.fromstring(generate_standalone_config_dialog(vision))
+    by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
+
+    def geom(ctrl_id: str, attr: str) -> int:
+        return int(by_id[ctrl_id].attrib[f"{{{_DLG_NS}}}{attr}"])
+
+    assert not [ctrl_id for ctrl_id in by_id if ctrl_id.startswith("btn_tab_")]
+    assert geom("ocr_backend", "top") == 5
+    # These were at 84, 84, 250 and 266, and the dialog was 294 tall; all moved up by 21.
+    assert [geom(c, "top") for c in ("preview_area", "sb_preview", "lbl_preview_status", "btn_ok")] == [63, 63, 229, 245]
+    assert geom("preview_area", "height") == 162
+    assert int(root.attrib[f"{{{_DLG_NS}}}height"]) == 273
 
 
 def test_max_web_research_steps_sits_beside_max_tool_rounds(tmp_path: Path) -> None:

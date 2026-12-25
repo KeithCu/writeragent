@@ -262,6 +262,11 @@ def generate_standalone_config_dialog(module):
 
     page_num = {name: idx + 1 for idx, name in enumerate(ordered_pages)}
 
+    # A single page has no tab strip, so the fields start where the tab was and
+    # the window gives up the strip's height.
+    tab_shift = _STANDALONE_CONTENT_TOP - _STANDALONE_TAB_TOP if len(ordered_pages) == 1 else 0
+
+    height -= tab_shift
     window = ET.Element(_dlg("window"), {
         _dlg("id"): dialog_id,
         _dlg("left"): "100",
@@ -287,7 +292,7 @@ def generate_standalone_config_dialog(module):
     })
 
     tab_x = _STANDALONE_MARGIN
-    for page_name in ordered_pages:
+    for page_name in ([] if tab_shift else ordered_pages):
         tab_id = "btn_tab_%s" % page_name
         tab_label = _PAGE_LABELS.get(page_name, page_name.replace("_", " ").title())
         tab_w = min(len(tab_label) * 5 + 14, 72)
@@ -301,7 +306,7 @@ def generate_standalone_config_dialog(module):
         })
         tab_x += tab_w + 3
 
-    page_y: dict[int, int] = {page_num[p]: _STANDALONE_CONTENT_TOP for p in ordered_pages}
+    page_y: dict[int, int] = {page_num[p]: _STANDALONE_CONTENT_TOP - tab_shift for p in ordered_pages}
     for field_name, schema in config.items():
         if not isinstance(schema, dict):
             continue
