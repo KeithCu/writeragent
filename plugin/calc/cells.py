@@ -39,7 +39,7 @@ from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, filtered_copy_note, parse_then_by, range_has_locked_cell
+from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, check_editable, filtered_copy_note, parse_then_by
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -112,40 +112,6 @@ def _sheet_prefix_for_clip(range_name: str, resolved: Any) -> str:
     if not sheet:
         sheet = resolved.getSpreadsheet().getName()
     return quote_sheet_name(sheet) + "."
-
-
-def check_editable(doc: Any, *, cell_range: Any = None) -> None:
-    """Refuse writes to a read-only workbook or protected cells on a protected sheet.
-
-    Calc's ``setDataArray`` raises an empty ``RuntimeException``, cell-by-cell
-    ``setString``/``setValue`` overwrites locked cells, and ``clearContents``,
-    ``copyRange``, ``replaceAll``, and cell-property sets silently no-op
-    (``sc/source/ui/unoobj/cellsuno.cxx``); column/row sizes are the exception
-    (``ScDocFunc::SetWidthOrHeight``, ``sc/source/ui/docshell/docfunc.cxx:3731``).
-    Unlocked cells on a protected sheet stay writable for range operations.
-
-    Two rarer protection sources are not exposed through UNO and are not
-    reflected here: Excel "Allow Edit Ranges" without a password
-    (``ScTableProtectionImpl::isBlockEditable``,
-    ``sc/source/core/data/tabprotection.cxx:442``), which Calc permits but this
-    check refuses, and conditional formats whose style overrides cell
-    protection (``ScAttrArray::HasAttrib_Impl``,
-    ``sc/source/core/data/attarray.cxx:1303-1331``).
-    """
-    if doc.isReadonly():
-        raise CalcError(
-            "This workbook is open read-only. Ask the user to choose Edit Document first.",
-            code="READ_ONLY",
-        )
-    if cell_range is not None:
-        target_sheet = cell_range.getSpreadsheet()
-        if target_sheet.isProtected() and range_has_locked_cell(cell_range):
-            name = target_sheet.getName()
-            raise CalcError(
-                f"Sheet '{name}' is protected and the target range has locked cells. "
-                "Ask the user before unprotecting it with sheet_protect.",
-                code="CELLS_PROTECTED",
-            )
 
 
 def _manipulator_context(ctx: ToolContext, range_arg: Any) -> tuple[CalcBridge, CellManipulator, list[Any]]:
@@ -704,7 +670,6 @@ class InsertCellHtml(ToolBase):
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 
-        check_editable(ctx.doc, cell_range=CalcBridge(ctx.doc).get_cell_by_address(addr))
         replaced = insert_cell_html_rich(ctx.doc, ctx.ctx, addr, html)
         fields: dict[str, Any] = {"message": f"Inserted rich HTML into cell {addr.upper()}."}
         if replaced:

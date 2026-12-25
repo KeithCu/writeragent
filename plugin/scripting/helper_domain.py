@@ -459,9 +459,10 @@ def rps_insert_failed_outcome(error: BaseException, *, t0: float) -> dict[str, A
     )
 
     # Lazy: keep helper_domain importable in the venv worker without loading thread_guard/UNO.
+    from plugin.calc.manipulator import not_editable_user_text
     from plugin.doc.compound_undo import undo_unavailable_user_text
 
-    detail = undo_unavailable_user_text(error) or _exception_detail(error)
+    detail = undo_unavailable_user_text(error) or not_editable_user_text(error) or _exception_detail(error)
     return {
         "ok": False,
         "message": _("Failed to insert result: {error} (took {time})").format(

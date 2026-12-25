@@ -10,8 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.calc.manipulator import not_editable_user_text
 from plugin.chatbot.module_config_dialog import PreviewImage
-from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
+from plugin.doc.compound_undo import undo_unavailable_error, undo_unavailable_user_text
+from plugin.framework.errors import CalcError, DocumentDisposedError, ToolExecutionError
 from plugin.framework.send_cancellation import SendCancellation, SendCancelled
 from plugin.vision.vision_preview import render_preview_page, run_vision_insert, run_vision_preview
 from plugin.tests.testing_utils import DisposedException
@@ -676,9 +678,14 @@ def test_run_vision_insert_keeps_distinct_same_name_shapes():
     assert inserted_graphics == [shape_a, shape_b]
 
 
-def test_run_vision_insert_undo_unavailable_on_insert_uses_user_message():
-    from plugin.doc.compound_undo import undo_unavailable_error, undo_unavailable_user_message
-
+@pytest.mark.parametrize(
+    ("error", "user_text"),
+    [
+        (undo_unavailable_error("this OCR insert"), undo_unavailable_user_text),
+        (CalcError("agent text", code="CELLS_PROTECTED"), not_editable_user_text),
+    ],
+)
+def test_run_vision_insert_refusal_on_insert_uses_user_message(error, user_text):
     ctx = MagicMock()
     doc = MagicMock()
     cancel = SendCancellation()
@@ -696,12 +703,12 @@ def test_run_vision_insert_undo_unavailable_on_insert_uses_user_message():
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
         patch(
             "plugin.vision.vision_egress.insert_vision_result",
-            side_effect=undo_unavailable_error("this OCR insert"),
+            side_effect=error,
         ),
     ):
         with pytest.raises(ToolExecutionError) as exc_info:
             run_vision_insert(ctx, {}, cancel, lambda _t: None)
 
-    assert exc_info.value.code == "UNDO_UNAVAILABLE"
-    assert str(exc_info.value) == undo_unavailable_user_message()
+    assert exc_info.value.code == error.code
+    assert str(exc_info.value) == user_text(error)
     assert "Do not repeat the call" not in str(exc_info.value)

@@ -13,12 +13,17 @@ from com.sun.star.awt import FontWeight
 from com.sun.star.table import CellAddress
 from com.sun.star.table.CellContentType import EMPTY, TEXT, VALUE
 from com.sun.star.table.CellHoriJustify import CENTER
+from com.sun.star.util import CellProtection
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
 from plugin.calc.python.workbook_state import WorkbookState
+from plugin.calc.tabular_egress import insert_tabular_result_into_calc
+from plugin.calc.vision_egress import insert_vision_html_into_calc
+from plugin.framework.errors import CalcError
 from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import enum_has_more
+from plugin.scripting.python_runner import insert_result_into_calc
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
@@ -943,3 +948,29 @@ def test_array_refusal_on_a_later_range_changes_nothing_uno(ctx, doc):
         assert all(row == ("",) for row in sheet.getCellRangeByName("A1:A2500").getDataArray()), ranges
         assert sheet.getCellRangeByName("K1:K3").getDataArray() == ((1.0,), (2.0,), (3.0,)), ranges
         assert undo_mgr.getAllRedoActionTitles() == redo, ranges
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_script_vision_and_tabular_egress_refuse_locked_cells_uno(ctx, doc):
+    """Each egress path answers CELLS_PROTECTED; the grid starts on unlocked A1 and reaches locked B1."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setPropertyValue("CellProtection", CellProtection(False, False, False, False))
+    shape = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    sheet.getDrawPage().add(shape)
+    shape.setPropertyValue("Anchor", sheet.getCellRangeByName("C1"))
+    doc.getCurrentController().select(sheet.getCellRangeByName("B1"))
+    sheet.protect("")
+
+    for name, insert in (
+        ("script", lambda: insert_result_into_calc(doc, ctx, "x")),
+        ("vision", lambda: insert_vision_html_into_calc(doc, ctx, "<p>x</p>", graphic=shape)),
+        ("tabular", lambda: insert_tabular_result_into_calc(doc, [["x", "y"]], start_col=0, start_row=0)),
+    ):
+        code = None
+        try:
+            insert()
+        except CalcError as exc:
+            code = exc.code
+        assert code == "CELLS_PROTECTED", f"{name}: {code}"
+        assert all(cell == "" for row in sheet.getCellRangeByName("A1:C2").getDataArray() for cell in row), name
