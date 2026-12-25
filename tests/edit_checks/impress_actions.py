@@ -25,14 +25,6 @@ from tests.edit_checks.impress import (
     shape_plain_text,
 )
 
-# Impress tools intentionally left out of the edit-check pool (tool -> reason).
-IMPRESS_LEFT_OUT: dict[str, str] = {
-    "export_presentation_project": (
-        "Requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
-        "SVG-to-PPTX build pipeline, and host queue_executor main-thread dispatch."
-    ),
-}
-
 _DESIGN_CHOICES: tuple[tuple[str, str], ...] = (
     ("beehive", "Beehive"),
     ("sunset", "Sunset"),
@@ -331,21 +323,32 @@ def _make_slide_set_master_hf(view: ImpressSnap, rng: random.Random) -> Call[Imp
 # --- placeholder_set_text by index ------------------------------------------
 
 
+def _is_short_single_line(text: str) -> bool:
+    return "\n" not in text and len(text) <= 20
+
+
 def _make_placeholder_set_by_index(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not is_impress_snap(view):
         return None
     for s_idx, slide in enumerate(view["slides"]):
         for sh_idx, shp in enumerate(slide["shapes"]):
             if shp["placeholder"] is not None and "page_index" in shp:
+                old_text = shape_plain_text(shp)
                 new_text = f"{rng.choice(SAMPLE_TEXTS)} [{rng.randrange(100, 999)}]"
+                # Auto-grow placeholders may resize or re-center vertically when old or new text wraps
+                # or spans multiple lines; keep pos/size strict when both are single-line <= 20 chars.
+                fields = (
+                    frozenset({"text", "placeholder"})
+                    if (_is_short_single_line(old_text) and _is_short_single_line(new_text))
+                    else frozenset({"text", "placeholder", "pos", "size"})
+                )
                 return Call(
                     args={"page": s_idx, "index": shp["page_index"], "text": new_text},
                     allowed=ImpressAllowed(
                         slide_index=s_idx,
                         shape_op="edit",
                         shape_index=sh_idx,
-                        # Impress auto-grow placeholders resize and re-center vertically for multi-line or long text.
-                        shape_fields=frozenset({"text", "placeholder", "pos", "size"}),
+                        shape_fields=fields,
                     ),
                     landed=lambda _b, after: (
                         shape_plain_text(after["slides"][s_idx]["shapes"][sh_idx]) == new_text

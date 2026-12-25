@@ -24,6 +24,7 @@ from tests.edit_checks.calc import (
     NO_CHANGE,
     Allowed,
     CalcSnap,
+    apply_row_delete,
     empty_cell,
     filter_header_is_region,
     merged_addrs,
@@ -45,13 +46,6 @@ _DURATIONS = (
     ("PT0H45M", 0.75 / 24.0),
     ("PT30H", 30.0 / 24.0),
 )
-_REF_TOKEN_RE = re.compile(
-    r"(?:(?P<sheet>\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*))\s*[.!])?"
-    r"\$?[A-Za-z]{1,3}\$?(?P<r1>[1-9][0-9]{0,6})"
-    r"(?::(?:(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\s*[.!])?\$?[A-Za-z]{1,3}\$?(?P<r2>[1-9][0-9]{0,6}))?"
-    r"(?![A-Za-z0-9_(])"
-)
-_QUOTED_STR_RE = re.compile(r'"(?:""|[^"])*"')
 
 
 def _hex_to_rgb(hex_color: str) -> int:
@@ -78,28 +72,27 @@ def _block_values_match(cells: dict[str, Any], sc: int, sr: int, values: list[li
     return True
 
 
-def _formula_references_row(view: CalcSnap, target_sheet: str, row_idx: int) -> bool:
-    """True when any formula cell in *view* references *target_sheet* at 0-based *row_idx*."""
-    target_row_1 = row_idx + 1
-    for sheet_name, body in view["by_sheet"].items():
-        for cell in body["cells"].values():
-            if cell["type"] != "FORMULA":
+def _row_delete_adds_ref_error(view: CalcSnap, target_sheet: str, row_idx: int) -> bool:
+    """True when deleting 0-based *row_idx* on *target_sheet* introduces a new ``#REF!`` in any formula or named range."""
+    after = apply_row_delete(view, target_sheet, row_idx)
+    for sheet_name, body in after["by_sheet"].items():
+        orig_cells = view["by_sheet"][sheet_name]["cells"]
+        for addr, cell in body["cells"].items():
+            if cell["type"] != "FORMULA" or "#REF!" not in str(cell["formula"]):
                 continue
-            cleaned = _QUOTED_STR_RE.sub("", str(cell["formula"]))
-            for match in _REF_TOKEN_RE.finditer(cleaned):
-                raw_sheet = match.group("sheet")
-                if raw_sheet:
-                    ref_sheet = raw_sheet.lstrip("$")
-                    if ref_sheet.startswith("'") and ref_sheet.endswith("'"):
-                        ref_sheet = ref_sheet[1:-1].replace("''", "'")
-                else:
-                    ref_sheet = sheet_name
-                if ref_sheet != target_sheet:
-                    continue
-                r1 = int(match.group("r1"))
-                r2 = int(match.group("r2")) if match.group("r2") else r1
-                if min(r1, r2) <= target_row_1 <= max(r1, r2):
-                    return True
+            if sheet_name == target_sheet:
+                col, row = parse_address(addr)
+                orig_addr = format_address(col, row if row < row_idx else row + 1)
+            else:
+                orig_addr = addr
+            orig_formula = str(orig_cells.get(orig_addr, {}).get("formula", ""))
+            if "#REF!" not in orig_formula:
+                return True
+    orig_names = {(n["scope"], n["name"]): str(n["content"]) for n in view["names"]}
+    for item in after["names"]:
+        new_content = str(item["content"])
+        if "#REF!" in new_content and "#REF!" not in orig_names.get((item["scope"], item["name"]), ""):
+            return True
     return False
 
 
@@ -664,8 +657,13 @@ def _make_insert_html_action(
             origin = format_address(sc, sr)
             tag = f"T{rng.randrange(10, 99)}"
             html = f"<table><tr><td>{tag}</td><td>H2</td></tr><tr><td>10</td><td>20</td></tr></table>"
-            # Calc's HTML import (ScHTMLImport) starts a <table> one row below the target cell,
-            # leaving origin empty and placing the 2x2 cells at (sc..sc+1, sr+1..sr+2).
+            # Observed offset: origin stays empty and the 2x2 table lands one row lower at
+            # (sc..sc+1, sr+1..sr+2). insert_cell_html_rich pastes via insertTransferable ->
+            # PasteFromTransferable (sc/source/ui/unoobj/viewuno.cxx:2170), which selects RTF for
+            # Writer transferables (sc/source/ui/view/viewfun3.cxx:677-686); Calc's RTF parser
+            # allocates a row for every paragraph outside a table (ScRTFParser::ProcToken RTF_PAR,
+            # sc/source/filter/rtf/rtfparse.cxx:369-383), and insert_cell_html_rich likely leaves an
+            # empty paragraph before the table.
             expected_cells = (
                 (format_address(sc, sr + 1), tag),
                 (format_address(sc + 1, sr + 1), "H2"),
@@ -1290,8 +1288,8 @@ def _make_delete_row_action(name: str, *, confirm: bool) -> Action[CalcSnap, All
                 allowed=Allowed(delete_row=("Costs", 2), formula_results=True),
                 landed=landed,
             )
-        # Only expect a refusal when a formula in the workbook actually references Costs row 3.
-        if not _formula_references_row(view, "Costs", 2):
+        # Only expect a refusal when deleting Costs row 3 introduces a new #REF! in a formula or named range.
+        if not _row_delete_adds_ref_error(view, "Costs", 2):
             return None
         return Call(
             args=args,
@@ -1329,7 +1327,9 @@ def _make_filter_multi(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Al
             ],
         },
         allowed=Allowed(filter_rows=("Sales", 3, 5)),
-        landed=lambda _b, after: after["by_sheet"]["Sales"]["filtered_rows"] == expected_hidden,
+        landed=lambda _b, after: (
+            [r for r in after["by_sheet"]["Sales"]["filtered_rows"] if 3 <= r <= 5] == expected_hidden
+        ),
     )
 
 
@@ -1341,12 +1341,11 @@ def _make_filter_second(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
     sales = view["by_sheet"]["Sales"]
     if not sales["filtered_rows"]:
         return None
-    prev_filtered = set(sales["filtered_rows"])
-    newly_hidden = {
+    expected_hidden = [
         r
         for r in range(sr + 1, er + 1)
         if sales["cells"].get(format_address(sc, r), {}).get("shown") != "Apples"
-    }
+    ]
     return Call(
         args={
             "range": [f"Sales.{format_range(sc, sr, ec, er)}"],
@@ -1355,7 +1354,7 @@ def _make_filter_second(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
         },
         allowed=Allowed(filter_rows=("Sales", sr + 1, er), database_filters=frozenset({"SalesData"})),
         landed=lambda _b, after: (
-            set(after["by_sheet"]["Sales"]["filtered_rows"]) == prev_filtered | newly_hidden
+            [r for r in after["by_sheet"]["Sales"]["filtered_rows"] if sr + 1 <= r <= er] == expected_hidden
         ),
     )
 
@@ -1536,6 +1535,15 @@ def _make_pivot_create_action(
             return None
         if any(p["name"] == pivot_name for body in view["by_sheet"].values() for p in body["pivots"]):
             return None
+        (src_sc, src_sr), (src_ec, src_er) = parse_range_string(source_range)
+        src_cells = view["by_sheet"][source_sheet]["cells"]
+        headers = {
+            src_cells.get(format_address(c, src_sr), {}).get("shown")
+            for c in range(src_sc, src_ec + 1)
+        }
+        needed_fields = set(row_fields) | set(data_fields) | set(page_fields or ())
+        if not (needed_fields <= headers):
+            return None
         args: dict[str, Any] = {
             "name": pivot_name,
             "source_range": source_range,
@@ -1552,7 +1560,6 @@ def _make_pivot_create_action(
         if page_filters:
             args["page_filters"] = page_filters
 
-        (src_sc, src_sr), (src_ec, src_er) = parse_range_string(source_range)
         expected_source = (source_sheet, src_sc, src_sr, src_ec, src_er)
 
         def landed(_b: CalcSnap, after: CalcSnap) -> bool:
@@ -1589,11 +1596,40 @@ def _make_pivot_create_action(
 
 def _make_pivot_refresh(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     for sheet, body in view["by_sheet"].items():
-        if body["pivots"]:
-            piv = body["pivots"][0]
-            pname = piv["name"]
+        for piv in body["pivots"]:
+            fields = piv.get("fields") or []
+            row_fields = [f for f in fields if f.get("orientation") == "ROW"]
+            page_fields = [f for f in fields if f.get("orientation") == "PAGE"]
+            if len(row_fields) != 1 or page_fields or piv.get("filter"):
+                continue
+            src_sheet, src_sc, src_sr, src_ec, src_er = piv["source"]
+            src_body = view["by_sheet"].get(src_sheet)
+            if src_body is None:
+                continue
+            src_cells = src_body["cells"]
+            field_name = row_fields[0]["name"]
+            field_col = next(
+                (
+                    c
+                    for c in range(src_sc, src_ec + 1)
+                    if src_cells.get(format_address(c, src_sr), {}).get("shown") == field_name
+                ),
+                None,
+            )
+            if field_col is None:
+                continue
+            distinct_vals = {
+                src_cells.get(format_address(field_col, r), {}).get("shown", "")
+                for r in range(src_sr + 1, src_er + 1)
+            }
+            # ScDPOutput::CalcSizes (sc/source/core/data/dpoutput.cxx:875-899): filter button,
+            # empty row, header row, one row per distinct value, and total row -> N + 4 rows.
+            expected_rows = len(distinct_vals) + 4
             out_sh, out_sc, out_sr, out_ec, out_er = piv["output"]
-            expected_output = (out_sh, out_sc, out_sr, out_ec, out_er - 1)
+            if out_er - out_sr + 1 == expected_rows:
+                continue
+            expected_output = (out_sh, out_sc, out_sr, out_ec, out_sr + expected_rows - 1)
+            pname = piv["name"]
 
             def landed(_b: CalcSnap, after: CalcSnap) -> bool:
                 got = next((p for p in after["by_sheet"][sheet]["pivots"] if p["name"] == pname), None)

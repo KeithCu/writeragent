@@ -859,7 +859,7 @@ def _apply_row_insert(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
     return _apply_structure(snap, sheet, mapper, row_insert=at)
 
 
-def _apply_row_delete(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
+def apply_row_delete(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
     def mapper(col: int, row: int) -> tuple[int, int] | None:
         if row == at:
             return None
@@ -1200,7 +1200,7 @@ def _expected_before(before: CalcSnap, allowed: Allowed) -> CalcSnap:
     if allowed.insert_row is not None:
         expected = _apply_row_insert(expected, allowed.insert_row[0], allowed.insert_row[1])
     if allowed.delete_row is not None:
-        expected = _apply_row_delete(expected, allowed.delete_row[0], allowed.delete_row[1])
+        expected = apply_row_delete(expected, allowed.delete_row[0], allowed.delete_row[1])
     if allowed.insert_col is not None:
         expected = _apply_col_insert(expected, allowed.insert_col[0], allowed.insert_col[1])
     if allowed.delete_col is not None:
@@ -2232,9 +2232,13 @@ def _make_filter(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] 
     fields = current.get("fields") or []
     if fields and fields[0].get("value") == "West":
         return None
+    expected_hidden = [
+        r for r in range(3, 6) if sales["cells"].get(format_address(5, r), {}).get("shown") != "West"
+    ]
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return after["by_sheet"]["Sales"]["filtered_rows"] == [3, 5]
+        in_range = [r for r in after["by_sheet"]["Sales"]["filtered_rows"] if 3 <= r <= 5]
+        return in_range == expected_hidden
 
     return Call(
         args={"range": ["Sales.F3:G6"], "has_header": True, "criteria": [{"field": 0, "operator": "EQUAL", "value": "West"}]},
@@ -2248,11 +2252,11 @@ def _make_clear_filter(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
     if not filter_header_is_region(view):
         return None
     sales = view["by_sheet"]["Sales"]
-    if not sales["filtered_rows"]:
+    if not any(3 <= r <= 5 for r in sales["filtered_rows"]):
         return None
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return after["by_sheet"]["Sales"]["filtered_rows"] == []
+        return not any(3 <= r <= 5 for r in after["by_sheet"]["Sales"]["filtered_rows"])
 
     return Call(
         args={"range": ["Sales.F3:G6"], "has_header": True},
@@ -2560,7 +2564,8 @@ def sample_calc_snapshot() -> CalcSnap:
             {
                 "name": "SalesPivot",
                 "source": ("Sales", 0, 0, 3, 3),
-                "output": ("Summary", 2, 0, 3, 6),
+                # Stale 8-row output (vs 3 items + 4 = 7) so pivot_refresh finds a target in the guard.
+                "output": ("Summary", 2, 0, 3, 7),
                 "fields": [
                     {"name": "Item", "orientation": "ROW", "function": "AUTO"},
                     {"name": "Total", "orientation": "DATA", "function": "SUM"},

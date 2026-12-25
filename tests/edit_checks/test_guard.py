@@ -174,7 +174,10 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "chart_upsert"): "to do",
     ("draw", "design_apply"): "to do",
     ("draw", "document_set_properties"): "to do",
-    ("draw", "export_presentation_project"): "to do",
+    ("draw", "export_presentation_project"): (
+        "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
+        "SVG-to-PPTX build pipeline, and host queue_executor main-thread dispatch"
+    ),
     ("draw", "form_create"): "to do",
     ("draw", "form_create_control"): "to do",
     ("draw", "form_delete_control"): "to do",
@@ -221,7 +224,10 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("impress", "chart_upsert"): "to do",
     ("impress", "design_apply"): "to do",
     ("impress", "document_set_properties"): "to do",
-    ("impress", "export_presentation_project"): "to do",
+    ("impress", "export_presentation_project"): (
+        "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
+        "SVG-to-PPTX build pipeline, and host queue_executor main-thread dispatch"
+    ),
     ("impress", "form_create"): "to do",
     ("impress", "form_create_control"): "to do",
     ("impress", "form_delete_control"): "to do",

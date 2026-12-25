@@ -1321,7 +1321,7 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
             elif stype.rsplit(".", 1)[-1] in _MASTER_DYNAMIC_PLACEHOLDERS:
                 shp.setPropertyValue("Visible", True)
                 if stype.rsplit(".", 1)[-1] in ("FooterShape", "HeaderShape") and str(shp.getString() or "").strip():
-                    shp.setString(" ")
+                    shp.setString("")
     return page0
 
 
