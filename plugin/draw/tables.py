@@ -254,10 +254,53 @@ def set_draw_cell(entry: dict[str, Any], cell_raw: str, text: str) -> tuple[str,
     return old, text
 
 
-def manage_draw_structure(entry: dict[str, Any], action: str, axis_arg: str, idx: int) -> tuple[int, int]:
+def _sync_table_shape_geometry(shape: Any) -> None:
+    """Sync a TableShape's logic rect to its laid-out snap rect.
+
+    SdrTableObjImpl::update (svx/source/table/svdotable.cxx:644-647) lays out the
+    table into its snap rect (exposed as Transformation by
+    SdrTextObj::TRGetBaseGeometry, svx/source/svdraw/svdotext.cxx:1527) without
+    updating maLogicRect (returned by SvxShape::getSize). Writing Transformation
+    back runs TRSetBaseGeometry -> SetSnapRect -> SdrTableObj::NbcSetLogicRect to
+    update maLogicRect. Because TableRow::setFastPropertyValue
+    (svx/source/table/tablerow.cxx:290) does not set SdrTableObjImpl::rowSizeChanged,
+    the first write breaks the layout cache in SdrTableObjImpl::LayoutTable and a
+    second write commits the final rect when it moved.
+    """
+    for _idx in range(2):
+        before = shape.getPropertyValue("Transformation")
+        shape.setPropertyValue("Transformation", before)
+        if shape.getPropertyValue("Transformation") == before:
+            break
+
+
+def manage_draw_structure(
+    doc: Any,
+    entry: dict[str, Any],
+    action: str,
+    axis_arg: str,
+    idx: int,
+) -> tuple[int, int]:
     model = _model_or_raise(entry)
     band = model.getRows() if axis_arg == "row" else model.getColumns()
-    edit_table_band(band, action, idx, axis_arg)
+    shape = entry["shape"]
+    if action == "insert":
+        undo_label = _("WriterAgent: Insert row") if axis_arg == "row" else _("WriterAgent: Insert column")
+        with WriterCompoundUndo(doc, undo_label):
+            edit_table_band(band, action, idx, axis_arg)
+            if band.getCount() > 1:
+                # Match SvxTableController::InsertRows / InsertColumns
+                # (svx/source/table/tablecontroller.cxx:585-596, 694-700): copy the
+                # adjacent band's Size so the new row/column does not stay at 0
+                # (which OOXML export writes as h="0" / w="0").
+                ref_idx = idx - 1 if idx > 0 else 1
+                ref_size = band.getByIndex(ref_idx).getPropertyValue("Size")
+                if ref_size > 0:
+                    band.getByIndex(idx).setPropertyValue("Size", ref_size)
+            _sync_table_shape_geometry(shape)
+    else:
+        edit_table_band(band, action, idx, axis_arg)
+        _sync_table_shape_geometry(shape)
     return table_dims(model)
 
 

@@ -961,7 +961,7 @@ class ManageTableStructure(ToolWriterTableBase):
                     page=kwargs.get("page"),
                     index=kwargs.get("shape_index"),
                 )
-                rows, cols = draw_tables.manage_draw_structure(entry, action, axis_arg, idx)
+                rows, cols = draw_tables.manage_draw_structure(ctx.doc, entry, action, axis_arg, idx)
                 return _draw_ok(entry, name, rows=rows, cols=cols)
             table = _require_table(ctx.doc, name)
             band = table.getRows() if axis_arg == "row" else table.getColumns()

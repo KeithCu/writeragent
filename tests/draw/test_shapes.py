@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1079,6 +1080,49 @@ def test_apply_shape_properties_color_forces_solid_style():
         assert _apply_shape_properties(s5, {"fill_color": "#FF0000"}) == []
         assert ("LineColor", 0xFF0000) in [c.args for c in s5.setPropertyValue.call_args_list]
         assert not any(c.args[0] == "FillStyle" for c in s5.setPropertyValue.call_args_list)
+
+
+def test_apply_shape_properties_clears_fill_complex_color_when_present():
+    def _make_shape(shape_type: str, *, complex_props: frozenset[str]) -> MagicMock:
+        shape = MagicMock()
+        shape.getShapeType.return_value = shape_type
+        shape.FillStyle = True
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in complex_props
+        shape.getPropertySetInfo.return_value = info
+        return shape
+
+    invoked: list[tuple[Any, str, Any]] = []
+
+    def _fake_invoke(obj: Any, method: str, args: Any) -> None:
+        invoked.append((obj, method, args))
+
+    with (
+        patch("plugin.draw.shapes._drawing_enum", side_effect=lambda enum_name, member: (enum_name, member)),
+        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.shapes.uno_any", side_effect=lambda t, v: ("any", t, v)),
+    ):
+        rect = _make_shape("com.sun.star.drawing.RectangleShape", complex_props=frozenset({"FillComplexColor"}))
+        assert _apply_shape_properties(rect, {"fill_color": "#CC3300"}) == []
+        assert invoked == [
+            (rect, "setPropertyValue", ("FillComplexColor", ("any", "com.sun.star.util.XComplexColor", None)))
+        ]
+
+        invoked.clear()
+        no_prop = _make_shape("com.sun.star.drawing.RectangleShape", complex_props=frozenset())
+        assert _apply_shape_properties(no_prop, {"fill_color": "#CC3300"}) == []
+        assert invoked == []
+
+        line = _make_shape("com.sun.star.drawing.LineShape", complex_props=frozenset({"LineComplexColor"}))
+        assert _apply_shape_properties(line, {"fill_color": "#0055AA"}) == []
+        assert invoked == [
+            (line, "setPropertyValue", ("LineComplexColor", ("any", "com.sun.star.util.XComplexColor", None)))
+        ]
+
+        invoked.clear()
+        none_fill = _make_shape("com.sun.star.drawing.RectangleShape", complex_props=frozenset({"FillComplexColor"}))
+        assert _apply_shape_properties(none_fill, {"fill_color": "none"}) == []
+        assert invoked == []
 
 
 def test_clamp_shape_text_autogrow_disposal_propagates():

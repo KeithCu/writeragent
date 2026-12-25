@@ -681,6 +681,24 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _clear_complex_color(shape: Any, prop_name: str) -> None:
+    """Clear a theme ComplexColor property so OOXML export writes the updated RGB colour.
+
+    Default Impress shapes inherit theme FillComplexColor and LineComplexColor from
+    the default drawing style (sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates);
+    XColorItem::PutValue keeps them when FillColor or LineColor is set, and OOXML export
+    (oox/source/export/drawingml.cxx:DrawingML::WriteSolidFill / WriteOutline) writes
+    the stale theme colour unless the complex colour is cleared.
+    """
+    info = shape.getPropertySetInfo()
+    if info is not None and info.hasPropertyByName(prop_name) is True:
+        uno.invoke(
+            shape,
+            "setPropertyValue",
+            cast("Any", (prop_name, uno_any("com.sun.star.util.XComplexColor", None))),
+        )
+
+
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -722,14 +740,12 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
                 is_line = "LineShape" in shape.getShapeType()
                 if not is_line:
                     fill_color_set = True
-                _try(
-                    failed_props,
-                    "fill_color",
-                    lambda: shape.setPropertyValue(
-                        "LineColor" if is_line else "FillColor",
-                        color,
-                    ),
-                )
+
+                def _apply_fill_color() -> None:
+                    shape.setPropertyValue("LineColor" if is_line else "FillColor", color)
+                    _clear_complex_color(shape, "LineComplexColor" if is_line else "FillComplexColor")
+
+                _try(failed_props, "fill_color", _apply_fill_color)
 
     # Fill Style (solid, transparent, etc; ensure fill is visible when fill_color is set)
     if (kwargs.get("fill_style") or fill_color_set) and hasattr(shape, "FillStyle"):
@@ -795,7 +811,12 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
         if color is None:
             failed_props.append("line_color")
         else:
-            _try(failed_props, "line_color", lambda: shape.setPropertyValue("LineColor", color))
+
+            def _apply_line_color() -> None:
+                shape.setPropertyValue("LineColor", color)
+                _clear_complex_color(shape, "LineComplexColor")
+
+            _try(failed_props, "line_color", _apply_line_color)
 
     # Line Width
     if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):
