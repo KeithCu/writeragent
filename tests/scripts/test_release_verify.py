@@ -33,7 +33,7 @@ def test_missing_lo_python_exits_1(
     code = release_verify.main(["--lo-python", ""])
     assert code == 1
     captured = capsys.readouterr()
-    assert "LO_PYTHON is not set" in captured.err
+    assert "LO_PYTHON is empty" in captured.err
     subproc_mock.assert_not_called()
 
 
@@ -49,6 +49,8 @@ def test_probe_failure_exits_1_without_build_oxt(
     captured = capsys.readouterr()
     assert "cannot import officehelper and uno" in captured.err
     assert run_mock.call_count == 1
+    # The probe imports plugin, so it must run from the checkout whatever the caller's cwd is.
+    assert run_mock.call_args.kwargs["cwd"] == PROJECT_ROOT
     called_cmd = run_mock.call_args[0][0]
     assert "build_oxt.py" not in " ".join(called_cmd)
 
