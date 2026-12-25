@@ -3266,3 +3266,50 @@ def test_shape_create_undo_follows_shape_after_fallback_front_slide_insert_uno(c
     assert pages.getByIndex(0).getCount() == count0_after_add
     assert "MovedShape" in _names_on(1)
     assert "MovedShape" not in _names_on(0)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
+    """Editing fill_color on a default-styled Impress shape clears FillComplexColor so .pptx keeps the colour."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    page.add(rect)
+    rect.setSize(Size(4000, 2500))
+    rect.Name = "FillTarget"
+
+    edited = upsert.execute(
+        tctx, action="edit", page=0, name="FillTarget", fill_color="#CC3300", line_color="#0055AA"
+    )
+    assert edited.get("status") == "ok", edited
+
+    cleared = upsert.execute(
+        tctx, action="create", shape_type="rectangle", page=0, name="NoFillBox", x=6000, y=1000, width=3000, height=2000, fill_color="none"
+    )
+    assert cleared.get("status") == "ok", cleared
+
+    line = upsert.execute(
+        tctx, action="create", shape_type="line", page=0, name="ColoredLine", x=1000, y=5000, width=4000, height=0, fill_color="#0055AA"
+    )
+    assert line.get("status") == "ok", line
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pptx_path = os.path.join(tmpdir, "fill_check.pptx")
+        url = uno.systemPathToFileUrl(pptx_path)
+        doc.storeToURL(url, (PropertyValue(Name="FilterName", Value="Impress MS PowerPoint 2007 XML"),))
+        desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+        try:
+            rpage = reloaded.getDrawPages().getByIndex(0)
+            rshapes = [rpage.getByIndex(i) for i in range(rpage.getCount())]
+            by_name = {s.Name: s for s in rshapes}
+            assert by_name["FillTarget"].getPropertyValue("FillColor") == 0xCC3300
+            assert by_name["FillTarget"].getPropertyValue("LineColor") == 0x0055AA
+            assert by_name["NoFillBox"].getPropertyValue("FillStyle") == uno.Enum("com.sun.star.drawing.FillStyle", "NONE")
+            assert by_name["ColoredLine"].getPropertyValue("LineColor") == 0x0055AA
+        finally:
+            close_draw_family_doc(reloaded)
+            settle_after_draw_family_close()

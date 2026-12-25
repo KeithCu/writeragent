@@ -9,14 +9,23 @@ from __future__ import annotations
 import gc
 import inspect
 import json
+import os
+import tempfile
 import types
 from typing import Any
+
+import uno
+from com.sun.star.beans import PropertyValue
 
 from plugin.draw.tables import insert_draw_table, iter_table_shapes
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import (
+    close_draw_family_doc,
+    settle_after_draw_family_close,
+    with_native_doc,
+)
 from tests.draw.draw_tool_helpers import exec_tool_json, settled_shape
 
 
@@ -351,3 +360,100 @@ def test_draw_table_insert_redo_preserves_z_order(ctx: Any, doc: Any) -> None:
 
     after_names = [settled_shape(page, i).Name for i in range(page.getCount())]
     assert after_names.index(table_name) < after_names.index("TopEllipse"), after_names
+
+
+def _assert_table_structure_matches_saved_size(ctx: Any, doc: Any, doc_type: str, formats: tuple[tuple[str, str], ...]) -> None:
+    res = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_insert",
+            {"rows": 3, "columns": 3, "width": 15000, "height": 9000},
+            doc_type=doc_type,
+        )
+    )
+    assert res.get("status") == "ok", res
+    page = doc.getDrawPages().getByIndex(0)
+    tbl = settled_shape(page, res["index"])
+
+    for args, check_desc in (
+        ({"action": "insert", "axis": "row", "index": 1}, "insert row"),
+        ({"action": "insert", "axis": "column", "index": 0}, "insert col 0"),
+        ({"action": "delete", "axis": "column", "index": 2}, "delete col"),
+    ):
+        before = tbl.getSize()
+        out = json.loads(exec_tool_json(doc, ctx, "table_manage_structure", args, doc_type=doc_type))
+        assert out.get("status") == "ok", (check_desc, out)
+        live = tbl.getSize()
+        before_ext, live_ext = (
+            (before.Height, live.Height) if args["axis"] == "row" else (before.Width, live.Width)
+        )
+        if args["action"] == "insert":
+            assert live_ext > before_ext, (check_desc, before, live)
+        else:
+            assert live_ext < before_ext, (check_desc, before, live)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            for ext, filter_name in formats:
+                path = os.path.join(tmpdir, f"tbl{ext}")
+                url = uno.systemPathToFileUrl(path)
+                doc.storeToURL(url, (PropertyValue(Name="FilterName", Value=filter_name),))
+                reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+                try:
+                    rpage = reloaded.getDrawPages().getByIndex(0)
+                    rshapes = [rpage.getByIndex(i) for i in range(rpage.getCount())]
+                    rtbl = next(s for s in rshapes if "TableShape" in s.getShapeType())
+                    rsize = rtbl.getSize()
+                    assert abs(live.Width - rsize.Width) <= 2 and abs(live.Height - rsize.Height) <= 2, (
+                        doc_type,
+                        check_desc,
+                        ext,
+                        (live.Width, live.Height),
+                        (rsize.Width, rsize.Height),
+                    )
+                finally:
+                    close_draw_family_doc(reloaded)
+                    settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any) -> None:
+    _assert_table_structure_matches_saved_size(
+        ctx, doc, "impress", ((".odp", "impress8"), (".pptx", "Impress MS PowerPoint 2007 XML"))
+    )
+    default_tbl = json.loads(exec_tool_json(doc, ctx, "table_insert", {"rows": 3, "columns": 3}, doc_type="impress"))
+    assert default_tbl.get("status") == "ok", default_tbl
+    page = doc.getDrawPages().getByIndex(0)
+    tbl = settled_shape(page, default_tbl["index"])
+    appended = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_manage_structure",
+            {"action": "insert", "axis": "column", "index": 3, "name": default_tbl["name"]},
+            doc_type="impress",
+        )
+    )
+    assert appended.get("status") == "ok", appended
+    right = tbl.getPosition().X + tbl.getSize().Width
+    assert right <= page.Width, (right, page.Width)
+    appended_row = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_manage_structure",
+            {"action": "insert", "axis": "row", "index": 3, "name": default_tbl["name"]},
+            doc_type="impress",
+        )
+    )
+    assert appended_row.get("status") == "ok", appended_row
+    bottom = tbl.getPosition().Y + tbl.getSize().Height
+    assert bottom <= page.Height, (bottom, page.Height)
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any) -> None:
+    _assert_table_structure_matches_saved_size(ctx, doc, "draw", ((".odg", "draw8"),))

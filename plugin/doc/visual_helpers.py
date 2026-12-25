@@ -16,11 +16,12 @@ import contextlib
 import copy
 from functools import cmp_to_key
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+import uno
 from com.sun.star.awt import Point
 from com.sun.star.awt.FontSlant import ITALIC, NONE
 
@@ -37,7 +38,7 @@ from plugin.doc.text_helpers import FAILED, KeepViewSelection
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import execute_dispatch
+from plugin.framework.uno_context import execute_dispatch, uno_any
 
 log = logging.getLogger(__name__)
 
@@ -184,6 +185,23 @@ def has_uno_property(obj: Any, name: str) -> bool:
         reraise_if_disposed(exc)
         log.debug("has_uno_property %s probe failed (%s)", name, type(exc).__name__)
     return False
+
+
+def clear_complex_color(shape: Any, prop_name: str) -> None:
+    """Clear a theme ComplexColor property so OOXML export writes the updated RGB colour.
+
+    Default Impress shapes inherit theme FillComplexColor and LineComplexColor from
+    the default drawing style (sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates);
+    XColorItem::PutValue keeps them when FillColor or LineColor is set, and OOXML export
+    (oox/source/export/drawingml.cxx:DrawingML::WriteSolidFill / WriteOutline) writes
+    the stale theme colour unless the complex colour is cleared.
+    """
+    if has_uno_property(shape, prop_name):
+        uno.invoke(
+            shape,
+            "setPropertyValue",
+            cast("Any", (prop_name, uno_any("com.sun.star.util.XComplexColor", None))),
+        )
 
 
 def safe_set_property(obj: Any, name: str, value: Any) -> bool:
