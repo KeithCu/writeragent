@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import fnmatch
+from functools import partial
 import logging
 import math
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -30,10 +31,10 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
-from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
+from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
@@ -1170,7 +1171,12 @@ class UpsertShape(_AnyDocumentShapeTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
-            return _execute_upsert_shape(ctx, **kwargs)
+            return _execute_upsert_shape(ctx, create_undo_title=_("WriterAgent: Shape"), **kwargs)
+
+
+def _readd_shape(page: Any, shape: Any, z_order: int) -> None:
+    page.add(shape)
+    shape.setPropertyValue("ZOrder", z_order)
 
 
 def _execute_upsert_shape(
@@ -1178,6 +1184,7 @@ def _execute_upsert_shape(
     *,
     taken_names: set[str] | None = None,
     invalidate: bool = True,
+    create_undo_title: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run one create or edit.
@@ -1324,6 +1331,15 @@ def _execute_upsert_shape(
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
         flag_untracked(result, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+        if create_undo_title is not None and is_draw(ctx.doc):
+            # SvxDrawPage::add records no undo step (svx/source/unodraw/unopage.cxx), so
+            # append a custom remove/re-add action holding this wrapper inside the group.
+            add_undo_action(
+                ctx.doc.getUndoManager(),
+                create_undo_title,
+                partial(page.remove, shape),
+                partial(_readd_shape, page, shape, shape.getPropertyValue("ZOrder")),
+            )
         return result
 
     if action == "edit":

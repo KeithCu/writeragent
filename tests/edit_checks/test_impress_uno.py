@@ -84,21 +84,12 @@ _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshot
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Any listed entry that starts passing fails the suite (XPASS) until removed.
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
     ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_transition", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
     ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved files reload taller",
@@ -139,10 +130,6 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
     return known
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
     ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
     ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
     ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
@@ -150,11 +137,9 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
     ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
     ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
     ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved .odg reloads taller",

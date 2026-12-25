@@ -252,7 +252,17 @@ def test_draw_table_insert_is_one_undo_step(ctx: Any, doc: Any) -> None:
     newest = titles_after[0]
     label = getattr(newest, "Title", newest)
     assert "WriterAgent: Insert table" in str(label), titles_after
-    # SvxDrawPage::add records no undo action, so Ctrl+Z reverts the table edits but not the shape.
+
+    undo_mgr.undo()
+    assert iter_table_shapes(doc) == []
+
+    undo_mgr.redo()
+    tables = iter_table_shapes(doc)
+    assert len(tables) == 1
+    assert tables[0]["shape"].getSize().Width == 20000
+    res_cells = json.loads(exec_tool_json(doc, ctx, "table_get_cells", {}, doc_type="draw"))
+    assert res_cells.get("status") == "ok", res_cells
+    assert res_cells.get("matrix") == [["A", "B"], ["C", "D"]]
 
 
 @native_test

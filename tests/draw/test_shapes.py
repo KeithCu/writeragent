@@ -2754,3 +2754,65 @@ def test_get_draw_summary_omits_text_when_get_string_fails():
     by_name = {row["name"]: row for row in res["shapes"]}
     assert by_name["good_box"]["text"] == "hello"
     assert "text" not in by_name["bad_box"]
+
+
+@pytest.mark.parametrize(
+    ("service", "expect_action"),
+    [
+        pytest.param("com.sun.star.drawing.DrawingDocument", True, id="draw"),
+        pytest.param("com.sun.star.presentation.PresentationDocument", True, id="impress"),
+        pytest.param("com.sun.star.text.TextDocument", False, id="writer"),
+    ],
+)
+def test_upsert_create_records_undo_only_for_draw_documents(service, expect_action):
+    shape = _RecordingShape([])
+    shape.setPropertyValue("ZOrder", 2)
+    page_shapes: list = []
+    page = MagicMock()
+    page.add.side_effect = page_shapes.append
+    page.remove.side_effect = page_shapes.remove
+    page.getCount.side_effect = lambda: len(page_shapes)
+    page.getByIndex.side_effect = lambda i: page_shapes[i]
+
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == service
+    doc.createInstance.return_value = shape
+    doc.getUndoManager.return_value = um
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes._try_writer_at_page_shape_finalize"),
+        patch("plugin.draw.shapes._try_writer_reapply_position_after_anchor"),
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump"),
+        patch("plugin.draw.shapes.shape_bbox", return_value=None),
+        patch("plugin.draw.shapes._outside_page", return_value=False),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(
+            ctx,
+            action="create",
+            shape_type="RectangleShape",
+            x=100,
+            y=200,
+            width=300,
+            height=400,
+        )
+    assert res["status"] == "ok"
+    if expect_action:
+        um.addUndoAction.assert_called_once()
+        action = um.addUndoAction.call_args.args[0]
+        assert action.Title == "WriterAgent: Shape"
+        action.undo()
+        assert page_shapes == []
+        action.redo()
+        assert page_shapes == [shape]
+        assert shape.getPropertyValue("ZOrder") == 2
+    else:
+        um.addUndoAction.assert_not_called()

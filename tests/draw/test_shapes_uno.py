@@ -3140,3 +3140,44 @@ def test_shape_upsert_line_color_preserves_dashed_outline_uno(ctx, doc):
     assert re_enabled.get("status") == "ok", re_enabled
     assert shape.getPropertyValue("LineColor") == 0x00FF00
     assert shape.getPropertyValue("LineStyle") == solid_style
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_create_undo_removes_and_redo_restores_geometry_uno(ctx, doc):
+    """Single shape_upsert create on Impress removes the shape on undo and restores geometry on redo."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    base = page.getCount()
+    um = doc.getUndoManager()
+    um.clear()
+
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="UndoBox",
+        x=2500,
+        y=3500,
+        width=4000,
+        height=2200,
+        text="Hello",
+    )
+    assert created.get("status") == "ok", created
+    assert page.getCount() == base + 1
+    titles = undo_titles(doc)
+    assert titles is not None and len(titles) == 1, titles
+
+    um.undo()
+    assert page.getCount() == base
+
+    um.redo()
+    assert page.getCount() == base + 1
+    restored = settled_shape(page, base)
+    assert restored.Name == "UndoBox"
+    assert restored.getString() == "Hello"
+    pos = restored.getPosition()
+    size = restored.getSize()
+    assert (pos.X, pos.Y) == (2500, 3500)
+    assert (size.Width, size.Height) == (4000, 2200)

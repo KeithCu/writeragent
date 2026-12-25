@@ -13,6 +13,7 @@ from plugin.doc.compound_undo import (
     UndoStepOrRollback,
     WriterCompoundUndo,
     add_undo_action,
+    edit_with_property_undo,
     is_undo_locked,
     release_document_undo_actions,
     undo_titles,
@@ -1194,3 +1195,58 @@ def test_undo_unavailable_user_text_maps_only_undo_unavailable() -> None:
     assert undo_unavailable_user_text(undo_unavailable_error("insert")) == undo_unavailable_user_message()
     assert undo_unavailable_user_text(ToolExecutionError("other", code="OTHER")) is None
     assert undo_unavailable_user_text(RuntimeError("boom")) is None
+
+
+class _FakePropTarget:
+    def __init__(self, props: dict[str, Any]) -> None:
+        self.props = dict(props)
+        self.writes: list[tuple[str, Any]] = []
+
+    def getPropertyValue(self, name: str) -> Any:
+        return self.props[name]
+
+    def setPropertyValue(self, name: str, value: Any) -> None:
+        self.writes.append((name, value))
+        self.props[name] = value
+
+
+def test_edit_with_property_undo_restores_only_changed() -> None:
+    target = _FakePropTarget({"A": 1, "B": "keep", "C": False})
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    def edit() -> str:
+        target.setPropertyValue("A", 2)
+        target.setPropertyValue("C", True)
+        return "done"
+
+    res = edit_with_property_undo(doc, "Props", target, ("A", "B", "C"), edit)
+    assert res == "done"
+    um.addUndoAction.assert_called_once()
+    action = um.addUndoAction.call_args.args[0]
+    assert action.Title == "Props"
+
+    target.writes.clear()
+    action.undo()
+    assert target.props == {"A": 1, "B": "keep", "C": False}
+    assert target.writes == [("A", 1), ("C", False)]
+
+    target.writes.clear()
+    action.redo()
+    assert target.props == {"A": 2, "B": "keep", "C": True}
+    assert target.writes == [("A", 2), ("C", True)]
+
+
+def test_edit_with_property_undo_adds_nothing_when_unchanged() -> None:
+    target = _FakePropTarget({"A": 1, "B": "keep"})
+    um = MagicMock()
+    um.isLocked.return_value = False
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    res = edit_with_property_undo(doc, "Props", target, ("A", "B"), lambda: 42)
+    assert res == 42
+    um.addUndoAction.assert_not_called()

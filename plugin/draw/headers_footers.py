@@ -21,7 +21,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Iterator
 
+from plugin.doc.compound_undo import edit_with_property_undo
 from plugin.framework.errors import WriterAgentException, is_disposal, uno_read, uno_write
+from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import supports_service
 
@@ -75,6 +77,7 @@ _FIELDS = (
     ("date_time_visible", "IsDateTimeVisible", _SVC_DATETIME, "visible"),
     ("date_time_fixed", "IsDateTimeFixed", None, "fixed"),
 )
+_SLIDE_PROPS = tuple(prop for key, prop, _svc, _kind in _FIELDS if not key.startswith("header"))
 
 def _iter_shapes_on_page(page: Any) -> Iterator[Any]:
     n = uno_read(lambda: int(page.getCount()), None)
@@ -252,17 +255,21 @@ class SetHeadersFooters(ToolDrawHeaderFooterBase):
         if is_master_page:
             updated_count, failed = _write_impress_master_hf_shapes(page, kwargs)
         else:
-            for schema_key, prop_name, _svc, _kind in _FIELDS:
-                if schema_key not in kwargs:
-                    continue
-                try:
-                    page.setPropertyValue(prop_name, kwargs[schema_key])
-                    updated_count += 1
-                except Exception as e:
-                    if is_disposal(e):
-                        raise
-                    log.debug("Could not set property %s: %s", prop_name, e)
-                    failed.append(schema_key)
+            def write() -> None:
+                nonlocal updated_count
+                for schema_key, prop_name, _svc, _kind in _FIELDS:
+                    if schema_key not in kwargs:
+                        continue
+                    try:
+                        page.setPropertyValue(prop_name, kwargs[schema_key])
+                        updated_count += 1
+                    except Exception as e:
+                        if is_disposal(e):
+                            raise
+                        log.debug("Could not set property %s: %s", prop_name, e)
+                        failed.append(schema_key)
+
+            edit_with_property_undo(ctx.doc, _("Header and footer"), page, _SLIDE_PROPS, write)
 
         if failed:
             return self._tool_error("Could not set %s." % ", ".join(failed), updated_properties=updated_count)

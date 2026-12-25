@@ -19,6 +19,7 @@ from typing import Any
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.document_helpers import compute_doc_key, is_cacheable_doc_key
+from plugin.framework.doc_type import is_impress
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.i18n import _
 
@@ -96,6 +97,11 @@ def undo_last_agent_edit(doc: Any) -> str:
     if current != record.after:
         return _("The document was edited since the last agent edit.")
     try:
+        if is_impress(doc):
+            # lazy: weight, only Impress needs the draw bridge.
+            from plugin.draw.bridge import show_first_slide_in_sorter
+
+            show_first_slide_in_sorter(doc)
         um = doc.getUndoManager()
         for _unused in range(record.steps):
             um.undo()

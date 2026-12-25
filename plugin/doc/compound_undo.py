@@ -19,6 +19,7 @@ import itertools
 import logging
 import threading
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 import unohelper
 from com.sun.star.document import XUndoAction
@@ -39,7 +40,7 @@ from plugin.framework.uno_context import get_runtime_uid
 from plugin.framework.uno_listeners import BaseCloseListener, BaseDocumentEventListener
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -315,6 +316,53 @@ def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Ca
         reg = _ensure_undo_registry(doc)
         if reg is not None:
             reg.track(action)
+
+
+_MISSING_PROP = object()
+
+
+def _write_properties(target: Any, pairs: tuple[tuple[str, Any], ...]) -> None:
+    for name, value in pairs:
+        target.setPropertyValue(name, value)
+
+
+def edit_with_property_undo(
+    doc: Any,
+    title: str,
+    target: Any,
+    names: Sequence[str],
+    edit: Callable[[], Any],
+) -> Any:
+    """Run *edit* and add one undo entry restoring any changed *names* on *target*.
+
+    Snapshots *names* before and after *edit* so undo and redo only write properties
+    whose value actually changed. Adds nothing when *edit* raises, no property changed,
+    or *doc* has no unlocked undo manager.
+    """
+    um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None) if doc is not None else None
+    if um is None or is_undo_locked(um):
+        return edit()
+    before = {name: uno_read(partial(target.getPropertyValue, name), _MISSING_PROP) for name in names}
+    result = edit()
+    undo_pairs: list[tuple[str, Any]] = []
+    redo_pairs: list[tuple[str, Any]] = []
+    for name in names:
+        old = before[name]
+        if old is _MISSING_PROP:
+            continue
+        new = uno_read(partial(target.getPropertyValue, name), _MISSING_PROP)
+        if new is _MISSING_PROP or new == old:
+            continue
+        undo_pairs.append((name, old))
+        redo_pairs.append((name, new))
+    if undo_pairs:
+        add_undo_action(
+            um,
+            title,
+            partial(_write_properties, target, tuple(undo_pairs)),
+            partial(_write_properties, target, tuple(redo_pairs)),
+        )
+    return result
 
 
 def undo_titles(doc: Any) -> tuple[str, ...] | None:

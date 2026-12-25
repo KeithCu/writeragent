@@ -45,6 +45,7 @@ def _draw_ctx():
 
 def _add_slide_bridge(page, active_idx=1, page_count=1, landed=None):
     bridge = MagicMock()
+    bridge.insert_slide_with_undo.return_value = None
     # create_slide returns the page and the slot it actually occupies.
     if landed is None:
         landed = page_count
@@ -189,12 +190,44 @@ def test_duplicate_slide_ok():
     ctx = _ctx()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.duplicate_slide_with_undo.return_value = None
         bridge.get_pages.return_value.getCount.return_value = 2
         bridge.get_active_page_index.return_value = 1
         out = DuplicateSlide().execute(ctx, page=0, activate=True)
     assert out["status"] == "ok"
     bridge.duplicate_slide.assert_called_once_with(0, switch=True)
     assert out["active_page_index"] == 1
+
+
+def test_add_slide_native_path_skips_create_slide():
+    ctx = _impress_ctx()
+    page = MagicMock()
+    page.MasterPage.Name = "Designed"
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.insert_slide_with_undo.return_value = (page, 2)
+        bridge.set_current_page_index.return_value = True
+        out = AddSlide().execute(ctx, page=2, layout="title_only", activate=True)
+    assert out["status"] == "ok"
+    assert out["layout"] == "title_only"
+    assert out["master"] == "Designed"
+    assert out["active_page_index"] == 2
+    assert "placeholders_hint" in out
+    bridge.create_slide.assert_not_called()
+    bridge.set_current_page_index.assert_called_once_with(2)
+
+
+def test_duplicate_slide_native_path_skips_api_duplicate():
+    ctx = _ctx()
+    copy_page = MagicMock()
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.duplicate_slide_with_undo.return_value = copy_page
+        out = DuplicateSlide().execute(ctx, page=1, activate=True)
+    assert out["status"] == "ok"
+    assert out["active_page_index"] == 2
+    bridge.duplicate_slide.assert_not_called()
+    bridge.set_current_page_index.assert_called_once_with(2)
 
 
 @pytest.mark.parametrize("tool_cls", [DuplicateSlide, SetActivePage])
@@ -356,6 +389,7 @@ def test_move_and_add_slide_report_unsupported_fallback_reason():
     assert "custom background" in out["message"]
 
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.insert_slide_with_undo.return_value = None
         bridge_cls.return_value.create_slide.side_effect = SlideMoveUnsupportedError(msg)
         out_add = AddSlide().execute(ctx, page=0, activate=True)
     assert out_add["status"] == "error"
@@ -438,6 +472,7 @@ def test_add_slide_switches_only_after_layout():
     page.Layout = 20
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.insert_slide_with_undo.return_value = None
         bridge.create_slide.return_value = (page, 4)
         bridge.get_pages.return_value.getCount.return_value = 4
         out = AddSlide().execute(ctx, activate=True)
@@ -828,6 +863,7 @@ def test_schema_defaults_match_omitted_behavior():
         "plugin.draw.pages.apply_slide_layout", side_effect=lambda _p, layout: layout
     ):
         bridge = bridge_cls.return_value
+        bridge.insert_slide_with_undo.return_value = None
         bridge.create_slide.return_value = (MagicMock(), 1)
         bridge.set_current_page_index.return_value = True
         bridge.get_active_page_index.return_value = 1
@@ -848,6 +884,7 @@ def test_schema_defaults_match_omitted_behavior():
     assert omitted_dup_prep.error is None
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.duplicate_slide_with_undo.return_value = None
         bridge.get_active_page_index.return_value = 0
         ctx = MagicMock()
         ctx.doc = MagicMock()
