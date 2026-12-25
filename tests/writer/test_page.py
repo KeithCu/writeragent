@@ -127,9 +127,10 @@ def _portion(kind, field=None):
     return p
 
 
-def _paragraph(portions):
+def _paragraph(portions, anchored=()):
     para = MagicMock()
     para.createEnumeration.side_effect = lambda: _enum_of(portions)
+    para.createContentEnumeration.side_effect = lambda _service: _enum_of(anchored)
     return para
 
 
@@ -318,8 +319,9 @@ def test_region_holds_content_sees_text_fields_images_and_tables():
 
     logo_obj = MagicMock()
     logo_obj.getString.return_value = ""
-    logo_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Frame")])])
-    doc_i, _style_i = _page_style_doc(logo_obj, shapes=[_logo_anchored_in(logo_obj)])
+    logo = _logo_anchored_in(logo_obj)
+    logo_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([], anchored=[logo])])
+    doc_i, _style_i = _page_style_doc(logo_obj, shapes=[logo])
     assert _region_holds_content(doc_i, logo_obj) is True
 
     table = MagicMock()
@@ -334,8 +336,9 @@ def test_region_holds_content_sees_text_fields_images_and_tables():
 def test_set_style_properties_refuses_footer_off_while_logo_remains():
     text_obj = MagicMock()
     text_obj.getString.return_value = ""
-    text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Frame")])])
-    doc, style = _page_style_doc(text_obj, shapes=[_logo_anchored_in(text_obj)])
+    logo = _logo_anchored_in(text_obj)
+    text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([], anchored=[logo])])
+    doc, style = _page_style_doc(text_obj, shapes=[logo])
 
     res = PageSetStyleProperties().execute(
         TestingFactory.create_context(doc=doc, doc_type="writer"),
@@ -1212,25 +1215,18 @@ def test_replace_refuses_when_draw_page_unreadable():
     assert seen and all(c.written is None for c in seen)
 
 
-def test_region_shapes_snapshot_skips_page_anchored_shape():
-    """Page-anchored shapes lack an anchor text object and are skipped.
-
-    Only shapes anchored in the given region XText are returned in the snapshot list.
-    """
+def test_region_shapes_returns_each_shape_of_the_text_once():
+    """A page-anchored shape, a per-page copy and a repeated entry on the draw page are all left out."""
     text_obj = MagicMock()
     page_shape = MagicMock()
     page_shape.getAnchor.return_value = None
-    anchored_shape = _logo_anchored_in(text_obj)
-    doc = MagicMock()
-    draw_page = MagicMock()
-    draw_page.getCount.return_value = 2
-    draw_page.getByIndex.side_effect = lambda i: [page_shape, anchored_shape][i]
-    doc.getDrawPage.return_value = draw_page
+    shape = _logo_anchored_in(text_obj)
+    page_copy = _logo_anchored_in(text_obj)
+    text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([], anchored=[shape])])
+    doc, _style = _page_style_doc(text_obj, shapes=[page_shape, page_copy, shape, shape])
     shapes, struck = region_shapes(doc, text_obj)
-    assert isinstance(shapes, list)
     assert struck is False
-    assert len(shapes) == 1
-    assert shapes[0][0] is anchored_shape
+    assert [found for found, _anchor in shapes] == [shape]
 
 
 def test_copy_page_style_unreadable_region_copies_as_empty_and_disposal_raises():
@@ -1371,15 +1367,16 @@ def _table_mock(cells: dict[str, MagicMock], *, row_flags: tuple[bool, ...] = (T
     return table
 
 
-def _para_mock(portions) -> MagicMock:
-    para = _paragraph(portions)
+def _para_mock(portions, anchored=()) -> MagicMock:
+    para = _paragraph(portions, anchored)
     para.supportsService.return_value = False
     return para
 
 
 def test_scan_region_leaves_out_struck_table_and_fields():
     cell = MagicMock()
-    cell.createEnumeration.side_effect = lambda: _enum_of([_para_mock([_field_portion("1", "Page number")])])
+    logo = _logo_anchored_in(cell, name="CellLogo")
+    cell.createEnumeration.side_effect = lambda: _enum_of([_para_mock([_field_portion("1", "Page number")], [logo])])
     table = _table_mock({"A1": cell})
 
     p1 = _para_mock([_redline_portion("Delete", True)])
@@ -1388,7 +1385,6 @@ def test_scan_region_leaves_out_struck_table_and_fields():
     text_obj.getString.return_value = ""
     text_obj.createEnumeration.side_effect = lambda: _enum_of([p1, table, p2])
 
-    logo = _logo_anchored_in(cell, name="CellLogo")
     doc, _style = _page_style_doc(text_obj, shapes=(logo,))
     scan = _scan_region_content(doc, text_obj)
     assert scan["fields"] == []
