@@ -2,7 +2,8 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Nested-table discovery, mutation guards, and host-cell paragraph read/write helpers.
+"""Nested-table discovery, mutation guards, host-cell paragraph read/write helpers, and the
+empty paragraph that keeps an added table apart from the table next to it.
 
 Host-cell contract: read and write use the same definition — the cell's direct
 paragraph children only. Tracked deletions are hidden on read
@@ -10,7 +11,7 @@ paragraph children only. Tracked deletions are hidden on read
 the write cannot clear it. Nested tables are still discovered through frame
 portions. Callers run on the UI thread: the read helper is @main_thread_only.
 """
-from typing import Any, Iterator
+from typing import Any, Iterator, final
 
 from plugin.doc.text_helpers import (
     FAILED,
@@ -22,6 +23,58 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.uno_context import supports_service
+
+
+def table_parent_text(table: Any) -> Any:
+    """Containing XText via the top-left cell's ``ParentText``.
+
+    ``getAnchor().getText()`` is None for a text table: the table ``SwXTextRange`` constructor
+    calls ``SetPositions``, whose ``InvalidateImpl`` clears ``m_pTableOrSectionFormat``, so
+    ``SwXTextRange::getText`` (``sw/source/core/unocore/unoobj2.cxx``) skips
+    ``sw::CreateParentXText`` and returns an empty reference.
+    """
+    return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
+
+
+@final
+class TablesKeptApart:
+    """Put an empty paragraph between each table the ``with`` block adds and a table directly next to it.
+
+    Two tables with no paragraph between them become one table when a .docx file is opened.
+    Wrap the whole write, because style and host-paragraph restores match paragraphs to the
+    content's blocks by position. *content* is the HTML being written; content without a
+    <table> needs no check, and None means the block always adds a table.
+    """
+
+    def __init__(self, model: Any, content: str | None = None) -> None:
+        self._model = model
+        self._check = content is None or "<table" in content.lower()
+        self._before: dict[str, Any] = {}
+
+    def _tables(self) -> dict[str, Any]:
+        tables = self._model.getTextTables()
+        return {name: tables.getByName(name) for name in tables.getElementNames()}
+
+    def __enter__(self) -> None:
+        if self._check:
+            self._before = self._tables()
+
+    def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
+        if exc_type is not None or not self._check:
+            return
+        # Compare the objects: a replace can give a new table the name of the one it replaced.
+        added = [table for name, table in self._tables().items() if table != self._before.get(name)]
+        seen: list[Any] = []
+        for table in added:
+            if table in seen:
+                continue
+            text = table_parent_text(table)
+            elements = list(iter_elements(text.createEnumeration()))
+            for prev, el in zip(elements, elements[1:]):
+                if is_text_table(prev) and is_text_table(el) and (prev in added or el in added):
+                    # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
+                    text.insertTextContentBefore(self._model.createInstance("com.sun.star.text.Paragraph"), el)
+            seen.extend(el for el in elements if is_text_table(el))
 
 
 def _container_xtext(obj: Any) -> Any | None:
