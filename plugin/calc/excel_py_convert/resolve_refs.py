@@ -11,12 +11,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from plugin.calc.excel_py_convert.models import ExcelWorkbookModel
 
 from plugin.calc.address_utils import MAX_COL, MAX_ROW, column_to_index
+from plugin.calc.excel_py_convert.models import ExcelWorkbookModel
 from plugin.calc.excel_py_convert.parse_excel_ooxml import qualify_excel_ref
 from plugin.framework.deal_shim import DEAL_MAX_SOURCE, str_bounded, deal
 
