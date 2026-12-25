@@ -27,7 +27,7 @@ from unittest.mock import MagicMock
 
 from plugin.framework.service import ServiceRegistry
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
-from tests.mcp.writer_full_layout import (
+from tests.mcp_server.writer_full_layout import (
     extract_full_writer_layout,
     get_writer_tool_registry,
     run_randomized_mcp_fuzz,
@@ -69,15 +69,13 @@ def main():
     services.register("document", doc_svc)
 
     main_thread = MagicMock()
-    main_thread.execute.side_effect = lambda fn, *a, **kw: fn(*a, **{k: v for k, v in kw.items() if k not in ("timeout", "bound_scope")})
+    main_thread.call.side_effect = lambda fn, *a, **kw: fn(*a, **{k: v for k, v in kw.items() if k not in ("timeout", "bound_scope")})
     services.register("main_thread", main_thread)
 
     config_svc = MagicMock()
     config_dict = {
         "mcp_enabled": True,
         "mcp_port": 18765,
-        "tool_exposure_mode": "direct_flat",
-        "mcp.tool_exposure_mode": "direct_flat",
     }
     config_svc.proxy_for.return_value = config_dict
     config_svc.get.side_effect = lambda k, d=None: config_dict.get(k, config_dict.get(k.split(".")[-1], d))
@@ -85,7 +83,7 @@ def main():
     services.register("events", MagicMock())
 
     if doc_type == "calc":
-        from tests.mcp.calc_full_layout import extract_full_calc_layout, get_calc_tool_registry
+        from tests.mcp_server.calc_full_layout import extract_full_calc_layout, get_calc_tool_registry
 
         services, tool_reg = get_calc_tool_registry(services)
         layout = extract_full_calc_layout(tool_reg)
@@ -94,6 +92,7 @@ def main():
         layout = extract_full_writer_layout(tool_reg)
 
     handler = MCPProtocolHandler(services)
+    handler._tool_exposure_mode = lambda: "direct_flat"
 
     all_tools = layout["all_tools"]
     log(f"Loaded {len(all_tools)} {app_name} tools ({len(layout['core_tools'])} core, {len(layout['specialized_tools'])} specialized across {len(layout['domain_map'])} domains).")

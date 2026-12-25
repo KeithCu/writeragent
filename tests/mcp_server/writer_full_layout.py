@@ -19,10 +19,12 @@ from plugin.framework.service import ServiceRegistry
 from plugin.framework.tool import ToolBase, ToolRegistry
 from plugin.framework.tool_schema import to_mcp_schema
 from plugin.writer import WriterModule
+from plugin.writeragent_hooks import register_writeragent_prompt_hooks
 
 
 def _ensure_headless_config() -> None:
-    """Ensure config is initialized with a valid UserConfig temp directory for headless runs."""
+    """Register prompt hooks and ensure config uses a temp UserConfig directory for headless runs."""
+    register_writeragent_prompt_hooks()
     from plugin.framework.config import _resolved_config_path
 
     if _resolved_config_path is not None:
@@ -317,7 +319,7 @@ def run_randomized_mcp_fuzz(
         assert body.get("jsonrpc") == "2.0", f"Missing or invalid jsonrpc version: {body}"
         assert body.get("id") == completed_steps, f"Mismatched request id: expected {completed_steps}, got {body.get('id')}"
 
-        if "error" in body or body.get("isError") is True:
+        if "error" in body or body["result"].get("isError") is True:
             errors_encountered += 1
 
     elapsed = time.time() - start_time
