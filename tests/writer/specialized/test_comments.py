@@ -857,3 +857,33 @@ def test_comment_list_start_index_type_stops_at_validator():
         prep = prepare_tool_call(CommentList(), ctx, "comment_list", bad_args)
         assert prep.error is not None
         assert prep.error["code"] == "VALIDATION_ERROR"
+
+
+def test_add_comment_groups_insert_in_undo_context():
+    from plugin.writer.specialized.comments import AddComment
+
+    doc = MagicMock()
+    mgr = _setup_mock_undo_manager(doc)
+    found = MagicMock()
+    found.getString.return_value = "gamma"
+    found.getText.return_value = mtext = MagicMock()
+    doc.findFirst.return_value = found
+    doc.getTextFields.return_value = _fields_that_grow()
+
+    with patch("plugin.writer.specialized.comments._set_annotation_date"):
+        res = AddComment().execute(SimpleNamespace(doc=doc), content="c", search="gamma", occurrence=0, author="WriterAgent")
+    assert res["status"] == "ok", res
+    mgr.enterUndoContext.assert_called_once()
+    title = mgr.enterUndoContext.call_args[0][0]
+    assert title.startswith("WriterAgent edit") and "__Annotation__" not in title
+    mgr.leaveUndoContext.assert_called_once()
+
+    # Locked undo manager refuses before inserting.
+    mgr.reset_mock()
+    mtext.reset_mock()
+    mgr.isLocked.return_value = True
+    doc.getTextFields.return_value = _fields_that_grow()
+    with patch("plugin.writer.specialized.comments._set_annotation_date"):
+        locked = AddComment().execute(SimpleNamespace(doc=doc), content="c", search="gamma", occurrence=0, author="WriterAgent")
+    assert locked["status"] == "error" and locked["code"] == "UNDO_UNAVAILABLE", locked
+    mtext.insertTextContent.assert_not_called()

@@ -97,6 +97,7 @@ Key Properties:
 - `AnchorCharStyleName` (string): Character style for the note anchor in the text.
 - `PageStyleName` (string): Page style for the page containing note texts.
 - `ParaStyleName` (string): Paragraph style for the note text.
+  (Writer's `SwXFootnoteProperties` / `SwXEndnoteProperties` silently ignore unknown style names in `sw/source/core/unocore/unosett.cxx`; `footnote_update_settings` validates all four against `getStyleFamilies()` before writing any setting and reads each style property back after writing, returning `STYLE_NOT_FOUND` naming the style and `style_list` if a style is not found or not applied.)
 - `BeginNotice` (string): Text at the restart of the note text after a page break (footnotes only).
 - `EndNotice` (string): Text at the end of a note part before a page break (footnotes only).
 - `PositionEndOfDoc` (boolean): If TRUE, footnote text is shown at the end of the document (footnotes only).

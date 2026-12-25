@@ -525,3 +525,36 @@ def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(
     assert neighbour.getPropertyValue("Effect").value == "NONE"
     assert neighbour.getPropertyValue("TransitionDuration") != 1.5
     assert neighbour.getPropertyValue("Sound") == ""
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_is_one_undo_step_and_front_add_leaves_no_move_undo(ctx, doc):
+    """Multi-command slide_move lands as one undo step, and slide_add(page=0) records no partial move step."""
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+    assert moved.get("status") == "ok", moved
+    assert _names(pages) == ["B", "C", "A", "D"]
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, f"expected 1 undo step after slide_move(0, 2), got {titles!r}"
+
+    um.undo()
+    assert _names(pages) == ["A", "B", "C", "D"]
+    assert tuple(um.getAllUndoActionTitles() or ()) == ()
+
+    um.clear()
+    added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+    assert added.get("status") == "ok", added
+    assert pages.getCount() == 5
+    assert pages.getByIndex(1).Name == "A"
+    assert tuple(um.getAllUndoActionTitles() or ()) == (), (
+        f"slide_add(page=0) should not leave a Move slides undo step, got {tuple(um.getAllUndoActionTitles() or ())!r}"
+    )

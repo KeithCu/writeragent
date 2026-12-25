@@ -22,10 +22,12 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import (
@@ -463,31 +465,35 @@ class DrawBridge:
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
             # fall back to swapping page 0 and page 1 when native move is unavailable.
+            # InsertSdPage records no undo (sd/source/ui/unoidl/unomodel.cxx), so hold
+            # back the move's undo step too; otherwise Ctrl+Z moves the new blank slide
+            # back to index 1 instead of removing it.
             blank = pages.insertNewByIndex(0)
-            try:
-                moved = self._try_native_move(1, 0)
-            except PageExchangeRollbackError:
-                # Native moves relocate whole pages, so blank holds no user content.
-                self._remove_page_quietly(pages, blank)
-                raise
-            if moved:
-                return blank, 0, False
-            try:
-                self._check_fallback_movable(pages, 0, 1)
-                self._exchange_page_contents(pages.getByIndex(0), blank)
-            except Exception as exc:
-                if is_disposal(exc):
+            with UndoLock(self.doc):
+                try:
+                    moved = self._try_native_move(1, 0)
+                except PageExchangeRollbackError:
+                    # Native moves relocate whole pages, so blank holds no user content.
+                    self._remove_page_quietly(pages, blank)
                     raise
-                if isinstance(exc, PageExchangeRollbackError):
-                    # Shapes, comments, or page metadata may not be fully restored
-                    # across blank or the temp page; keep the pages so nothing is deleted.
+                if moved:
+                    return blank, 0, False
+                try:
+                    self._check_fallback_movable(pages, 0, 1)
+                    self._exchange_page_contents(pages.getByIndex(0), blank)
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
+                    if isinstance(exc, PageExchangeRollbackError):
+                        # Shapes, comments, or page metadata may not be fully restored
+                        # across blank or the temp page; keep the pages so nothing is deleted.
+                        log.exception("create_slide could not place the new page at index 0")
+                        raise
+                    self._remove_page_quietly(pages, blank)
+                    if isinstance(exc, SlideMoveUnsupportedError):
+                        raise
                     log.exception("create_slide could not place the new page at index 0")
-                    raise
-                self._remove_page_quietly(pages, blank)
-                if isinstance(exc, SlideMoveUnsupportedError):
-                    raise
-                log.exception("create_slide could not place the new page at index 0")
-                raise RuntimeError("Failed to place the new slide at index 0: %s" % exc) from exc
+                    raise RuntimeError("Failed to place the new slide at index 0: %s" % exc) from exc
             return pages.getByIndex(0), 0, True
         # 0 < index < count: insert after the page that should precede it.
         # insertNewByIndex(index-1) lands at index.
@@ -671,6 +677,10 @@ class DrawBridge:
         initial = [pages.getByIndex(i) for i in range(count)]
         expected = list(initial)
         cur = from_index
+        # Group every .uno:MovePage* dispatch of one move into a single Ctrl+Z step
+        # (SdDrawDocument::MovePages in sd/source/core/drawdoc2.cxx records one "Move slides"
+        # step per command). warn=False keeps _insert_blank_page's UndoLock quiet.
+        undo = WriterCompoundUndo(self.doc, _("Move slide"), warn=False)
         try:
             _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
             for cmd in _move_commands(from_index, to_index, count):
@@ -680,8 +690,9 @@ class DrawBridge:
                 execute_dispatch(uno_ctx, controller, cmd)
                 if not _order_matches(pages, next_order):
                     if not _order_matches(pages, initial):
-                        self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
-                        if not _order_matches(pages, initial):
+                        if not self._rollback_native_move(
+                            undo, uno_ctx, controller, pages, source, initial, from_index, in_sorter=in_sorter
+                        ):
                             raise PageExchangeRollbackError(
                                 "Native slide move produced an unexpected order and could not restore "
                                 "the original slide order. The deck may be partially reordered."
@@ -694,14 +705,36 @@ class DrawBridge:
                 raise
             log.debug("move_slide native dispatch failed: %s", exc)
             if not _order_matches(pages, initial):
-                self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
-                if not _order_matches(pages, initial):
+                if not self._rollback_native_move(
+                    undo, uno_ctx, controller, pages, source, initial, from_index, in_sorter=in_sorter
+                ):
                     raise PageExchangeRollbackError(
                         "Native slide move failed and could not restore the original slide order. "
                         "The deck may be partially reordered. Original error: %s" % exc
                     ) from exc
             return False
+        finally:
+            undo.close()
         return cur == to_index
+
+    def _rollback_native_move(
+        self,
+        undo: WriterCompoundUndo,
+        uno_ctx: Any,
+        controller: Any,
+        pages: Any,
+        source: Any,
+        initial: list[Any],
+        from_index: int,
+        *,
+        in_sorter: bool,
+    ) -> bool:
+        undo.close()
+        if undo.entered and undo.rollback_if_top() and _order_matches(pages, initial):
+            return True
+        with UndoLock(self.doc):
+            self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
+        return _order_matches(pages, initial)
 
     def _undo_native_move(
         self,

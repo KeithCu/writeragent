@@ -62,9 +62,7 @@ from tests.writer.roundtrip import differences as roundtrip_differences, visible
 
 # Known product failures keyed by (action, check) -> one-line reason.
 # Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add_comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 _SEED = 7
 

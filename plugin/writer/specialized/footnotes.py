@@ -54,6 +54,7 @@ from plugin.writer.replace_refusals import (
 )
 from plugin.writer.search_find import occurrence_range_or_error
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
+from plugin.writer.styles import ROOT_CHAR_STYLE, close_style_names
 from plugin.writer.target_resolver import require_selection_range
 
 
@@ -385,6 +386,44 @@ _NOTE_SETTING_NAMES: dict[str, tuple[str, ...]] = {
     + ("BeginNotice", "EndNotice", "PositionEndOfDoc", "FootnoteCounting"),
 }
 _START_AT_MAX = 32768  # UNO StartAt is sal_Int16 offset 0..32767 (unosett.cxx WID_START_AT).
+_NOTE_STYLE_FAMILIES: dict[str, str] = {
+    "CharStyleName": "CharacterStyles",
+    "AnchorCharStyleName": "CharacterStyles",
+    "ParaStyleName": "ParagraphStyles",
+    "PageStyleName": "PageStyles",
+}
+
+
+def _note_style_error(
+    prop_name: str,
+    style_name: Any,
+    family: str,
+    style_family: Any,
+    *,
+    updated_props: list[str],
+) -> dict[str, Any]:
+    names: list[str] = []
+    try:
+        names = [str(n) for n in style_family.getElementNames()]
+    except Exception as exc:
+        reraise_if_disposed(exc)
+    close = close_style_names(style_name, names) if isinstance(style_name, str) and style_name and names else []
+    did_you_mean = f" Did you mean '{close[0]}'?" if close else ""
+    msg = (
+        f"Style {style_name!r} is not a valid {family} style for {prop_name}.{did_you_mean} "
+        f"Call style_list with family='{family}' to see the available styles."
+    )
+    if updated_props:
+        msg = f"{msg} Already updated: {', '.join(updated_props)}."
+    details: dict[str, Any] = {"hint": f"Call style_list with family={family}."}
+    if close:
+        details["similar"] = close[:5]
+    return make_tool_error(
+        msg,
+        code="STYLE_NOT_FOUND",
+        top_level={"updated_properties": updated_props},
+        **details,
+    )
 
 
 class FootnotesSettingsGet(ToolWriterFootnoteBase):
@@ -461,21 +500,51 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                 )
 
         doc = ctx.doc
+        # SwXFootnoteProperties / SwXEndnoteProperties silently keep the old style when
+        # lcl_getCharFormat / lcl_GetParaStyle / lcl_GetPageDesc returns null
+        # (sw/source/core/unocore/unosett.cxx:187-237). Check style names upfront before
+        # any property is written, and record each style's programmatic name (getName ->
+        # FillProgName, unostyle.cxx:1400-1416) so the post-write readback accepts both
+        # UI and programmatic names.
+        expected_styles: dict[str, tuple[str, Any, str]] = {}
+        style_families = None
+        for prop_name, prop_val in props_to_update.items():
+            family = _NOTE_STYLE_FAMILIES.get(prop_name)
+            if family is None:
+                continue
+            if style_families is None:
+                style_families = doc.getStyleFamilies()
+            style_family = style_families.getByName(family)
+            if not isinstance(prop_val, str) or not prop_val.strip() or not style_family.hasByName(prop_val):
+                return _note_style_error(prop_name, prop_val, family, style_family, updated_props=[])
+            expected_name = style_family.getByName(prop_val).getName()
+            # lcl_getCharFormat (unosett.cxx:194) explicitly skips STR_POOLCHR_STANDARD ("Standard"),
+            # so CharStyleName / AnchorCharStyleName silently ignore it even though CharacterStyles has it.
+            if family == "CharacterStyles" and expected_name == ROOT_CHAR_STYLE:
+                return _note_style_error(prop_name, prop_val, family, style_family, updated_props=[])
+            expected_styles[prop_name] = (family, style_family, expected_name)
+
         settings = _note_api(doc, note_type, "settings")
 
-        updated_props = []
+        updated_props: list[str] = []
         for prop_name, prop_val in props_to_update.items():
             # UNO StartAt is 0-based m_nFootnoteOffset (unosett.cxx WID_START_AT).
             uno_val = prop_val - 1 if prop_name == "StartAt" else prop_val
             try:
                 # StartAt and NumberingType are shorts; PyUNO converts a Python int.
                 settings.setPropertyValue(prop_name, uno_val)
-                updated_props.append(prop_name)
             except Exception as e:
                 reraise_if_disposed(e)
                 msg = f"Failed to set property '{prop_name}' to '{prop_val}': {e}"
                 if updated_props:
                     msg = f"{msg}. Already updated: {', '.join(updated_props)}."
                 return self._tool_error(msg, top_level={"updated_properties": updated_props})
+            if prop_name in expected_styles:
+                family, style_family, expected_name = expected_styles[prop_name]
+                if settings.getPropertyValue(prop_name) != expected_name:
+                    return _note_style_error(
+                        prop_name, prop_val, family, style_family, updated_props=updated_props
+                    )
+            updated_props.append(prop_name)
 
         return {"status": "ok", "message": f"Successfully updated {note_type} settings.", "updated_properties": updated_props}

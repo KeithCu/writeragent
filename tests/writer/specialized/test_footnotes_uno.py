@@ -1357,3 +1357,59 @@ def test_footnote_settings_start_at_one_based_and_validates_names_uno(ctx, doc):
     assert bad["status"] == "error" and bad.get("code") == "INVALID_PARAM", bad
     assert bad["updated_properties"] == [], bad
     assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
+    """Unknown style names fail upfront before any setting changes, naming the style and style_list."""
+    tctx = native_writer_tool_context(doc, ctx)
+    before = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+
+    for prop in ("CharStyleName", "AnchorCharStyleName", "ParaStyleName", "PageStyleName"):
+        res = FootnotesSettingsUpdate().execute(
+            tctx,
+            note="footnote",
+            properties={"Prefix": "[", prop: "No such"},
+        )
+        assert res["status"] == "error", (prop, res)
+        assert res.get("code") == "STYLE_NOT_FOUND", (prop, res)
+        assert res.get("updated_properties") == [], (prop, res)
+        assert "No such" in res["message"], (prop, res)
+        assert "style_list" in res["message"], (prop, res)
+        after = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+        assert after["Prefix"] == before["Prefix"], (prop, after)
+        assert after[prop] == before[prop], (prop, after)
+
+    # A real style name still updates cleanly and reads back.
+    ok_fn = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"CharStyleName": "Emphasis", "ParaStyleName": "Standard"},
+    )
+    assert ok_fn["status"] == "ok", ok_fn
+    after_fn = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+    assert after_fn["CharStyleName"] == "Emphasis", after_fn
+    assert after_fn["ParaStyleName"] == "Standard", after_fn
+
+    # CharacterStyles "Standard" is ignored by lcl_getCharFormat (unosett.cxx:194), so reject it upfront too.
+    bad_std = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "[", "CharStyleName": "Standard"},
+    )
+    assert bad_std["status"] == "error" and bad_std.get("code") == "STYLE_NOT_FOUND", bad_std
+    assert bad_std.get("updated_properties") == [], bad_std
+    assert "Standard" in bad_std["message"] and "style_list" in bad_std["message"], bad_std
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == before["Prefix"]
+
+    # Endnote settings enforce the same upfront check.
+    bad_end = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="endnote",
+        properties={"Suffix": "]", "PageStyleName": "No such"},
+    )
+    assert bad_end["status"] == "error" and bad_end.get("code") == "STYLE_NOT_FOUND", bad_end
+    assert bad_end.get("updated_properties") == [], bad_end
+    assert "No such" in bad_end["message"] and "style_list" in bad_end["message"], bad_end
+    assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]["Suffix"] == ""

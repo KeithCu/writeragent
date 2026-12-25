@@ -348,6 +348,48 @@ def test_footnotes_settings_update_runtime_value_failure():
     assert "ParaStyleName" in res["message"]
 
 
+def test_footnotes_settings_update_rejects_unknown_and_unapplied_style_names():
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+
+    families = {}
+    for fam_name, known in (
+        ("CharacterStyles", ["Emphasis", "Footnote Characters"]),
+        ("ParagraphStyles", ["Footnote", "Standard"]),
+        ("PageStyles", ["Endnote", "Standard"]),
+    ):
+        fam = MagicMock()
+        fam.hasByName.side_effect = lambda name, k=known: name in k
+        fam.getElementNames.return_value = tuple(known)
+        fam.getByName.side_effect = lambda name: MagicMock(getName=MagicMock(return_value=name))
+        families[fam_name] = fam
+    doc.getStyleFamilies.return_value.getByName.side_effect = lambda name: families[name]
+
+    settings = MagicMock()
+    doc.getFootnoteSettings.return_value = settings
+    tool = FootnotesSettingsUpdate()
+    ctx = FakeCtx(doc)
+
+    # Unknown style names across all four style properties fail upfront before setting anything.
+    for prop in ("CharStyleName", "AnchorCharStyleName", "ParaStyleName", "PageStyleName"):
+        res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", prop: "No such"})
+        assert res["status"] == "error", res
+        assert res["code"] == "STYLE_NOT_FOUND", res
+        assert res["updated_properties"] == [], res
+        assert "No such" in res["message"], res
+        assert "style_list" in res["message"], res
+        settings.setPropertyValue.assert_not_called()
+
+    # If LibreOffice silently ignores a style name during setPropertyValue, readback catches it.
+    settings.getPropertyValue.return_value = "Footnote Characters"
+    res_ignored = tool.execute(ctx, note="footnote", properties={"CharStyleName": "Emphasis"})
+    assert res_ignored["status"] == "error", res_ignored
+    assert res_ignored["code"] == "STYLE_NOT_FOUND", res_ignored
+    assert "Emphasis" in res_ignored["message"], res_ignored
+    assert "style_list" in res_ignored["message"], res_ignored
+    assert res_ignored["updated_properties"] == [], res_ignored
+
+
 def test_footnotes_out_of_range_index():
     doc = MagicMock()
     doc.supportsService.return_value = True
