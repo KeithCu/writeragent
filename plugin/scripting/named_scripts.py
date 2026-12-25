@@ -6,7 +6,7 @@
 
 Library bodies are fetched over the existing ``tool_call`` pipe (not
 ``python_run_script``). Defs are eval'd into a private namespace on the
-current ``CompiledPythonExecutor`` so later calls do not re-fetch the source.
+current ``SandboxExecutor`` so later calls do not re-fetch the source.
 Across runs the cache lives on that executor — document-keyed shared kernel
 when session mode is shared.
 ``extract_library_source`` is the load-time contract for what a library may contain.
@@ -32,7 +32,7 @@ from plugin.scripting.host_tool_call import call_host_tool
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 
 log = logging.getLogger(__name__)
 
@@ -284,7 +284,7 @@ def _executor_slot(executor: Any, attr: str, factory: Callable[[], Any]) -> Any:
     return value
 
 
-def _eval_library(executor: CompiledPythonExecutor, source: str, ident: str, filename: str) -> SimpleNamespace:
+def _eval_library(executor: SandboxExecutor, source: str, ident: str, filename: str) -> SimpleNamespace:
     extracted = extract_library_source(source)
     state: dict[str, Any] = {"__name__": ident}
     if extracted.strip():

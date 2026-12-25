@@ -71,6 +71,23 @@ def matches_prefix(
     return False
 
 
+# Maps every AST stmt/expr node type that is absent from _gates.BASE_SYNTAX and from
+# executor.EXTRA_SYNTAX to (compact_label, full_label). _validate.py names refused syntax by the compact
+# label, and import_policy.py puts both in the LLM prompts. It is in this module because import_policy.py runs in
+# LibreOffice's own Python, where _gates.py cannot load on 3.9. Tested against AST subclasses in test_import_policy.
+BLOCKED_SYNTAX_LABELS: dict[str, tuple[str, str]] = {
+    "Yield": ("yield", "yield"),
+    "YieldFrom": ("yield from", "yield from"),
+    "AsyncFunctionDef": ("async/await", "async / await (async def, async for, async with, await)"),
+    "AsyncFor": ("async/await", "async / await (async def, async for, async with, await)"),
+    "AsyncWith": ("async/await", "async / await (async def, async for, async with, await)"),
+    "Await": ("async/await", "async / await (async def, async for, async with, await)"),
+    "Match": ("match", "match"),
+    "NamedExpr": (":=", "walrus (:=)"),
+    "TryStar": ("except*", "except* (TryStar)"),
+    "TypeAlias": ("type aliases", "type aliases (TypeAlias)"),
+}
+
 # --- Python sandbox policy flags and os proxy allowlist ---
 
 NETWORK_BLOCKED_MODULES: tuple[str, ...] = (

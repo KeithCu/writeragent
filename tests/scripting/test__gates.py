@@ -15,7 +15,7 @@ import pytest
 from plugin.contrib.compiled_python_executor import _gates, policy
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 from plugin.contrib.compiled_python_executor.policy import build_sandbox_policy
 from tests.scripting.sandbox_support import refuse_sigalrm
 
@@ -70,7 +70,7 @@ def test_os_path_metadata_allowed_without_files_sandbox_flag():
 
 def test_nested_generatorexp_via_executor():
     """=PYTHON() path: sum(nested genexp) after send_tools merges builtins."""
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     executor.send_variables({"data": _MIXED_GRID})
     executor(
@@ -80,7 +80,7 @@ def test_nested_generatorexp_via_executor():
 
 
 def test_single_generatorexp_still_works():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     executor("result = sum(x for x in (1, 2, 3))")
     assert executor.state["result"] == 6
@@ -90,7 +90,7 @@ def _executor_with_dummy_version():
     class _Dummy:
         __version__ = "1.2.3"
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     executor.send_variables({"np": _Dummy()})
     return executor
@@ -126,7 +126,7 @@ def _string_or_none(value: object) -> bool:
 
 def test_executor_allows_string_identity_dunders():
     """__name__, __qualname__, __doc__, and __module__ reads return a string or None."""
-    executor = CompiledPythonExecutor(additional_authorized_imports=["operator"])
+    executor = SandboxExecutor(additional_authorized_imports=["operator"])
     executor.send_tools({})
     executor(
         "import math\n"
@@ -208,7 +208,7 @@ def test_executor_allows_string_identity_dunders():
     ],
 )
 def test_executor_still_forbids_escape_dunders(code: str) -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -224,7 +224,7 @@ def test_executor_allows_repr_builtin():
 
 
 def test_direct_import_os_still_forbidden():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["platform"])
+    executor = SandboxExecutor(additional_authorized_imports=["platform"])
     executor.send_tools({})
     executor("import os\nresult = hasattr(os, 'system')")
     assert executor.state["result"] is False
@@ -242,7 +242,7 @@ def test_direct_import_os_still_forbidden():
     ],
 )
 def test_platform_os_is_not_the_os_module(value, value_2, value_3):
-    executor = CompiledPythonExecutor(additional_authorized_imports=[value])
+    executor = SandboxExecutor(additional_authorized_imports=[value])
     executor.send_tools({})
     try:
         executor(value_2)
@@ -253,7 +253,7 @@ def test_platform_os_is_not_the_os_module(value, value_2, value_3):
 def test_evaluate_import_hide_blocklist():
     """Executor import failure must not dump the blocklist or expose duckdb."""
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=["duckdb"])
+    executor = SandboxExecutor(additional_authorized_imports=["duckdb"])
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc_info:
         executor("import subprocess")
@@ -265,7 +265,7 @@ def test_evaluate_import_hide_blocklist():
 
 
 def test_control_flow_not_swallowed_by_except_exception():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     # return inside try/except Exception
     code = """
@@ -307,7 +307,7 @@ for i in [1, 2, 3]:
 
 
 def test_with_suppressing_manager_does_not_swallow_return():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     class Suppress:
@@ -329,7 +329,7 @@ result = f()
 
 
 def test_with_suppressing_manager_suppresses_exception():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     class Suppress:
@@ -349,7 +349,7 @@ result = "survived"
 
 
 def test_with_second_enter_failing_exits_first_manager():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     events = []
 
     class First:
@@ -413,7 +413,7 @@ def test_with_second_enter_failing_exits_first_manager():
 
 
 def test_with_target_unpacking():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
 
     class PairManager:
         def __enter__(self):
@@ -430,7 +430,7 @@ def test_with_target_unpacking():
 def test_timeout_raises_execution_timeout_error_and_not_caught_by_user_except():
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=["time"])
+    executor = SandboxExecutor(additional_authorized_imports=["time"])
     executor.send_tools({})
     executor.timeout_seconds = 1
     code = """
@@ -445,7 +445,7 @@ except Exception:
 
 
 def test_subscript_and_delete_exceptions_propagate():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     code = """
 d = {"a": 1}
@@ -477,7 +477,7 @@ def test_except_nameerror_initializes_missing_name():
     # stateful_session benchmark: except NameError must catch a missing name.
     # an InterpreterError skipped the handler, so counter
     # never stuck and every later call failed the same way.
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     code = "try:\n    counter += 1\nexcept NameError:\n    counter = 1\nresult = counter"
     executor(code)
@@ -493,17 +493,17 @@ def test_missing_name_uncaught_worker_failure_formatting():
     # engine wraps uncaught NameErrors as
     # `due to: InterpreterError:` so the worker failure preserves the historical
     # executor failure formatting and maps to #VALUE! (519) in Calc formulas.
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc_info:
         executor("missing_variable")
     msg = str(exc_info.value)
-    assert msg.startswith("Code execution failed at line 'missing_variable' due to: InterpreterError:")
+    assert msg.startswith("Code execution failed at line 1, in 'missing_variable' due to: InterpreterError:")
     assert "name 'missing_variable' is not defined" in msg
 
 
 def test_subscript_evaluates_value_before_index():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     order = []
 
     def get_dict():
@@ -522,7 +522,7 @@ def test_subscript_evaluates_value_before_index():
 
 
 def test_setattr_forbids_class_dunder():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     code = """
 class A:
@@ -539,7 +539,7 @@ setattr(a, "__class__", B)
 
 
 def test_nodunder_getattr_sentinel_two_and_three_args():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     # Two-arg getattr on missing attribute raises AttributeError
     with pytest.raises(InterpreterError) as exc_info:
@@ -554,7 +554,7 @@ def test_nodunder_getattr_sentinel_two_and_three_args():
 def test_class_body_mutation_guard_rejects_module_attribute_assignment():
     import math
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=["math"])
+    executor = SandboxExecutor(additional_authorized_imports=["math"])
     executor.send_tools({})
     code = """
 import math
@@ -569,7 +569,7 @@ class B:
 
 
 def test_call_attribute_dunder_rejected_at_runtime():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc_info:
         executor("class A: pass\nA().__class__()")
@@ -577,7 +577,7 @@ def test_call_attribute_dunder_rejected_at_runtime():
 
 
 def test_call_property_getter_evaluates_once():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     class Counter:
@@ -601,7 +601,7 @@ n = c.count
 
 
 def test_print_hijack_method_and_user_def():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # obj.print calls method
@@ -625,7 +625,7 @@ result = print("a", "b", sep="-")
 
 
 def test_injected_print_sep_end_file_unknown():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     assert executor('print("a", "b", sep="-")').logs == "a-b\n"
@@ -641,7 +641,7 @@ def test_injected_print_sep_end_file_unknown():
 
 
 def test_print_follows_current_execution():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     executor("""
@@ -655,7 +655,7 @@ f()
 p("from p")
 """).logs == "from f\nfrom p\n"
 
-    exec_a = CompiledPythonExecutor(additional_authorized_imports=[])
+    exec_a = SandboxExecutor(additional_authorized_imports=[])
     exec_a.send_tools({})
     exec_a("""
 def fn_a():
@@ -663,7 +663,7 @@ def fn_a():
 """)
     fn_obj = exec_a.state["fn_a"]
 
-    exec_b = CompiledPythonExecutor(additional_authorized_imports=[])
+    exec_b = SandboxExecutor(additional_authorized_imports=[])
     exec_b.send_tools({})
     exec_b.send_variables({"fn_b": fn_obj})
     assert exec_b("fn_b()").logs == "hello from fn_a\n"
@@ -671,7 +671,7 @@ def fn_a():
 
 
 def test_dotted_import_binding_xml():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["xml", "xml.*"])
+    executor = SandboxExecutor(additional_authorized_imports=["xml", "xml.*"])
     executor.send_tools({})
 
     # import xml.etree.ElementTree binds "xml"
@@ -687,7 +687,7 @@ def test_dotted_import_binding_xml():
 
 
 def test_import_tool_guards():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["math"])
+    executor = SandboxExecutor(additional_authorized_imports=["math"])
     executor.send_tools({})
 
     # from math import sqrt works
@@ -721,7 +721,7 @@ def test_relative_import_rejected():
 
 
 def test_function_argument_binding_and_errors():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # Positional-only
@@ -778,7 +778,7 @@ result_var = var(1, 2, 3, b=4)
 
 
 def test_default_versus_global_and_definition_time_eval():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # Global does not override default
@@ -807,7 +807,7 @@ result = (a, b)
 
 
 def test_lambda_defaults_and_rest():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     code = """
@@ -824,7 +824,7 @@ r3 = g(1, 2)
 
 
 def test_nested_def_and_class_methods_do_not_leak():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # Nested def does not leak to state or custom_tools
@@ -859,7 +859,7 @@ a_res = A().foo()
 
 
 def test_decorators_raise_interpreter_error():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     def dummy_dec(fn):
@@ -880,7 +880,7 @@ def test_decorators_raise_interpreter_error():
 
 
 def test_slice6_class_scope_metaclass_super():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # 1. Class-body assignment and scope: y = x + 1 works
@@ -968,7 +968,7 @@ y_res = Y().f()
 
 
 def test_slice7_syntax_and_unpacking():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # 1. for...else: loop finishes naturally -> else runs
@@ -1115,7 +1115,7 @@ arr[k()] += 1
 
 
 def test_slice8_operator_tables():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # 1. Binary operators
@@ -1310,7 +1310,7 @@ def test_slice9_timeout_validation_and_unwinding():
     # 4. Non-main thread timeout stops a pure-Python loop at the engine's deadline check
 
     def loop_worker():
-        executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+        executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
         executor.send_variables({"counter": 0})
         code = "while True:\n    counter += 1"
         with pytest.raises(ExecutionTimeoutError):
@@ -1382,7 +1382,7 @@ def test_slice10_import_authorized_default_and_alias():
 
 
 def test_slice10_dotted_import_with_extra_modules():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["xml", "xml.*"])
+    executor = SandboxExecutor(additional_authorized_imports=["xml", "xml.*"])
     executor.send_tools({})
     executor("import xml.etree.ElementTree\nx = hasattr(xml, 'etree')")
     assert executor.state["x"] is True
@@ -1404,8 +1404,8 @@ def test_b3_parent_module_rejected_when_only_child_is_extra():
         assert check_fn("plugin.scripting", extras) is False
         assert check_fn("plugin.scripting.viz", extras) is True
 
-    # 2. Executing imports through CompiledPythonExecutor
-    executor = CompiledPythonExecutor(additional_authorized_imports=extras)
+    # 2. Executing imports through SandboxExecutor
+    executor = SandboxExecutor(additional_authorized_imports=extras)
     executor.send_tools({})
 
     with pytest.raises(InterpreterError) as exc_info:
@@ -1422,7 +1422,7 @@ def test_b3_parent_module_rejected_when_only_child_is_extra():
 
 
 def test_future_annotations_and_collections_abc_execute():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     code_future = (
         "from __future__ import annotations\n"
@@ -1445,7 +1445,7 @@ def test_future_annotations_and_collections_abc_execute():
 
 
 def test_import_from_forbidden_dunder_attributes():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     for name in ("__loader__", "__spec__", "__dict__", "__builtins__", "__getattribute__"):
@@ -1464,7 +1464,7 @@ def test_import_from_forbidden_dunder_attributes():
 
 
 def test_operator_loader_and_spec_checks():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["operator", "json"])
+    executor = SandboxExecutor(additional_authorized_imports=["operator", "json"])
     executor.send_tools({})
 
     with pytest.raises(InterpreterError) as exc_info:
@@ -1522,7 +1522,7 @@ res_tuple = operator.attrgetter('a', 'b')(obj)
 
 
 def test_string_based_attribute_dispatch_dunder_rejection():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["operator", "string", "itertools", "functools"])
+    executor = SandboxExecutor(additional_authorized_imports=["operator", "string", "itertools", "functools"])
     executor.send_tools({})
 
     with pytest.raises(InterpreterError) as exc:
@@ -1590,7 +1590,7 @@ res_fmt = string.Formatter().format("{0} {1.name}", "item:", item)
 
 
 def test_allowed_dunder_methods_attribute_access():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     code_init = """
@@ -1633,7 +1633,7 @@ r = a.__repr__()
 
 
 def test_print_alias_and_map():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     assert executor('p = print\np("alias_output")').logs == "alias_output\n"
@@ -1641,7 +1641,7 @@ def test_print_alias_and_map():
 
 
 def test_top_level_signals_and_with_cleanup():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     for sig_code in ("return 5", "break", "continue", "yield 1"):
@@ -1673,7 +1673,7 @@ def test_top_level_signals_and_with_cleanup():
 
 
 def test_class_body_subscript_assignment():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     code_subscript = """
@@ -1699,7 +1699,7 @@ class B:
 
 
 def test_keyword_only_none_defaults():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     executor("""
@@ -1723,7 +1723,7 @@ res_lam_val = lam(x=99)
 
 
 def test_chained_comparisons_truthiness_and_short_circuit():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     executor("""
@@ -1752,7 +1752,7 @@ res_zero = a < 5 < bad_call()
 
 
 def test_hasattr_and_ast_assignment_dunder_guard():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["math"])
+    executor = SandboxExecutor(additional_authorized_imports=["math"])
     executor.send_tools({})
 
     with pytest.raises(InterpreterError) as exc_info:
@@ -1781,7 +1781,7 @@ def test_hasattr_and_ast_assignment_dunder_guard():
 
 def test_except_handler_name_cleanup():
     # Tip: CPython deletes the except ... as target variable on block exit.
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     code = """
 try:
@@ -1803,8 +1803,8 @@ except ValueError as e:
 
 
 def test_executor_default_static_tools_has_sum():
-    # Tip: CompiledPythonExecutor initializes with BASE_PYTHON_TOOLS without requiring send_tools.
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    # Tip: SandboxExecutor initializes with BASE_PYTHON_TOOLS without requiring send_tools.
+    executor = SandboxExecutor(additional_authorized_imports=[])
     res = executor("result = sum([1, 2, 3])")
     assert res.output == 6
     assert executor.state["result"] == 6
@@ -1834,7 +1834,7 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
 
     refuse_sigalrm(monkeypatch)
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=["time"], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=["time"], timeout_seconds=1)
     executor.send_tools({})
     executor("x = 0")
 
@@ -1858,7 +1858,7 @@ def test_drain_reports_a_script_thread_that_is_stuck(monkeypatch: pytest.MonkeyP
     release = threading.Event()
 
     refuse_sigalrm(monkeypatch)
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1, runner=Runner(drain_on_timeout=False))
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1, runner=Runner(drain_on_timeout=False))
     executor.send_tools({})
 
     workers: list[threading.Thread] = []
@@ -1888,7 +1888,7 @@ def test_sigalrm_timeout_leaves_no_script_running():
     import time
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"sleep": time.sleep})
 
@@ -1899,7 +1899,7 @@ def test_sigalrm_timeout_leaves_no_script_running():
 
 
 def test_snippets_match_exec():
-    # Tip: compare CompiledPythonExecutor evaluation with standard exec across language constructs.
+    # Tip: compare SandboxExecutor evaluation with standard exec across language constructs.
 
     snippets = [
         # Arithmetic & operators
@@ -1971,7 +1971,7 @@ for i in range(10):
         exec_scope: dict[str, Any] = {}
         exec(snippet, {}, exec_scope)
 
-        executor = CompiledPythonExecutor(additional_authorized_imports=[])
+        executor = SandboxExecutor(additional_authorized_imports=[])
         executor.send_tools({})
         executor(snippet)
 
@@ -1988,7 +1988,7 @@ for i in range(10):
 
 
 def test_string_format_safe_formatter_and_wrapper_privates():
-    executor = CompiledPythonExecutor(additional_authorized_imports=["operator", "string", "itertools", "functools"])
+    executor = SandboxExecutor(additional_authorized_imports=["operator", "string", "itertools", "functools"])
     executor.send_tools({})
 
     # Dunder attribute access via format variations is rejected.
@@ -2082,7 +2082,7 @@ def test_operator_wrapper_policy_not_shared_between_sessions():
 
 def test_operator_and_string_star_imports():
     # Tip: star-import delegates __all__ and __dir__ so exported names import cleanly.
-    executor = CompiledPythonExecutor(additional_authorized_imports=["operator", "string"])
+    executor = SandboxExecutor(additional_authorized_imports=["operator", "string"])
     result = executor("from operator import *\nres_add = add(1, 2)\nf = attrgetter('real')\nres_attr = f(3+4j)")
     assert result.output == 3.0
     assert executor.state["res_add"] == 3
@@ -2096,7 +2096,7 @@ def test_operator_and_string_star_imports():
 
 
 def test_numpy_pickle_policy_enforcement(monkeypatch):
-    executor = CompiledPythonExecutor(additional_authorized_imports=["numpy", "pandas", "functools"])
+    executor = SandboxExecutor(additional_authorized_imports=["numpy", "pandas", "functools"])
     executor.send_tools({})
 
     calls_recorded: list[tuple[str, str, tuple[Any, ...], dict[str, Any]]] = []
@@ -2188,7 +2188,7 @@ def test_numpy_pickle_policy_enforcement(monkeypatch):
     fake_mod = types.ModuleType("numpy")
     setattr(fake_mod, "save", fake_save)
     monkeypatch.setitem(sys.modules, "numpy", fake_mod)
-    executor_import = CompiledPythonExecutor(additional_authorized_imports=["numpy"])
+    executor_import = SandboxExecutor(additional_authorized_imports=["numpy"])
     with pytest.raises(InterpreterError) as exc:
         executor_import("from numpy import save as s\ns('file', [1, 2], allow_pickle=True)")
     assert "allow_pickle=True" in str(exc.value)
@@ -2215,7 +2215,7 @@ def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
     """pandas takes names from a frame of its caller, which is the executor's or its own and not the script's."""
     pytest.importorskip("pandas")
     monkeypatch.setattr(_gates, "host_name", 5, raising=False)
-    executor = CompiledPythonExecutor(["pandas"])
+    executor = SandboxExecutor(["pandas"])
     executor.send_tools({})
     with pytest.raises(InterpreterError, match="host_name' is not defined"):
         executor(f"import pandas as pd\ndf = pd.DataFrame({{'a': [1, 9]}})\n{expression}")
@@ -2236,14 +2236,14 @@ def test_pandas_eval_and_query_see_no_host_names(monkeypatch, expression):
 )
 def test_pandas_eval_and_query_use_the_names_they_are_given(expression, expected):
     pytest.importorskip("pandas")
-    executor = CompiledPythonExecutor(["pandas"])
+    executor = SandboxExecutor(["pandas"])
     executor.send_tools({})
     assert executor(f"import pandas as pd\ndf = pd.DataFrame({{'a': [1, 9]}})\n{expression}").output == expected
 
 
 def test_pandas_eval_reports_an_argument_given_twice():
     pytest.importorskip("pandas")
-    executor = CompiledPythonExecutor(["pandas"])
+    executor = SandboxExecutor(["pandas"])
     executor.send_tools({})
     with pytest.raises(InterpreterError, match="multiple values for argument 'local_dict'"):
         executor("import pandas as pd\npd.eval('x + 1', 'pandas', None, {'x': 3}, local_dict={'x': 8})")
@@ -2251,7 +2251,7 @@ def test_pandas_eval_reports_an_argument_given_twice():
 
 def test_pandas_expression_internals_are_not_callable():
     pytest.importorskip("pandas")
-    executor = CompiledPythonExecutor(["pandas"])
+    executor = SandboxExecutor(["pandas"])
     executor.send_tools({})
     with pytest.raises(InterpreterError, match="Forbidden call to pandas.core.computation"):
         executor("import pandas as pd\npd.core.computation.scope.ensure_scope(0)")
@@ -2259,7 +2259,7 @@ def test_pandas_expression_internals_are_not_callable():
 
 def test_numpy_pickle_policy_enforcement_real_numpy(tmp_path):
     pytest.importorskip("numpy")
-    executor_real = CompiledPythonExecutor(additional_authorized_imports=["numpy"])
+    executor_real = SandboxExecutor(additional_authorized_imports=["numpy"])
     executor_real.send_variables({"path_num": str(tmp_path / "num.npy"), "path_obj": str(tmp_path / "obj.npy")})
     real_code = """
 import numpy as np
@@ -2281,7 +2281,7 @@ np.save(path_obj, arr_obj)
 
 
 def test_bounded_print_container_during_execution():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], max_print_outputs_length=80)
+    executor = SandboxExecutor(additional_authorized_imports=[], max_print_outputs_length=80)
     executor.send_tools({})
 
     code = """
@@ -2295,7 +2295,7 @@ for i in range(100):
 
 
 def test_cpython_divergences():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # 1. f-strings call __format__
@@ -2390,7 +2390,7 @@ r3 = (add1 or add2)(20)
 
 
 def test_stable_tool_wrappers_and_safety_checks():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     # 1. (max is max) is True in cell
@@ -2416,14 +2416,14 @@ def test_gates_empty_context():
     import socket as _real_socket
 
     # No extras blocks socket:
-    executor_default = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor_default = SandboxExecutor(additional_authorized_imports=[])
     executor_default.send_tools({})
     with pytest.raises(InterpreterError) as exc_blocked:
         executor_default("import socket")
     assert "Import of socket is not allowed" in str(exc_blocked.value)
 
     # Extra socket allows raw socket:
-    executor_sock = CompiledPythonExecutor(additional_authorized_imports=["socket"])
+    executor_sock = SandboxExecutor(additional_authorized_imports=["socket"])
     executor_sock.send_tools({})
     executor_sock("import socket\nres = hasattr(socket, 'create_connection')")
     assert executor_sock.state["res"] is True
@@ -2451,7 +2451,7 @@ def test_gates_empty_context():
 
 
 def test_gates_network_relax():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], policy=build_sandbox_policy(network=True))
+    executor = SandboxExecutor(additional_authorized_imports=[], policy=build_sandbox_policy(network=True))
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc:
         executor("import socket\nsocket.create_connection(('127.0.0.1', 65530), timeout=0.5)")
@@ -2465,7 +2465,7 @@ def test_gates_files_relax(tmp_path):
 
     proxy, _file_os_ids = get_file_os_proxy()
     policy = build_sandbox_policy(files=True)
-    executor = CompiledPythonExecutor(
+    executor = SandboxExecutor(
         additional_authorized_imports=[
             "os",
             "posixpath",
@@ -2553,7 +2553,7 @@ scandir_type = type(scandir)
     assert _real_os.path.exists(path_file)
 
     # If subprocess is allowlisted, it yields the raw module
-    exec_sub = CompiledPythonExecutor(additional_authorized_imports=["subprocess"], policy=policy)
+    exec_sub = SandboxExecutor(additional_authorized_imports=["subprocess"], policy=policy)
     exec_sub.send_tools({})
     exec_sub("import subprocess")
     assert hasattr(exec_sub.state["subprocess"], "run")
@@ -2562,7 +2562,7 @@ scandir_type = type(scandir)
 @pytest.mark.skipif(sys.platform == "win32", reason="os relax uses /dev/null and pty (Unix-only)")
 def test_gates_os_relax():
     policy = build_sandbox_policy(os_=True)
-    executor = CompiledPythonExecutor(
+    executor = SandboxExecutor(
         additional_authorized_imports=[
             "os",
             "os.*",
@@ -2620,7 +2620,7 @@ sys_res = os.system("echo ok > /dev/null")
     ],
 )
 def test_default_blocklist_blocks_host_escape_side_doors(mod_name: str) -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     with pytest.raises(InterpreterError) as exc_info:
         executor(f"import {mod_name}")
@@ -2629,7 +2629,7 @@ def test_default_blocklist_blocks_host_escape_side_doors(mod_name: str) -> None:
 
 @pytest.mark.parametrize("mod_name", ["subprocess", "ctypes", "pickle"])
 def test_extra_modules_override_host_escape(mod_name: str) -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[mod_name])
+    executor = SandboxExecutor(additional_authorized_imports=[mod_name])
     executor.send_tools({})
     executor(f"import {mod_name}\nres = bool({mod_name})")
     assert executor.state["res"] is True
@@ -2654,14 +2654,14 @@ def test_extra_modules_override_host_escape(mod_name: str) -> None:
     ],
 )
 def test_safe_modules_not_blocked(mod_name: str) -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
     executor(f"import {mod_name}\nres = bool({mod_name})")
     assert executor.state["res"] is True
 
 
 def test_process_callables_blocked_when_os_false():
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
     with pytest.raises(InterpreterError) as exc:
@@ -2692,7 +2692,7 @@ def test_process_callables_blocked_when_os_false():
 @pytest.mark.skipif(sys.platform == "win32", reason="pty requires termios (Unix-only)")
 def test_process_callables_allowed_when_os_true():
     policy = build_sandbox_policy(os_=True)
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], policy=policy)
+    executor = SandboxExecutor(additional_authorized_imports=[], policy=policy)
     executor.send_tools({})
 
     executor("import asyncio\nfn = asyncio.create_subprocess_exec\nres = callable(fn)")
@@ -2920,7 +2920,7 @@ def test_user_traceback_frames_match_cpython(code: str) -> None:
     cp_frames = [line for line in cp_lines if line.startswith(prefixes)]
     cp_type = cp_lines[-1].split(":", 1)[0]
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as sb_exc:
         executor(code)
     sb_lines = sb_exc.value.user_traceback.splitlines()
@@ -2932,7 +2932,7 @@ def test_user_traceback_frames_match_cpython(code: str) -> None:
 
 
 def test_user_traceback_text_for_nested_call() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "def f(x):\n    return x / 0\n\nresult = f(2)"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -2948,7 +2948,7 @@ def test_user_traceback_text_for_nested_call() -> None:
 
 
 def test_user_traceback_collapses_recursion() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "def rec(n):\n    return rec(n + 1)\n\nresult = rec(0)"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -2958,7 +2958,7 @@ def test_user_traceback_collapses_recursion() -> None:
 
 
 def test_user_traceback_labels_init_and_earlier_cell_frames() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor("# init comment\ndef helper(v):\n    return 1 / v\n", filename="<init script>")
     executor("def cellfn(v):\n    return helper(v)\n")
     with pytest.raises(InterpreterError) as exc_info:
@@ -2977,7 +2977,7 @@ def test_user_traceback_labels_init_and_earlier_cell_frames() -> None:
 
 
 def test_user_traceback_rerun_of_same_code_stays_sandbox() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "def g():\n    return 1/0\nresult = g()"
     with pytest.raises(InterpreterError):
         executor(code)
@@ -2994,7 +2994,7 @@ def _assert_spin_timeout_traceback() -> None:
     """Run an endless ``spin()`` call to its timeout and check the full user stack is printed."""
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
     code = "def spin():\n    while True:\n        pass\n\nspin()"
     with pytest.raises(ExecutionTimeoutError) as exc_info:
         executor(code)
@@ -3066,46 +3066,46 @@ def test_timeout_cancels_alarm_before_restoring_old_handler(monkeypatch: pytest.
 
 
 def test_user_traceback_empty_for_parse_error() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as exc_info:
         executor("result = (1,")
     assert exc_info.value.user_traceback == ""
 
 
 def test_user_traceback_populated_for_static_rejection() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as exc_info:
         executor("s = 'a\u2028b'\n(x := 1)")
-    assert str(exc_info.value) == "NamedExpr is not supported on line 2.\n(x := 1)"
+    assert str(exc_info.value) == ":= is not supported on line 2.\n(x := 1)"
     assert exc_info.value.user_traceback == (
         "Traceback (most recent call last):\n"
         '  File "<sandbox>", line 2, in <module>\n'
         "    (x := 1)\n"
-        "InterpreterError: NamedExpr is not supported on line 2."
+        "InterpreterError: := is not supported on line 2."
     )
 
 
 def test_user_traceback_static_rejection_after_form_feed() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as exc_info:
         executor("\f(x := 1)")
     assert exc_info.value.user_traceback == (
         "Traceback (most recent call last):\n"
         '  File "<sandbox>", line 1, in <module>\n'
         "    (x := 1)\n"
-        "InterpreterError: NamedExpr is not supported on line 1."
+        "InterpreterError: := is not supported on line 1."
     )
 
 
 def test_user_traceback_runtime_line_keeps_unicode_separator() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as exc_info:
         executor("s = 'a\u2028b' + 1/0")
     assert "\n    s = 'a\u2028b' + 1/0\n" in exc_info.value.user_traceback
 
 
 def test_user_traceback_text_for_chained_exception() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "try:\n    1/0\nexcept ZeroDivisionError:\n    raise ValueError('b')"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -3126,7 +3126,7 @@ def test_user_traceback_text_for_chained_exception() -> None:
 
 
 def test_user_traceback_survives_failing_str_in_chain() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = (
         "class E(Exception):\n"
         "    def __str__(self):\n"
@@ -3150,7 +3150,7 @@ def test_user_traceback_survives_failing_str_in_chain() -> None:
 def test_user_traceback_survives_timeout_in_str_during_chain() -> None:
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
     code = (
         "class E(Exception):\n"
         "    def __str__(self):\n"
@@ -3174,7 +3174,7 @@ def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.Mo
 
     refuse_sigalrm(monkeypatch)
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
     code = "def f():\n    return slow_call()\n\nx = f()"
@@ -3195,7 +3195,7 @@ def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.Mo
 
     refuse_sigalrm(monkeypatch)
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+    executor = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
     executor.send_tools({})
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
     with pytest.raises(ExecutionTimeoutError):
@@ -3204,7 +3204,7 @@ def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.Mo
 
 
 def test_user_traceback_text_for_unraised_cause() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "raise ValueError('b') from KeyError('a')"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -3220,7 +3220,7 @@ def test_user_traceback_text_for_unraised_cause() -> None:
 
 
 def test_with_inner_exit_error_reaches_outer_manager() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = (
         "seen = []\n"
         "class Outer:\n"
@@ -3264,14 +3264,14 @@ def test_with_inner_exit_error_reaches_outer_manager() -> None:
 )
 def test_numpy_compare_and_boolop_return_array(expr: str, expected: list[Any]) -> None:
     pytest.importorskip("numpy")
-    executor = CompiledPythonExecutor(additional_authorized_imports=["numpy"])
+    executor = SandboxExecutor(additional_authorized_imports=["numpy"])
     code = f"import numpy as np\na = np.array([-1, 1, 2, 0])\nresult = {expr}"
     assert executor(code).output == expected
 
 
 def test_numpy_chained_compare_and_short_circuit_match_cpython() -> None:
     pytest.importorskip("numpy")
-    executor = CompiledPythonExecutor(additional_authorized_imports=["numpy"])
+    executor = SandboxExecutor(additional_authorized_imports=["numpy"])
     with pytest.raises(InterpreterError, match="truth value"):
         executor("import numpy as np\na = np.array([-1, 1, 2, 0])\nresult = 0 < a < 5")
 
@@ -3281,7 +3281,7 @@ def test_numpy_chained_compare_and_short_circuit_match_cpython() -> None:
 
 
 def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     for code in ("dir()", "dir(1)"):
         with pytest.raises(InterpreterError, match="Forbidden function evaluation: 'dir'") as exc_info:
             executor(code)

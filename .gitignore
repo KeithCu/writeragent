@@ -50,8 +50,8 @@ description.xml
 .coverage
 
 # FizzBee model-checker artifacts
-tests/mcp/fizzbee/out/
-tests/mcp/fizzbee/*.json
+tests/mcp_server/fizzbee/out/
+tests/mcp_server/fizzbee/*.json
 
 # Accidentally added directories
 LibreAI/

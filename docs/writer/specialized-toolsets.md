@@ -351,7 +351,7 @@ refuses a host row/column (scans `getCellNames()`, not `range(cols)`), and refus
 merges a rectangular block (refusing a block with a protected cell or inside a protected section via `edit_lock`) and `table_split_cell` splits one cell into 2–20 row or column
 parts (refusing a protected cell, or one in a protected section or protected host cell, via `edit_lock`); both renumber cell names per row, return fresh `cell_names`, and are untracked even
 in review mode. `table_insert` with
-optional `parent` + `cell` nests into that host cell (at the cell end), refusing a protected host cell or a caret in a protected section via `edit_lock`. `table_delete`
+optional `parent` + `cell` nests into that host cell (at the cell end), refusing a protected host cell or a caret in a protected section via `edit_lock`; without them it inserts only into body text and refuses a caret in a header, footer, cell, text box or note (`CURSOR_NOT_IN_BODY`, checked before protection) or a selected object or cell block (`SELECTION_NOT_TEXT`), pointing to `page_set_header_footer_text` for header and footer tables. `table_delete`
 removes a table by name (nested or top-level); hosted children go with it, and it refuses via `edit_lock` (`CELLS_PROTECTED` / `PROTECTED_SECTION`) when the table has, or is nested in, a protected cell or sits in a protected section (whether or not changes are recorded). Do not reuse
 `table_set_cell` as a delete. `apply_content` on a host-cell range is refused
 (`NESTED_TABLE_IN_CELL`, same wipe). Remaining gaps: [§5.4](#54-future-work-writer-nested-tables). See
@@ -792,7 +792,7 @@ For recent feature additions:
   - Partial-write receipt for `document_set_properties` [4706].
   - `page_get_watermark` reports `UNSUPPORTED` on read-only documents [3007].
   - A restored page-count field loses `NumberingType` (`1 of 3` becomes `1 of C`) (`FU-HEADER-TABLES-6`).
-  - `FU-CARET-INSERT-2` (rows 2365, 2366, 2367): image inserts still read the live view cursor, so a caret move during a slow generate lands in the wrong place; the `table_insert` caret-in-cell hint never matches LibreOffice's message; `run_inner_read_agent` can leak `selection_pin` onto a sibling document.
+  - `FU-CARET-INSERT-2` (rows 2365, 2367): image inserts still read the live view cursor, so a caret move during a slow generate lands in the wrong place; `run_inner_read_agent` can leak `selection_pin` onto a sibling document.
 - `[eng M many]` Stop chat answers that put JSON or HTML in chat and leave the document unchanged, starting with a prompt fix checked by `make eval-ab`. (§ 8.4 Deferred ideas (follow-up triage, Nov 2026))
 - `[fidelity S few]` Add `start` and `end` to the paragraph alignment enum so right-to-left text reads back correctly. (§ 8.4 Deferred ideas (follow-up triage, Nov 2026))
 - `[idea S few]` Decide whether `get_image` stays visible when native vision support is unknown. (§ 8.4 Deferred ideas (follow-up triage, Nov 2026))

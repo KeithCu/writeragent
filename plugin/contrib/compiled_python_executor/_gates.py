@@ -121,7 +121,7 @@ _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the followin
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
 
 
-# WriterAgent local patch (2026-12): imported by _validate.py and executor.py;
+# WriterAgent local patch (2026-12): imported by _validate.py, _rewrite.py and executor.py;
 # str.splitlines also breaks on form feed and Unicode separators, which CPython does
 # not count as line ends.
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
@@ -1114,6 +1114,13 @@ _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "remote_exec", "_settraceallthreads", "_setprofileallthreads", "_dump_tracelets",
     "_clear_type_descriptors",
 })
+# These install the same hooks as their sys namesakes, for every thread the worker starts later. A hook that a script
+# leaves behind would end the threads of later runs, so whatever opens the sys functions opens these too.
+_DANGEROUS_THREADING_FUNCTIONS = frozenset({
+    "settrace", "setprofile", "settrace_all_threads", "setprofile_all_threads",
+})
+# These hand out any object in the worker, the records of the sandbox itself included.
+_DANGEROUS_GC_FUNCTIONS = frozenset({"get_objects", "get_referrers", "get_referents"})
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({
@@ -1219,8 +1226,13 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             if root == "builtins" and fn_name in _DANGEROUS_BUILTIN_FUNCTIONS:
                 if "builtins" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
-            if root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS:
+            if (root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS) or (
+                root == "threading" and fn_name in _DANGEROUS_THREADING_FUNCTIONS
+            ):
                 if "sys" not in extras_roots:
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            if root == "gc" and fn_name in _DANGEROUS_GC_FUNCTIONS:
+                if "gc" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
             if open_roots.isdisjoint(("os", "subprocess", "multiprocessing", "pty")):
@@ -1260,7 +1272,7 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
     if result is operator.attrgetter or result is operator.methodcaller:
         raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(result, '__name__', '')}")
     if result is sys.modules:
-        # ``executor.check_new`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
+        # ``check_new`` in ``_guards`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
         raise InterpreterError("Forbidden access to sys.modules")
     if isinstance(result, (importlib.machinery.ModuleSpec, importlib.abc.Loader)):
         raise InterpreterError(f"Forbidden access to module loader/spec: {type(result).__name__}")
@@ -1303,7 +1315,7 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
             start_time = time.monotonic()
 
             def sigalrm_handler(signum, frame):
-                # WriterAgent local patch (2026-11): the engine's deadline check (executor.py) can raise
+                # WriterAgent local patch (2026-11): the engine's deadline check (_guards.py) can raise
                 # this timeout first. Raising again while that error is being handled would replace it and lose
                 # its user_traceback, so the alarm is dropped instead.
                 if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
@@ -1374,7 +1386,8 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
 
 
 # Library functions that import a module and reach into it by name, and the parameter with the name:
-# (module, qualified name) -> parameter.
+# (module, qualified name) -> parameter. The modules other than ``pkgutil`` are in ``DANGEROUS_MODULES``, so their
+# entries matter only to a script whose policy opens the module.
 _BY_NAME_FUNCTIONS = {
     ("logging.config", "BaseConfigurator.resolve"): "s",
     ("pkgutil", "resolve_name"): "name",

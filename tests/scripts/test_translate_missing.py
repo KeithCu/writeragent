@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for scripts/translate_missing.py."""
+"""Tests for scripts/translate_missing.py, and checks of the shipped .po catalogs."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
 from typing import Any
@@ -20,9 +21,12 @@ from unittest.mock import patch
 import polib
 import pytest
 
+from plugin.chatbot import slash_commands
 from plugin.framework.client.llm_client import LlmClient as RealLlmClient
 from plugin.framework.errors import NetworkError
 from scripts import translate_missing as tm
+
+_CATALOGS = sorted((Path(__file__).parents[2] / "locales").glob("*/LC_MESSAGES/writeragent.po"))
 
 
 class _FakeLlmClient:
@@ -326,6 +330,43 @@ def test_invalid_responses_leave_po_unchanged(
     assert caplog.records
 
 
+@pytest.mark.parametrize(
+    ("msgid", "msgstr", "mismatch"),
+    [
+        ("{0} of {1}", "{1}: {0}", False),
+        ("cell {0} on {1}", "cell {0 on {1}", True),
+        ("cell {0}", "cell {0} {", True),
+        ("failed: {1}", "failed: %1", True),
+        ("%d changes", "{d} changes", True),
+        ("%(cap)s or more", "%(cap)vagy", True),
+        ("%(pct)s%% match", "%(pct)s% match", True),
+        ("cell {0}", "cell {0} {a-b}", True),
+        ("cell {0}", "cell {0} {0!x}", True),
+        ("{0}", "50% {0}", False),
+    ],
+)
+def test_placeholder_mismatch(msgid: str, msgstr: str, mismatch: bool) -> None:
+    assert tm.placeholder_mismatch(msgid, msgstr) is mismatch
+
+
+def test_review_suggestion_with_broken_brace_is_rejected() -> None:
+    [row] = tm.merge_review_dense(
+        [{"msgid": "cell {0}", "msgstr": "Zelle {0}", "fuzzy": False}],
+        [{"action": "suggest", "suggested_msgstr": "Zelle {0} {", "reasoning_en": "Wording"}],
+        "de",
+    )
+    assert row["action"] == "error"
+
+
+@pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
+def test_check_po_rejects_broken_format_string(tmp_path: Path) -> None:
+    """``placeholder_mismatch`` ignores order; only ``msgfmt -c`` sees that unnumbered directives swapped types."""
+    good = _write_po(tmp_path / "good.po", [("Found %d in %s", "Found %d in %s", ["python-format"])])
+    bad = _write_po(tmp_path / "bad.po", [("Found %d in %s", "In %s: %d", ["python-format"])])
+    assert tm.check_po(str(good))
+    assert not tm.check_po(str(bad))
+
+
 def test_placeholder_mismatch_rejects_only_bad_entry_and_accepts_reordering(
     fake_llm_client: type[_FakeLlmClient],
     tmp_path: Path,
@@ -334,16 +375,19 @@ def test_placeholder_mismatch_rejects_only_bad_entry_and_accepts_reordering(
         "Copy {0} to {1}",
         "Error: %(msg)s (%d)",
         "Saved {name} ({0} items)",
+        "Cell {0}",
     ]
     po_path = _write_po(tmp_path / "writeragent.po", [(m, "", []) for m in msgids])
 
-    # Entry 0 reorders {1} and {0} (valid), entry 1 drops %d (invalid), entry 2 matches (valid).
+    # Entry 0 reorders {1} and {0} (valid), entry 1 drops %d (invalid), entry 2 matches (valid),
+    # entry 3 keeps {0} but adds a brace that str.format cannot parse (invalid).
     fake_llm_client.response_factory = lambda client, call: {
         "role": "assistant",
         "content": json.dumps([
             "Vers {1} copier {0}",
             "Erreur : %(msg)s",
             "Enregistré {name} ({0} éléments)",
+            "Cellule {0} {",
         ]),
         "finish_reason": "stop",
     }
@@ -354,6 +398,7 @@ def test_placeholder_mismatch_rejects_only_bad_entry_and_accepts_reordering(
     assert po.find("Copy {0} to {1}").msgstr == "Vers {1} copier {0}"
     assert po.find("Error: %(msg)s (%d)").msgstr == ""
     assert po.find("Saved {name} ({0} items)").msgstr == "Enregistré {name} ({0} éléments)"
+    assert po.find("Cell {0}").msgstr == ""
 
 
 def test_valid_response_writes_po_and_restores_whitespace_and_clears_fuzzy(
@@ -799,3 +844,36 @@ def test_execute_counts_worker_exception_as_rejected_batch(
     assert exc_info.value.code == 1
     assert po_path.read_bytes() == before_bytes
     assert "Summary: 1/1 batches rejected, 2 entries rejected." in capsys.readouterr().out
+
+
+def test_shipped_catalogs_are_found() -> None:
+    """An empty glob would make every per-catalog test below pass without checking anything."""
+    assert _CATALOGS
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_keeps_placeholders(path: Path) -> None:
+    bad = [
+        (entry.msgid, entry.msgstr)
+        for entry in polib.pofile(str(path))
+        if entry.msgstr and tm.placeholder_mismatch(entry.msgid, entry.msgstr)
+    ]
+    assert bad == []
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_slash_aliases_are_unique(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two commands sharing an alias both run the earlier one, so ``/compact`` would summarize."""
+    msgstrs = {entry.msgid: entry.msgstr for entry in polib.pofile(str(path))}
+    monkeypatch.setattr(slash_commands, "_", lambda msgid: msgstrs.get(msgid) or msgid)
+    commands_by_alias: dict[str, list[str]] = {}
+    for cmd in slash_commands.SLASH_COMMANDS:
+        for alias in slash_commands.slash_command_tokens(cmd):
+            commands_by_alias.setdefault(alias, []).append(cmd.name)
+    assert {alias: names for alias, names in commands_by_alias.items() if len(names) > 1} == {}
+
+
+@pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_passes_msgfmt_check(path: Path) -> None:
+    assert tm.check_po(str(path))

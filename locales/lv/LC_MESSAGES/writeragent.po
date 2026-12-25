@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Latvian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Konvertēt lapu uz Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Konvertēt VBA funkcijas uz Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -443,8 +447,8 @@ msgstr "Kļūda: galvenā pavediena izpildes noildze ({0})"
 msgid "Error: {0}"
 msgstr "Kļūda: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Nezināma kļūda"
 
@@ -621,6 +625,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Ievietot HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "saite uz citu datni, #REF! vai kaut kas cits, ko nevar nolasīt"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "MI uzvedne"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "masīva formula"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "cikliska atsauce"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "negaidīta kļūda, skatiet žurnālu"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python atgrieza citu vērtību"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} šeit netiek konvertēts"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "formulas daļa"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… un vēl {0} iemesli"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Šīs palika par Calc formulām:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formula(-as) bez funkcijas, piemēram, =A1*2, paliek nemainītas."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Konvertēšana pabeigta ar neatbilstībām"
 
@@ -654,22 +705,290 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktīvais dokuments nav izklājlapa."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Konvertēšana neizdevās: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Šī izklājlapa ir atvērta tikai lasīšanai. Ieslēdziet Rediģēt > Rediģēšanas "
+"režīms un pēc tam konvertējiet to."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Neizdevās atvērt importēšanas dialoglodziņu: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Konvertēšana neizdevās: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Konvertēt lapu uz Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Ievietot rezultātu"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "kļūda"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} deva {1}, nevis {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} no iepriekšējās konvertēšanas ir nepieciešama cita {1} vērtība."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python nevarēja izpildīt konvertētās funkcijas: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Šī darbgrāmata ir tikai lasāma."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "Šī darbgrāmata datumus skaita no {0}, bet VBA — no 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "Šīs darbgrāmatas inicializācijas skriptā ir kļūda {0}. rindā."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Inicializācijas skripts jau definē {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Tas izsauc funkciju, kas paliek VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Tas izsauc funkciju, kas sniedza citu atbildi."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Konvertēt VBA funkcijas uz Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} paliek VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Šūnas, kas to izsauc: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} var konvertēt."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Šūnas, kas sniedz Excel saglabāto atbildi: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Šūnas, kas sniedz atbildi, ko tās rāda tagad: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Šūnas bez atbildes, ar ko salīdzināt: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Šūnas, kas uzrāda kļūdu un uzrādīja to jau iepriekš vai kurām nebija "
+"rezultāta: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Šūnas, kas turpina izsaukt VBA funkciju: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Neviena šūna to neizsauc."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"VBA funkcijas, kuras var pārveidot: {0} no {1}. Šūnas, kas mainītos: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makrosi ir izslēgti, tāpēc šūna, kas turpina izsaukt VBA funkciju, uzrāda "
+"kļūdu, tiklīdz tā tiek pārrēķināta."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Pārveidošanas dēļ {0} no tām to darīs tagad, jo tās izmanto šūnu, kas "
+"mainās, un atsaukšana neatgriež to rezultātus."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Šūnas, kurās pēc pārveidošanas tiktu uzrādīta kļūda: {0}. Ja makrosi ir "
+"ieslēgti, tās turpina darboties."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Šūna turpina izsaukt pārveidojamu funkciju, ja tā nodod loģisko vērtību, "
+"datumu vai neko vietā, kur Python vidē tas tiktu interpretēts citādi, ja tā "
+"izsauc arī funkciju, kas paliek kā VBA, kā arī tad, ja tā ir aizsargāta vai "
+"ir daļa no masīva formulas."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Pārveidot VBA funkcijas uz Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "Šajā darbgrāmatā nav VBA funkciju, ko šūnas varētu izsaukt."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice nenolasīja tā VBA kodu, jo izvēlnē Rīki > Iestatījumi > "
+"Ielādēt/saglabāt > VBA rekvizīti ir izslēgts \"Ielādēt Basic kodu\"."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Neizdevās atvērt konvertēšanas atskaiti: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "ļoti gara izteiksme"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Nevarēja nolasīt {line}. rindu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"{line}. rindā ir izmantotas šūnas vai lapas, kas nav argumenti ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "{line}. rindā tiek izsaukta Excel darblapas funkcija ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "{line}. rinda kaut ko pieprasa no Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "{line}. rindā tiek izmantots objekts ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr ""
+"{line}. rindā tiek izmantotas datnes, sistēma vai cita programma ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "{line}. rindā tiek parādīts dialoglodziņš ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr ""
+"Rinda {line} izmanto vērtību, kas tiek saglabāta starp izsaukumiem ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Rinda {line} katrā izpildes reizē sniedz citu atbildi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Rinda {line} maina šūnu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Rinda {line} pāriet uz citu rindu ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Rinda {line}: funkcija atgriež vairāk nekā vienu vērtību ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Rinda {line} izmanto operatoru, kas nav konvertēts ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "Rinda {line} izmanto nosaukumu, kura nav darbgrāmatā ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Rinda {line}: {word} darbgrāmatā ir definēts vairāk nekā vienu reizi."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Rinda {line} izmanto kaut ko, kas vēl nav konvertēts ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Rinda {line} izsauc {word}, ko nevar konvertēt."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -871,7 +1190,8 @@ msgstr "Aģents pieprasa apstiprinājumu"
 msgid "Proceed with this action?"
 msgstr "Vai turpināt šo darbību?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Rīks: %s"
@@ -948,6 +1268,21 @@ msgstr "MCP serveris (darbojas)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP serveris (apturēts)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Atmiņas atjauninājums: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Atmiņas atjauninājums: atslēga %(key)s vērtība %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1724,6 +2059,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Šūnas {0} vērtība: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Atbildiet tikai ar tulkojumu sānjoslā. Neizsauciet un neizrakstiet nevienu "
+"rīku."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1734,10 +2077,6 @@ msgstr "Saruna saspiesta."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Nav ko saspiest."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Vēl nav ko saspiest (vēsture joprojām ir maza)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1834,9 +2173,18 @@ msgstr "Apturēts."
 msgid "Formula generation failed."
 msgstr "Formulas ģenerēšana neizdevās."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Rīks: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Modelis neatbalsta audio. Pārslēdzos uz STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Neizdevās ielādēt rīkus.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1866,6 +2214,36 @@ msgstr "Pabeidzu..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Izpilda delegātu (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Izpilda delegātu (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegāts (%(label)s) neizdevās: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegāts (%(label)s) nepabeigts: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegāts (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[deleģēts (%s): pabeigts]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Izpildu: delegate (%s)"
 
@@ -1879,8 +2257,23 @@ msgid "Stopped"
 msgstr "Apturēts"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Izpilda rīku: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Izpilda rīku: %(name)s ar %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Sasniegts maksimālais rīku ciklu skaits."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Šis meklēšanas vaicājums '%s' tiks nosūtīts uz Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4865,8 +5258,8 @@ msgid "Clear"
 msgstr "Notīrīt"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Konvertēt lapu uz Python"
+msgid "Convert"
+msgstr "Konvertēt"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5026,10 +5419,6 @@ msgstr "Izvades režīms"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Lūdzu, ievadiet rediģēšanas instrukcijas:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Saglabāt skaitļu formātus"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5196,7 +5585,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitācija"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Pieprasīt aģenta atļaujas"
@@ -6091,6 +6480,13 @@ msgstr ""
 "dzinēji to ignorē). Palieliniet to, lai izslēgtu nekvalitatīvu tekstu; 0.0 "
 "saglabā visu tekstu."
 
+msgid "Delete image after OCR"
+msgstr "Dzēst attēlu pēc OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "Noņemt avota attēlu no dokumenta pēc tam, kad OCR ievieto tā saturu."
+
 msgid "Document timeout (s)"
 msgstr "Dokumenta noildze (s)"
 
@@ -6102,10 +6498,3 @@ msgstr ""
 "Aptur Docling dokumenta apstrādi pēc šī sekunžu skaita. PDF saglabā līdz šim"
 " pabeigtās lapas; attēls nedod nekādu tekstu. Modeļa lejupielāde un ielāde "
 "netiek skaitīta. 0 izslēdz ierobežojumu."
-
-msgid "Delete image after OCR"
-msgstr "Dzēst attēlu pēc OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "Noņemt avota attēlu no dokumenta pēc tam, kad OCR ievieto tā saturu."

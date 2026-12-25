@@ -2495,10 +2495,9 @@ def test_import_refusal_includes_lineno_traceback_and_hint() -> None:
 
 
 def test_multiline_runtime_error_keeps_full_message() -> None:
-    res = sandbox_run("x = (\n    1 / 0\n)")
+    res = sandbox_run("raise ValueError('first\\nsecond')")
     assert res["status"] == "error"
-    assert "x = (\n    1 / 0\n)" in res["message"]
-    assert "ZeroDivisionError: division by zero" in res["message"]
+    assert res["message"].endswith("due to: ValueError: first\nsecond")
 
 
 def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
