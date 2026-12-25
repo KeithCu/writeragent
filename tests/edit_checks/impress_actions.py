@@ -404,9 +404,10 @@ def _make_ppt_master_native_enhance(view: ImpressSnap, rng: random.Random) -> Ca
     return Call(
         args={"project_path": str(proj_dir)},
         allowed=ImpressAllowed(slide_index=0, slide_fields=frozenset({"notes", "transition"})),
-        landed=lambda _b, after: (
+        landed=lambda before, after: (
             after["slides"][0]["notes"] == new_notes
-            and after["slides"][0]["transition"]["Effect"] == expected_effect
+            and after["slides"][0]["transition"]
+            == {**before["slides"][0]["transition"], "Effect": expected_effect}
         ),
     )
 

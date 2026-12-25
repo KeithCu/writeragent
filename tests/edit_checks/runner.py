@@ -16,7 +16,7 @@ from typing import Any, Generic
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.calc import CALC_APP, build_basic_document, sample_calc_snapshot
 from tests.edit_checks.calc_actions import ALL_CALC_ACTIONS, CALC_KNOWN_FAILURES, CALC_SETUP_BEFORE
-from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits, classify_known_failures
+from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, apply_setup, check_edits, classify_known_failures
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
     GENERIC_FAULTS_BY_NAME,
@@ -86,19 +86,6 @@ def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
     return TestingFactory.native_doc(ctx, doc_type=doc_type, hidden=(doc_type != "calc"))
 
 
-def _apply_setup(
-    ctx: Any,
-    doc: Any,
-    doc_type: str,
-    action_name: str,
-    setup_calls: Sequence[tuple[str, dict[str, Any]]],
-) -> None:
-    for tool_name, tool_args in setup_calls:
-        res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type=doc_type)
-        assert res.get("status") == "ok", f"setup {tool_name} for {action_name} failed: {res}"
-    doc.getUndoManager().clear()
-
-
 def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:
     """True when *doc* no longer matches *base_open* or an undo/refusal check failed."""
     return any(f.check in ("undo", "refused") for f in failures) or bool(app.differences(base_open, app.snapshot(doc), None))
@@ -124,7 +111,7 @@ def run_clean_action(
     else:
         doc.getUndoManager().clear()
     if setup_calls:
-        _apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
+        apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
         effective_saved = None
     else:
         effective_saved = initial_saved
@@ -161,7 +148,7 @@ def run_fault_step(
     else:
         doc.getUndoManager().clear()
     if setup_calls:
-        _apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
+        apply_setup(ctx, doc, app.doc_type, action.name, setup_calls)
         effective_saved = None
     else:
         effective_saved = initial_saved

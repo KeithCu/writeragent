@@ -158,6 +158,20 @@ def undo_titles(um: Any) -> tuple[str, ...]:
     return tuple(um.getAllUndoActionTitles() or ())
 
 
+def apply_setup(
+    ctx: Any,
+    doc: Any,
+    doc_type: str,
+    action_name: str,
+    setup_calls: Sequence[tuple[str, dict[str, Any]]],
+) -> None:
+    """Run precondition tool calls for *action_name* and clear the undo stack."""
+    for tool_name, tool_args in setup_calls:
+        res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type=doc_type)
+        assert res.get("status") == "ok", f"setup {tool_name} for {action_name} failed: {res}"
+    doc.getUndoManager().clear()
+
+
 def check_edits(
     ctx: Any,
     doc: Any,

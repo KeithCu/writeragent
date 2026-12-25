@@ -15,9 +15,9 @@ from unittest.mock import MagicMock, patch
 
 from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, libreoffice_version
+from plugin.tests.testing_utils import libreoffice_version
 from tests.edit_checks import impress
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_APP,
     IMPRESS_ACTIONS,
@@ -70,9 +70,10 @@ _IMPRESS_SKIP_SAVE_ACTIONS = frozenset({
     "slide_set_transition_duration",
 })
 
-# Every Impress action runs .odp save/reopen; this representative set also runs .pptx to cover
-# each content kind (added slide, placeholder text, notes, footer, comment, shape move/fill/text,
-# table cell and structure) while keeping native runtime within budget.
+# Every Impress action outside _IMPRESS_SKIP_SAVE_ACTIONS runs .odp save/reopen; this
+# representative set also runs .pptx to cover each content kind (added slide, placeholder text,
+# notes, footer, comment, shape move/fill/text, table cell and structure) while keeping native
+# runtime within budget.
 _IMPRESS_PPTX_ACTIONS = frozenset({
     "slide_add_end",
     "placeholder_set_title",
@@ -251,10 +252,7 @@ def _run_impress_actions(
             doc.getUndoManager().clear()
         setup_calls = _IMPRESS_SETUP_BEFORE.get(action.name, ())
         if setup_calls:
-            for tool_name, tool_args in setup_calls:
-                res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type="impress")
-                assert res.get("status") == "ok", f"setup {tool_name} for {action.name} failed: {res}"
-            doc.getUndoManager().clear()
+            apply_setup(ctx, doc, "impress", action.name, setup_calls)
             if design_saved_cache is None:
                 snap_for_make = impress_snapshot(doc)
                 design_saved_cache = (snap_for_make, _IMPRESS_ODP_APP.save_snapshots(ctx, doc))

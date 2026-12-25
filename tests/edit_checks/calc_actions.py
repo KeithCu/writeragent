@@ -1067,7 +1067,12 @@ def _make_cf_partial_overlap(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
                     after_cf = after["by_sheet"][sheet]["conditional"]
                     has_sub = any(
                         sub_label in item["ranges"]
-                        and any(r.get("style") == "Bad" for r in item["rules"])
+                        and any(
+                            r.get("operator") == 1  # ConditionFormatOperator.LESS
+                            and r.get("formula1") == "3"
+                            and r.get("style") == "Bad"
+                            for r in item["rules"]
+                        )
                         and all(orig in item["rules"] for orig in orig_rules)
                         for item in after_cf
                     )
@@ -1459,25 +1464,19 @@ def _make_name_edit_action(name: str, kind: str) -> Action[CalcSnap, Allowed]:
             return Call(
                 args={"name": nm, "scope": scope, "content": new_content},
                 allowed=allowed,
-                landed=lambda _b, after: any(
-                    i["scope"] == scope and i["name"] == nm and i["content"] == new_content for i in after["names"]
-                ),
+                landed=lambda _b, after: {**entry, "content": new_content} in after["names"],
             )
         if kind == "base":
             return Call(
                 args={"name": nm, "scope": scope, "base_cell": f"{scope}.B2"},
                 allowed=allowed,
-                landed=lambda _b, after: any(
-                    i["scope"] == scope and i["name"] == nm and i["base"] == (scope, 1, 1) for i in after["names"]
-                ),
+                landed=lambda _b, after: {**entry, "base": (scope, 1, 1)} in after["names"],
             )
         # flags
         return Call(
             args={"name": nm, "scope": scope, "flags": ["print_area"]},
             allowed=allowed,
-            landed=lambda _b, after: any(
-                i["scope"] == scope and i["name"] == nm and i["flags"] == 2 for i in after["names"]
-            ),
+            landed=lambda _b, after: {**entry, "flags": 2} in after["names"],
         )
 
     return Action(name, "named_range_edit", "names", make)
@@ -1561,10 +1560,11 @@ def _make_pivot_create_action(
             args["page_filters"] = page_filters
 
         expected_source = (source_sheet, src_sc, src_sr, src_ec, src_er)
+        expected_start = (dest_sheet, *parse_address(dest_cell))
 
         def landed(_b: CalcSnap, after: CalcSnap) -> bool:
             piv = next((p for p in after["by_sheet"][dest_sheet]["pivots"] if p["name"] == pivot_name), None)
-            if piv is None or piv.get("source") != expected_source:
+            if piv is None or piv.get("source") != expected_source or piv["output"][:3] != expected_start:
                 return False
             by_name = {f["name"]: f for f in piv["fields"]}
             if any(by_name.get(fld, {}).get("orientation") != "ROW" for fld in row_fields):
@@ -1632,8 +1632,7 @@ def _make_pivot_refresh(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
             pname = piv["name"]
 
             def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-                got = next((p for p in after["by_sheet"][sheet]["pivots"] if p["name"] == pname), None)
-                return got is not None and got["output"] == expected_output
+                return {**piv, "output": expected_output} in after["by_sheet"][sheet]["pivots"]
 
             return Call(
                 args={"name": pname, "sheet": sheet},
@@ -1670,7 +1669,7 @@ def _make_comment_edit(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
             allowed=Allowed(comments=frozenset({(sheet, addr)})),
             landed=lambda b, after: (
                 len(after["by_sheet"][sheet]["comments"]) == len(b["by_sheet"][sheet]["comments"])
-                and any(c["cell"] == addr and c["text"] == new_text for c in after["by_sheet"][sheet]["comments"])
+                and {**item, "text": new_text} in after["by_sheet"][sheet]["comments"]
             ),
         )
     return None

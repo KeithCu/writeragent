@@ -39,7 +39,7 @@ from tests.edit_checks.calc_actions import (
     CALC_SETUP_BEFORE as _SETUP_BEFORE,
 )
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
-from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
 from tests.testing_utils import reset_native_doc
 
 _SEED = 7
@@ -156,10 +156,7 @@ def _ensure_baseline(
             doc.getCurrentController().setActiveSheet(doc.getSheets().getByName("Sales"))
         setup_calls = _SETUP_BEFORE.get(action.name, ())
         if setup_calls:
-            for tool_name, tool_args in setup_calls:
-                res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type="calc")
-                assert res.get("status") == "ok", f"setup {tool_name} for {action.name} failed: {res}"
-            doc.getUndoManager().clear()
+            apply_setup(ctx, doc, "calc", action.name, setup_calls)
             snap_for_make = calc_snapshot(doc)
             init_saved = None
         else:

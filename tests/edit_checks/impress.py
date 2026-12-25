@@ -826,13 +826,13 @@ def impress_differences(
 
     if rule.master_op == "design":
         skip = (rule.master_name or "").lower()
-        b_by_name = {m["name"].lower(): m for m in _comparable_masters(before["masters"], include_used_by=False)}
-        a_by_name = {m["name"].lower(): m for m in _comparable_masters(after["masters"], include_used_by=False)}
-        for mname, bm in b_by_name.items():
-            if mname == skip or mname not in a_by_name:
-                continue
-            if bm != a_by_name[mname]:
-                diffs.extend(roundtrip_differences({f"masters[{bm['name']}]": bm}, {f"masters[{bm['name']}]": a_by_name[mname]}))
+        # Only the applied design's own master may appear, change, or be replaced.
+        b_masters, a_masters = (
+            [m for m in _comparable_masters(snap["masters"], include_used_by=False) if m["name"].lower() != skip]
+            for snap in (before, after)
+        )
+        if b_masters != a_masters:
+            diffs.extend(roundtrip_differences({"masters": b_masters}, {"masters": a_masters}))
     elif rule.master_op == "edit_hf":
         b_masters = _comparable_masters(before["masters"], include_used_by=True)
         a_masters = _comparable_masters(after["masters"], include_used_by=True)
@@ -840,7 +840,7 @@ def impress_differences(
             for m_pair in (b_masters[rule.master_index], a_masters[rule.master_index]):
                 m_pair["shapes"] = [
                     {k: v for k, v in shp.items() if k not in ("visible", "text")}
-                    if shp["type"] in _MASTER_DYNAMIC_PLACEHOLDERS
+                    if shp["type"] == "FooterShape"
                     else shp
                     for shp in m_pair["shapes"]
                 ]

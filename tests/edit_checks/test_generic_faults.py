@@ -13,6 +13,8 @@ from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
@@ -902,3 +904,25 @@ def test_runner_setup_before_resets_save_baseline_and_opens_calc_visibly() -> No
     ):
         assert run_clean_checks(None, [calc_suite, writer_suite]) == {"calc": [], "writer": []}
     assert seen_hidden == [("calc", False), ("writer", True)]
+
+
+@pytest.mark.parametrize("fault_name", ["undo_list_cleared", "lost_on_saving"])
+def test_noop_non_undoable_action_is_inapplicable_for_undo_clear_and_lost_save(fault_name: str) -> None:
+    """An action that changes nothing and records no undo step is inapplicable for undo_list_cleared and lost_on_saving."""
+    doc = _FakeDoc(_initial_state())
+    app = _make_fake_app()
+    noop_action = Action(
+        name="noop_read_only",
+        tool="noop_read_only",
+        area="items",
+        make=lambda _v, _r: Call(
+            args={},
+            allowed={"items": 0, "parts": frozenset()},
+            landed=lambda _b, _a: True,
+            expect_undo=False,
+        ),
+    )
+
+    with patch("tests.edit_checks.generic_faults.TestingFactory.execute_tool", return_value={"status": "ok"}):
+        outcome = run_generic_fault(None, doc, app, noop_action, GENERIC_FAULTS_BY_NAME[fault_name], seed=0)
+    assert outcome.status == "inapplicable", outcome

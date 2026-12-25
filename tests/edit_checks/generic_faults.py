@@ -670,7 +670,11 @@ def run_generic_fault(
             if app.undo_cleared(res):
                 inapplicable_reason = "action intentionally clears undo"
                 return res
-            target_doc.getUndoManager().clear()
+            um = target_doc.getUndoManager()
+            if not undo_titles(um):
+                inapplicable_reason = "undo list is already empty"
+                return res
+            um.clear()
             return res
 
         wrapped_exec = exec_undo_cleared
@@ -715,6 +719,9 @@ def run_generic_fault(
             res = real_exec(target_doc, *args, **kwargs)
             if res.get("status") != "ok":
                 inapplicable_reason = f"tool returned status {res.get('status')!r}"
+                return res
+            if not app.differences(before, app.snapshot(target_doc), None):
+                inapplicable_reason = "action leaves the document unchanged"
                 return res
             cleared_undo = app.undo_cleared(res)
             added_for_save = 0 if cleared_undo else _added_undo_steps(titles_before, undo_titles(um))

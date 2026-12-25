@@ -9,8 +9,11 @@ from __future__ import annotations
 import copy
 import random
 
+import pytest
+
 from plugin.calc.address_utils import format_address
 from tests.edit_checks import calc, calc_actions as ca
+from tests.edit_checks.core import Action
 
 
 def _rng() -> random.Random:
@@ -103,6 +106,9 @@ def test_pivot_refresh_requires_stale_output_and_skips_up_to_date() -> None:
     refreshed = copy.deepcopy(v)
     refreshed["by_sheet"]["Summary"]["pivots"][0]["output"] = ("Summary", 2, 0, 3, 6)
     assert call.landed(v, refreshed)
+    mutated_fields = copy.deepcopy(refreshed)
+    mutated_fields["by_sheet"]["Summary"]["pivots"][0]["fields"][1]["function"] = "COUNT"
+    assert not call.landed(v, mutated_fields)
     # Once up to date, pivot_refresh returns None rather than issuing a no-op.
     assert ca.PIVOT_REFRESH.make(refreshed, _rng()) is None
 
@@ -229,3 +235,85 @@ def test_write_block_with_blanks_catches_lost_look_on_occupied_cells() -> None:
     after = copy.deepcopy(v)
     after["by_sheet"]["Costs"]["cells"]["A3"]["look"]["CharWeight"] = 150.0
     assert calc.calc_differences(v, after, call.allowed) != []
+
+
+def test_cf_partial_overlap_checks_added_rule_operator_and_formula() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.CF_ADD_PARTIAL_OVERLAP.make(v, _rng())
+    assert call is not None
+    orig = copy.deepcopy(v["by_sheet"]["Sales"]["conditional"][0]["rules"])
+
+    def _after_with(new_rule: dict[str, object]) -> calc.CalcSnap:
+        after = copy.deepcopy(v)
+        after["by_sheet"]["Sales"]["conditional"] = [
+            {"ranges": ["B3:B4"], "rules": copy.deepcopy(orig)},
+            {"ranges": ["B2:B3"], "rules": [*copy.deepcopy(orig), new_rule]},
+        ]
+        return after
+
+    assert call.landed(v, _after_with({"type": 0, "operator": 1, "formula1": "3", "formula2": "0", "style": "Bad"}))
+    assert not call.landed(v, _after_with({"type": 0, "operator": 1, "formula1": "999", "formula2": "0", "style": "Bad"}))
+    assert not call.landed(v, _after_with({"type": 0, "operator": 2, "formula1": "3", "formula2": "0", "style": "Bad"}))
+
+
+@pytest.mark.parametrize(
+    ("action", "field", "expected_val"),
+    [
+        (ca.NAME_EDIT_CONTENT, "content", "$Sales.$B$2:$B$3"),
+        (ca.NAME_EDIT_BASE, "base", ("Sales", 1, 1)),
+        (ca.NAME_EDIT_FLAGS, "flags", 2),
+    ],
+)
+def test_name_edit_preserves_other_fields(
+    action: Action[calc.CalcSnap, calc.Allowed], field: str, expected_val: object
+) -> None:
+    v = calc.sample_calc_snapshot()
+    call = action.make(v, _rng())
+    assert call is not None
+    ok = copy.deepcopy(v)
+    ok["names"][1][field] = expected_val
+    assert call.landed(v, ok)
+
+    corruptions = {"content": "$Sales.$A$1", "base": ("Sales", 9, 9), "flags": 7}
+    for other_field, bad_val in corruptions.items():
+        if other_field == field:
+            continue
+        corrupted = copy.deepcopy(ok)
+        corrupted["names"][1][other_field] = bad_val
+        assert not call.landed(v, corrupted)
+
+
+def test_pivot_create_checks_output_start_cell() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.PIVOT_CREATE_PLAIN.make(v, _rng())
+    assert call is not None
+    piv = {
+        "name": "CostsPivot",
+        "source": ("Costs", 0, 0, 1, 2),
+        "output": ("Summary", 2, 9, 3, 14),
+        "fields": [
+            {"name": "Item", "orientation": "ROW", "function": "AUTO"},
+            {"name": "Cost", "orientation": "DATA", "function": "SUM"},
+        ],
+        "filter": [],
+    }
+    good = copy.deepcopy(v)
+    good["by_sheet"]["Summary"]["pivots"].append(copy.deepcopy(piv))
+    assert call.landed(v, good)
+
+    shifted = copy.deepcopy(v)
+    shifted["by_sheet"]["Summary"]["pivots"].append({**piv, "output": ("Summary", 5, 9, 6, 14)})
+    assert not call.landed(v, shifted)
+
+
+def test_comment_edit_preserves_author() -> None:
+    v = calc.sample_calc_snapshot()
+    call = ca.COMMENT_EDIT.make(v, _rng())
+    assert call is not None
+    good = copy.deepcopy(v)
+    good["by_sheet"]["Sales"]["comments"][0]["text"] = call.args["text"]
+    assert call.landed(v, good)
+
+    wrong_author = copy.deepcopy(good)
+    wrong_author["by_sheet"]["Sales"]["comments"][0]["author"] = "Someone Else"
+    assert not call.landed(v, wrong_author)
