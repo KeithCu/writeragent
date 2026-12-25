@@ -44,6 +44,8 @@ ALLOWED_BARE_CLOSE: set[str] = {
     # The close helpers themselves: every other test closes UNO docs through these.
     "tests/testing_utils.py::close_draw_family_doc",
     "tests/testing_utils.py::TestingFactory.close_doc",
+    # Mirrors close_draw_family_doc on POSIX while closing on the VCL main thread.
+    "tests/edit_checks/impress.py::open_draw_doc",
     # Test stub class, not a UNO document.
     "tests/doc_stubs.py::CalcDocStub.dispose",
 }

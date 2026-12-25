@@ -12,6 +12,7 @@ import uno
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import enum_has_more
@@ -1357,6 +1358,91 @@ def test_footnote_settings_start_at_one_based_and_validates_names_uno(ctx, doc):
     assert bad["status"] == "error" and bad.get("code") == "INVALID_PARAM", bad
     assert bad["updated_properties"] == [], bad
     assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_is_one_undo_step_and_rolls_back_uno(ctx, doc):
+    """footnote_update_settings groups multiple properties into one undo step and rolls back on failure."""
+    tctx = native_writer_tool_context(doc, ctx)
+    initial = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "[", "Suffix": "]", "StartAt": 5},
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    reverted = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+    assert reverted["Prefix"] == initial["Prefix"]
+    assert reverted["Suffix"] == initial["Suffix"]
+    assert reverted["StartAt"] == initial["StartAt"]
+
+    um.clear()
+    bad = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "(", "NumberingType": -1},
+    )
+    assert bad["status"] == "error", bad
+    assert bad["updated_properties"] == [], bad
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == initial["Prefix"]
+    assert undo_titles(doc) == ()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_char_styles_undo_and_rollback_uno(ctx, doc):
+    """CharStyleName and AnchorCharStyleName revert on Undo and on mid-batch rollback."""
+    doc.getText().setString("Body ")
+    _insert_note(doc, "footnote", "note body")
+    tctx = native_writer_tool_context(doc, ctx)
+    um = doc.getUndoManager()
+
+    for prop_name, expected_default in (
+        ("CharStyleName", "Footnote Symbol"),
+        ("AnchorCharStyleName", "Footnote anchor"),
+    ):
+        before_settings = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+        assert before_settings[prop_name] == expected_default, before_settings
+
+        um.clear()
+        res = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={prop_name: "Emphasis"})
+        assert res["status"] == "ok", res
+        assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"][prop_name] == "Emphasis"
+
+        um.undo()
+        # Writing another setting re-reads the pool id on AnchorCharStyleName (where a bare
+        # getPropertyValue right after Undo can still show the old name even if the pool id stayed).
+        probe_set = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"Prefix": "p"})
+        assert probe_set["status"] == "ok", probe_set
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"][prop_name] == expected_default
+        um.undo()
+
+        # Rollback when a later property fails in the same call must also restore the style.
+        um.clear()
+        bad = FootnotesSettingsUpdate().execute(
+            tctx,
+            note="footnote",
+            properties={"Prefix": "(", prop_name: "Emphasis", "NumberingType": -1},
+        )
+        assert bad["status"] == "error", bad
+        assert bad["updated_properties"] == [], bad
+        assert not bad["message"].rstrip().endswith(":"), bad["message"]
+        assert undo_titles(doc) == ()
+
+        probe_after_rb = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"Prefix": "q"})
+        assert probe_after_rb["status"] == "ok", probe_after_rb
+        after_rb = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+        assert after_rb[prop_name] == expected_default, after_rb
+        um.undo()
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
 
 
 @native_test

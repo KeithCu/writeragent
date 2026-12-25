@@ -18,7 +18,7 @@ from tests.edit_checks.calc import (
     Allowed,
     CalcSnap,
 )
-from tests.edit_checks.faults import PlantedFault
+from tests.edit_checks.core import PlantedFault
 
 _SAVE_ONLY_ADDR = ("Costs", 0, 0)  # Costs.A1, left unchanged by WRITE_VALUE on a numeric cell
 _SAVE_WRITTEN_ADDR = ("Costs", 1, 1)  # Costs.B2, the cell WRITE_VALUE edits
@@ -145,25 +145,29 @@ def fault_two_undo_steps(doc: Any) -> None:
 
 def fault_value_gone_only_in_saved_file(doc: Any) -> None:
     """Clear an untouched value strictly around export so only the saved file differs."""
-    sheet_name, col, row = _SAVE_ONLY_ADDR
-    doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setString("")
+    with UndoLock(doc):
+        sheet_name, col, row = _SAVE_ONLY_ADDR
+        doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setString("")
 
 
 def _restore_saved_only_value(doc: Any) -> None:
-    sheet_name, col, row = _SAVE_ONLY_ADDR
-    doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setString("Item")
+    with UndoLock(doc):
+        sheet_name, col, row = _SAVE_ONLY_ADDR
+        doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setString("Item")
 
 
 def fault_written_value_wrong_in_saved_file(doc: Any) -> None:
     """Write a wrong value into the edited cell strictly around export."""
-    sheet_name, col, row = _SAVE_WRITTEN_ADDR
-    doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setValue(999)
+    with UndoLock(doc):
+        sheet_name, col, row = _SAVE_WRITTEN_ADDR
+        doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setValue(999)
 
 
 def _restore_written_value(doc: Any) -> None:
-    sheet_name, col, row = _SAVE_WRITTEN_ADDR
-    cell = doc.getSheets().getByName(sheet_name).getCellByPosition(col, row)
-    cell.setValue(4.0)
+    with UndoLock(doc):
+        sheet_name, col, row = _SAVE_WRITTEN_ADDR
+        cell = doc.getSheets().getByName(sheet_name).getCellByPosition(col, row)
+        cell.setValue(4.0)
 
 
 def fault_rename_overwrites_cells(doc: Any) -> None:

@@ -220,9 +220,11 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
     thread drops the last reference to a shape proxy (``SvxShape::~SvxShape``,
     ``svx/source/unodraw/unoshape.cxx``) during document teardown, heap corruption aborts soffice.
     Holding strong references here keeps ``pyunoGCThread`` from dropping the last ref on ``clear()``,
-    and releasing callbacks synchronously at ``OnPrepareUnload`` (UI close, before the save dialog)
-    and ``XCloseListener.notifyClosing`` (programmatic ``close(True)`` / ``dispose()``, before
-    ``SfxBaseModel::dispose``) frees the proxies while the document is still intact.
+    and releasing callbacks synchronously at ``OnUnload`` (after a UI close is confirmed, from
+    ``SfxBaseController::dispose`` in ``sfx2/source/view/sfxbasecontroller.cxx:906``, before the
+    model is disposed) and ``XCloseListener.notifyClosing`` (programmatic ``close(True)`` /
+    ``dispose()``, before ``SfxBaseModel::dispose``) frees the proxies while the document is still
+    intact.
     """
 
     _uid: str
@@ -247,9 +249,10 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
             action.release()
 
     def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
-        if Event.EventName == "OnPrepareUnload":
-            # Stay registered: if the user cancels the close dialog, actions added later
-            # on this still-open document must still be released when it eventually closes.
+        if Event.EventName == "OnUnload":
+            # OnPrepareUnload is not used because it fires before the save dialog
+            # (SfxObjectShell::PrepareClose, sfx2/source/doc/objxtor.cxx:578), which the user
+            # can cancel. The registry stays registered here because notifyClosing unregisters it.
             self.release_actions(unregister=False)
 
     def on_notify_closing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature

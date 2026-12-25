@@ -18,6 +18,7 @@ import tempfile
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.writer.style_apply import StyleFormatText
@@ -415,3 +416,104 @@ def test_style_update_after_get_info_preserves_inherited_properties_uno(ctx, doc
     assert res["status"] == "ok", res
     assert "CharFontName" in res.get("unchanged_inherited", []), res
     assert h1.getPropertyState("CharFontName").value == "DEFAULT_VALUE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_update_is_one_undo_step_uno(ctx, doc):
+    """Updating multiple properties in style_update lands in one undo step."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    created = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    para_styles.insertByName("UndoStyleTest", created)
+    style = para_styles.getByName("UndoStyleTest")
+
+    orig_weight = style.getPropertyValue("CharWeight")
+    orig_color = int(style.getPropertyValue("CharColor"))
+    orig_adjust = int(style.getPropertyValue("ParaAdjust"))
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = StyleUpdate().execute(
+        tool_ctx,
+        style="UndoStyleTest",
+        family="ParagraphStyles",
+        property_updates={"CharWeight": 150.0, "CharColor": "#FF0000", "ParaAdjust": "center"},
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    assert style.getPropertyValue("CharWeight") == orig_weight
+    assert int(style.getPropertyValue("CharColor")) == orig_color
+    assert int(style.getPropertyValue("ParaAdjust")) == orig_adjust
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_update_parent_is_one_undo_step_uno(ctx, doc):
+    """style_update records parent_style changes in the undo step, both with properties and alone."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.getText().setString("earlier")
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    created = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    para_styles.insertByName("UndoParentTest", created)
+    style = para_styles.getByName("UndoParentTest")
+    assert style.getParentStyle() == ""
+
+    um = doc.getUndoManager()
+    before = undo_titles(doc) or ()
+
+    # Parent + property: one undo reverts both.
+    res = StyleUpdate().execute(
+        tool_ctx,
+        style="UndoParentTest",
+        family="ParagraphStyles",
+        parent_style="Heading",
+        property_updates={"CharWeight": 150.0},
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == len(before) + 1, undo_titles(doc)
+    assert style.getParentStyle() == "Heading"
+    assert style.getPropertyValue("CharWeight") == 150.0
+
+    um.undo()
+    assert style.getParentStyle() == ""
+    assert style.getPropertyState("CharWeight").value == "DEFAULT_VALUE"
+    assert (undo_titles(doc) or ()) == before
+
+    um.redo()
+    assert style.getParentStyle() == "Heading"
+    assert style.getPropertyValue("CharWeight") == 150.0
+    um.undo()
+
+    # Parent only (from ''): one undo reverts parent without touching earlier typing.
+    before_parent = undo_titles(doc) or ()
+    res_only = StyleUpdate().execute(
+        tool_ctx,
+        style="UndoParentTest",
+        family="ParagraphStyles",
+        parent_style="Text body",
+    )
+    assert res_only["status"] == "ok", res_only
+    after_parent = undo_titles(doc) or ()
+    assert len(after_parent) == len(before_parent) + 1, after_parent
+    assert style.getParentStyle() == "Text body"
+
+    # No-op repeat with the same parent adds no undo step.
+    res_noop = StyleUpdate().execute(
+        tool_ctx,
+        style="UndoParentTest",
+        family="ParagraphStyles",
+        parent_style="Text body",
+    )
+    assert res_noop["status"] == "ok", res_noop
+    assert (undo_titles(doc) or ()) == after_parent
+
+    um.undo()
+    assert style.getParentStyle() == ""
+    assert doc.getText().getString() == "earlier"
+    assert (undo_titles(doc) or ()) == before_parent
+
+    um.redo()
+    assert style.getParentStyle() == "Text body"
