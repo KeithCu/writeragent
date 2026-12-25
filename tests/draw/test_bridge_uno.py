@@ -363,6 +363,14 @@ def test_slide_move_fallback_carries_comments_footer_and_visible(ctx, doc):
     p0.setPropertyValue("IsDateTimeFixed", True)
     p0.setPropertyValue("IsPageNumberVisible", True)
     p0.setPropertyValue("Visible", False)
+    p0.setPropertyValue("IsBackgroundVisible", False)
+    p0.setPropertyValue("IsBackgroundObjectsVisible", False)
+    p0.setPropertyValue("TransitionType", 1)
+    p0.setPropertyValue("TransitionSubtype", 2)
+    p0.setPropertyValue("TransitionDirection", False)
+    p0.setPropertyValue("TransitionFadeColor", 0x123456)
+    p0.setPropertyValue("HighResDuration", 2.5)
+    p0.setPropertyValue("LoopSound", True)
 
     bridge = DrawBridge(doc, ctx=ctx)
     with patch.object(bridge, "_try_native_move", return_value=False):
@@ -377,9 +385,22 @@ def test_slide_move_fallback_carries_comments_footer_and_visible(ctx, doc):
     assert dest.getPropertyValue("IsDateTimeFixed") is True
     assert dest.getPropertyValue("IsPageNumberVisible") is True
     assert dest.getPropertyValue("Visible") is False
-    assert _page_comments(pages.getByIndex(0)) == []
-    assert pages.getByIndex(0).getPropertyValue("FooterText") == ""
-    assert pages.getByIndex(0).getPropertyValue("Visible") is True
+    assert dest.getPropertyValue("IsBackgroundVisible") is False
+    assert dest.getPropertyValue("IsBackgroundObjectsVisible") is False
+    assert dest.getPropertyValue("TransitionType") == 1
+    assert dest.getPropertyValue("TransitionSubtype") == 2
+    assert dest.getPropertyValue("TransitionDirection") is False
+    assert dest.getPropertyValue("TransitionFadeColor") == 0x123456
+    assert dest.getPropertyValue("HighResDuration") == 2.5
+    assert dest.getPropertyValue("LoopSound") is True
+    first = pages.getByIndex(0)
+    assert _page_comments(first) == []
+    assert first.getPropertyValue("FooterText") == ""
+    assert first.getPropertyValue("Visible") is True
+    assert first.getPropertyValue("IsBackgroundVisible") is True
+    assert first.getPropertyValue("IsBackgroundObjectsVisible") is True
+    assert first.getPropertyValue("TransitionFadeColor") == 0
+    assert first.getPropertyValue("LoopSound") is False
 
     # Also pin fallback refusal for animations on Impress.
     _add_shape_animation(ctx, doc, pages.getByIndex(0))
@@ -414,5 +435,35 @@ def test_draw_fallback_carries_comments_and_refuses_background(ctx, doc):
     refused_data = refused if isinstance(refused, dict) else json.loads(refused)
     assert refused_data.get("status") == "error", refused_data
     assert "background" in (refused_data.get("message") or "").lower(), refused_data
+    assert "pane" in (refused_data.get("message") or "").lower(), refused_data
     assert _names(pages) == ["Two", "One"]
     assert _bg_color(pages.getByIndex(1)) == 0x0088FF
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_move_after_deleting_first_slide_under_drain_owner(ctx, doc):
+    """Deleting slide 0 leaves a stale pane selection entry; hopping pages keeps native move working."""
+    from plugin.framework import async_drain_guard
+    from plugin.framework.vcl_pumping import process_events_to_idle
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+    _set_solid_bg(doc, pages.getByIndex(2), 0xFF0000)
+
+    try:
+        with async_drain_guard.drain_owner_scope("stream"):
+            deleted = _exec(doc, ctx, "slide_delete", {"page": 0})
+            assert deleted.get("status") == "ok", deleted
+            moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+            assert moved.get("status") == "ok", moved
+
+        assert _names(pages) == ["C", "D", "B"]
+        assert _bg_color(pages.getByIndex(0)) == 0xFF0000
+        assert _bg_color(pages.getByIndex(2)) is None
+    finally:
+        # Flush the visible Slide Pane's queued selection/preview events before closing the frame.
+        process_events_to_idle(ctx, rounds=2, force=True)

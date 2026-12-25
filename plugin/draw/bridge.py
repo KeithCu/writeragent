@@ -107,6 +107,7 @@ def _replace_annotations(page: Any, snapshots: list[tuple[str, str, Any, str, An
             ann.Size = size
         text_range = uno_read(lambda: ann.TextRange, None)
         if text_range is not None:
+            # Plain text only via getString/setString; character formatting inside comments is not preserved.
             text_range.setString(text)
 
 
@@ -208,19 +209,22 @@ def _impress_view_command(controller: Any) -> str | None:
     return ".uno:SlideMasterPage" if is_master else ".uno:NormalMultiPaneGUI"
 
 
-def _has_multi_slide_selection(controller: Any) -> bool:
-    if not hasattr(controller, "getSlideSorterSelection"):
-        return False
-    sel = uno_read(lambda: controller.getSlideSorterSelection(), None)
-    return isinstance(sel, (tuple, list)) and len(sel) > 1
-
-
-def _select_slide_for_move(controller: Any, page: Any, *, in_sorter: bool) -> None:
+def _select_slide_for_move(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
+    if not in_sorter:
+        # Hopping through another slide before selecting page triggers
+        # CurrentSlideManager::NotifyCurrentSlideChange
+        # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx),
+        # which makes the slide/page pane clear any multi-slide or stale
+        # post-delete selection and select only page. A move always has >= 2 slides.
+        other = pages.getByIndex(1 if uno_same(pages.getByIndex(0), page) else 0)
+        controller.setCurrentPage(other)
+        controller.setCurrentPage(page)
+        return
     controller.setCurrentPage(page)
     # CurrentSlideManager::SwitchCurrentSlide (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx:126)
     # returns early when page is already current, leaving any multi-selection intact.
     # SdUnoSlideView::select clears the selection and selects only the given XDrawPage sequence.
-    if in_sorter and uno is not None and hasattr(controller, "select"):
+    if uno is not None and hasattr(controller, "select"):
         uno.invoke(controller, "select", (uno.Any("[]com.sun.star.drawing.XDrawPage", (page,)),))
 
 
@@ -613,10 +617,9 @@ class DrawBridge:
         prev_page = self._controller_page()
         in_sorter = _is_slide_sorter(controller)
 
-        if in_sorter or not _has_multi_slide_selection(controller):
-            if self._run_move_commands(uno_ctx, controller, pages, source, from_index, to_index, in_sorter=in_sorter):
-                self._restore_controller_page(controller, prev_page)
-                return True
+        if self._run_move_commands(uno_ctx, controller, pages, source, from_index, to_index, in_sorter=in_sorter):
+            self._restore_controller_page(controller, prev_page)
+            return True
 
         # Only Impress has a DiaMode slide sorter view; Draw relies on its left pane.
         # Skip DiaMode when a VCL drain owner is active because HandleModeChangeSlot
@@ -634,7 +637,7 @@ class DrawBridge:
                     uno_ctx, controller, pages, source, from_index, to_index, in_sorter=True
                 )
         except Exception as exc:
-            if is_disposal(exc):
+            if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
                 raise
             log.debug("move_slide native DiaMode dispatch failed: %s", exc)
         finally:
@@ -666,7 +669,7 @@ class DrawBridge:
         expected = list(initial)
         cur = from_index
         try:
-            _select_slide_for_move(controller, source, in_sorter=in_sorter)
+            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
             for cmd in _move_commands(from_index, to_index, count):
                 nxt = _step_target(cur, cmd, count)
                 next_order = list(expected)
@@ -675,15 +678,25 @@ class DrawBridge:
                 if not _order_matches(pages, next_order):
                     if not _order_matches(pages, initial):
                         self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
+                        if not _order_matches(pages, initial):
+                            raise PageExchangeRollbackError(
+                                "Native slide move produced an unexpected order and could not restore "
+                                "the original slide order. The deck may be partially reordered."
+                            )
                     return False
                 expected = next_order
                 cur = nxt
         except Exception as exc:
-            if is_disposal(exc):
+            if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
                 raise
             log.debug("move_slide native dispatch failed: %s", exc)
-            if cur != from_index:
+            if not _order_matches(pages, initial):
                 self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
+                if not _order_matches(pages, initial):
+                    raise PageExchangeRollbackError(
+                        "Native slide move failed and could not restore the original slide order. "
+                        "The deck may be partially reordered. Original error: %s" % exc
+                    ) from exc
             return False
         return cur == to_index
 
@@ -706,7 +719,7 @@ class DrawBridge:
         if actual < 0 or actual == target_index:
             return
         try:
-            _select_slide_for_move(controller, source, in_sorter=in_sorter)
+            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
             for cmd in _move_commands(actual, target_index, count):
                 execute_dispatch(uno_ctx, controller, cmd)
         except Exception as exc:
@@ -736,7 +749,9 @@ class DrawBridge:
             if blockers:
                 raise SlideMoveUnsupportedError(
                     "Cannot move slide without LibreOffice's native slide move: "
-                    "slide %d has %s that the fallback cannot carry over." % (idx, " and ".join(blockers))
+                    "slide %d has %s that the fallback cannot carry over. "
+                    "Open the Slide Pane in Normal view (or Page Pane in Draw) and try again."
+                    % (idx, " and ".join(blockers))
                 )
 
     def _bubble_page(self, pages: Any, start: int, dest: int) -> None:
@@ -943,17 +958,29 @@ class DrawBridge:
         # Background is an SfxItem from the source pool; copying it aborts
         # soffice (handled before fallback by _check_fallback_movable). Layout
         # and MasterPage are references this document owns. The remaining keys
-        # are scalar transition, visibility, footer, date/time, and slide number
-        # properties from aDrawPagePropertyMap_Impl (sd/source/ui/unoidl/unopage.cxx).
+        # are scalar transition, sound, visibility, master-background visibility,
+        # footer, date/time, and slide number properties from
+        # aDrawPagePropertyMap_Impl (sd/source/ui/unoidl/unopage.cxx).
+        # Transition* follows Effect because writing Effect also sets type and
+        # subtype; HighResDuration avoids Duration's integer rounding
+        # (sd/source/ui/unoidl/unopage.cxx:1100-1105).
         props = (
             "Layout",
             "MasterPage",
             "Effect",
+            "TransitionType",
+            "TransitionSubtype",
+            "TransitionDirection",
+            "TransitionFadeColor",
             "Speed",
-            "Duration",
+            "HighResDuration",
             "Change",
             "TransitionDuration",
+            "Sound",
+            "LoopSound",
             "Visible",
+            "IsBackgroundVisible",
+            "IsBackgroundObjectsVisible",
             "IsFooterVisible",
             "FooterText",
             "IsPageNumberVisible",

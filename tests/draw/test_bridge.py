@@ -1781,3 +1781,72 @@ def test_move_slide_native_settles_async_diamode_and_skips_when_drain_owned() ->
         assert bridge.move_slide(2, 0) is True
     assert ".uno:DiaMode" not in dispatched
     assert [p.Name for p in pages.pages] == ["A", "B", "C"]
+
+
+def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> None:
+    from plugin.draw.bridge import PageExchangeRollbackError
+
+    slide_view_impl = "com.sun.star.comp.sd.SdUnoSlideView"
+
+    class _SubCtrl:
+        def __init__(self, impl: str) -> None:
+            self._impl = impl
+
+        def getImplementationName(self) -> str:
+            return self._impl
+
+    class _WrongMoveController(_ViewController):
+        def __init__(self, page: _MovePage, impl: str) -> None:
+            super().__init__(page)
+            self.impl = impl
+
+        def getFrame(self) -> object:
+            return object()
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl(self.impl)
+            if name == "DrawViewMode":
+                return "DRAW"
+            if name == "IsMasterPageMode":
+                return False
+            raise AttributeError(name)
+
+    class _ImpressWrongMoveDoc(_ViewDoc):
+        def supportsService(self, name: str) -> bool:
+            return name in (IMPRESS_DOCUMENT_SERVICE, DRAW_DOCUMENT_SERVICE)
+
+    # Direct view: command moves index 1 instead of source (index 0); undo sees source still at 0.
+    pages = _named_deck("A", "B", "C", "D")
+    ctrl = _WrongMoveController(pages.pages[0], "com.sun.star.comp.sd.SdUnoDrawView")
+    bridge = DrawBridge(_ImpressWrongMoveDoc(pages, ctrl), ctx=object())
+
+    def _move_wrong_slide(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        if cmd == ".uno:MovePageDown":
+            pages.pages.insert(2, pages.pages.pop(1))
+
+    with (
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_slide),
+        pytest.raises(PageExchangeRollbackError, match="partially reordered"),
+    ):
+        bridge.move_slide(0, 1)
+
+    # DiaMode route: PageExchangeRollbackError must propagate instead of falling back, and view restores.
+    pages2 = _named_deck("A", "B", "C", "D")
+    ctrl2 = _WrongMoveController(pages2.pages[0], "com.sun.star.comp.sd.SdUnoDrawView")
+    bridge2 = DrawBridge(_ImpressWrongMoveDoc(pages2, ctrl2), ctx=object())
+
+    def _move_wrong_in_diamode(_ctx: Any, controller: _WrongMoveController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        if cmd == ".uno:DiaMode":
+            controller.impl = slide_view_impl
+        elif cmd == ".uno:NormalMultiPaneGUI":
+            controller.impl = "com.sun.star.comp.sd.SdUnoDrawView"
+        elif controller.impl == slide_view_impl and cmd == ".uno:MovePageDown":
+            pages2.pages.insert(2, pages2.pages.pop(1))
+
+    with (
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_in_diamode),
+        pytest.raises(PageExchangeRollbackError, match="partially reordered"),
+    ):
+        bridge2.move_slide(0, 1)
+    assert ctrl2.impl == "com.sun.star.comp.sd.SdUnoDrawView"
