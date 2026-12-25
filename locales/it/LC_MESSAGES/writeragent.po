@@ -237,8 +237,8 @@ msgstr ""
 #: plugin/audio/stt_service.py
 msgid "No language-model client is available for endpoint speech-to-text."
 msgstr ""
-"Nessun client di modello linguistico disponibile per l'endpoint di sintesi "
-"vocale."
+"Nessun client di modello linguistico disponibile per l'endpoint di "
+"riconoscimento vocale."
 
 #: plugin/audio/tts_endpoint.py
 #, python-brace-format
@@ -5658,7 +5658,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravità"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Richiedi autorizzazioni per l'agente"
@@ -5707,7 +5707,7 @@ msgid ""
 "Speech-to-text model when STT Provider is LLM Endpoint and the chat model "
 "cannot take audio input."
 msgstr ""
-"Modello di sintesi vocale quando il provider STT è un endpoint LLM e il "
+"Modello di riconoscimento vocale quando il provider STT è un endpoint LLM e il "
 "modello di chat non può accettare input audio."
 
 msgid "Local Model"

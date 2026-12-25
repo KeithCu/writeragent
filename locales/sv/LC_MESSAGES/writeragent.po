@@ -5562,7 +5562,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitation"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Fråga om agentbehörigheter"

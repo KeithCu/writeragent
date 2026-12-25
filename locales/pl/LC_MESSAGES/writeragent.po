@@ -2009,7 +2009,7 @@ msgstr "zwięzłe"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compact older chat history now"
-msgstr "Zarchiwizuj starszą historię czatu teraz"
+msgstr "Skompresuj starszą historię czatu teraz"
 
 #: plugin/chatbot/slash_commands.py
 msgid "undo"
@@ -5616,7 +5616,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antygrawitacja"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Monit o uprawnienia agenta"

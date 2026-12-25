@@ -384,7 +384,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Ümberkirjutamisel said märgid enne teksti loomist otsa. Proovige uuesti või "
+"Ümberkirjutamisel said tokenid enne teksti loomist otsa. Proovige uuesti või "
 "lühendage valikut."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -2117,7 +2117,7 @@ msgstr ""
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
 msgid "Target cell: {0} on sheet \"{1}\"."
-msgstr "Sihtlahter: {0 lehel \"{1}\"."
+msgstr "Sihtlahter: {0} lehel \"{1}\"."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2283,9 +2283,9 @@ msgid ""
 "so the answer may be incomplete. Use a model or setting with at least {1} "
 "tokens for better results.\n"
 msgstr ""
-"Hoiatus: mudeli kontekstiaken ({0} märki) on veebiuuringute jaoks väike, "
+"Hoiatus: mudeli kontekstiaken ({0} tokenit) on veebiuuringute jaoks väike, "
 "seega võib vastus olla puudulik. Paremate tulemuste saamiseks kasutage "
-"mudelit või sätet, millel on vähemalt {1} märki.\n"
+"mudelit või sätet, millel on vähemalt {1} tokenit.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
@@ -3113,7 +3113,7 @@ msgid ""
 "the tunnel token could not be read (keyring locked?). Unlock it, then stop "
 "and start the MCP server."
 msgstr ""
-"tunneli märksõna lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage "
+"tunneli tokeni lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage "
 "see, seejärel peatage ja käivitage MCP-server uuesti."
 
 #: plugin/mcp_server/tunnel.py
@@ -3154,7 +3154,7 @@ msgstr "Tunneli testrežiim: {0} pakkuja simuleerimine õnnestus."
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid "Unknown tunnel provider: {0}"
-msgstr "Tundelipakkuja on tundmatu: {0}"
+msgstr "Tunnelipakkuja on tundmatu: {0}"
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -4314,7 +4314,7 @@ msgid ""
 msgstr ""
 "Pythonit ei leitud. Kasuta venv-juurkataloogi (kaust, mis sisaldab bin/ või "
 "Scripts/), bin/ või Scripts/ kausta, env-root python.exe (conda/pyenv-win) "
-"või tõlgi täielikku rada."
+"või interpretaatori täielikku rada."
 
 #: plugin/scripting/venv_diagnostics.py
 #, python-brace-format
@@ -5271,7 +5271,7 @@ msgstr "Muuda seadistust (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Muuda lisamärke:"
+msgstr "Muuda lisatokeneid:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -5303,11 +5303,11 @@ msgstr "Olemid"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Suurenda märkide maksimumarvu:"
+msgstr "Suurenda tokenite maksimumarvu:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
-msgstr "Lisamärgid lisaks algteksti pikkusele. 0 = sama pikk kui algtekst."
+msgstr "Lisatokenid lisaks algteksti pikkusele. 0 = sama pikk kui algtekst."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -5355,7 +5355,7 @@ msgstr "Võtmefraasid"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maksimaalne märkide arv:"
+msgstr "Maksimaalne tokenite arv:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5566,7 +5566,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitatsioon"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Agendi õiguste küsimine"
@@ -5953,7 +5953,7 @@ msgid ""
 msgstr ""
 "Saadetavate lausete arv LLM-i päringu kohta (1–8). 1 (vaikimisi) on kõige "
 "töökindlam; suuremad väärtused on kiiremad ja odavamad, kuid võivad ületada "
-"märgipiiranguid või põhjustada mudeli vigu."
+"tokenipiiranguid või põhjustada mudeli vigu."
 
 msgid "Concurrent requests"
 msgstr "Samaaegsed päringud"

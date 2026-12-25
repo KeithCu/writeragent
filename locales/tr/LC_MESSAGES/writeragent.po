@@ -6138,7 +6138,7 @@ msgid ""
 "Tools the server marks readOnlyHint run without Accept / Change / Reject; "
 "every other call still asks"
 msgstr ""
-"Sunucunun saltOkunurİpucu (readOnlyHint) olarak işaretlediği araçlar Kabul "
+"Sunucunun readOnlyHint olarak işaretlediği araçlar Kabul "
 "Et / Değiştir / Reddet olmadan çalışır; diğer tüm çağrılar yine de onay "
 "ister"
 

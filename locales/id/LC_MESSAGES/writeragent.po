@@ -5590,7 +5590,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitasi"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Minta Izin Agen"
@@ -5784,7 +5784,7 @@ msgid "Max Rows Display"
 msgstr "Jumlah Baris Maksimum"
 
 msgid "Cache Excel siblings as ODS"
-msgstr "Singgah Excel saudara sebagai ODS"
+msgstr "Simpan cache Excel saudara sebagai ODS"
 
 msgid ""
 "Convert sibling .xlsx/.xls to writeragent_ods_cache/ beside the folder so "

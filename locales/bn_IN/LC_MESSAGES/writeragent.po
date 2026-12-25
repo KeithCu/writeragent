@@ -5574,7 +5574,7 @@ msgid "Built-in"
 msgstr "বিল্ট-ইন"
 
 msgid "Hermes"
-msgstr "হার্মিস"
+msgstr "Hermes"
 
 msgid "Claude Code"
 msgstr "Claude Code"
@@ -5589,7 +5589,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "অ্যান্টিগ্র্যাভিটি"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "এজেন্ট অনুমতির জন্য প্রম্পট"
@@ -6465,7 +6465,7 @@ msgid "Accurate"
 msgstr "নির্ভুল"
 
 msgid "OCR confidence threshold"
-msgstr "OCR କନଫିଡେନ୍ସ ଥ୍ରେସହୋଲ୍ଡ"
+msgstr "OCR কনফিডেন্স থ্রেশহোল্ড"
 
 msgid ""
 "Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines "
