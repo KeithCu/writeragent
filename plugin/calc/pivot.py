@@ -66,7 +66,7 @@ import uno
 from plugin.calc.address_utils import MAX_COL, MAX_ROW, format_address, format_range, format_range_address, qualify_a1, split_sheet_prefix
 from plugin.calc.base import ToolCalcPivotBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
-from plugin.calc.calc_utils import query_interface
+from plugin.calc.calc_utils import FORMULA_RESULT_ERROR, query_interface
 from plugin.calc.formula_dialect import make_cell_address
 from plugin.calc.manipulator import refuse_occupied_cells
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
@@ -254,9 +254,40 @@ def _drop_stray_pivot(dp_tables: Any, pivot_name: str, context: str) -> None:
         best_effort(lambda: dp_tables.removeByName(pivot_name), context)
 
 
+_MAX_PIVOT_REFRESH_RETRIES = 3
+
+
 def _is_single_cell_range(ra: Any) -> bool:
     """True when *ra* spans only one cell (Calc leaves a 1x1 output when a pivot cannot materialize)."""
     return int(ra.StartColumn) == int(ra.EndColumn) and int(ra.StartRow) == int(ra.EndRow)
+
+
+def _pivot_output_has_error(sheet: Any, ora: Any) -> bool:
+    """True when any cell in pivot output range *ora* on *sheet* holds a formula error."""
+    out_rng = sheet.getCellRangeByPosition(
+        int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow)
+    )
+    return len(out_rng.queryFormulaCells(FORMULA_RESULT_ERROR).getRangeAddresses()) > 0
+
+
+def _pivot_first_cell_has_error(sheet: Any, ora: Any) -> bool:
+    """True when the top-left cell of pivot output range *ora* on *sheet* holds an error."""
+    return int(sheet.getCellByPosition(int(ora.StartColumn), int(ora.StartRow)).getError()) != 0
+
+
+def _refresh_pivot(dpt: Any, sheet: Any) -> Any:
+    """Refresh *dpt* and retry a few times if LibreOffice leaves an error (e.g. ``#SPILL!``) in its first cell.
+
+    Returns the post-refresh output range address.
+    """
+    dpt.refresh()
+    ora = dpt.getOutputRange()
+    for _retry in range(_MAX_PIVOT_REFRESH_RETRIES):
+        if not _pivot_first_cell_has_error(sheet, ora):
+            break
+        dpt.refresh()
+        ora = dpt.getOutputRange()
+    return ora
 
 
 def _sheet_has_content_in_quadrant(sheet: Any, start_col: int, start_row: int) -> tuple[bool, int, int]:
@@ -512,20 +543,31 @@ class CreatePivotTable(ToolCalcPivotBase):
         try:
             with group:
                 dp_tables.insertNewByName(pivot_name, dest_addr, desc)
+                # Release the DataPilot descriptor before any refresh: refreshing while
+                # the descriptor (or its fields object) is still alive can leave #SPILL!
+                # (Err:541) in the top-left Filter cell, and retries do not clear it until
+                # the descriptor is dropped.
+                del desc
                 if not dp_tables.hasByName(pivot_name):
                     raise ToolExecutionError(f"Pivot table '{pivot_name}' was not created; that name may already exist in the document.")
 
-                # Refresh so output is materialized (avoids #VALUE! in some layouts).
                 tbl_any = dp_tables.getByName(pivot_name)
                 dpt = query_interface(tbl_any, "com.sun.star.sheet.XDataPilotTable")
                 if dpt is not None:
-                    try:
-                        dpt.refresh()
-                    except Exception as exc:
-                        reraise_if_disposed(exc)
-                        raise ToolExecutionError(f"Failed to refresh new pivot table '{pivot_name}': {exc}") from exc
-                    if _is_single_cell_range(dpt.getOutputRange()):
+                    ora = dpt.getOutputRange()
+                    if _is_single_cell_range(ora):
                         raise _PivotRollback()
+                    # insertNewByName already materializes the output; refresh only when an
+                    # output cell shows an error (e.g. #VALUE! in some layouts), retrying if
+                    # refresh leaves an error in the top-left Filter cell.
+                    if _pivot_output_has_error(dest_sheet, ora):
+                        try:
+                            ora = _refresh_pivot(dpt, dest_sheet)
+                        except Exception as exc:
+                            reraise_if_disposed(exc)
+                            raise ToolExecutionError(f"Failed to refresh new pivot table '{pivot_name}': {exc}") from exc
+                        if _is_single_cell_range(ora):
+                            raise _PivotRollback()
         except _PivotRollback:
             blocked = True
         except UndoContextLeakError:
@@ -578,13 +620,13 @@ class RefreshPivotTable(ToolCalcPivotBase):
         if not name:
             return self._tool_error("name is required.", code="INVALID_PARAM")
 
-        tbl_any, _sheet, _dp = _find_pivot(doc, name, sheet_name=kwargs.get("sheet"))
+        tbl_any, sheet, _dp = _find_pivot(doc, name, sheet_name=kwargs.get("sheet"))
 
         dpt = query_interface(tbl_any, "com.sun.star.sheet.XDataPilotTable")
         if dpt is None:
             return self._tool_error(f"Cannot access DataPilot interface for '{name}'.")
 
-        dpt.refresh()
+        _refresh_pivot(dpt, sheet)
         return make_tool_ok(message=f"Refreshed pivot table '{name}'.")
 
 

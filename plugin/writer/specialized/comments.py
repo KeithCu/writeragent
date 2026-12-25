@@ -214,10 +214,28 @@ class AddComment(ToolBase):
             parent = _annotation_or_error(ctx.doc, parent_name, comment_added=False)
             if isinstance(parent, dict):
                 return parent
-            try:
-                reply_name = _insert_annotation_reply(ctx.doc, parent, parent_name, content, author)
-            except _ReplyNotRegistered as exc:
-                return _reply_error(str(exc), parent_name, comment_added=False)
+            undo_title = next_agent_edit_undo_title()
+            reply_name = ""
+
+            def mutate_reply() -> dict[str, Any] | None:
+                nonlocal reply_name
+                try:
+                    reply_name = _insert_annotation_reply(ctx.doc, parent, parent_name, content, author)
+                except _ReplyNotRegistered as exc:
+                    return _reply_error(str(exc), parent_name, comment_added=False)
+                return None
+
+            err = commit_or_rollback_mutation(
+                ctx.doc,
+                undo_title,
+                mutate_reply,
+                what="this comment reply",
+                rollback_msg="Failed to add reply; the change was rolled back",
+                parent_name=parent_name,
+                comment_added=False,
+            )
+            if err is not None:
+                return err
             reply: dict[str, Any] = {
                 "status": "ok",
                 "message": "Reply added.",
@@ -262,18 +280,40 @@ class AddComment(ToolBase):
         match_text = found.getText()
         cursor = match_text.createTextCursorByRange(found.getStart())
         cursor.gotoRange(found.getEnd(), True)
-        match_text.insertTextContent(cursor, annotation, True)
-        names_after = _annotation_field_names(doc)
-        if len(names_after) <= len(names_before):
-            return self._tool_error(
-                "Comment insert did not register an annotation.",
-                top_level={
-                    "matched": True,
-                    "comment_added": False,
-                    "anchor_text": anchor_text or search_text,
-                    **mode.result_fields(),
-                },
-            )
+
+        # Spanning insertTextContent records two separate Writer undo steps ("Insert bookmark:
+        # __Annotation__..." and "Apply attributes"); wrap it into one step with a plain title.
+        undo_title = next_agent_edit_undo_title()
+        names_after: list[str] = []
+
+        def mutate_root() -> dict[str, Any] | None:
+            nonlocal names_after
+            match_text.insertTextContent(cursor, annotation, True)
+            names_after = _annotation_field_names(doc)
+            if len(names_after) <= len(names_before):
+                return self._tool_error(
+                    "Comment insert did not register an annotation.",
+                    top_level={
+                        "matched": True,
+                        "comment_added": False,
+                        "anchor_text": anchor_text or search_text,
+                    },
+                )
+            return None
+
+        insert_err = commit_or_rollback_mutation(
+            doc,
+            undo_title,
+            mutate_root,
+            what="this comment insert",
+            rollback_msg="Failed to add comment; the change was rolled back",
+            matched=True,
+            comment_added=False,
+            anchor_text=anchor_text or search_text,
+        )
+        if insert_err is not None:
+            mode.apply_result_fields(insert_err)
+            return insert_err
 
         prior = {n for n in names_before if n}
         new_name = next((n for n in names_after if n and n not in prior), "")

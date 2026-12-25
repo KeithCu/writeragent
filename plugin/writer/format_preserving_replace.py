@@ -1752,6 +1752,7 @@ def replace_preserving_format(
     flattened: list[Any] | None = None,
     across_bookmarks: bool = False,
     remapped: list[Any] | None = None,
+    allow_host_cell: bool = False,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1763,8 +1764,9 @@ def replace_preserving_format(
     ``XText`` that owns the range), not ``model.getText()``. The range must lie
     entirely within that text object.
 
-    Refuses a host cell that contains a nested TextTable (setString / whole-range
-    replace would delete it — use table_set_cell).
+    Refuses a host cell that contains a nested TextTable unless *allow_host_cell*
+    is True (callers editing a single host paragraph that never spans the nested
+    table pass True; setString / whole-range replace would delete the table).
 
     When recording tracked changes, single-paragraph plain-text ranges insert the new text
     after the longest run first, then delete the old text in one or two parts (regardless of
@@ -1809,7 +1811,8 @@ def replace_preserving_format(
     # createTextCursorByRange() raises "End of content node doesn't have the proper
     # start node". target_range.getText() resolves to the cell (or body) correctly,
     # matching the markup path which already uses found.getText().
-    raise_if_range_hosts_nested_table(target_range)
+    if not allow_host_cell:
+        raise_if_range_hosts_nested_table(target_range)
     text = target_range.getText()
     old_text = _normalize(target_range.getString())
     new_text = _normalize(new_text)

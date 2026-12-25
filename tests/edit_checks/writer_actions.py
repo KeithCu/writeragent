@@ -27,7 +27,6 @@ _MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add a comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
     ("replace a selection across a table", "landed"): "apply_content refuses a selection that spans BudgetTable (OBJECT_IN_REPLACE_RANGE)",
     ("replace the full document starting with a paragraph", "landed"): "apply_content refuses full_document while basic_document still has Alice's comment",
     ("search in a frame", "save"): ".docx save does not persist the frame text change",

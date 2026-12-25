@@ -1615,3 +1615,124 @@ WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (
     ADD_COMMENT,
     REFUSED_CALL,
 )
+
+
+def sample_writer_snapshot() -> WriterSnap:
+    """Pure-Python Writer snapshot matching ``basic_document`` so unit tests can call every action without LibreOffice."""
+
+    def para(text: str, style: str = "Text body", *, list_label: str = "", numbering: str = "") -> dict[str, Any]:
+        return {
+            "text": text,
+            "ParaStyleName": style,
+            "NumberingStyleName": numbering,
+            "NumberingLevel": 0 if (list_label or numbering) else None,
+            "ListLabelString": list_label,
+            "PageDescName": None,
+            "PageNumberOffset": None,
+            "BreakType": "NONE",
+            "runs": [("text", (), text)] if text else [],
+            "anchored": [],
+        }
+
+    def table(
+        name: str,
+        cells: Sequence[tuple[str, str | list[dict[str, Any]]]],
+        *,
+        rows: int = 2,
+        cols: int = 2,
+    ) -> dict[str, Any]:
+        return {
+            "table_name": name,
+            "rows": rows,
+            "cols": cols,
+            "cell_names": tuple(cname for cname, _txt in cells),
+            "Width": 10000,
+            "HoriOrient": 6,
+            "RepeatHeadline": False,
+            "HeaderRowCount": 0,
+            "TableColumnSeparators": (),
+            "BreakType": "NONE",
+            "PageDescName": None,
+            "cells": [
+                (cname, {}, els if isinstance(els, list) else [para(els, "Standard")])
+                for cname, els in cells
+            ],
+        }
+
+    nested = table("NestedBudget", (("A1", "NestWord"),), rows=1, cols=1)
+    body: list[dict[str, Any]] = [
+        para("Quarterly Project Charter", "Heading 1"),
+        para("The studio delivers crimson hardware on schedule."),
+        para("Review the portal guide before launch."),
+        para("Standard widget billing applies each quarter."),
+        para("Secondary widget inspection follows delivery."),
+        para("Confidentiality survives termination of this charter."),
+        para("Payment terms follow standard invoicing."),
+        para("Archive marker anchor stays intact."),
+        para("Diagram preview accompanies this section."),
+        para("Milestones and Schedules", "Heading 2"),
+        para("Alpha bullet scope", "Standard", list_label="•", numbering="List 1"),
+        para("Bravo bullet scope", "Standard", list_label="•", numbering="List 1"),
+        para("First numbered phase", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Second numbered phase", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Transition paragraph between both tables."),
+        table("ScheduleTable", (("A1", "Task"), ("B1", "Owner"), ("A2", "Design"), ("B2", "Nora"))),
+        para("Closing summary for final approval."),
+        table("BudgetTable", (("A1", "Item"), ("B1", "Cost"), ("A2", "Hosting"), ("B2", "Fifty"))),
+        table("NestHost", (("A1", [nested]),), rows=1, cols=1),
+        table("CalcTable", (("A1", "Qty"), ("B1", "Rate"), ("A2", "7777"), ("B2", "4242"))),
+        para("Inline logo sits here."),
+        para(""),
+        para("See milestones heading link."),
+    ]
+    content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
+    # Guard and unit tests call Action.make() on this snapshot without LibreOffice, so
+    # remaining-action helpers succeed without moving a real view cursor.
+    return {
+        "body": body,
+        "first_page_style": "Standard",
+        "get_content": lambda: {"status": "ok", "content": content_html},
+        "select_phrase": lambda _phrase, caret=False, after=False: True,
+        "select_span": lambda _start, _end: True,
+        "select_graphic": lambda _name, after=True: True,
+        "select_empty": lambda: True,
+        "style_import_path": lambda: "/tmp/agent-style-import.odt",
+        "logo_url": "file:///tmp/logo-32.png",
+        "parts": {
+            "header": {
+                "on": {"Standard": True},
+                "regions": {"Standard/HeaderText": [para("Charter Header Banner", "Header")]},
+                "objects": {},
+            },
+            "footer": {
+                "on": {"Standard": True},
+                "regions": {"Standard/FooterText": [para("Charter Footer Notice — Page ", "Footer")]},
+                "objects": {},
+            },
+            "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
+            "notes": [("Footnotes", "1", [para("Net thirty days from receipt.", "Footnote")])],
+            "comments": [("Alice", "Verify duration", False, "survives termination", True)],
+            "bookmarks": {"MarkerAnchor": (True, "marker anchor")},
+            "sections": [],
+            "frames": [("AT_PARAGRAPH", [para("Frame caption sits here.", "Standard")])],
+            "graphics": [("CharterLogo", "AT_PARAGRAPH"), ("InlineLogo", "AS_CHARACTER")],
+            "embedded": [],
+            "shapes": (),
+            "indexes": 0,
+            "redlines": 0,
+            "styles": {
+                "ParagraphStyles": {
+                    "Standard": {},
+                    "Heading 1": {"ParentStyle": "Standard", "CharColor": 0},
+                    "Heading 2": {"ParentStyle": "Standard", "CharColor": 0},
+                    "Heading 3": {"ParentStyle": "Heading 2", "CharColor": 0},
+                    "Text body": {"ParentStyle": "Standard"},
+                },
+                "CharacterStyles": {"Emphasis": {"CharWeight": 150.0}},
+                "PageStyles": {"Standard": {}},
+                "FrameStyles": {},
+                "NumberingStyles": {},
+            },
+            "char_styles": (),
+        },
+    }
