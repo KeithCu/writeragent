@@ -539,6 +539,7 @@ def test_array_preview_capped():
     preview_data = tuple((float(i),) * 10 for i in range(3))
     mock_preview_rng = MagicMock()
     mock_preview_rng.getDataArray.return_value = preview_data
+    mock_preview_rng.getArrayFormula.return_value = ""
     sheet.getCellRangeByPosition.return_value = mock_preview_rng
 
     anchor = MagicMock()
@@ -717,6 +718,7 @@ def test_plan_write_array_py_repairs_literal_newlines():
     bridge = MagicMock()
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=0, EndRow=0, Sheet=0)
+    cell_range.getSpreadsheet.return_value.getCellRangeByPosition.return_value.getArrayFormula.return_value = ""
     bridge.resolve_range_or_address.return_value = cell_range
     manipulator = CellManipulator(bridge)
 
@@ -735,6 +737,7 @@ def test_plan_write_refuses_py_array_before_268():
     cell_range = MagicMock()
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getCellRangeByPosition.return_value.getArrayFormula.return_value = ""
     cell_range.getSpreadsheet.return_value = sheet
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=0, EndRow=2, Sheet=0)
     bridge.resolve_range_or_address.return_value = cell_range

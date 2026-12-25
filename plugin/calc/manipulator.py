@@ -2544,8 +2544,15 @@ class CellManipulator:
         # target cell can refuse the write.
         existing = self._array_block(sheet, c1, r1)
         replaced_box: tuple[int, int, int, int] | None = None
-        if existing is not None and (existing.StartColumn, existing.StartRow) == (c1, r1):
-            replaced_box = (int(existing.StartColumn), int(existing.StartRow), int(existing.EndColumn), int(existing.EndRow))
+        if existing is not None:
+            if (existing.StartColumn, existing.StartRow) == (c1, r1):
+                replaced_box = (int(existing.StartColumn), int(existing.StartRow), int(existing.EndColumn), int(existing.EndRow))
+            else:
+                # The occupancy check below skips the first cell, so refuse here. Calc itself
+                # writes nothing over part of another array and does not raise:
+                # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx) returns false, and
+                # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
+                self._raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
         refuse_occupied_cells(
             sheet,
