@@ -1002,7 +1002,7 @@ class DeletionState:
 
 
 _NESTING_PORTIONS = ("ContentControl", "InContentMetadata")
-_METADATA_FIELD_SERVICE = "com.sun.star.text.textfield.MetadataField"
+METADATA_FIELD_SERVICE = "com.sun.star.text.textfield.MetadataField"
 
 
 def nested_portions(portion: Any, kind: str | None) -> Any | None:
@@ -1015,7 +1015,7 @@ def nested_portions(portion: Any, kind: str | None) -> Any | None:
         return portion.getPropertyValue(kind).createEnumeration()
     if kind == "TextField":
         field = uno_read(lambda: portion.getPropertyValue("TextField"), None, object_type="TextPortion")
-        if field is not None and supports_service(field, _METADATA_FIELD_SERVICE):
+        if field is not None and supports_service(field, METADATA_FIELD_SERVICE):
             return field.createEnumeration()
     return None
 
