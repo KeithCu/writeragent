@@ -339,6 +339,10 @@ def test_invalid_responses_leave_po_unchanged(
         ("failed: {1}", "failed: %1", True),
         ("%d changes", "{d} changes", True),
         ("%(cap)s or more", "%(cap)vagy", True),
+        ("%(pct)s%% match", "%(pct)s% match", True),
+        ("cell {0}", "cell {0} {a-b}", True),
+        ("cell {0}", "cell {0} {0!x}", True),
+        ("{0}", "50% {0}", False),
     ],
 )
 def test_placeholder_mismatch(msgid: str, msgstr: str, mismatch: bool) -> None:
@@ -356,11 +360,11 @@ def test_review_suggestion_with_broken_brace_is_rejected() -> None:
 
 @pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
 def test_check_po_rejects_broken_format_string(tmp_path: Path) -> None:
-    """The placeholder tokens match here; only ``msgfmt -c`` sees that ``% m`` is not a valid directive."""
-    good = _write_po(tmp_path / "good.po", [("%(pct)s%% match", "%(pct)s%% egal", ["python-format"])])
-    bad = _write_po(tmp_path / "bad.po", [("%(pct)s%% match", "%(pct)s% match", ["python-format"])])
-    assert tm._check_po(str(good))
-    assert not tm._check_po(str(bad))
+    """``placeholder_mismatch`` ignores order; only ``msgfmt -c`` sees that unnumbered directives swapped types."""
+    good = _write_po(tmp_path / "good.po", [("Found %d in %s", "Found %d in %s", ["python-format"])])
+    bad = _write_po(tmp_path / "bad.po", [("Found %d in %s", "In %s: %d", ["python-format"])])
+    assert tm.check_po(str(good))
+    assert not tm.check_po(str(bad))
 
 
 def test_placeholder_mismatch_rejects_only_bad_entry_and_accepts_reordering(
@@ -872,5 +876,4 @@ def test_shipped_catalog_slash_aliases_are_unique(path: Path, monkeypatch: pytes
 @pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
 @pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
 def test_shipped_catalog_passes_msgfmt_check(path: Path) -> None:
-    proc = subprocess.run(["msgfmt", "-c", "-o", os.devnull, str(path)], capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
+    assert tm.check_po(str(path))
