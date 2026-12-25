@@ -199,6 +199,8 @@ extend-ignore = ["E402", "E701"]
 "plugin/framework/client/requests.py" = ["TC001"]
 "plugin/audio/tts_endpoint.py" = ["TC001"]
 "plugin/audio/tts_service.py" = ["TC001"]
+# CrossHair resolves type hints at run time, so ExcelWorkbookModel cannot move under TYPE_CHECKING.
+"plugin/calc/excel_py_convert/resolve_refs.py" = ["TC001"]
 "scripts/**" = ["S110", "S112"]
 "compute_service/**" = ["S110", "S112"]
 # Parked modules: keep untouched and suppress only their existing hits.

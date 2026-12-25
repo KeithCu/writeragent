@@ -3,7 +3,7 @@
     "url_utils.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "get_api_version_suffix",
         "normalize_endpoint_url",
@@ -14,9 +14,9 @@
         "get_url_path_and_query",
         "is_pdf_url"
       ],
-      "crosshair_last_run": "2026-08-05",
-      "crosshair_result": "no_counterexamples",
-      "ci_integration": true
+      "crosshair_result": "skipped_engine_limitation",
+      "ci_integration": true,
+      "notes": "Module is # crosshair: off; omitted from crosshair-check-all"
     },
     "config.py": {
       "status": "verified",
@@ -89,12 +89,13 @@
     "stream_delta.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "accumulate_delta"
       ],
-      "crosshair_target": "plugin.framework.stream_delta.accumulate_delta",
-      "ci_integration": true
+      "ci_integration": true,
+      "crosshair_result": "skipped_engine_limitation",
+      "notes": "accumulate_delta is # crosshair: off (recursive merge of nested dicts hangs the engine); omitted from crosshair-check-all"
     },
     "json_utils.py": {
       "status": "partial",
@@ -115,12 +116,14 @@
       "tool": "crosshair+deal+hypothesis",
       "functions_contracted": [
         "format_error_payload",
-        "format_error_message"
+        "format_error_message",
+        "make_tool_error",
+        "make_tool_ok"
       ],
       "crosshair_target": "plugin.framework.errors.format_error_payload",
       "crosshair_last_run": "2026-08-05",
       "crosshair_result": "skipped_engine_limitation",
-      "notes": "Engine Traceback on error/JSON surface; omitted from crosshair-check-all",
+      "notes": "Module is # crosshair: off (engine Traceback on error/JSON surface); omitted from crosshair-check-all",
       "ci_integration": false
     },
     "openrouter_model_id.py": {
@@ -196,16 +199,14 @@
     "client/response_normalizers.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
         "strip_leaked_chat_template_control_tokens",
         "extract_and_strip_images_from_message"
       ],
-      "crosshair_target": "plugin.framework.client.response_normalizers.strip_leaked_chat_template_control_tokens",
-      "crosshair_last_run": "2026-08-06",
-      "crosshair_result": "no_counterexamples",
+      "crosshair_result": "skipped_engine_limitation",
       "ci_integration": true,
-      "notes": "Hypothesis: control-token strip, URI extract, multimodal reattach preserve. CrossHair FQN: strip_leaked_*, extract_and_strip_*. normalize_multimodal_messages is Hypothesis-only (in-place mutation)."
+      "notes": "Both contracted functions are # crosshair: off (greedy regexes hang the engine); omitted from crosshair-check-all. Hypothesis: control-token strip, URI extract, multimodal reattach preserve. normalize_multimodal_messages is Hypothesis-only (in-place mutation)."
     }
   },
   "modules": {
@@ -477,7 +478,7 @@
       "cors.py": {
         "status": "verified",
         "priority": "high",
-        "tool": "crosshair+deal+hypothesis",
+        "tool": "deal+hypothesis",
         "functions_contracted": [
           "normalize_cors_origin",
           "normalize_origins_list",
@@ -486,10 +487,9 @@
           "is_safe_origin",
           "merge_allow_headers"
         ],
-        "crosshair_last_run": "2026-08-27",
-        "crosshair_result": "no_counterexamples",
+        "crosshair_result": "skipped_engine_limitation",
         "ci_integration": true,
-        "notes": "Regular check-all 2026-08-27: FQNs NOT_CONFIRMED, errors=0. Nested unique-length ensure is inverse_ensure under CrossHair."
+        "notes": "Every contracted function is # crosshair: off; omitted from crosshair-check-all. Hypothesis in test_cors_verification (deep via make vhs)"
       },
       "tunnel_state.py": {
         "status": "verified",
@@ -577,13 +577,12 @@
       },
       "send_state.py": {
         "status": "partial",
-        "tool": "crosshair+deal+pytest+hypothesis",
+        "tool": "deal+pytest+hypothesis",
         "functions_contracted": [
           "next_state"
         ],
-        "crosshair_last_run": "2026-08-05",
-        "crosshair_result": "no_counterexamples",
-        "notes": "Hypothesis oracles in test_fsm_verification (deep via make vhs); strategies in fsm_hyp_support.py",
+        "crosshair_result": "skipped_engine_limitation",
+        "notes": "next_state is # crosshair: off; omitted from crosshair-check-all. Hypothesis oracles in test_fsm_verification (deep via make vhs); strategies in fsm_hyp_support.py",
         "ci_integration": true
       },
       "audio_recorder_state.py": {

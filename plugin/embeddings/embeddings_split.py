@@ -5,13 +5,11 @@
 """Shared text splitting for embeddings index (sentence chunks for prose; 512/64 for tabular/slides)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from plugin.embeddings.embeddings_fs import LocaleTextRun
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework import grammar_rule_ids
-
-if TYPE_CHECKING:
-    from plugin.embeddings.embeddings_fs import LocaleTextRun
 
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
@@ -346,8 +344,6 @@ def split_passage_to_chunk_meta(
 ) -> list[dict[str, Any]]:
     # crosshair: off
     """Split one passage into embed-sized chunks with char offsets relative to passage text."""
-    from plugin.embeddings.embeddings_fs import LocaleTextRun
-
     stripped = text.strip()
     if not stripped:
         return []
