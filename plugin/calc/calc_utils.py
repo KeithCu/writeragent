@@ -437,9 +437,9 @@ def restore_copied_formulas(src_sheet: Any, dst_sheet: Any, *, retarget_self: bo
     *src_sheet*'s text is written back so the link is not lost and the cell is reported.
     Returns descriptions of any formulas that could not be repaired.
     """
-    src_idx = int(src_sheet.getRangeAddress().Sheet)
-    dst_idx = int(dst_sheet.getRangeAddress().Sheet)
-    src_name_needle = str(src_sheet.getName()).replace("'", "''").casefold()
+    src_idx = int(src_sheet.getRangeAddress().Sheet) if retarget_self else 0
+    dst_idx = int(dst_sheet.getRangeAddress().Sheet) if retarget_self else 0
+    src_name_needle = str(src_sheet.getName()).replace("'", "''").casefold() if retarget_self else ""
     unfixed: list[str] = []
     handled_arrays: set[tuple[int, int, int, int]] = set()
     formula_ranges = src_sheet.queryContentCells(CELL_FLAG_FORMULA)
