@@ -121,10 +121,6 @@ def _frame_image_re(img: str) -> re.Pattern[str]:
 _IMAGE_PLACEHOLDER_RE = _frame_image_re(r'<img\b[^>]*\bsrc=""[^>]*>')
 _FRAME_IMAGE_RE = _frame_image_re(r"(?P<img><img\b[^>]*>)")
 _IMG_SRC_ATTR_RE = re.compile(r"\ssrc\s*=", re.IGNORECASE)
-_NON_EMPTY_IMG_SRC_RE = re.compile(
-    r'<img\b[^>]*\ssrc\s*=\s*(?:"[^"]*\S[^"]*"|\'[^\']*\S[^\']*\')',
-    re.IGNORECASE,
-)
 _EMPTY_IMG_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*(["\'])\s*\1', re.IGNORECASE)
 _LINK_PROPS = ("HyperLinkURL", "HyperLinkName", "HyperLinkTarget")
 _MARKER_PAT = r"wa[0-9a-f]{8}img\d+"
@@ -1223,13 +1219,20 @@ def _capture_frame_wrappers(
             anchor = uno_read(lambda: obj.getPropertyValue("AnchorType"), None)
             if anchor is None:
                 continue
-            box_has_img_src = bool(_NON_EMPTY_IMG_SRC_RE.search(inner_html))
-            if not _frame_inner_unchanged(
+            unchanged = _frame_inner_unchanged(
                 obj,
                 kind,
                 inner_html,
-                get_exported_inner=partial(_exported_inner_for, raw_id, include_images=box_has_img_src),
-            ):
+                get_exported_inner=partial(_exported_inner_for, raw_id, include_images=False),
+            )
+            if not unchanged and "<img" in inner_html.lower():
+                unchanged = _frame_inner_unchanged(
+                    obj,
+                    kind,
+                    inner_html,
+                    get_exported_inner=partial(_exported_inner_for, raw_id, include_images=True),
+                )
+            if not unchanged:
                 continue
             chunks.append(swapped[pos:match.start()])
             if anchor.value != "AT_PAGE":

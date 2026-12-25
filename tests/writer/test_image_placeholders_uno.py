@@ -718,3 +718,50 @@ def test_search_edit_adding_linked_img_beside_default_read_textbox_uno(ctx: Any)
         assert len(texts) == 2 and "earth paragraph" in texts[0] and texts[1] == "Second paragraph", texts
     finally:
         TestingFactory.close_doc(doc)
+
+
+_TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="4cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Our logo</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_outside_textbox_with_embedded_picture_and_caption_uno(ctx: Any) -> None:
+    """Default-read search edit outside an untouched text box holding an embedded picture and caption does not duplicate the box."""
+    with with_temp_buffer(_TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == ("Box",), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+    finally:
+        TestingFactory.close_doc(doc)
