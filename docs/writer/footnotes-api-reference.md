@@ -91,7 +91,7 @@ The `getFootnoteSettings()` and `getEndnoteSettings()` methods return an `XPrope
 Key Properties:
 - `Prefix` (string): Text before the footnote symbol.
 - `Suffix` (string): Text after the footnote symbol.
-- `StartAt` (short): The first number for automatic numbering.
+- `StartAt` (short): 0-based offset (`m_nFootnoteOffset`, `sw/source/core/unocore/unosett.cxx` `WID_START_AT`), so `0` displays as `1` and `1` displays as `2`. The `footnote_get_settings` and `footnote_update_settings` tools expose `StartAt` as 1-based (the displayed first note number) and convert at the UNO boundary.
 - `NumberingType` (short): Specifies the numbering style (e.g., Arabic, Roman).
 - `CharStyleName` (string): Character style for the note symbol.
 - `AnchorCharStyleName` (string): Character style for the note anchor in the text.

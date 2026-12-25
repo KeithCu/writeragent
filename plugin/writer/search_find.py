@@ -22,6 +22,7 @@ import logging
 import re as re_mod
 import unicodedata
 from collections import deque
+from dataclasses import replace
 from itertools import islice
 from typing import Any, Callable, Iterable, Iterator
 
@@ -58,6 +59,16 @@ log = logging.getLogger("writeragent.writer")
 
 class OccurrenceOutOfRange(IndexError):
     """Raised by find_occurrence_range when matches exist in *mode* but occurrence is past the end."""
+
+    mode: MatchMode
+
+    def __init__(self, message: str, mode: MatchMode) -> None:
+        super().__init__(message)
+        self.mode = mode
+
+
+class MatchOnlyInIndex(ValueError):
+    """Raised when every match of a search needle sits inside a document index (such as a TOC)."""
 
     mode: MatchMode
 
@@ -690,15 +701,75 @@ def find_literal_ranges(
     return [], last_mode
 
 
+def _only_in_index_message(subject: str) -> str:
+    return (
+        f"{subject} only matched inside a table of contents / index; "
+        "nothing was changed. Use text outside the index."
+    )
+
+
+def _find_literal_outside_indexes(
+    doc: Any,
+    search_string: str,
+    *,
+    case_sensitive: bool | None = None,
+    limit: int = MAX_SEARCH_REPLACEMENTS,
+) -> tuple[list[Any], MatchMode, int]:
+    """Literal search leaving out hits inside a document index, plus skipped index count.
+
+    Uses the same index rule as ``find_replaceable_ranges``: when a tighter pass matches only
+    inside an index, returns no hits with that tighter mode so a looser pass cannot jump to
+    merely similar body text. The third element is the number of skipped index hits.
+    """
+    if not match_location.document_has_indexes(doc):
+        hits, mode = find_literal_ranges(doc, search_string, case_sensitive=case_sensitive, limit=limit)
+        return hits, mode, 0
+
+    skipped = 0
+
+    def keep(found: Any) -> bool:
+        nonlocal skipped
+        if _outside_indexes(found):
+            return True
+        skipped += 1
+        return False
+
+    hits, mode = find_literal_ranges(
+        doc, search_string, case_sensitive=case_sensitive, limit=limit, keep=keep
+    )
+    first_mode = match_modes(search_string, case_sensitive)[0]
+    if hits:
+        if mode != first_mode or mode.decoded_entities:
+            closest_hits, closest = find_literal_ranges(
+                doc, search_string, case_sensitive=case_sensitive, limit=1
+            )
+            if closest_hits and closest != mode:
+                return [], closest, skipped
+        return hits, replace(mode, skipped_index_matches=skipped), skipped
+    if skipped:
+        closest_hits, closest = find_literal_ranges(
+            doc, search_string, case_sensitive=case_sensitive, limit=1
+        )
+        if closest_hits:
+            return [], closest, skipped
+    return [], mode, 0
+
+
 def find_first_range(
     doc: Any,
     search_string: str,
     *,
     case_sensitive: bool | None = None,
 ) -> Any:
-    """First match in document order; native search with newline chaining."""
-    hits = find_literal_ranges(doc, search_string, case_sensitive=case_sensitive, limit=1)[0]
-    return hits[0] if hits else None
+    """First match outside document indexes; raises MatchOnlyInIndex when every match is in an index."""
+    hits, mode, skipped = _find_literal_outside_indexes(
+        doc, search_string, case_sensitive=case_sensitive, limit=1
+    )
+    if hits:
+        return hits[0]
+    if skipped:
+        raise MatchOnlyInIndex(_only_in_index_message("old_content"), mode)
+    return None
 
 
 def find_all_ranges(
@@ -717,9 +788,13 @@ def find_occurrence_range(
     *,
     occurrence: int = 0,
     case_sensitive: bool | None = None,
+    skip_indexes: bool = True,
 ) -> tuple[Any | None, MatchMode]:
     """Find the occurrence-th match using the literal MatchMode ladder.
 
+    When *skip_indexes* is True (the default), matches inside a document index such as a TOC
+    are passed over so occurrence counts align with ``search`` and ``apply_content``; raises
+    ``MatchOnlyInIndex`` when every match sits inside an index.
     Raises OccurrenceOutOfRange if matches exist in the winning pass but occurrence is out of range.
     Returns (None, last_mode) if no matches are found.
     """
@@ -727,17 +802,32 @@ def find_occurrence_range(
     if not search_string:
         return None, match_modes("", case_sensitive)[-1]
 
-    hits, mode = find_literal_ranges(
-        doc,
-        search_string,
-        case_sensitive=case_sensitive,
-        limit=occurrence + 1,
-    )
+    if skip_indexes:
+        hits, mode, skipped = _find_literal_outside_indexes(
+            doc,
+            search_string,
+            case_sensitive=case_sensitive,
+            limit=occurrence + 1,
+        )
+        if not hits and skipped:
+            raise MatchOnlyInIndex(_only_in_index_message("search"), mode)
+    else:
+        hits, mode = find_literal_ranges(
+            doc,
+            search_string,
+            case_sensitive=case_sensitive,
+            limit=occurrence + 1,
+        )
+        skipped = 0
     if not hits:
         return None, mode
     if occurrence >= len(hits):
+        extra = ""
+        if skipped:
+            noun = "match" if skipped == 1 else "matches"
+            extra = f"; skipped {skipped} {noun} in a table of contents / index"
         raise OccurrenceOutOfRange(
-            f"occurrence {occurrence} out of range (found {len(hits)} match(es), use 0..{len(hits) - 1}).",
+            f"occurrence {occurrence} out of range (found {len(hits)} match(es), use 0..{len(hits) - 1}{extra}).",
             mode,
         )
     return hits[occurrence], mode
@@ -754,9 +844,10 @@ def occurrence_range_or_error(
     """Resolve the occurrence-th body match of *text* for a tool.
 
     Returns (range, None, mode) on a hit, else (None, payload, mode): INVALID_PARAM for
-    a bad occurrence, OCCURRENCE_OUT_OF_RANGE when there are fewer matches, or the
-    search-miss payload from build_search_not_found_response (subject names the
-    tool parameter in the sentence). Callers add their own top-level fields.
+    a bad occurrence, OCCURRENCE_OUT_OF_RANGE when there are fewer matches, DOCUMENT_INDEX
+    when every match sits inside a document index, or the search-miss payload from
+    build_search_not_found_response (subject names the tool parameter in the sentence).
+    Callers add their own top-level fields.
     """
     last_mode = match_modes(text, case_sensitive)[-1]
     occurrence, occ_err = parse_non_negative_int(raw_occurrence)
@@ -767,6 +858,8 @@ def occurrence_range_or_error(
         found, mode = find_occurrence_range(doc, text, occurrence=occurrence, case_sensitive=case_sensitive)
     except OccurrenceOutOfRange as exc:
         return None, make_tool_error(str(exc), code="OCCURRENCE_OUT_OF_RANGE"), exc.mode
+    except MatchOnlyInIndex as exc:
+        return None, make_tool_error(_only_in_index_message(subject), code="DOCUMENT_INDEX"), exc.mode
     if found is None:
         return None, build_search_not_found_response(doc, text, case_sensitive=case_sensitive, subject=subject), mode
     return found, None, mode
@@ -848,6 +941,7 @@ def find_anchor_span(
         start_string,
         occurrence=occurrence,
         case_sensitive=case_sensitive,
+        skip_indexes=False,
     )
     if start is None:
         return None, "start", start_mode
@@ -948,14 +1042,10 @@ def find_replaceable_ranges(
     Text that exists only in an index is a miss: a looser pass would take body text that
     merely resembles it.
     """
-    keep = _outside_indexes if match_location.document_has_indexes(doc) else None
     if regex:
+        keep = _outside_indexes if match_location.document_has_indexes(doc) else None
         resolved_cs = resolve_case_sensitive(cs)
         hits = find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, MatchMode(resolved_cs, False)
-    hits, mode = find_literal_ranges(doc, pattern, case_sensitive=cs, limit=limit, keep=keep)
-    if hits and keep is not None:
-        closest = find_literal_ranges(doc, pattern, case_sensitive=cs, limit=1)[1]
-        if closest != mode:
-            return [], closest
+    hits, mode, _skipped = _find_literal_outside_indexes(doc, pattern, case_sensitive=cs, limit=limit)
     return hits, mode

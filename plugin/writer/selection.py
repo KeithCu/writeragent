@@ -149,5 +149,5 @@ class SetSelection(ToolBase):
                 **fields,
                 "location": describe_match_location(found, doc),
             }
-        res.update(mode.result_fields())
+        mode.apply_result_fields(res)
         return res

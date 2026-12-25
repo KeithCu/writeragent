@@ -285,8 +285,8 @@ class AddComment(ToolBase):
             "comment_added": True,
             "anchor_text": anchor_text or search_text,
             "name": _annotation_name(annotation) or new_name,
-            **mode.result_fields(),
         }
+        mode.apply_result_fields(result)
         _flag_comment_write(result, doc, is_recording_changes(doc))
         # LibreOffice keeps the annotation when the insertion under it is rejected.
         if overlapping_redline_authors(doc, [found], "Insert"):
@@ -298,8 +298,8 @@ class CommentDelete(ToolWriterCommentBase):
     """Delete comments by name or author."""
 
     name: str | None = "comment_delete"
-    description: str = "Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW')."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "The 'name' field returned by comment_list."}, "author": {"type": "string", "description": ("Delete ALL comments by this author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').")}}, "required": []}
+    description: str = "Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW')."
+    parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "The 'name' field returned by comment_list."}, "author": {"type": "string", "description": ("Delete ALL comments by this author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').")}}, "required": []}
     is_mutation: bool | None = True
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
@@ -321,28 +321,35 @@ class CommentDelete(ToolWriterCommentBase):
             if parent:
                 children.setdefault(parent, []).append(row)
 
-        selected_ids: set[int] = set()
+        direct_ids: set[int] = set()
+        queue: list[str] = []
+        seen_names: set[str] = set()
 
-        # dispose() removes one field, and ParentName is only the immediate
-        # parent, so the name set has to be the chain.
         if comment_name:
-            queue = [comment_name]
-            seen_names = {comment_name}
+            queue.append(comment_name)
+            seen_names.add(comment_name)
             for field, name, _author in ordered:
                 if name == comment_name:
-                    selected_ids.add(id(field))
-            while queue:
-                curr_name = queue.pop()
-                for child_field, child_name, _author in children.get(curr_name, []):
-                    selected_ids.add(id(child_field))
-                    if child_name and child_name not in seen_names:
-                        seen_names.add(child_name)
-                        queue.append(child_name)
+                    direct_ids.add(id(field))
 
         if author:
-            for field, _name, field_author in ordered:
+            for field, name, field_author in ordered:
                 if field_author == author:
-                    selected_ids.add(id(field))
+                    direct_ids.add(id(field))
+                    if name and name not in seen_names:
+                        seen_names.add(name)
+                        queue.append(name)
+
+        # removeTextContent removes one field, and ParentName links only to the immediate
+        # parent, so walk the descendant chain for both name and author targets.
+        selected_ids = set(direct_ids)
+        while queue:
+            curr_name = queue.pop()
+            for child_field, child_name, _author in children.get(curr_name, []):
+                selected_ids.add(id(child_field))
+                if child_name and child_name not in seen_names:
+                    seen_names.add(child_name)
+                    queue.append(child_name)
 
         to_delete = [field for field, _name, _author in ordered if id(field) in selected_ids]
 
@@ -378,8 +385,24 @@ class CommentDelete(ToolWriterCommentBase):
         if err is not None:
             return err
 
+        other_replies = len(to_delete) - len(direct_ids) if author else 0
         result: dict[str, Any] = {"status": "ok", "deleted": len(to_delete)}
-        if is_recording_changes(doc):
+        if other_replies:
+            own = len(direct_ids)
+            summary = "%d %s and %d %s by someone else" % (
+                own,
+                "comment" if own == 1 else "comments",
+                other_replies,
+                "reply" if other_replies == 1 else "replies",
+            )
+            result["replies_deleted"] = other_replies
+            if is_recording_changes(doc):
+                flag_tracked_delete(result, "%s are" % summary)
+                append_warnings(result, [_(_RECORDED_COMMENT_DELETE_WARNING)])
+            else:
+                result["message"] = "Deleted %s." % summary
+                flag_untracked(result, doc, _(_COMMENT_UNTRACKED_WARNING))
+        elif is_recording_changes(doc):
             flag_tracked_delete(result, "%d comment(s) are" % len(to_delete))
             append_warnings(result, [_(_RECORDED_COMMENT_DELETE_WARNING)])
         else:
