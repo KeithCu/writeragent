@@ -33,7 +33,7 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, is_agent_visible_sheet
 from plugin.calc.calc_utils import range_args
 from plugin.calc.formula_dialect import make_cell_address, to_api
-from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_named_range
+from plugin.calc.manipulator import SheetRefs, confirm_or_refuse_delete, refs_to_named_range
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.errors import ToolExecutionError, make_tool_ok, name_miss_details, uno_read
 from plugin.framework.i18n import _
@@ -490,8 +490,7 @@ class NamedRangeDelete(ToolCalcRangeBase):
             tool_name="named_range_delete",
             confirm=confirm,
             mutate=_mutate,
-            broken=broken,
-            broken_names=broken_names,
+            refs=SheetRefs(broken, broken_names),
             would_break_msg=_would_break,
             now_broken_msg=_now_broken,
             extra_details={"name": nr_name, "scope": effective_scope},

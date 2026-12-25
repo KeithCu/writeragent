@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
-from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
@@ -29,10 +29,15 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
+from plugin.doc.text_helpers import is_text_table, iter_elements
 from plugin.writer import html_insert, image_placeholders as ip
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.html_insert import insert_content_at_position, without_trailing_break
+from plugin.writer.specialized.fields import FieldsInsert
+from plugin.writer.specialized.indexes import IndexesCreate
+from plugin.writer.specialized.textframes import FrameInsert
+from plugin.writer.target_resolver import leading_tables
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -44,6 +49,7 @@ from tests.writer.doc_builders import (
     list_redline_types,
     reject_all_changes,
     reset_body,
+    review_mode,
     seed_styled_body,
     seed_three_paras,
 )
@@ -1201,3 +1207,199 @@ def test_selection_prepared_inline_content_keeps_protected_lead_uno(ctx: Any) ->
                 assert doc.getGraphicObjects().hasByName("Pic")
             else:
                 assert texts == ["A", "x  y"], texts
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_beginning_target_inserts_before_leading_table_uno(ctx: Any, doc: Any) -> None:
+    """target='beginning' inserts before a leading table across apply_content and insert_at_target tools."""
+    text = doc.getText()
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    um = doc.getUndoManager()
+
+    def _seed_leading_table() -> None:
+        for tbl in leading_tables(text):
+            text.removeTextContent(tbl)
+        text.setString("")
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(text.getStart(), tbl, False)
+        tbl.getCellByName("A1").setString("Existing")
+        text.insertString(text.getEnd(), "After", False)
+        assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+        um.clear()
+
+    # apply_content block HTML and plain text land before the table and undo in one step.
+    _seed_leading_table()
+    res = ApplyDocumentContent().execute(tool_ctx, content=["<p>New title</p>"], target="beginning")
+    assert res["status"] == "ok", res
+    assert body_structure(text) == ["Paragraph:New title", "TextTable", "Paragraph:After"], body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_plain = ApplyDocumentContent().execute(tool_ctx, content="Plain title", target="beginning")
+    assert res_plain["status"] == "ok", res_plain
+    assert body_structure(text) == ["Paragraph:Plain title", "TextTable", "Paragraph:After"], body_structure(text)
+
+    # index_create, field_insert, and frame_insert also land before the table and undo in one step.
+    _seed_leading_table()
+    res_idx = IndexesCreate().execute(
+        tool_ctx, kind="toc", title="TOC", create_from_outline=True, target="beginning"
+    )
+    assert res_idx["status"] == "ok", res_idx
+    elems = list(iter_elements(text.createEnumeration()))
+    assert not is_text_table(elems[0]) and elems[0].getString() == "TOC", body_structure(text)
+    assert any(is_text_table(el) for el in elems[1:]), body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_fld = FieldsInsert().execute(tool_ctx, field="PageNumber", target="beginning")
+    assert res_fld["status"] == "ok", res_fld
+    assert body_structure(text) == ["Paragraph:1", "TextTable", "Paragraph:After"], body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_frm = FrameInsert().execute(
+        tool_ctx, text="Box", width_mm=80.0, height_mm=30.0, anchor_type=0, target="beginning"
+    )
+    assert res_frm["status"] == "ok", res_frm
+    elems = list(iter_elements(text.createEnumeration()))
+    assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:After"], body_structure(text)
+    frm = doc.getTextFrames().getByIndex(0)
+    assert text.compareRegionStarts(frm.getAnchor(), elems[0]) == 0
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+    assert doc.getTextFrames().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_beginning_before_leading_table_moves_page_style_and_break_uno(ctx: Any, doc: Any) -> None:
+    """Inserting before a leading table moves PageDescName, PageNumberOffset, and BreakType onto the new paragraph."""
+    text = doc.getText()
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    controller = doc.getCurrentController()
+    um = doc.getUndoManager()
+
+    def _seed_table_with_props(**props: Any) -> Any:
+        for tbl in leading_tables(text):
+            text.removeTextContent(tbl)
+        text.setString("")
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(text.getStart(), tbl, False)
+        tbl.getCellByName("A1").setString("Cover")
+        text.insertString(text.getEnd(), "After", False)
+        for key, val in props.items():
+            tbl.setPropertyValue(key, val)
+        doc.reformat()
+        um.clear()
+        return tbl
+
+    # Page style + page number offset (like Word <w:pgNumType w:start="1"/>) stays 1 page and undoes cleanly.
+    tbl = _seed_table_with_props(PageDescName="Landscape", PageNumberOffset=5)
+    assert controller.PageCount == 1
+    res = ApplyDocumentContent().execute(tool_ctx, content=["<p>New title</p>"], target="beginning")
+    assert res["status"] == "ok", res
+    doc.reformat()
+    assert controller.PageCount == 1
+    elems = list(iter_elements(text.createEnumeration()))
+    assert body_structure(text) == ["Paragraph:New title", "TextTable", "Paragraph:After"], body_structure(text)
+    assert elems[0].getPropertyValue("PageDescName") == "Landscape"
+    assert elems[0].getPropertyValue("PageNumberOffset") == 5
+    assert not (elems[1].getPropertyValue("PageDescName") or "")
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    doc.reformat()
+    assert controller.PageCount == 1
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+    assert tbl.getPropertyValue("PageDescName") == "Landscape"
+    assert tbl.getPropertyValue("PageNumberOffset") == 5
+    controller.select(tbl.getCellByName("A1").getStart())
+    assert controller.getViewCursor().getPropertyValue("PageStyleName") == "Landscape"
+
+    # BreakType=PAGE_BEFORE on the leading table also moves to the new paragraph and undoes cleanly.
+    tbl_brk = _seed_table_with_props(BreakType=PAGE_BEFORE)
+    assert controller.PageCount == 1
+    res_brk = ApplyDocumentContent().execute(tool_ctx, content=["<p>New title</p>"], target="beginning")
+    assert res_brk["status"] == "ok", res_brk
+    doc.reformat()
+    assert controller.PageCount == 1
+    elems = list(iter_elements(text.createEnumeration()))
+    assert elems[0].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert elems[1].getPropertyValue("BreakType") == BREAK_NONE
+    um.undo()
+    doc.reformat()
+    assert controller.PageCount == 1
+    assert tbl_brk.getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_beginning_before_leading_table_with_protected_section_after_uno(ctx: Any, doc: Any) -> None:
+    """Unrecorded target='beginning' before a leading table is not blocked by a protected section after it."""
+    text = doc.getText()
+    tool_ctx = native_writer_tool_context(doc, ctx)
+
+    def _seed_table_then_protected_section() -> Any:
+        if doc.getTextSections().hasByName("AfterLocked"):
+            sec = doc.getTextSections().getByName("AfterLocked")
+            sec.setPropertyValue("IsProtected", False)
+            sec.dispose()
+        for tbl in leading_tables(text):
+            text.removeTextContent(tbl)
+        text.setString("")
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(text.getStart(), tbl, False)
+        tbl.getCellByName("A1").setString("Letterhead")
+        text.insertString(text.getEnd(), "After", False)
+        after_para = list(iter_elements(text.createEnumeration()))[-1]
+        sec_cur = text.createTextCursorByRange(after_para.getStart())
+        sec_cur.gotoRange(after_para.getEnd(), True)
+        sec = doc.createInstance("com.sun.star.text.TextSection")
+        sec.setName("AfterLocked")
+        text.insertTextContent(sec_cur, sec, True)
+        sec.setPropertyValue("IsProtected", True)
+        return sec
+
+    sec = _seed_table_then_protected_section()
+    try:
+        res_apply = ApplyDocumentContent().execute(
+            tool_ctx, content=["<p>New title</p>"], target="beginning"
+        )
+        assert res_apply["status"] == "ok", res_apply
+        elems = list(iter_elements(text.createEnumeration()))
+        assert body_structure(text) == ["Paragraph:New title", "TextTable", "Paragraph:After"], body_structure(text)
+        assert elems[0].getPropertyValue("TextSection") is None
+        assert elems[2].getPropertyValue("TextSection").getName() == "AfterLocked"
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+
+    sec = _seed_table_then_protected_section()
+    try:
+        res_fld = FieldsInsert().execute(tool_ctx, field="PageNumber", target="beginning")
+        assert res_fld["status"] == "ok", res_fld
+        elems = list(iter_elements(text.createEnumeration()))
+        assert body_structure(text) == ["Paragraph:1", "TextTable", "Paragraph:After"], body_structure(text)
+        assert elems[0].getPropertyValue("TextSection") is None
+        assert elems[2].getPropertyValue("TextSection").getName() == "AfterLocked"
+
+        # Record/Wait mode still lands after the table, so the protected section still refuses it.
+        sec = _seed_table_then_protected_section()
+        with review_mode("record"):
+            res_rec = ApplyDocumentContent().execute(
+                tool_ctx, content=["<p>Blocked</p>"], target="beginning"
+            )
+            res_rec_fld = FieldsInsert().execute(tool_ctx, field="PageNumber", target="beginning")
+        assert res_rec["status"] == "error" and res_rec["code"] == "PROTECTED_SECTION", res_rec
+        assert res_rec_fld["status"] == "error" and res_rec_fld["code"] == "PROTECTED_SECTION", res_rec_fld
+    finally:
+        sec.setPropertyValue("IsProtected", False)

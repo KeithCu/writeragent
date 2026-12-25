@@ -88,8 +88,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
     ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_move_later", "undo"): "slide_move dispatches one MovePage command per slot instead of one compound undo step",
-    ("slide_move_earlier", "undo"): "slide_move dispatches one MovePage command per slot instead of one compound undo step",
     ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
     ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
@@ -134,6 +132,9 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
         )
         known[("slide_move_earlier", "neighbours")] = (
             "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "undo")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage leaves shapes renamed after undo on LO < 26.8"
         )
     return known
 
@@ -744,7 +745,12 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     # Version-dependent known failures match LibreOffice 26.2 vs 26.8 behaviour.
     kf_262 = impress_known_failures_for_version((26, 2))
     kf_268 = impress_known_failures_for_version((26, 8))
-    for key in (("slide_delete", "undo"), ("slide_move_earlier", "landed"), ("slide_move_earlier", "neighbours")):
+    for key in (
+        ("slide_delete", "undo"),
+        ("slide_move_earlier", "landed"),
+        ("slide_move_earlier", "neighbours"),
+        ("slide_move_earlier", "undo"),
+    ):
         assert key in kf_262 and key not in kf_268
     assert ("shape_fill", "save") in kf_268 and ("shape_fill", "save") not in kf_262
 
