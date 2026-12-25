@@ -17,10 +17,11 @@ from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import libreoffice_version
 from tests.edit_checks import impress
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
     DRAW_APP,
+    DRAW_KNOWN_FAILURES,
     IMPRESS_ACTIONS,
     IMPRESS_APP,
     ImpressAllowed,
@@ -39,6 +40,7 @@ from tests.edit_checks.impress import (
     build_basic_impress,
     guard_page_comment_mutations,
     impress_differences,
+    impress_known_failures_for_version,
     impress_odp_save_snapshots,
     impress_save_differences,
     impress_snapshot,
@@ -80,86 +82,6 @@ _DRAW_SAVE_ACTIONS = frozenset({
 })
 
 _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshots)
-
-# Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite (XPASS) until removed.
-IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
-    ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_transition", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved files reload taller",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odp reloads narrower",
-}
-
-
-def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
-    """Return IMPRESS_KNOWN_FAILURES adjusted for LibreOffice version differences."""
-    known = dict(IMPRESS_KNOWN_FAILURES)
-    if lo_ver >= (26, 8):
-        # sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates (LO 26.8, commit 6b3ba34d3ae7)
-        # puts a theme FillComplexColor on the default drawing style; oox/source/export/drawingml.cxx:
-        # DrawingML::WriteSolidFill exports that theme colour instead of the updated FillColor.
-        known[("shape_fill", "save")] = (
-            "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that"
-        )
-    else:
-        # svx/source/svdraw/svdmodel.cxx:SdrModel::InsertPage (called by SdrModel::MovePage and
-        # slide-delete undo) calls svx/source/svdraw/svdpage.cxx:SdrPage::MakePageObjectsNamesUnique,
-        # which calls svx/source/svdraw/svdobj.cxx:SdrObject::MakeNameUnique. Before LO 26.8
-        # (commit 9cab0b1bc03e), the first object's call inserts every object name across all pages
-        # (including the moved/restored slide) into the shared name set, so shapes after the first
-        # collide with themselves and get renamed ("BoxB 1").
-        known[("slide_delete", "undo")] = (
-            "SdrObject::MakeNameUnique on slide-delete undo renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "landed")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "neighbours")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "undo")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage leaves shapes renamed after undo on LO < 26.8"
-        )
-    return known
-
-DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
-    ("slide_move_later", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
-    ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved .odg reloads taller",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
-}
 
 
 @dataclass(frozen=True)
@@ -567,7 +489,7 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     f5["masters"] = []
     f5["slides"][1]["master"] = None
     assert impress_save_differences([b, a2], two(), f5) != []
-    # S6: +2 slides added returns an explicit unsupported diff instead of [].
+    # S6: +2 slides added still catches corruption on the existing slides.
     a6 = copy.deepcopy(b)
     a6["slides"] += [_pure_slide("X"), _pure_slide("Y")]
     f6 = copy.deepcopy(a6)

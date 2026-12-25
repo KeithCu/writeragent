@@ -14,7 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any, Generic
 
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.calc import CALC_ACTIONS, CALC_APP, build_basic_document, sample_calc_snapshot
+from tests.edit_checks.calc import (
+    CALC_ACTIONS,
+    CALC_APP,
+    CALC_KNOWN_FAILURES,
+    build_basic_document,
+    sample_calc_snapshot,
+)
 from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits, classify_known_failures
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
@@ -33,13 +39,6 @@ from tests.edit_checks.writer_actions import ACTIONS as WRITER_ALL_ACTIONS, KNOW
 from tests.testing_utils import reset_native_doc
 
 DEFAULT_SEED = 7
-
-_CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
-    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
-}
 
 
 @dataclass(frozen=True)
@@ -79,7 +78,7 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
             actions=CALC_ACTIONS,
             make_preparer=_make_calc_preparer,
             sample_snapshot=sample_calc_snapshot,
-            known_failures=_CALC_KNOWN_FAILURES,
+            known_failures=CALC_KNOWN_FAILURES,
         ),
     )
 

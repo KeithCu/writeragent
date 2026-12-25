@@ -18,11 +18,15 @@ import pytest
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.run import (
+    TARGETS,
     SequenceRecord,
+    _format_exception_details,
+    filter_known_failures,
     format_record_line,
     format_summary,
     group_failures,
     load_jsonl,
+    load_sequence_list,
     main,
     parse_action_names,
     partition_sequences,
@@ -384,3 +388,183 @@ def test_group_failures_picks_shortest_replay_and_summary_cli(
         SequenceRecord(names=["delete the table", "set a cell"], failures=[], seconds=0.4, skipped=["set a cell"]),
     ])
     assert clean_summary == "No failures (2 sequence(s), 1 skipped by rule)."
+
+
+def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
+    assert set(TARGETS) == {"writer", "calc", "impress", "draw"}
+    for name, target in TARGETS.items():
+        assert target.name == name
+        assert target.app.doc_type == name
+        assert target.actions
+        assert callable(target.open_doc)
+
+    calc_seqs = plan_sequences(actions_arg="write_value,sort_range", catalog=TARGETS["calc"].actions)
+    assert calc_seqs == [["write_value", "sort_range"]]
+    impress_seqs = plan_sequences(actions_arg="slide_add_end,slide_set_notes", catalog=TARGETS["impress"].actions)
+    assert impress_seqs == [["slide_add_end", "slide_set_notes"]]
+
+    assert replay_command(["write_value", "sort_range"], app="calc") == (
+        'python tests/edit_checks/run.py --app calc --actions "write_value,sort_range"'
+    )
+    assert replay_command(["slide_add_end"], seed=3, app="impress") == (
+        'python tests/edit_checks/run.py --app impress --actions "slide_add_end" --seed 3'
+    )
+
+    calc_rec = SequenceRecord(
+        names=["write_value", "sort_range"],
+        failures=[{"check": "save", "action": "sort_range", "details": "diff"}],
+        seconds=0.5,
+        skipped=[],
+        seed=4,
+        app="calc",
+    )
+    out = tmp_path / "calc.jsonl"
+    write_jsonl(out, [calc_rec])
+    reloaded = load_jsonl(out)
+    assert reloaded[0].app == "calc"
+    assert '--app calc --actions "write_value,sort_range" --seed 4' in format_summary(reloaded)
+
+    seen_plans: list[dict[str, object]] = []
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], None]:
+        try:
+            for spec in specs:
+                plan_path = Path(spec.cmd[spec.cmd.index("--worker-plan") + 1])
+                out_path = Path(spec.cmd[spec.cmd.index("--worker-out") + 1])
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                seen_plans.append(plan)
+                write_jsonl(
+                    out_path,
+                    [SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0, app=plan["app"]) for seq in plan["sequences"]],
+                )
+            return [WorkerResult(index=1, files=[], returncode=0)], None
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+    ):
+        records, rc = run_sequences([["write_value", "sort_range"]], app="calc", lo_python="/fake/python")
+    assert rc == 0
+    assert seen_plans[0]["app"] == "calc"
+    assert records[0].app == "calc"
+
+
+def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    known = TARGETS["calc"].known_failures
+    records = [
+        # Direct known failure on sheet_copy.
+        SequenceRecord(
+            names=["sheet_copy", "write_value"],
+            failures=[{"check": "undo", "action": "sheet_copy", "details": "expected 1 undo step, got 2"}],
+            seconds=0.5,
+            skipped=[],
+            app="calc",
+        ),
+        # Post-chain undo rollback attributed to write_value, caused by earlier write_text_007.
+        SequenceRecord(
+            names=["write_text_007", "write_value"],
+            failures=[{"check": "undo", "action": "write_value", "details": "H1 left behind"}],
+            seconds=0.5,
+            skipped=[],
+            app="calc",
+        ),
+        # Step-1 undo failure on write_value must NOT be hidden just because sheet_copy is second.
+        SequenceRecord(
+            names=["write_value", "sheet_copy"],
+            failures=[{"check": "undo", "action": "write_value", "details": "real bug on step 1"}],
+            seconds=0.5,
+            skipped=[],
+            app="calc",
+        ),
+        # Skipped write_text_007 must NOT hide an undo failure on write_value.
+        SequenceRecord(
+            names=["write_text_007", "write_value"],
+            failures=[{"check": "undo", "action": "write_value", "details": "real bug after skip"}],
+            seconds=0.5,
+            skipped=["write_text_007"],
+            app="calc",
+        ),
+    ]
+    filtered, omitted = filter_known_failures(records, known)
+    assert omitted == 2
+    assert filtered[0].failures == []
+    assert filtered[1].failures == []
+    assert len(filtered[2].failures) == 1
+    assert len(filtered[3].failures) == 1
+
+    jsonl_path = tmp_path / "calc.jsonl"
+    write_jsonl(jsonl_path, records[:2])
+    rc = main(["--summary", str(jsonl_path), "--known"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "No failures" in out
+    assert "Known failures omitted: 2" in out
+
+    # Live run with --known exits 0 when all failures were known and prints omitted count.
+    with patch("tests.edit_checks.run.run_sequences", return_value=(records[:1], 0)):
+        rc_live = main(["--app", "calc", "--actions", "sheet_copy,write_value", "--known"])
+    assert rc_live == 0
+    live_out = capsys.readouterr().out
+    assert "Known failures omitted: 1" in live_out
+
+
+def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
+    calc_actions = TARGETS["calc"].actions
+    all_pairs = plan_sequences(pairs=True, catalog=calc_actions)
+    sample_a = plan_sequences(pairs=True, catalog=calc_actions, shuffle=True, limit=10, seed=42)
+    sample_b = plan_sequences(pairs=True, catalog=calc_actions, shuffle=True, limit=10, seed=42)
+    sample_c = plan_sequences(pairs=True, catalog=calc_actions, shuffle=True, limit=10, seed=99)
+    assert len(sample_a) == 10
+    assert sample_a == sample_b
+    assert sample_a != sample_c
+    assert sample_a != all_pairs[:10]
+    assert all(seq in all_pairs for seq in sample_a)
+
+    with pytest.raises(ValueError, match="--limit must be >= 1"):
+        plan_sequences(each=True, catalog=calc_actions, limit=0)
+
+    list_path = tmp_path / "remaining.json"
+    chains = [["write_value", "sort_range"], ["insert_row", "delete_column"], ["set_bold"]]
+    list_path.write_text(json.dumps(chains), encoding="utf-8")
+    loaded = load_sequence_list(list_path, {a.name: a for a in calc_actions})
+    assert loaded == chains
+    assert plan_sequences(list_file=list_path, catalog=calc_actions, limit=2) == chains[:2]
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        plan_sequences(list_file=list_path, area="cells", catalog=calc_actions)
+
+    bad_action_path = tmp_path / "bad.json"
+    bad_action_path.write_text(json.dumps([["no_such_action"]]), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown action"):
+        plan_sequences(list_file=bad_action_path, catalog=calc_actions)
+
+
+def test_exception_details_keep_full_traceback_and_short_headline() -> None:
+    import traceback
+
+    def _boom() -> None:
+        raise RuntimeError("snapshot exploded")
+
+    try:
+        _boom()
+    except RuntimeError as exc:
+        details = _format_exception_details(exc, traceback.format_exc())
+
+    assert details.splitlines()[0] == "RuntimeError: snapshot exploded"
+    assert "Traceback (most recent call last):" in details
+    assert "_boom" in details
+
+    rec = SequenceRecord(
+        names=["write_value"],
+        failures=[{"check": "worker", "action": "write_value", "details": details}],
+        seconds=0.2,
+        skipped=[],
+        app="calc",
+    )
+    line = format_record_line(rec)
+    assert "[worker] write_value: RuntimeError: snapshot exploded" in line

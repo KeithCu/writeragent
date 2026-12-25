@@ -727,21 +727,28 @@ def make_add_paragraph_after(view: WriterSnap, rng: random.Random) -> Call[Write
     )
 
 
+def _is_empty_para(block: dict[str, Any]) -> bool:
+    return "cells" not in block and block["text"] == "" and not block["runs"]
+
+
 def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     if not view["body"]:
         return None
     added_text = f"Start paragraph {rng.randrange(1000, 9999)}."
+    # apply_content target="beginning" writes into an empty first paragraph rather than inserting a second one.
+    reuses_empty = _is_empty_para(view["body"][0])
+    expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         return (
-            len(after["body"]) == len(before["body"]) + 1
+            len(after["body"]) == len(before["body"]) + expected_delta
             and "cells" not in after["body"][0]
             and after["body"][0]["text"] == added_text
         )
 
     return Call(
         args={"target": "beginning", "content": f"<p>{added_text}</p>"},
-        allowed=Allowed(added=1),
+        allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
 
@@ -750,17 +757,20 @@ def _make_add_paragraph_end(view: WriterSnap, rng: random.Random) -> Call[Writer
     if not view["body"]:
         return None
     added_text = f"End paragraph {rng.randrange(1000, 9999)}."
+    # apply_content target="end" writes into an empty last paragraph rather than inserting a second one.
+    reuses_empty = _is_empty_para(view["body"][-1])
+    expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         return (
-            len(after["body"]) == len(before["body"]) + 1
+            len(after["body"]) == len(before["body"]) + expected_delta
             and "cells" not in after["body"][-1]
             and after["body"][-1]["text"] == added_text
         )
 
     return Call(
         args={"target": "end", "content": f"<p>{added_text}</p>"},
-        allowed=Allowed(added=1),
+        allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
 

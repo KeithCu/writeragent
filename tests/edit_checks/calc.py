@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import random
 import re
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,7 +30,8 @@ from plugin.calc.address_utils import (
 )
 from plugin.calc.calc_utils import query_interface
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, Call
+from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName
+from tests.testing_utils import reset_native_doc
 from tests.writer.doc_builders import reloaded_as
 from tests.writer.roundtrip import differences as roundtrip_differences
 
@@ -68,6 +71,7 @@ _SHEET_DOT_RE = re.compile(
 )
 _REF_ERROR = 524  # formula error code for #REF!, seen live after delete_column
 _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
+_XLSX_CF_STYLE_RE = re.compile(r"^ConditionalStyle_\d+$")
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,7 @@ class Allowed:
     validation: frozenset[tuple[str, str]] = frozenset()
     conditional: frozenset[tuple[str, str]] = frozenset()
     filter_rows: tuple[str, int, int] | None = None  # sheet, first and last 0-based data row
+    sort_rows: tuple[str, int, int, int, int] | None = None  # sheet, start_col, first_row, end_col, last_row
     insert_row: tuple[str, int] | None = None
     delete_col: tuple[str, int] | None = None
     sheet_created: str | None = None
@@ -1053,6 +1058,23 @@ def _expected_before(before: CalcSnap, allowed: Allowed) -> CalcSnap:
     return expected
 
 
+def _conditional_by_cell(entries: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Expand conditional-format range entries into a per-cell map ``cell_addr -> list[rule]``."""
+    by_cell: dict[str, list[dict[str, Any]]] = {}
+    for item in entries:
+        rules = item.get("rules", [])
+        for addr in sorted(_merged_addrs(item.get("ranges", []))):
+            by_cell.setdefault(addr, []).extend(rules)
+    return by_cell
+
+
+def _row_data_key(cells: dict[str, Any], sheet: str, row: int, start_col: int, end_col: int) -> tuple[Any, ...]:
+    """Identify a row's data inside a sorted range, even when some cells are blank."""
+    if all(format_address(col, row) in cells for col in range(start_col, end_col + 1)):
+        return _row_signature(cells, sheet, row, start_col, end_col)
+    return tuple(cells.get(format_address(col, row), {}).get("shown", "") for col in range(start_col, end_col + 1))
+
+
 def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
     masked = copy.deepcopy(snap)
     if allowed.names:
@@ -1066,17 +1088,31 @@ def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
             sheet["merges"] = [label for label in sheet["merges"] if (sheet_name, label) not in allowed.merges]
         if allowed.validation:
             sheet["validation"] = [item for item in sheet["validation"] if (sheet_name, item["cell"]) not in allowed.validation]
+        # Compare conditional formatting by which cells carry which rules, not how ranges are split.
+        cf_by_cell = _conditional_by_cell(sheet["conditional"])
         if allowed.conditional:
-            sheet["conditional"] = [
-                item
-                for item in sheet["conditional"]
-                if not {(sheet_name, addr) for addr in _merged_addrs(item["ranges"])} <= allowed.conditional
-            ]
+            cf_by_cell = {
+                addr: rules for addr, rules in cf_by_cell.items() if (sheet_name, addr) not in allowed.conditional
+            }
+        sheet["conditional"] = cf_by_cell
         if allowed.filter_rows is not None and allowed.filter_rows[0] == sheet_name:
             _name, first, last = allowed.filter_rows
             for key in ("hidden_rows", "filtered_rows"):
                 sheet[key] = [idx for idx in sheet[key] if not first <= idx <= last]
             sheet["filter"] = "<allowed>"
+        if allowed.sort_rows is not None and allowed.sort_rows[0] == sheet_name:
+            _name, start_col, first, end_col, last = allowed.sort_rows
+            for key in ("hidden_rows", "filtered_rows"):
+                outside = [idx for idx in sheet[key] if not first <= idx <= last]
+                hidden_data = sorted(
+                    (
+                        _row_data_key(sheet["cells"], sheet_name, idx, start_col, end_col)
+                        for idx in sheet[key]
+                        if first <= idx <= last
+                    ),
+                    key=repr,
+                )
+                sheet[key] = {"outside": outside, "sorted_data": hidden_data}
         cells = sheet["cells"]
         drop: list[str] = []
         for addr, cell in cells.items():
@@ -1335,6 +1371,74 @@ def _normalize_broken_refs(snap: CalcSnap) -> CalcSnap:
     return out
 
 
+def _has_xlsx_cf_style(snap: CalcSnap) -> bool:
+    """True when any conditional rule carries a synthetic .xlsx style name (``ConditionalStyle_N``)."""
+    for sheet in snap.get("by_sheet", {}).values():
+        for item in sheet.get("conditional", []):
+            for rule in item.get("rules", []):
+                style = rule.get("style")
+                if isinstance(style, str) and _XLSX_CF_STYLE_RE.match(style):
+                    return True
+    return False
+
+
+def _strip_cf_style_names(snap: CalcSnap) -> None:
+    """Drop rule ``style`` names in place when comparing against an .xlsx save that renumbers them."""
+    for sheet in snap.get("by_sheet", {}).values():
+        for item in sheet.get("conditional", []):
+            for rule in item.get("rules", []):
+                rule.pop("style", None)
+
+
+def _pivot_header_texts(snap: CalcSnap, source: tuple[Any, ...]) -> tuple[str, ...]:
+    """Shown text of each header cell in a pivot table's source range."""
+    src_sheet, start_col, start_row, end_col, _end_row = source
+    cells = snap.get("by_sheet", {}).get(src_sheet, {}).get("cells", {})
+    return tuple(
+        str(cells.get(format_address(col, int(start_row)), {}).get("shown", ""))
+        for col in range(int(start_col), int(end_col) + 1)
+    )
+
+
+def _find_pivot(snap: CalcSnap, sheet_name: str, pivot_name: str) -> tuple[str, dict[str, Any]] | None:
+    """Locate *pivot_name* on *sheet_name* (or across sheets if its host sheet was renamed)."""
+    by_sheet = snap.get("by_sheet", {})
+    if sheet_name in by_sheet:
+        for pivot in by_sheet[sheet_name].get("pivots", []):
+            if pivot.get("name") == pivot_name:
+                return sheet_name, pivot
+        return None
+    for other_name, sheet in by_sheet.items():
+        for pivot in sheet.get("pivots", []):
+            if pivot.get("name") == pivot_name:
+                return other_name, pivot
+    return None
+
+
+def _strip_edited_pivot_fields(open_0: CalcSnap, open_1: CalcSnap, saved_0: CalcSnap, saved_1: CalcSnap) -> None:
+    """Drop ``fields`` for any pivot table whose source header text changed between *open_0* and *open_1*.
+
+    After saving and reloading, LibreOffice rebuilds pivot fields from the edited header row
+    under the new name (or drops the old field), while the unrefreshed open pivot still holds
+    the old field name.
+    """
+    for sheet_name, open_sheet_1 in open_1.get("by_sheet", {}).items():
+        for pivot_1 in open_sheet_1.get("pivots", []):
+            pivot_name = str(pivot_1["name"])
+            found_0 = _find_pivot(open_0, sheet_name, pivot_name)
+            if found_0 is None:
+                continue
+            sheet_0_name, pivot_0 = found_0
+            if _pivot_header_texts(open_0, pivot_0["source"]) == _pivot_header_texts(open_1, pivot_1["source"]):
+                continue
+            pivot_0.pop("fields", None)
+            pivot_1.pop("fields", None)
+            for snap, s_name in ((saved_0, sheet_0_name), (saved_1, sheet_name)):
+                hit = _find_pivot(snap, s_name, pivot_name)
+                if hit is not None:
+                    hit[1].pop("fields", None)
+
+
 def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap) -> list[str]:
     """Compare the saved-file delta against the open-document delta, using the unedited saved copy as the baseline."""
     diffs: list[str] = []
@@ -1348,6 +1452,11 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
     # An .xlsx snapshot has no named-range base, so leave it out of the open side too.
     if not any("base" in item for item in saved_1["names"]):
         open_0, open_1 = _strip_name_base(open_0), _strip_name_base(open_1)
+    # .xlsx reload numbers conditional styles anew (ConditionalStyle_1, ConditionalStyle_2, ...) on each save.
+    if _has_xlsx_cf_style(saved_0) or _has_xlsx_cf_style(saved_1):
+        for snap in (open_0, open_1, saved_0, saved_1):
+            _strip_cf_style_names(snap)
+    _strip_edited_pivot_fields(open_0, open_1, saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
     look_maps, op_maps, dollar_formulas = _learn_export_maps(open_0, saved_0)
@@ -1357,6 +1466,9 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
     chart_names = _chart_name_map(open_0, saved_0)
     open_0 = _align_chart_names(open_0, chart_names)
     open_1 = _align_chart_names(open_1, chart_names)
+    for snap in (open_0, open_1, saved_0, saved_1):
+        for sheet in snap.get("by_sheet", {}).values():
+            sheet["conditional"] = _conditional_by_cell(sheet.get("conditional", []))
     _save_walk(open_0, open_1, saved_0, saved_1, "", diffs)
     return diffs
 
@@ -1968,6 +2080,7 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | 
             formula_results=True,
             comments=frozenset((sheet, addr) for addr in addrs),
             validation=frozenset((sheet, addr) for addr in addrs),
+            sort_rows=(sheet, start_col, start_row + 1, end_col, end_row),
         ),
         landed=landed,
     )
@@ -2173,6 +2286,39 @@ CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     SHEET_DELETE,
     ADD_COMMENT,
     ADD_NAME,
+)
+
+# Known product failures keyed by (action, check) -> one-line reason.
+# Any listed entry that starts passing fails classification until removed.
+CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
+    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
+    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
+    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
+}
+
+
+@contextmanager
+def open_basic_calc(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
+    """Open a visible Calc workbook, build the basic workbook, and yield ``(doc, reset)``."""
+    # Visible document: Calc undo for sheet insert/move and filter returns at once with no view
+    # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
+    # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        def _reset() -> None:
+            reset_native_doc(doc, "calc", ctx)
+            build_basic_document(ctx, doc)
+
+        _reset()
+        yield doc, _reset
+
+
+CALC_TARGET: AppTarget[CalcSnap, Allowed] = AppTarget(
+    name="calc",
+    app=CALC_APP,
+    actions=CALC_ACTIONS,
+    known_failures=CALC_KNOWN_FAILURES,
+    open_doc=open_basic_calc,
 )
 
 

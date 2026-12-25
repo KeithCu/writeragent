@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import random
+import traceback
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Any, Generic, Literal, TypeVar
 from unittest.mock import patch
@@ -65,6 +67,17 @@ class App(Generic[SnapT, AllowT]):
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
+
+
+@dataclass(frozen=True)
+class AppTarget(Generic[SnapT, AllowT]):
+    """Per-app registration for :mod:`tests.edit_checks.run`: actions, adapter, known failures, and doc opener."""
+
+    name: str
+    app: App[SnapT, AllowT]
+    actions: Sequence[Action[SnapT, AllowT]]
+    known_failures: Mapping[tuple[str, CheckName], str]
+    open_doc: Callable[[Any], AbstractContextManager[tuple[Any, Callable[[], None]]]]
 
 
 @dataclass(frozen=True)
@@ -190,7 +203,8 @@ def check_edits(
         try:
             call = action.make(view, rng)
         except Exception as exc:
-            failures.append(Failure("landed", action.name, f"action.make raised {type(exc).__name__}: {exc}"))
+            tb = traceback.format_exc().rstrip()
+            failures.append(Failure("landed", action.name, f"action.make raised {type(exc).__name__}: {exc}\n{tb}"))
             continue
         if call is None:
             if skipped is not None:
@@ -233,7 +247,10 @@ def check_edits(
             try:
                 did_land = bool(call.landed(before, after))
             except Exception as exc:
-                failures.append(Failure("landed", action.name, f"landed predicate raised {type(exc).__name__}: {exc}"))
+                tb = traceback.format_exc().rstrip()
+                failures.append(
+                    Failure("landed", action.name, f"landed predicate raised {type(exc).__name__}: {exc}\n{tb}")
+                )
             else:
                 if not did_land:
                     failures.append(Failure("landed", action.name, f"edit did not land for args={call.args!r}"))
@@ -251,7 +268,14 @@ def check_edits(
             undo_broken = False
         else:
             added_steps = len(titles_after) - len(titles_before)
-            if added_steps != 1 or titles_after[1:] != titles_before:
+            if (
+                added_steps == 0
+                and titles_after == titles_before
+                and (before == after or not app.differences(before, after, None))
+            ):
+                # No-op edits (e.g. writing the same Calc values twice) leave no undo step.
+                pass
+            elif added_steps != 1 or titles_after[1:] != titles_before:
                 if not titles_after:
                     detail = "undo list is empty after edit"
                 elif len(titles_after) < len(titles_before) or titles_after[max(added_steps, 0) :] != titles_before:
