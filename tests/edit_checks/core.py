@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar
 
@@ -62,6 +62,29 @@ class App(Generic[SnapT, AllowT]):
     save_snapshots: Callable[[Any, Any], dict[str, SnapT]]
     save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
+    undo_allowed: AllowT | None = None
+
+
+def classify_known_failures(
+    ran_actions: Sequence[str],
+    failures: Sequence[Failure],
+    known: Mapping[tuple[str, CheckName], str],
+) -> list[str]:
+    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
+    problems: list[str] = []
+    seen_keys: set[tuple[str, CheckName]] = set()
+    for failure in failures:
+        key = (failure.action, failure.check)
+        seen_keys.add(key)
+        if key not in known:
+            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
+
+    ran_set = set(ran_actions)
+    for key, why in known.items():
+        action_name, check_name = key
+        if action_name in ran_set and key not in seen_keys:
+            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
+    return problems
 
 
 def _undo_titles(um: Any) -> tuple[str, ...]:
@@ -196,7 +219,7 @@ def check_edits(
                 failures.append(Failure("undo", last_edit_action, undo_err))
             else:
                 undone = app.snapshot(doc)
-                undo_diffs = app.differences(undo_base, undone, None)
+                undo_diffs = app.differences(undo_base, undone, app.undo_allowed)
                 if undo_diffs:
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20])))
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +17,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import CheckName, Failure, check_edits
+from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
 from tests.edit_checks.writer import (
     ADD_COMMENT,
@@ -57,28 +57,6 @@ class _BaselineResult:
     ran_names: list[str]
     all_failures: list[Failure]
     needs_rebuild: bool
-
-
-def classify_known_failures(
-    ran_actions: Sequence[str],
-    failures: Sequence[Failure],
-    known: Mapping[tuple[str, CheckName], str],
-) -> list[str]:
-    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
-    problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
-    for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
-
-    ran_set = set(ran_actions)
-    for key, why in known.items():
-        action_name, check_name = key
-        if action_name in ran_set and key not in seen_keys:
-            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
-    return problems
 
 
 def _wipe_fixture_residue(doc: Any, default_left_margin: int | None) -> None:

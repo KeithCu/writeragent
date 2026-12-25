@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-from tests.edit_checks.core import Action, App, Call, check_edits
+from tests.edit_checks.core import Action, App, Call, Failure, check_edits, classify_known_failures
 
 
 class _FakeUndoManager:
@@ -272,3 +272,33 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty_error):
         f_dirty = check_edits(None, doc_dirty, app, [refused_act])
     assert [f.check for f in f_dirty] == ["refused"]
+
+
+def test_check_edits_undo_allowed_and_classify_known_failures() -> None:
+    doc = _FakeDoc(["a", "b"])
+    # Simulate an undo that restores content while leaving one allowed view-only slot changed.
+    base_app = _make_fake_app()
+    app = App(
+        doc_type=base_app.doc_type,
+        snapshot=base_app.snapshot,
+        differences=base_app.differences,
+        save_snapshots=base_app.save_snapshots,
+        save_differences=base_app.save_differences,
+        undo_allowed=1,
+    )
+
+    def edit_with_view_drift_on_undo(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_k: Any) -> dict[str, Any]:
+        d.um.push("edit", ["a", "VIEW_DRIFT"])
+        d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=edit_with_view_drift_on_undo):
+        assert check_edits(None, doc, app, [_edit_line_action(0, "A")], check_save=False) == []
+        doc2 = _FakeDoc(["a", "b"])
+        f_strict = check_edits(None, doc2, base_app, [_edit_line_action(0, "A")], check_save=False)
+        assert [f.check for f in f_strict] == ["undo"]
+
+    known = {("act_a", "undo"): "known limit"}
+    assert classify_known_failures(["act_a"], [Failure("undo", "act_a", "empty")], known) == []
+    assert any("XPASS" in msg for msg in classify_known_failures(["act_a"], [], known))
+    assert any("act_b [save]" in msg for msg in classify_known_failures(["act_b"], [Failure("save", "act_b", "lost")], known))
