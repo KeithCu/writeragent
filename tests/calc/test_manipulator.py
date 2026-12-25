@@ -864,6 +864,32 @@ def test_set_cell_style_v_align_writes_vert_justify_ints(v_align: str, expected:
     assert not any(call.args[0] == "VertJustify" for call in cell.setPropertyValue.call_args_list)
 
 
+def test_set_cell_style_clears_complex_colors_for_font_and_bg():
+    bridge = MagicMock()
+    cell = MagicMock()
+    info = MagicMock()
+    info.hasPropertyByName.side_effect = lambda name: name in {"CharComplexColor", "CellBackgroundComplexColor"}
+    cell.getPropertySetInfo.return_value = info
+    bridge.resolve_range_or_address.return_value = cell
+
+    blank_cc = object()
+    probe = MagicMock()
+    probe_info = MagicMock()
+    probe_info.hasPropertyByName.side_effect = lambda name: name == "FillComplexColor"
+    probe.getPropertySetInfo.return_value = probe_info
+    probe.getPropertyValue.return_value = blank_cc
+    bridge.doc.createInstance.return_value = probe
+
+    manipulator = CellManipulator(bridge)
+    manipulator.set_cell_style("A1", bg_color=0xCC3300, font_color=0x0000FF)
+
+    cell.setPropertyValue.assert_any_call("CellBackColor", 0xCC3300)
+    cell.setPropertyValue.assert_any_call("CellBackgroundComplexColor", blank_cc)
+    cell.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    cell.setPropertyValue.assert_any_call("CharComplexColor", blank_cc)
+    assert probe.dispose.call_count == 2
+
+
 def test_plan_write_lets_bridge_error_through():
     bridge = MagicMock()
     bridge.resolve_range_or_address.side_effect = UnoObjectError(

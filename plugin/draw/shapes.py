@@ -681,6 +681,26 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _apply_shape_text_color(shape: Any, text_color: Any) -> None:
+    """Apply *text_color* to existing runs in *shape* and clear their theme link.
+
+    Setting ``CharColor`` on an ``SvxShape`` updates only paragraph attributes
+    (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
+    leaving run-level ``<a:rPr>`` colours and theme links from ``.pptx`` intact.
+    Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
+    """
+    get_text: Any = getattr(shape, "getText", None)
+    if not callable(get_text):
+        return
+    text: Any = get_text()
+    if text is None or not text.getString():
+        return
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    apply_character_properties(cursor, color=text_color)
+
+
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -839,17 +859,20 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     ):
 
         def _apply_text_properties() -> None:
+            text_color = kwargs.get("text_color")
             char_res = apply_character_properties(
                 shape,
                 font_name=kwargs.get("font_name"),
                 font_size_pt=kwargs.get("font_size"),
                 bold=kwargs.get("bold"),
                 italic=kwargs.get("italic"),
-                color=kwargs.get("text_color"),
+                color=text_color,
             )
             for prop_name, ok in char_res.items():
                 if not ok:
                     failed_props.append(prop_name)
+            if text_color not in (None, "") and char_res.get("CharColor"):
+                _apply_shape_text_color(shape, text_color)
 
         _try(failed_props, "text_properties", _apply_text_properties)
 

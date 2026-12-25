@@ -80,6 +80,7 @@ from plugin.calc.datetime_wire import (
     should_preserve_temporal_format,
 )
 from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException, best_effort, is_disposal, suggest_call, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
@@ -1721,8 +1722,10 @@ class CellManipulator:
             target.setPropertyValue("CharPosture", ITALIC if italic else NONE)
         if bg_color is not None:
             target.setPropertyValue("CellBackColor", bg_color)
+            clear_complex_color(target, "CellBackgroundComplexColor", doc=self.bridge.doc)
         if font_color is not None:
             target.setPropertyValue("CharColor", font_color)
+            clear_complex_color(target, "CharComplexColor", doc=self.bridge.doc)
         if font_size is not None:
             target.setPropertyValue("CharHeight", font_size)
         if h_align is not None:

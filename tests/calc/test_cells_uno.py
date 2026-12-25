@@ -1654,3 +1654,161 @@ def test_delete_structure_refuses_when_internal_sheet_formula_breaks_uno(ctx, do
     assert "_Data.A1" in res_refused.get("details", {}).get("broken_cells", []), res_refused
     assert sheet1.getCellByPosition(0, 4).getValue() == 5.0
     assert internal.getCellRangeByName("A1").getFormula() == "=$Sheet1.A5"
+
+
+def _write_theme_color_xlsx(path: Path) -> None:
+    """Minimal .xlsx where A1 and A5:B9 carry theme font (theme=1) and theme fill (theme=4)."""
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+            "</Types>"
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>"
+        ),
+        "xl/workbook.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+            "</workbook>"
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "xl/theme/theme1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">'
+            "<a:themeElements><a:clrScheme name=\"Office\">"
+            '<a:dk1><a:srgbClr val="000000"/></a:dk1>'
+            '<a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+            '<a:dk2><a:srgbClr val="44546A"/></a:dk2>'
+            '<a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+            '<a:accent1><a:srgbClr val="4472C4"/></a:accent1>'
+            '<a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+            '<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3>'
+            '<a:accent4><a:srgbClr val="FFC000"/></a:accent4>'
+            '<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5>'
+            '<a:accent6><a:srgbClr val="70AD47"/></a:accent6>'
+            '<a:hlink><a:srgbClr val="0563C1"/></a:hlink>'
+            '<a:folHlink><a:srgbClr val="954F72"/></a:folHlink>'
+            "</a:clrScheme>"
+            '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont>'
+            '<a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+            '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+            '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+            "</a:themeElements></a:theme>"
+        ),
+        "xl/styles.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/></font></fonts>'
+            '<fills count="3">'
+            '<fill><patternFill patternType="none"/></fill>'
+            '<fill><patternFill patternType="gray125"/></fill>'
+            '<fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill>'
+            "</fills>"
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2">'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+            "</cellXfs>"
+            "</styleSheet>"
+        ),
+        "xl/worksheets/sheet1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<sheetData>"
+            '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Single</t></is></c></row>'
+            + "".join(
+                f'<row r="{r}">'
+                f'<c r="A{r}" s="1" t="inlineStr"><is><t>A{r}</t></is></c>'
+                f'<c r="B{r}" s="1" t="inlineStr"><is><t>B{r}</t></is></c>'
+                "</row>"
+                for r in range(5, 10)
+            )
+            + "</sheetData></worksheet>"
+        ),
+    }
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in files.items():
+            zf.writestr(name, body)
+
+
+@native_test
+def test_set_style_clears_theme_colors_xlsx_roundtrip_and_undo_uno(ctx):
+    """set_style on theme-coloured cells persists new RGB across .xlsx save/reopen and undoes in one step."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        src_path = Path(tmp_dir) / "themed.xlsx"
+        out_path = Path(tmp_dir) / "saved.xlsx"
+        _write_theme_color_xlsx(src_path)
+        desktop = get_desktop(ctx)
+        xlsx_doc = desktop.loadComponentFromURL(
+            src_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            sheet = xlsx_doc.getSheets().getByIndex(0)
+            a1 = sheet.getCellRangeByName("A1")
+            b9 = sheet.getCellRangeByName("B9")
+            orig_font_theme = a1.getPropertyValue("CharComplexColor").getThemeColorType()
+            orig_bg_theme = a1.getPropertyValue("CellBackgroundComplexColor").getThemeColorType()
+            orig_bg_rgb = a1.getPropertyValue("CellBackColor")
+            assert orig_font_theme >= 0, orig_font_theme
+            assert orig_bg_theme >= 0, orig_bg_theme
+
+            res = _execute_calc_tool(
+                xlsx_doc,
+                ctx,
+                "set_style",
+                {"range": ["A1", "A5:B9"], "font_color": "#0000FF", "bg_color": "#CC3300"},
+            )
+            assert res.get("status") == "ok", res
+
+            xlsx_doc.storeToURL(
+                out_path.resolve().as_uri(),
+                (create_property_value("FilterName", "Calc MS Excel 2007 XML"),),
+            )
+            reloaded = desktop.loadComponentFromURL(
+                out_path.resolve().as_uri(),
+                "_blank",
+                0,
+                (create_property_value("Hidden", True),),
+            )
+            try:
+                rs = reloaded.getSheets().getByIndex(0)
+                for addr in ("A1", "A5", "B9"):
+                    cell = rs.getCellRangeByName(addr)
+                    assert cell.getPropertyValue("CharColor") == 0x0000FF, addr
+                    assert cell.getPropertyValue("CellBackColor") == 0xCC3300, addr
+            finally:
+                TestingFactory.close_doc(reloaded)
+
+            # One Undo restores both the original theme font and theme fill.
+            xlsx_doc.getUndoManager().undo()
+            for cell in (a1, b9):
+                assert cell.getPropertyValue("CharComplexColor").getThemeColorType() == orig_font_theme
+                assert cell.getPropertyValue("CellBackgroundComplexColor").getThemeColorType() == orig_bg_theme
+                assert cell.getPropertyValue("CellBackColor") == orig_bg_rgb
+        finally:
+            TestingFactory.close_doc(xlsx_doc)

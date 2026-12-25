@@ -399,7 +399,7 @@ def test_inline_style_reuse_reapplies_properties():
     assert res["status"] == "ok"
     assert res["style"] == style_name
     assert res["style_created"] is False
-    doc.createInstance.assert_not_called()
+    assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
     cell_styles.insertByName.assert_not_called()
     assert style_props["CellBackColor"] == 0xFF0000
     assert style_props["CharColor"] == 0xFFFFFF

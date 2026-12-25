@@ -83,6 +83,7 @@ from typing import Any, Iterator, Literal
 from urllib.parse import quote, unquote
 
 from plugin.doc.text_helpers import TrackedDeletions, go_right, iter_elements, iter_portions
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.uno_context import create_property_value
 from plugin.writer.record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
@@ -489,6 +490,8 @@ def write_link_look(cursor: Any, props: dict[str, Any]) -> None:
     for name, value in props.items():
         if not uno_write(lambda: cursor.setPropertyValue(name, value)):
             log.debug("write_link_look: could not set %s", name)
+        elif name == "CharColor":
+            uno_write(lambda: clear_complex_color(cursor, "CharComplexColor"))
 
 
 def _plan_props(plan: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:

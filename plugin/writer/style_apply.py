@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.doc.undo import commit_or_rollback_mutation
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.doc.text_helpers import (
     PROPERTY_READONLY,
     TrackedDeletions,
@@ -751,6 +752,8 @@ class StyleFormatText(ToolWriterStyleBase):
                 if k != "ParaBackColor"
             }
             set_cursor_properties(cursor, pre_updates)
+            if "CharColor" in updates and "CharColorTheme" not in updates and "CharComplexColor" not in updates:
+                clear_complex_color(cursor, "CharComplexColor")
             if "ParaBackColor" in updates:
                 for para in touched_paragraphs(cursor):
                     set_paragraph_background(para, updates["ParaBackColor"])

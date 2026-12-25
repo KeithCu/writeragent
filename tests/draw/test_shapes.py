@@ -1129,6 +1129,38 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
         assert invoked == []
 
 
+def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
+    def _prop_obj(props: set[str]) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        return obj
+
+    shape = _prop_obj({"CharColor", "CharColorTheme"})
+    cursor = _prop_obj({"CharColor", "CharColorTheme"})
+    text = MagicMock()
+    text.getString.return_value = "Hello"
+    text.createTextCursor.return_value = cursor
+    shape.getText.return_value = text
+
+    assert _apply_shape_properties(shape, {"text_color": "#0000FF"}) == []
+    shape.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    shape.setPropertyValue.assert_any_call("CharColorTheme", -1)
+    cursor.gotoStart.assert_called_once_with(False)
+    cursor.gotoEnd.assert_called_once_with(True)
+    cursor.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    cursor.setPropertyValue.assert_any_call("CharColorTheme", -1)
+
+    # Empty shape: do not create a text cursor (preserves IsEmptyPresObj).
+    empty_shape = _prop_obj({"CharColor", "CharColorTheme"})
+    empty_text = MagicMock()
+    empty_text.getString.return_value = ""
+    empty_shape.getText.return_value = empty_text
+    assert _apply_shape_properties(empty_shape, {"text_color": "#0000FF"}) == []
+    empty_text.createTextCursor.assert_not_called()
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")

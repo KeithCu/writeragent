@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
-from plugin.doc.visual_helpers import color_param
+from plugin.doc.visual_helpers import clear_complex_color, color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,
@@ -242,6 +242,8 @@ def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
         uno.invoke(style, "setPropertyValue", cast("Any", (prop_name, typed)))
         return
     style.setPropertyValue(prop_name, value)
+    if prop_name == "CharColor":
+        clear_complex_color(style, "CharComplexColor")
 
 
 def _apply_style_updates(
