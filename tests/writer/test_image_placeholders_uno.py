@@ -10,11 +10,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from com.sun.star.awt import Size  # type: ignore
-from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  # type: ignore
 
 from plugin.app import get_tools
+from plugin.doc.temp_files import with_temp_buffer
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
+from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -513,11 +516,11 @@ def test_recorded_last_paragraph_after_carried_frame_keeps_frame_on_odt_accept_u
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_search_edit_with_missing_linked_picture_leaves_no_extra_frame_or_paragraph_uno(
+def test_search_edit_with_no_image_picture_leaves_no_extra_frame_or_paragraph_uno(
     ctx: Any,
     doc: Any,
 ) -> None:
-    """Editing a paragraph carrying a broken-link picture keeps the picture with no empty TextFrame."""
+    """Editing a paragraph carrying a no-image picture keeps the picture with no empty TextFrame."""
     seed_styled_body(doc, [("Standard", "Hello world paragraph"), ("Standard", "Second paragraph")])
     paras = body_paragraphs(doc.getText())
     pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
@@ -530,7 +533,7 @@ def test_search_edit_with_missing_linked_picture_leaves_no_extra_frame_or_paragr
     tool_ctx = pinned_writer_tool_context(doc, ctx)
     read = get_tools().execute("get_content", tool_ctx, scope="full")
     assert read.get("status") == "ok", read
-    assert 'id="Logo"/>' in read["content"], read["content"]
+    assert 'id="Logo"><img alt="" src=""/></div>' in read["content"], read["content"]
 
     first_para_html = read["content"].split("<p ", 1)[0]
     assert "Second paragraph" not in first_para_html, first_para_html
@@ -548,3 +551,84 @@ def test_search_edit_with_missing_linked_picture_leaves_no_extra_frame_or_paragr
     assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
     assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
     assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+
+
+_BROKEN_LINK_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Logo" text:anchor-type="paragraph" svg:width="3cm" svg:height="2cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_search_edit_with_missing_linked_picture_file_uno(ctx: Any) -> None:
+    """Editing a paragraph carrying a broken linked picture keeps the picture and link with no extra frame."""
+    doc = None
+    with with_temp_buffer(_BROKEN_LINK_FODT, ext=FODT_EXTENSION) as (_path, url):
+        doc = get_desktop(ctx).loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    assert doc is not None
+    try:
+        tool_ctx = pinned_writer_tool_context(doc, ctx)
+        read = get_tools().execute("get_content", tool_ctx, scope="full")
+        assert read.get("status") == "ok", read
+        cut = read["content"].rfind("<p", 0, read["content"].index("Second paragraph"))
+        first_para_html = read["content"][:cut]
+        edited = first_para_html.replace("world", "earth")
+        assert edited != first_para_html, first_para_html
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tool_ctx,
+            target="search",
+            old_content="Hello world paragraph",
+            content=edited,
+        )
+        assert wrote.get("status") == "ok", wrote
+        assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+        assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+        assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())
+        saved_fodt = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
+        assert saved_fodt.count("missing-logo.png") == 1, saved_fodt
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_edit_with_titled_no_image_picture_keeps_picture_uno(ctx: Any, doc: Any) -> None:
+    """Editing a header carrying a titled picture with no image keeps the picture and drops no alt text into text."""
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+    header_text.setString("Acme Inc header")
+    cur = header_text.createTextCursor()
+    cur.gotoStart(False)
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AS_CHARACTER)
+    pic.setSize(Size(2000, 1000))
+    header_text.insertTextContent(cur, pic, False)
+    pic.setName("Logo")
+    pic.setPropertyValue("Title", "Acme logo")
+
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("page_get_header_footer_text", tool_ctx, region="header")
+    assert read.get("status") == "ok", read
+    edited = read["content"].replace("header", "banner")
+    assert edited != read["content"], read["content"]
+
+    wrote = get_tools().execute("page_set_header_footer_text", tool_ctx, region="header", content=edited)
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+    assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+    assert header_text.getString() == "Acme Inc banner", repr(header_text.getString())

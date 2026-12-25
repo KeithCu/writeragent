@@ -1506,7 +1506,7 @@ def _bootstrap_user_profile_gui() -> Any:
 
 
 def _terminate_bootstrap_soffice() -> None:
-    """Best-effort stop of the harness soffice (bootstrap retry, recycle, clean exit)."""
+    """Best-effort stop of the harness soffice (bootstrap retry, recycle, exit)."""
     proc = _office.soffice_proc
     if proc is None or proc.poll() is not None:
         return

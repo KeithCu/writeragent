@@ -1094,7 +1094,7 @@ between two tests.”
 `test-uno-soak` is not in default CI. Invoke it from a CI note or a
 workflow_dispatch job when hunting this flake.
 
-## Process exit after a clean pass
+## Process exit after the summary
 
 After every suite reports and the runner prints `"total_passed": N` with
 zero failures, `python -m plugin.testing_runner` calls `os._exit(0)`

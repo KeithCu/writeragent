@@ -108,6 +108,15 @@ _DATA_URI_IMAGE_RE = re.compile(
     r"data:image/[^\"'\s);>]+;base64,[A-Za-z0-9+/=\s]+",
     re.IGNORECASE,
 )
+# Picture draw:frame wrappers in raw odf2xhtml output (body.xsl:1077-1128, 1503-1570):
+# either self-closing / empty / holding only svg:title text (when no graphic is present),
+# or holding an <img> (optionally in <p>) with optional duplicate svg:title text after it.
+_PICTURE_WRAPPER_RE = re.compile(
+    r'(<(div|span)\b[^>]*\bid="([^"]+)"[^>]*?)'
+    r'(?:/>|>(?P<body>\s*(?:(?:<p\b[^>]*>\s*)?(?P<img><img\b[^>]*>)(?:\s*</p>)?[^<]*|[^<]*))</\2>)',
+    re.IGNORECASE,
+)
+_NON_DATA_IMG_SRC_RE = re.compile(r'(\bsrc=")(?!data:)[^"]*(")', re.IGNORECASE)
 # The XHTML filter rewrites a fragment such as ``#2.3.4.Title.|outline`` into
 # an HTML-safe id. The raw HyperLinkURL is put back on each exported anchor,
 # in the order the source portions were copied.
@@ -1505,6 +1514,71 @@ def _para_char_bg_kinds(doc: Any) -> list[tuple[bool, str]]:
     return uno_read(_scan, [])
 
 
+def _picture_titles_by_id(doc: Any) -> dict[str, str]:
+    """Map unambiguous exported XHTML picture ids to each picture's live ``Title``."""
+    def _collect() -> dict[str, str]:
+        graphics = doc.getGraphicObjects()
+        names = list(graphics.getElementNames())
+        if not names:
+            return {}
+        id_map = xhtml_post.build_xhtml_id_map(names)
+        unique_names = {matches[0] for matches in id_map.values() if len(matches) == 1}
+        titles = {
+            name: str(graphics.getByName(name).getPropertyValue("Title") or "")
+            for name in unique_names
+        }
+        return {
+            key: titles[matches[0]]
+            for key, matches in id_map.items()
+            if len(matches) == 1
+        }
+
+    return uno_read(_collect, {})
+
+
+def _normalize_picture_wrappers(xhtml: str, doc: Any, *, include_images: bool) -> str:
+    """Normalize exported ``draw:frame`` wrappers for live ``TextGraphicObject`` pictures.
+
+    Always gives an empty or title-only picture wrapper an ``<img alt="…" src=""/>`` so
+    post-processing (inline space restoration, link restoration) and write-back placeholders
+    treat no-image and titled-no-image pictures the same as normal pictures, including on
+    ``include_images=True`` header/footer reads. When *include_images* is False, also blanks
+    non-``data:`` ``src`` URLs on live picture wrappers so linked pictures (missing or present)
+    round-trip through ``image_placeholders`` instead of importing as duplicate frames.
+    Wrappers whose id matches zero or more than one picture are left untouched.
+    """
+    if not xhtml or 'id="' not in xhtml:
+        return xhtml
+    picture_titles = _picture_titles_by_id(doc)
+    if not picture_titles:
+        return xhtml
+
+    def _sub(match: re.Match[str]) -> str:
+        raw_id = html_unescape(match.group(3))
+        if raw_id not in picture_titles:
+            return match.group(0)
+        title = picture_titles[raw_id]
+        img = match.group("img")
+        if img is None:
+            body = match.group("body")
+            if body is not None and body.strip():
+                if not title.strip() or html_unescape(body).strip() != title.strip():
+                    return match.group(0)
+            open_tag = match.group(1).rstrip()
+            tag = match.group(2)
+            return f'{open_tag}><img alt="{html_escape(title, quote=True)}" src=""/></{tag}>'
+        if include_images:
+            return match.group(0)
+        blanked = _NON_DATA_IMG_SRC_RE.sub(r"\1\2", img, count=1)
+        if blanked == img:
+            return match.group(0)
+        body = match.group("body")
+        assert body is not None
+        return f"{match.group(1)}>{body.replace(img, blanked, 1)}</{match.group(2)}>"
+
+    return _PICTURE_WRAPPER_RE.sub(_sub, xhtml)
+
+
 def _export_semantic(
     doc: Any,
     *,
@@ -1514,6 +1588,7 @@ def _export_semantic(
     name_doc: Any = None,
     list_paragraphs: list[xhtml_post.ListParagraphMeta] | None = None,
     headings: list[xhtml_post.HeadingLabel] | None = None,
+    include_images: bool = False,
 ) -> tuple[str, bool | None]:
     """Export *doc* as XHTML and convert to semantic HTML using flat-ODF autostyles.
 
@@ -1535,12 +1610,13 @@ def _export_semantic(
     function raises on export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
+    source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
+    xhtml = _normalize_picture_wrappers(xhtml, source, include_images=include_images)
     if headings is None and live_doc is not None and 'id="a_' in xhtml:
         headings = _heading_labels(live_doc)
     if headings is not None:
         xhtml = xhtml_post.relabel_export_heading_numbers(xhtml, headings)
     has_lists = "<ol" in xhtml or "<ul" in xhtml
-    source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
     paragraph_styles = _collection_names(lambda: source.getStyleFamilies().getByName("ParagraphStyles"))
     numbering_styles = _collection_names(lambda: source.getStyleFamilies().getByName("NumberingStyles"))
     section_names = _collection_names(lambda: source.getTextSections())
@@ -1680,6 +1756,7 @@ def _range_to_content_via_temp_doc(
                 name_doc=model,
                 list_paragraphs=copied_list_meta or None,
                 headings=copied_headings,
+                include_images=include_images,
             )
         except Exception as e:
             # A closed document must not start a second export.
@@ -1715,7 +1792,13 @@ def _range_to_content_via_temp_doc(
 
 
 def _export_full(
-    model: Any, ctx: Any, deletions: bool, live_doc: Any = None, name_doc: Any = None
+    model: Any,
+    ctx: Any,
+    deletions: bool,
+    live_doc: Any = None,
+    name_doc: Any = None,
+    *,
+    include_images: bool = False,
 ) -> tuple[str, bool | None]:
     """Export the full document via XHTML, simplifying drawings and expanding deletions/hidden sections first.
 
@@ -1748,7 +1831,14 @@ def _export_full(
     if deletions:
         readable = xhtml_post.expand_tracked_deletions(readable) or readable
     if readable == fodt and not struck:
-        return _export_semantic(model, read_ruby=True, fodt=fodt, live_doc=live_doc, name_doc=name_doc)
+        return _export_semantic(
+            model,
+            read_ruby=True,
+            fodt=fodt,
+            live_doc=live_doc,
+            name_doc=name_doc,
+            include_images=include_images,
+        )
     with with_temp_buffer(readable, ext=FODT_EXTENSION) as (_path, url):
         copy = load_scratch_document(get_desktop(ctx), url)
         if copy is None:
@@ -1759,7 +1849,13 @@ def _export_full(
                 if copy_tables.hasByName(name):  # a nested one goes with its host
                     copy_tables.getByName(name).dispose()
             # The copy's XHTML is read with the copy's own flat ODF, the document it was exported from.
-            return _export_semantic(copy, read_ruby=True, live_doc=live_doc, name_doc=name_doc)
+            return _export_semantic(
+                copy,
+                read_ruby=True,
+                live_doc=live_doc,
+                name_doc=name_doc,
+                include_images=include_images,
+            )
         finally:
             best_effort(lambda: close_scratch_document(copy), "_export_full: close copy failed")
 
@@ -1808,7 +1904,7 @@ def document_to_content(
         scope: ``'full'``, ``'selection'``, or ``'range'``.
         range_start: Character offset start (for scope ``'range'``).
         range_end: Character offset end (for scope ``'range'``).
-        include_images: When False (default), strip ``data:image`` base64 from export; external img URLs kept.
+        include_images: When False (default), strip ``data:image`` base64 payloads and blank linked picture wrapper ``src`` URLs so pictures round-trip through placeholders.
         walk_warnings: List that receives agent-facing notes about capped walks and the StarWriter fallback.
         selection: Explicit text range for scope ``'selection'``; None reads the live view.
         fields: Field properties in export order for the exported text. None walks the exported body.
@@ -1854,7 +1950,9 @@ def document_to_content(
     with (_hidden_copy_showing_changes(model, ctx) if deletions else nullcontext(model)) as source:
         xhtml_error: Exception | None = None
         try:
-            content, fodt_has_ruby = _export_full(source, ctx, deletions, model, name_doc=name_doc)
+            content, fodt_has_ruby = _export_full(
+                source, ctx, deletions, model, name_doc=name_doc, include_images=include_images
+            )
             content = _restore_outline_hrefs(model, content)
             # Before truncation, so a capped read still carries attributes on the spans it keeps.
             # The walk uses the live model: TrackedDeletions skips struck fields the export hides.
