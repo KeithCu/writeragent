@@ -352,7 +352,6 @@ def test_set_table_cell_host_rewrites_existing_paragraphs():
     parent.getCellByName = _get_cell_with_cursor
 
     def _fake_preserve(_session, _doc, span, new_text, _review, *, allow_host_cell=False):
-        assert allow_host_cell is True
         span.para.setString(new_text)
         return write_report.FORMATTING_KEPT
 

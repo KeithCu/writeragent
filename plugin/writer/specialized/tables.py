@@ -626,30 +626,39 @@ def _set_host_cell_paragraphs(
     """Rewrite a nested-table host cell's own paragraphs with Track Changes off, keeping run formatting.
 
     Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
-    so a trailing blank paragraph after a nested table stays untouched. Each matched paragraph
-    runs through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning
-    only that paragraph; extra lines append at the last target's end, and surplus host
-    paragraphs are cleared without spanning across any nested table.
+    so a trailing blank paragraph after a nested table stays untouched. Each target receives as
+    many lines from *new_text* as it currently holds (soft line breaks plus one), joined with
+    ``\\n``, through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning
+    only that paragraph so soft breaks stay soft breaks and later paragraphs stay aligned. Extra
+    lines append at the last target's end, and surplus host paragraphs that receive no lines are
+    cleared without spanning across any nested table.
     """
     if not hosts:
         session.record_mutation(lambda: set_host_paragraphs(cell, new_text))
         return write_report.FORMATTING_KEPT
     targets = [para for para in hosts if para.getString()] or [hosts[0]]
     lines = new_text.split("\n")
-    common = min(len(targets), len(lines))
+    pos = 0
+    clear_from = len(targets)
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
-    for i in range(common):
-        para = targets[i]
-        if normalize_linebreaks(para.getString()) != lines[i]:
+    for idx, para in enumerate(targets):
+        if pos >= len(lines):
+            clear_from = idx
+            break
+        old = normalize_linebreaks(para.getString())
+        want = old.count("\n") + 1
+        chunk = "\n".join(lines[pos : pos + want])
+        pos += want
+        if old != chunk:
             span = cell.createTextCursorByRange(para.getStart())
             span.gotoRange(para.getEnd(), True)
             outcome = record_preserve_replace(
-                session, doc, span, lines[i], session.enabled, allow_host_cell=True
+                session, doc, span, chunk, session.enabled, allow_host_cell=True
             )
             report.note_formatting(outcome)
-    if len(lines) > len(targets):
+    if pos < len(lines):
         tail = targets[-1]
-        extra_lines = lines[len(targets):]
+        extra_lines = lines[pos:]
 
         def _append_host_lines() -> None:
             cur = cell.createTextCursorByRange(tail.getEnd())
@@ -659,8 +668,8 @@ def _set_host_cell_paragraphs(
 
         session.record_mutation(_append_host_lines)
         report.note_formatting(write_report.FORMATTING_KEPT)
-    elif len(lines) < len(targets):
-        extras = targets[len(lines):]
+    elif clear_from < len(targets):
+        extras = targets[clear_from:]
 
         def _clear_extras() -> None:
             for extra in extras:

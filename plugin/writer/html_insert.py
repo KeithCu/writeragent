@@ -114,7 +114,9 @@ def _open_absorb_paragraph_at_end(
     StarWriter HTML import behavior (verified with headed/native UNO probes):
 
     - **Paragraph start** (``target=beginning`` after ``gotoStart``): the first block does **not**
-      merge into existing text, so the beginning path needs no prep.
+      merge into existing text. When the body starts with a table and changes are not recorded,
+      ``_insert_at_beginning`` opens an empty paragraph before the table via
+      ``ensure_beginning_paragraph`` so the insert lands ahead of it; otherwise no prep is needed.
     - **Paragraph end** (``target=end``) when the absorb paragraph has content: the first
       imported ``<p>`` *merges* into that paragraph, so applying ``data-lo-style`` would restyle
       neighbor text. Insert ``PARAGRAPH_BREAK`` first; LibreOffice leaves the cursor in the new
@@ -357,7 +359,7 @@ def _insert_at_beginning(
 ) -> write_report.WriteReport:
     """Insert *content* at the beginning of the document body."""
     text = model.getText()
-    created = not recording and ensure_beginning_paragraph(model)
+    created = ensure_beginning_paragraph(model)
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
     if created or _should_insert_into_empty_paragraph(cursor, content, recording=recording):
@@ -511,8 +513,9 @@ def insert_content_at_position(
     caret was mid-paragraph. When recording, an insert at a caret in an empty paragraph
     or at ``'beginning'`` when the first paragraph is empty opens a fresh paragraph after
     the empty one so Reject restores its style and direct formatting; when not recording,
-    block content at an empty paragraph replaces that paragraph instead of leaving an
-    empty trailing line. When the selection is non-collapsed and *content* is inline
+    ``'beginning'`` opens an empty paragraph before any leading table (moving its page style,
+    page number and page break onto that paragraph) and block content (or any content placed into
+    that paragraph) replaces the empty paragraph instead of leaving an empty trailing line. When the selection is non-collapsed and *content* is inline
     (no block markup, no real newline), it replaces the selection in place, keeping the
     host paragraph and its style with Track Changes on or off. Pass *selection* to act
     on an explicit text range (such as a pinned Send-time selection) instead of reading

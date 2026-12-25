@@ -42,7 +42,7 @@ from tests.writer.doc_builders import (
     strike_substring,
 )
 from com.sun.star.awt.FontSlant import ITALIC
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
@@ -4040,5 +4040,64 @@ def test_table_set_cell_nested_host_preserves_formatting_uno(ctx, doc):
         ("bold", 150.0, "NONE"),
         (" ", 100.0, "NONE"),
         ("italics", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_keeps_soft_break_uno(ctx, doc):
+    """A soft line break in the first of two nested-table host paragraphs stays a soft break and keeps alignment."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "SoftHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "Acme Ltd", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, LINE_BREAK, False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "Springfield", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cur.setPropertyValue("CharPosture", ITALIC)
+    cell.insertString(cur, "c three", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="SoftHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    inner_name = ins["table_name"]
+
+    res = TableSetCell().execute(
+        tool_ctx, name="SoftHost", cell="A1", text="Acme Ltd\nShelbyville\nc four"
+    )
+    assert res["status"] == "ok", res
+
+    def _runs(para):
+        return [
+            (
+                normalize_linebreaks(p.getString()),
+                float(p.getPropertyValue("CharWeight")),
+                p.getPropertyValue("CharPosture").value,
+            )
+            for p in iter_elements(para.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+        ]
+
+    non_empty = [h for h in host_paragraphs(cell) if h.getString()]
+    assert [normalize_linebreaks(h.getString()) for h in non_empty] == [
+        "Acme Ltd\nShelbyville",
+        "c four",
+    ]
+    assert _runs(non_empty[0]) == [
+        ("Acme Ltd\n", 100.0, "NONE"),
+        ("Shelbyville", 150.0, "NONE"),
+    ]
+    assert _runs(non_empty[1]) == [
+        ("c four", 100.0, "ITALIC"),
     ]
     assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"

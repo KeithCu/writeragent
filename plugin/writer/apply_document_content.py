@@ -605,9 +605,17 @@ def _edit_insert_at(
     plain = params.plain
     has_table = params.has_table
     target = params.target
-    edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-    if (lock := edit_lock(ctx.doc, edge)) is not None:
-        return lock.error()
+    # Unrecorded target='beginning' opens a paragraph before a leading table (and outside any
+    # leading section), so the post-table edge does not lock it.
+    before_leading = (
+        target == "beginning"
+        and not edit_is_recorded(ctx.doc, review=params.track_reviewable)
+        and bool(leading_tables(ctx.doc.getText()))
+    )
+    if not before_leading:
+        edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
+        if (lock := edit_lock(ctx.doc, edge)) is not None:
+            return lock.error()
     # The insert can land at the end of a selection at the document edge; Writer
     # stretches the view selection over text inserted at its end, so put it back.
     with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:

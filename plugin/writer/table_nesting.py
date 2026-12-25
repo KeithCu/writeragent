@@ -13,6 +13,8 @@ portions. Callers run on the UI thread: the read helper is @main_thread_only.
 """
 from typing import Any, Iterator, final
 
+from com.sun.star.style.BreakType import NONE as BREAK_NONE
+
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -140,15 +142,25 @@ def ensure_beginning_paragraph(doc: Any) -> bool:
 
     ``SwXTextCursor::gotoStart`` (``sw/source/core/unocore/unoobj.cxx``) steps past leading
     tables, so inserting at ``gotoStart`` lands after them. When the body starts with a
-    ``TextTable``, ``SwXText::insertTextContentBefore`` (``sw/source/core/unocore/unotext.cxx``)
-    opens an empty paragraph before it (or before its outermost leading ``TextSection``, so a
-    leading protected section is never entered). Call inside an undo step so rollback and
-    Ctrl+Z remove that paragraph with the insert.
+    ``TextTable`` and changes are not being recorded, ``SwXText::insertTextContentBefore``
+    (``sw/source/core/unocore/unotext.cxx``) opens an empty paragraph before it (or before its
+    outermost leading ``TextSection``, so a leading protected section is never entered) and moves
+    any ``PageDescName``, ``PageNumberOffset`` and ``BreakType`` from the table onto that
+    paragraph (matching ``SplitNode`` when pressing Enter before a leading table, so the table is
+    not pushed to a later page). While recording, ``AppendTextNode`` on the body start node is
+    unrecorded and Reject All would leave an extra empty paragraph behind, so recorded inserts
+    stay after the table. Call inside an undo step so rollback and Ctrl+Z remove the paragraph
+    and restore the table's page properties.
     """
+    if record_changes.is_recording_changes(doc):
+        return False
     text = doc.getText()
     first = next(iter_elements(text.createEnumeration()), None)
     if first is None or not is_text_table(first):
         return False
+    page_style = uno_read(lambda: first.getPropertyValue("PageDescName"), None)
+    page_number = uno_read(lambda: first.getPropertyValue("PageNumberOffset"), None)
+    break_type = uno_read(lambda: first.getPropertyValue("BreakType"), BREAK_NONE)
     anchor = first
     sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
     while sec is not None:
@@ -156,6 +168,19 @@ def ensure_beginning_paragraph(doc: Any) -> bool:
         sec = uno_read(lambda s=sec: s.getParentSection(), None)
     # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
     text.insertTextContentBefore(doc.createInstance("com.sun.star.text.Paragraph"), anchor)
+    has_break = break_type is not None and break_type != BREAK_NONE
+    if page_style or has_break:
+        cursor = text.createTextCursor()
+        cursor.gotoStart(False)
+        if has_break:
+            cursor.setPropertyValue("BreakType", break_type)
+        if page_style:
+            cursor.setPropertyValue("PageDescName", page_style)
+            if page_number is not None:
+                cursor.setPropertyValue("PageNumberOffset", page_number)
+            first.setPropertyValue("PageDescName", "")
+        if has_break:
+            first.setPropertyValue("BreakType", BREAK_NONE)
     return True
 
 
