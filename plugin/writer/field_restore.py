@@ -247,16 +247,36 @@ def carried_field_counts(html: str) -> Counter[str]:
     return Counter(field.title for field in _carried_fields(html))
 
 
+def _own_token(field: CarriedField) -> str:
+    """The import token *field* gets from its own attributes, for comparing what two spans ask for."""
+    return _field_token("", field.title, field.attrs)
+
+
 def _asks_for_live_field(span: CarriedField, live: CarriedField) -> bool:
-    """True when *span* names *live*'s kind of field and changes no property the import would set.
+    """True when *span* names *live*'s kind of field and sets no other value the import would write.
 
     ``_field_token`` decides, so attributes the import ignores or normalizes do not count as a
-    change. The span's attributes are laid over the live ones because a dropped attribute is not
-    a request for another field.
+    change. The span's attributes are laid over the live ones, because a dropped attribute is not
+    a request for another field. The fixed value is the exception: the import sees only the
+    span, so a span that carries no usable value cannot ask for one. Beside a fixed live field it
+    counts as the same field whatever else it changes, unless it turns ``data-fixed`` off, and
+    beside a live field that is not fixed its bare ``data-fixed`` is no change.
     """
-    return span.title == live.title and (
-        _field_token("", live.title, {**live.attrs, **span.attrs}) == _field_token("", live.title, live.attrs)
+    if span.title != live.title:
+        return False
+    own = _own_token(span)
+    live_token = _own_token(live)
+    sent = span.attrs
+    has_value = any(
+        f"|{prop.token_key}=" in own
+        for prop in HEADER_FIELD_SPECS[span.title].props
+        if prop.kind in ("fixed_text", "fixed_datetime")
     )
+    if not has_value and ("data-fixed" not in sent or "|fixed=1" in own):
+        if "|fixed=1" in live_token:
+            return True
+        sent = {name: value for name, value in sent.items() if name != "data-fixed"}
+    return _field_token("", live.title, {**live.attrs, **sent}) == live_token
 
 
 def _first_edited_span(
@@ -265,18 +285,27 @@ def _first_edited_span(
     """Pair *carried* spans with *live* fields one to one and return the first ``(live, span)`` whose text differs.
 
     Unedited spans use up their field first, so what is left over is an edit or a new field.
-    Empty spans come after spans with text, because an empty one fits any field of its kind.
+    Spans with text come before empty ones, because an empty one fits any field of its kind.
+    Within each group a span whose attributes copy a live field exactly comes first and takes
+    that field, and an empty span that is no such copy leaves a field that an edited span copies.
     """
     unpaired = list(live)
     leftover: list[CarriedField] = []
-    for span in sorted(carried, key=lambda s: not s.text):
-        match = next(
-            (i for i, field in enumerate(unpaired)
-             if (not span.text or span.text == field.text) and _asks_for_live_field(span, field)),
-            None,
-        )
-        if match is not None:
-            del unpaired[match]
+
+    def _fits(span: CarriedField, field: CarriedField) -> bool:
+        if not _asks_for_live_field(span, field):
+            return False
+        if span.text:
+            return span.text == field.text
+        token = _own_token(field)
+        return _own_token(span) == token or all(_own_token(edited) != token for edited in leftover)
+
+    live_tokens = {_own_token(field) for field in live}
+    for span in sorted(carried, key=lambda s: (not s.text, _own_token(s) not in live_tokens)):
+        fits = [i for i, field in enumerate(unpaired) if _fits(span, field)]
+        if fits:
+            own = _own_token(span)
+            del unpaired[next((i for i in fits if _own_token(unpaired[i]) == own), fits[0])]
         elif span.text:
             leftover.append(span)
     for span in leftover:

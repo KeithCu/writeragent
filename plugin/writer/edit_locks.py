@@ -973,7 +973,7 @@ def object_lock_message(
     )
 
 
-def field_text_lock(doc: Any, found: Any, content: str) -> EditLock | None:
+def field_text_lock(doc: Any, found: Any, content: str, deletions: TrackedDeletions) -> EditLock | None:
     """Return the lock for HTML *content* that edits the text inside a field span carried from *found*, or None."""
     if not field_restore.carried_field_counts(content):
         return None
@@ -981,7 +981,7 @@ def field_text_lock(doc: Any, found: Any, content: str) -> EditLock | None:
     rng = enumerable_range(found)
     fields = [
         portion.getPropertyValue("TextField")
-        for para, state in iter_xtext_paragraphs(rng, TrackedDeletions(doc).state_at(rng))
+        for para, state in iter_xtext_paragraphs(rng, deletions.state_at(rng))
         for portion, _text in visible_portions(para, state=state)
         if portion.getPropertyValue("TextPortionType") == "TextField"
     ]

@@ -452,6 +452,7 @@ def _search_match_lock(
     *,
     recorded: bool,
     expected_block_count: int | None,
+    deletions: TrackedDeletions,
 ) -> edit_locks.EditLock | None:
     """Return the lock that stops a search edit of one match, or None.
 
@@ -482,7 +483,9 @@ def _search_match_lock(
         return None
     # A literal old_content holds the field's current text, so different text in the carried span is
     # an edit. A regex does not show what the caller read, so a stale time or page number could look like one.
-    if not params.regex and (field_lock := edit_locks.field_text_lock(doc, found, params.content)) is not None:
+    if not params.regex and (
+        field_lock := edit_locks.field_text_lock(doc, found, params.content, deletions)
+    ) is not None:
         return field_lock
     if recorded:
         # Track Changes off already refuses the same HTML match via range_replace_lock;
@@ -1317,6 +1320,7 @@ class ApplyDocumentContent(ToolBase):
                         params,
                         recorded=recorded,
                         expected_block_count=expected_block_count,
+                        deletions=deletions,
                     )
                 ) is not None:
                     codes[idx] = lock.code
@@ -1988,7 +1992,8 @@ class ApplyDocumentContent(ToolBase):
         # Crossing matches are refused only when the edit is not recorded, whether found literally or
         # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
         # inserting beside a match leaves it untouched.
-        deletions = TrackedDeletions(doc) if params.position == "replace" and not recorded else None
+        replacing = params.position == "replace"
+        deletions = TrackedDeletions(doc)
         first = _edited_match_index(doc, params, ranges)
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
@@ -1997,10 +2002,9 @@ class ApplyDocumentContent(ToolBase):
         # all_matches skips it and edits the rest; a single match is refused with its reason.
         refusals = (
             replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
-            if deletions is not None
+            if replacing and not recorded
             else [None] * len(picked)
         )
-        replacing = params.position == "replace"
         all_matches_block_count = _all_matches_block_count(
             params, unrecorded_replace=replacing and not recorded
         )
@@ -2017,6 +2021,7 @@ class ApplyDocumentContent(ToolBase):
                     params,
                     recorded=recorded,
                     expected_block_count=all_matches_block_count,
+                    deletions=deletions,
                 )
             ) is not None:
                 locks.append(lock)
