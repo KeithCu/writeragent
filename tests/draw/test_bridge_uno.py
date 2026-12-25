@@ -525,3 +525,90 @@ def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(
     assert neighbour.getPropertyValue("Effect").value == "NONE"
     assert neighbour.getPropertyValue("TransitionDuration") != 1.5
     assert neighbour.getPropertyValue("Sound") == ""
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_is_one_undo_step_and_front_add_leaves_no_move_undo(ctx, doc):
+    """Multi-command slide_move lands as one undo step, and slide_add(page=0) records no partial move step."""
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+    assert moved.get("status") == "ok", moved
+    assert _names(pages) == ["B", "C", "A", "D"]
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, f"expected 1 undo step after slide_move(0, 2), got {titles!r}"
+
+    um.undo()
+    assert _names(pages) == ["A", "B", "C", "D"]
+    assert tuple(um.getAllUndoActionTitles() or ()) == ()
+
+    um.clear()
+    added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+    assert added.get("status") == "ok", added
+    assert pages.getCount() == 5
+    assert pages.getByIndex(1).Name == "A"
+    assert tuple(um.getAllUndoActionTitles() or ()) == (), (
+        f"slide_add(page=0) should not leave a Move slides undo step, got {tuple(um.getAllUndoActionTitles() or ())!r}"
+    )
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_native_rollback_restores_deck_and_undo_stack(ctx, doc):
+    """A failed second MovePage dispatch rolls back cleanly at top level and inside an outer undo group."""
+    import plugin.draw.bridge as bridge_mod
+    from plugin.doc.compound_undo import WriterCompoundUndo
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+
+    real_dispatch = bridge_mod.execute_dispatch
+
+    def _fail_second_move():
+        seen = [0]
+
+        def _flaky(uno_ctx, controller, cmd, args=()):
+            if cmd.startswith(".uno:MovePage") and bridge_mod._is_slide_sorter(controller):
+                seen[0] += 1
+                if seen[0] == 2:
+                    raise RuntimeError("second dispatch fails")
+            return real_dispatch(uno_ctx, controller, cmd, args)
+
+        return seen, _flaky
+
+    um = doc.getUndoManager()
+    bridge = bridge_mod.DrawBridge(doc, ctx=ctx)
+
+    # Top level: failed second command rolls back via undo, leaving ABCD with empty undo and redo stacks.
+    um.clear()
+    seen_top, flaky_top = _fail_second_move()
+    with patch.object(bridge_mod, "execute_dispatch", side_effect=flaky_top):
+        assert bridge._try_native_move(0, 2) is False
+    assert seen_top[0] >= 2
+    assert _names(pages) == ["A", "B", "C", "D"]
+    assert tuple(um.getAllUndoActionTitles() or ()) == ()
+    assert tuple(um.getAllRedoActionTitles() or ()) == ()
+
+    # Inside an outer undo group: rollback_if_top defers to the outer group, so the reverse move
+    # must be recorded too; one Undo after the outer group closes must still leave ABCD.
+    um.clear()
+    seen_nested, flaky_nested = _fail_second_move()
+    with patch.object(bridge_mod, "execute_dispatch", side_effect=flaky_nested):
+        with WriterCompoundUndo(doc, "outer"):
+            assert bridge._try_native_move(0, 2) is False
+    assert seen_nested[0] >= 2
+    assert _names(pages) == ["A", "B", "C", "D"]
+    assert um.isUndoPossible()
+    um.undo()
+    assert _names(pages) == ["A", "B", "C", "D"]

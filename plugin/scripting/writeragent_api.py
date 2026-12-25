@@ -2600,11 +2600,11 @@ class _SheetProxy:
         return _result(call_host_tool("sheet_create", sheet=sheet, position=position))
 
     def delete(self, sheet: str, *, confirm: bool = False) -> _Item:
-        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would break unless confirm=true.
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true.
 
         Args:
             sheet (required): Name of the sheet to delete.
-            confirm (optional): Set true to delete even when formulas or named ranges would break (#REF! or #NAME?). When false, such a delete is refused and nothing changes.
+            confirm (optional): Set true to delete even when formulas, named ranges, charts, or pivot tables would break (#REF!, #NAME?, or ranges silently retargeted to another sheet). When false, such a delete is refused and nothing changes.
         """
         return _result(call_host_tool("sheet_delete", sheet=sheet, confirm=confirm))
 
@@ -2686,7 +2686,7 @@ class _SheetProxy:
         return item
 
     def __delitem__(self, sheet: str) -> None:
-        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would break unless confirm=true.
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true.
 
         Args:
             sheet (required): Name of the sheet to delete.

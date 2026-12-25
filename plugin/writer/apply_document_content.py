@@ -43,7 +43,12 @@ from plugin.writer.surgical_replace import (
     collapsed_anchor,
     record_preserve_replace,
 )
-from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
+from plugin.writer.target_resolver import (
+    beginning_before_leading_table,
+    covering_cursors,
+    leading_tables,
+    request_insert_range,
+)
 from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -613,9 +618,10 @@ def _edit_insert_at(
     plain = params.plain
     has_table = params.has_table
     target = params.target
-    edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
-    if (lock := edit_lock(ctx.doc, edge)) is not None:
-        return lock.error()
+    if not beginning_before_leading_table(ctx.doc, target, review=params.track_reviewable):
+        edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
+        if (lock := edit_lock(ctx.doc, edge)) is not None:
+            return lock.error()
     # The insert can land at the end of a selection at the document edge; Writer
     # stretches the view selection over text inserted at its end, so put it back.
     with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:

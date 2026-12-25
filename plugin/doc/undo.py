@@ -62,7 +62,7 @@ def commit_or_rollback_mutation(
         )
     except ToolExecutionError as e:
         if e.code == "UNDO_UNAVAILABLE":
-            return format_error_payload(e)
+            return {**format_error_payload(e), **extra_error}
         cause: Exception = e
     except Exception as e:
         # Mutate failures come back on UndoOutcome; this arm catches rare faults in the
