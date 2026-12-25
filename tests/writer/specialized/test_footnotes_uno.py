@@ -1381,6 +1381,20 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
         assert after["Prefix"] == before["Prefix"], (prop, after)
         assert after[prop] == before[prop], (prop, after)
 
+    # Round-tripping the settings dict returned by footnote_get_settings (including "" for unset
+    # styles) with a Prefix change succeeds for both footnote and endnote.
+    for note_kind in ("footnote", "endnote"):
+        got = FootnotesSettingsGet().execute(tctx, note=note_kind)["settings"]
+        roundtrip = FootnotesSettingsUpdate().execute(
+            tctx,
+            note=note_kind,
+            properties={**got, "Prefix": "["},
+        )
+        assert roundtrip["status"] == "ok", (note_kind, roundtrip)
+        assert FootnotesSettingsGet().execute(tctx, note=note_kind)["settings"]["Prefix"] == "["
+        # Reset Prefix so the checks below compare against "".
+        assert FootnotesSettingsUpdate().execute(tctx, note=note_kind, properties={"Prefix": ""})["status"] == "ok"
+
     # A real style name still updates cleanly and reads back.
     ok_fn = FootnotesSettingsUpdate().execute(
         tctx,
@@ -1392,16 +1406,43 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
     assert after_fn["CharStyleName"] == "Emphasis", after_fn
     assert after_fn["ParaStyleName"] == "Standard", after_fn
 
-    # CharacterStyles "Standard" is ignored by lcl_getCharFormat (unosett.cxx:194), so reject it upfront too.
-    bad_std = FootnotesSettingsUpdate().execute(
+    # Passing "" for a style that is already set is still refused because LibreOffice cannot clear it.
+    bad_clear = FootnotesSettingsUpdate().execute(
         tctx,
         note="footnote",
-        properties={"Prefix": "[", "CharStyleName": "Standard"},
+        properties={"Prefix": "[", "CharStyleName": ""},
     )
-    assert bad_std["status"] == "error" and bad_std.get("code") == "STYLE_NOT_FOUND", bad_std
-    assert bad_std.get("updated_properties") == [], bad_std
-    assert "Standard" in bad_std["message"] and "style_list" in bad_std["message"], bad_std
-    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == before["Prefix"]
+    assert bad_clear["status"] == "error" and bad_clear.get("code") == "STYLE_NOT_FOUND", bad_clear
+    assert bad_clear.get("updated_properties") == [], bad_clear
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+    # CharacterStyles "Standard" and "No Character Style" are rejected upfront with a clear message.
+    for root_name in ("Standard", "No Character Style"):
+        bad_std = FootnotesSettingsUpdate().execute(
+            tctx,
+            note="footnote",
+            properties={"Prefix": "[", "CharStyleName": root_name},
+        )
+        assert bad_std["status"] == "error" and bad_std.get("code") == "STYLE_NOT_FOUND", bad_std
+        assert bad_std.get("updated_properties") == [], bad_std
+        assert "root character style" in bad_std["message"] and "style_list" in bad_std["message"], bad_std
+        assert "Did you mean" not in bad_std["message"], bad_std
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+    # Setting both CharStyleName and AnchorCharStyleName to the same character style causes
+    # LibreOffice to revert CharStyleName; post-write readback catches it and drops it from
+    # updated_properties.
+    for note_kind in ("footnote", "endnote"):
+        same_style = FootnotesSettingsUpdate().execute(
+            tctx,
+            note=note_kind,
+            properties={"CharStyleName": "Strong Emphasis", "AnchorCharStyleName": "Strong Emphasis"},
+        )
+        assert same_style["status"] == "error" and same_style.get("code") == "STYLE_NOT_FOUND", (note_kind, same_style)
+        assert same_style.get("updated_properties") == ["AnchorCharStyleName"], (note_kind, same_style)
+        assert "CharStyleName" in same_style["message"] and "did not keep" in same_style["message"], same_style
+        assert "Did you mean" not in same_style["message"], same_style
+        assert "style_list" in same_style["message"], same_style
 
     # Endnote settings enforce the same upfront check.
     bad_end = FootnotesSettingsUpdate().execute(

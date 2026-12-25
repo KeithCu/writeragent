@@ -54,7 +54,7 @@ from plugin.writer.replace_refusals import (
 )
 from plugin.writer.search_find import occurrence_range_or_error
 from plugin.writer.search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, explicit_case_sensitive
-from plugin.writer.styles import ROOT_CHAR_STYLE, close_style_names
+from plugin.writer.styles import ROOT_CHAR_STYLE, missing_style_error
 from plugin.writer.target_resolver import require_selection_range
 
 
@@ -386,6 +386,7 @@ _NOTE_SETTING_NAMES: dict[str, tuple[str, ...]] = {
     + ("BeginNotice", "EndNotice", "PositionEndOfDoc", "FootnoteCounting"),
 }
 _START_AT_MAX = 32768  # UNO StartAt is sal_Int16 offset 0..32767 (unosett.cxx WID_START_AT).
+_NO_CHAR_STYLE_NAME = "No Character Style"
 _NOTE_STYLE_FAMILIES: dict[str, str] = {
     "CharStyleName": "CharacterStyles",
     "AnchorCharStyleName": "CharacterStyles",
@@ -394,35 +395,34 @@ _NOTE_STYLE_FAMILIES: dict[str, str] = {
 }
 
 
-def _note_style_error(
-    prop_name: str,
-    style_name: Any,
-    family: str,
-    style_family: Any,
-    *,
-    updated_props: list[str],
-) -> dict[str, Any]:
-    names: list[str] = []
-    try:
-        names = [str(n) for n in style_family.getElementNames()]
-    except Exception as exc:
-        reraise_if_disposed(exc)
-    close = close_style_names(style_name, names) if isinstance(style_name, str) and style_name and names else []
-    did_you_mean = f" Did you mean '{close[0]}'?" if close else ""
-    msg = (
-        f"Style {style_name!r} is not a valid {family} style for {prop_name}.{did_you_mean} "
-        f"Call style_list with family='{family}' to see the available styles."
+def _root_char_style_error(prop_name: str, style_name: str) -> dict[str, Any]:
+    return make_tool_error(
+        f"{prop_name} cannot use the root character style {style_name!r}; pass a named character style instead. "
+        "Call style_list with family='CharacterStyles' to see the available styles.",
+        code="STYLE_NOT_FOUND",
+        top_level={"updated_properties": []},
+        hint="Call style_list with family=CharacterStyles.",
     )
-    if updated_props:
-        msg = f"{msg} Already updated: {', '.join(updated_props)}."
-    details: dict[str, Any] = {"hint": f"Call style_list with family={family}."}
-    if close:
-        details["similar"] = close[:5]
+
+
+def _unkept_note_styles_error(
+    not_kept: list[tuple[str, str, str, Any]],
+    kept: list[str],
+) -> dict[str, Any]:
+    parts = [
+        f"LibreOffice did not keep style {requested!r} for {prop_name} (it is now {actual!r})"
+        for prop_name, _family, requested, actual in not_kept
+    ]
+    families = list(dict.fromkeys(family for _prop, family, _req, _act in not_kept))
+    fam_hint = ", ".join(f"family='{f}'" for f in families)
+    msg = f"{'; '.join(parts)}. Call style_list with {fam_hint} to see the available styles."
+    if kept:
+        msg = f"{msg} Updated: {', '.join(kept)}."
     return make_tool_error(
         msg,
         code="STYLE_NOT_FOUND",
-        top_level={"updated_properties": updated_props},
-        **details,
+        top_level={"updated_properties": kept},
+        hint=f"Call style_list with {fam_hint}.",
     )
 
 
@@ -500,31 +500,54 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                 )
 
         doc = ctx.doc
+        settings = _note_api(doc, note_type, "settings")
         # SwXFootnoteProperties / SwXEndnoteProperties silently keep the old style when
         # lcl_getCharFormat / lcl_GetParaStyle / lcl_GetPageDesc returns null
-        # (sw/source/core/unocore/unosett.cxx:187-237). Check style names upfront before
+        # (sw/source/core/unocore/unosett.cxx:187-237). Check changed style names upfront before
         # any property is written, and record each style's programmatic name (getName ->
-        # FillProgName, unostyle.cxx:1400-1416) so the post-write readback accepts both
-        # UI and programmatic names.
-        expected_styles: dict[str, tuple[str, Any, str]] = {}
+        # FillProgName, unostyle.cxx:1400-1416) so the post-write readback accepts both UI and
+        # programmatic names.
+        expected_styles: dict[str, tuple[str, str, str]] = {}
         style_families = None
         for prop_name, prop_val in props_to_update.items():
             family = _NOTE_STYLE_FAMILIES.get(prop_name)
             if family is None:
                 continue
+            # footnote_get_settings returns "" for unset styles, so round-tripping the dict with
+            # another setting changed must leave unchanged style values alone. Passing "" when a
+            # style is already set is still refused below because LibreOffice cannot clear it.
+            if prop_val == settings.getPropertyValue(prop_name):
+                continue
+            if family == "CharacterStyles" and prop_val in (ROOT_CHAR_STYLE, _NO_CHAR_STYLE_NAME):
+                return _root_char_style_error(prop_name, prop_val)
+            # Non-string and blank names must not reach missing_style_error / close_style_names
+            # (non-strings lack .lower(), and "" matches every style name as a prefix).
+            if not isinstance(prop_val, str) or not prop_val.strip():
+                return make_tool_error(
+                    f"Style {prop_val!r} is not a valid {family} style for {prop_name}. "
+                    f"Call style_list with family='{family}' to see the available styles.",
+                    code="STYLE_NOT_FOUND",
+                    top_level={"updated_properties": []},
+                    hint=f"Call style_list with family={family}.",
+                )
             if style_families is None:
                 style_families = doc.getStyleFamilies()
             style_family = style_families.getByName(family)
-            if not isinstance(prop_val, str) or not prop_val.strip() or not style_family.hasByName(prop_val):
-                return _note_style_error(prop_name, prop_val, family, style_family, updated_props=[])
+            if not style_family.hasByName(prop_val):
+                err = missing_style_error(self, prop_val, family, style_family)
+                err["message"] = (
+                    f"{prop_name}: {err['message']} "
+                    f"Call style_list with family='{family}' to see the available styles."
+                )
+                err["updated_properties"] = []
+                return err
             expected_name = style_family.getByName(prop_val).getName()
             # lcl_getCharFormat (unosett.cxx:194) explicitly skips STR_POOLCHR_STANDARD ("Standard"),
-            # so CharStyleName / AnchorCharStyleName silently ignore it even though CharacterStyles has it.
+            # so CharStyleName / AnchorCharStyleName silently ignore it (and its UI aliases) even
+            # though CharacterStyles has it.
             if family == "CharacterStyles" and expected_name == ROOT_CHAR_STYLE:
-                return _note_style_error(prop_name, prop_val, family, style_family, updated_props=[])
-            expected_styles[prop_name] = (family, style_family, expected_name)
-
-        settings = _note_api(doc, note_type, "settings")
+                return _root_char_style_error(prop_name, prop_val)
+            expected_styles[prop_name] = (family, prop_val, expected_name)
 
         updated_props: list[str] = []
         for prop_name, prop_val in props_to_update.items():
@@ -539,12 +562,19 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                 if updated_props:
                     msg = f"{msg}. Already updated: {', '.join(updated_props)}."
                 return self._tool_error(msg, top_level={"updated_properties": updated_props})
-            if prop_name in expected_styles:
-                family, style_family, expected_name = expected_styles[prop_name]
-                if settings.getPropertyValue(prop_name) != expected_name:
-                    return _note_style_error(
-                        prop_name, prop_val, family, style_family, updated_props=updated_props
-                    )
             updated_props.append(prop_name)
+
+        # Read back every changed style after all writes finish: setting AnchorCharStyleName to the
+        # same character style as CharStyleName moves the pool id and reverts CharStyleName
+        # (lcl_ResetPoolIdForDocAndSync, sw/source/core/doc/docftn.cxx).
+        not_kept: list[tuple[str, str, str, Any]] = []
+        for prop_name, (family, requested, expected_name) in expected_styles.items():
+            actual = settings.getPropertyValue(prop_name)
+            if actual != expected_name:
+                not_kept.append((prop_name, family, requested, actual))
+        if not_kept:
+            dropped = {prop_name for prop_name, *_rest in not_kept}
+            kept = [prop_name for prop_name in updated_props if prop_name not in dropped]
+            return _unkept_note_styles_error(not_kept, kept)
 
         return {"status": "ok", "message": f"Successfully updated {note_type} settings.", "updated_properties": updated_props}

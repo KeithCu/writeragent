@@ -732,8 +732,12 @@ class DrawBridge:
         undo.close()
         if undo.entered and undo.rollback_if_top() and _order_matches(pages, initial):
             return True
-        with UndoLock(self.doc):
-            self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
+        # When the group was not rolled back (for example inside an outer undo group),
+        # the forward move is already on the undo stack, so the reverse move must be
+        # recorded too or a later Ctrl+Z replays only the forward move
+        # (SdrUndoSetPageNum::Undo, svx/source/svdraw/svdundo.cxx). A front insert is
+        # still covered by _insert_blank_page's UndoLock.
+        self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
         return _order_matches(pages, initial)
 
     def _undo_native_move(

@@ -886,4 +886,5 @@ def test_add_comment_groups_insert_in_undo_context():
     with patch("plugin.writer.specialized.comments._set_annotation_date"):
         locked = AddComment().execute(SimpleNamespace(doc=doc), content="c", search="gamma", occurrence=0, author="WriterAgent")
     assert locked["status"] == "error" and locked["code"] == "UNDO_UNAVAILABLE", locked
+    assert locked["comment_added"] is False, locked
     mtext.insertTextContent.assert_not_called()

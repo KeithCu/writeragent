@@ -297,7 +297,6 @@ class AddComment(ToolBase):
                         "matched": True,
                         "comment_added": False,
                         "anchor_text": anchor_text or search_text,
-                        **mode.result_fields(),
                     },
                 )
             return None
