@@ -203,10 +203,11 @@ def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
     """Return ``(scope, name)`` for every named range whose definition contains ``#REF!``.
 
     *scope* is ``"global"`` for workbook names, or the sheet name for sheet-local names on
-    any sheet (including ``_``-prefixed sheets). A row or column delete that removes every
-    cell a name points at leaves ``$Sheet1.$A$#REF!`` in its definition. Formulas that use
-    the name (``=MYNAME``) then show #REF! even though their own text has no ``#REF!``, so
-    the formula-cell scan alone would let such a delete through silently.
+    any sheet (including ``_``-prefixed sheets) — the scope values ``named_range_edit``
+    accepts (and ``named_range_list`` reports for visible sheets). A row or column delete
+    that removes every cell a name points at leaves ``$Sheet1.$A$#REF!`` in its definition.
+    Formulas that use the name (``=MYNAME``) then show #REF! even though their own text has
+    no ``#REF!``, so the formula-cell scan alone would let such a delete through silently.
     ``XNamedRange.getContent`` formats with the English API grammar
     (``sc/source/ui/unoobj/nameuno.cxx``, ``ScNamedRangeObj::getContent``, ``GRAM_API``),
     so the check does not depend on the UI language.

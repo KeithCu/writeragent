@@ -761,6 +761,8 @@ class CollectionPlan(NamedTuple):
             return "__iter__"
         if tool is self.get_tool:
             return "__getitem__"
+        # With confirm, help must show the delete method since del cannot pass it;
+        # _collection_lines still emits __delitem__.
         if tool is self.delete_tool and not self.emit_delete_method:
             return "__delitem__"
         return None

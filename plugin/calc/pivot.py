@@ -329,6 +329,16 @@ def _measure_pivot_size(
     return size
 
 
+def _raise_pivot_blocked(pivot_name: str, dest_sheet_actual: str, dest_a1: str, needed: str) -> NoReturn:
+    """Raise ``SPILL_BLOCKED`` for a pivot whose destination is blocked or overlaps its source."""
+    raise CalcError(
+        f"Pivot table '{pivot_name}' needs {needed} at {qualify_a1(dest_sheet_actual, dest_a1)}, "
+        "which is blocked or overlaps the source range. Nothing was written; choose an empty area.",
+        code="SPILL_BLOCKED",
+        details={"needed_range": needed},
+    )
+
+
 def _refuse_blocked_pivot(
     doc: Any,
     dest_sheet: Any,
@@ -355,12 +365,7 @@ def _refuse_blocked_pivot(
         needed = format_range(sc, sr, ec, er, collapse_single=True)
     else:
         needed = dest_a1
-    raise CalcError(
-        f"Pivot table '{pivot_name}' needs {needed} at {qualify_a1(dest_sheet_actual, dest_a1)}, "
-        "which is blocked or overlaps the source range. Nothing was written; choose an empty area.",
-        code="SPILL_BLOCKED",
-        details={"needed_range": needed},
-    )
+    _raise_pivot_blocked(pivot_name, dest_sheet_actual, dest_a1, needed)
 
 
 class CreatePivotTable(ToolCalcPivotBase):
@@ -496,18 +501,8 @@ class CreatePivotTable(ToolCalcPivotBase):
             er = min(sr + h - 1, MAX_ROW)
             refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
             if may_reach_source and ec >= int(src_addr.StartColumn) and er >= int(src_addr.StartRow):
-                _refuse_blocked_pivot(
-                    doc,
-                    dest_sheet,
-                    dp_tables,
-                    pivot_name,
-                    ra,
-                    dest_sheet_actual,
-                    dest_a1,
-                    _build_desc,
-                    size=(w, h),
-                    used_end=(used_end_col, used_end_row),
-                )
+                needed = format_range(sc, sr, ec, er, collapse_single=True)
+                _raise_pivot_blocked(pivot_name, dest_sheet_actual, dest_a1, needed)
 
         # Raising inside the bracket undoes the insert so a failed rename check,
         # blocked output, or refresh leaves no stray pivot table or extra undo entries.
