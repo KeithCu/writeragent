@@ -153,8 +153,9 @@ def _format_user_frames(
             lines.append(f"  [Previous line repeated {count - 3} more times]")
     try:
         message = str(exc)
-    except _TRACED_ERRORS:
-        # A user-defined __str__ can raise or hit the engine's expired deadline (ExecutionTimeoutError is a BaseException, not Exception); CPython prints this text (traceback.py, _safe_string).
+    except (*_TRACED_ERRORS, SystemExit):
+        # A user-defined __str__ can raise, hit the engine's expired deadline (ExecutionTimeoutError is a BaseException,
+        # not Exception) or exit, which would end the embedding program. CPython prints this text (traceback.py, _safe_string).
         message = "<exception str() failed>"
     lines.append(f"{type(exc).__name__}: {message}" if message else type(exc).__name__)
     return "\n".join(lines)

@@ -1873,6 +1873,10 @@ def _repeat_alarm(runner: Runner) -> None:
     signal.setitimer(signal.ITIMER_REAL, remaining, _ALARM_REPEAT_SEC)
 
 
+# Where ``evaluate`` puts, on a script's SystemExit, the ``CodeError`` that ``Executor.run`` raises for it.
+_EXIT_ERROR = "_exit_error"
+
+
 def evaluate(
     code: str,
     static_tools: dict[str, Any],
@@ -1894,11 +1898,13 @@ def evaluate(
     runs lets functions of an earlier cell see the custom tools of this one.
     """
     if runner.abandoned:
+        # A refused script must not leave the prints of the previous one in the state.
+        state.pop(_gates._PRINT_OUTPUTS_KEY, None)
         raise InterpreterError("An earlier script ran past its time limit and is still running. Try again when it has stopped.")
     if runner.active and runner.thread_ident != threading.get_ident():
-        # Taken for a library of the running script, this one would write its names and value into that script's state.
+        # Taken for a library of the running script, this one would write its names, prints and value into that script's state.
         raise InterpreterError("Another thread is running a script on this runner. Give each thread its own Runner.")
-    # Before the validation, so that a refused script does not leave the prints of the previous one in the state.
+    # Before the validation, so that a script refused there does not leave the prints of the previous one in the state.
     printed = _gates.PrintContainer(max_length=max_print_outputs_length)
     state[_gates._PRINT_OUTPUTS_KEY] = printed
     hot = get_hot_entry(code, authorized_imports, EXTRA_SYNTAX)
@@ -1943,6 +1949,12 @@ def evaluate(
             return runner.value
         except ExecutionTimeoutError as exc:
             exc.user_traceback = _user_traceback(exc, code)
+            raise
+        except SystemExit as exc:
+            # The text can come from the script's own __str__, so it is read here, where the time limit still holds.
+            error = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
+            error.user_traceback = _user_traceback(exc, code)
+            exc.__dict__[_EXIT_ERROR] = error
             raise
         except _Refusal as refusal:
             error = _failure(refusal, code, module, (refusal.node.lineno, refusal.node.col_offset))
@@ -2171,6 +2183,8 @@ class Executor:
 
         A failure raises ``CodeError``, also for a ``SystemExit`` in the script, and a passed limit raises
         ``CodeTimeout``. Other exceptions that are no ``Exception``, such as ``KeyboardInterrupt``, come out unchanged.
+        So does the host's own ``SystemExit`` while ``run`` waits for a script on a worker thread. A host signal handler
+        that exits while the script runs on the main thread looks like the script's exit and gives ``CodeError``.
         """
         if not self._run_lock.acquire(blocking=False):
             raise InterpreterError(
@@ -2186,29 +2200,30 @@ class Executor:
                 self.state.update(variables)
             opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
             with opened, applied(self.policy):
-                try:
-                    value = evaluate(
-                        code,
-                        static_tools=static_tools,
-                        custom_tools={},
-                        state=self.state,
-                        authorized_imports=[],
-                        max_print_outputs_length=self.max_stdout,
-                        timeout_seconds=None if deadline is not None else self.timeout,
-                        filename=filename,
-                        script_builtins=self._script_builtins,
-                        deadline=deadline,
-                        runner=self.runner,
-                        interrupt=self.interrupt,
-                    )
-                except SystemExit as exc:
-                    # As a SystemExit it would end the embedding program. Its text can come from a script's own
-                    # __str__, so it is read under the policy, and a timeout there becomes a CodeTimeout below.
-                    error = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
-                    error.user_traceback = _user_traceback(exc, code)
-                    raise error from None
+                value = evaluate(
+                    code,
+                    static_tools=static_tools,
+                    custom_tools={},
+                    state=self.state,
+                    authorized_imports=[],
+                    max_print_outputs_length=self.max_stdout,
+                    timeout_seconds=None if deadline is not None else self.timeout,
+                    filename=filename,
+                    script_builtins=self._script_builtins,
+                    deadline=deadline,
+                    runner=self.runner,
+                    interrupt=self.interrupt,
+                )
         except ExecutionTimeoutError as exc:
             raise _code_timeout(exc, exc.user_traceback) from None
+        except SystemExit as exc:
+            # A script's SystemExit would end the embedding program. One without an error comes from the host,
+            # such as a signal handler that exits while this thread waits for the script, and has to pass.
+            # The pop avoids a reference cycle with the error, whose __context__ is *exc*.
+            error = exc.__dict__.pop(_EXIT_ERROR, None)
+            if error is None:
+                raise
+            raise error from None
         finally:
             try:
                 stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
