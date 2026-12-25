@@ -231,7 +231,6 @@ def target_cursors(
     kwargs: dict[str, Any],
     *,
     check_crossing: bool = True,
-    leading_tables: bool = False,
 ) -> tuple[list[Any], dict[str, Any] | None, search_normalize.MatchMode | None, int, list[EditLock]]:
     """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing, locks)."""
     target = kwargs.get("target", "selection")
@@ -256,9 +255,8 @@ def target_cursors(
                 return [], _crosses_deletion_error(None), None, 0, []
             cursors = [cursor]
             if target == "full_document":
-                if leading_tables:
-                    # The last one spans the body, which cursors[0] already does.
-                    cursors += list(covering_cursors(ctx.doc.getText()))[:-1]
+                # The last one spans the body, which cursors[0] already does.
+                cursors += list(covering_cursors(ctx.doc.getText()))[:-1]
                 if check_crossing and edit_is_recorded(ctx.doc):
                     # A recorded character format over a foreign Delete stacks on it
                     # (PreAppendFormatRedline -> PreAppendForeignRedline, DocumentRedlineManager.cxx),
@@ -720,7 +718,7 @@ class StyleFormatText(ToolWriterStyleBase):
             return self._tool_error(str(exc), code="INVALID_PARAM")
 
         target = kwargs["target"]
-        cursors, err, search_mode, skipped, locks = target_cursors(ctx, kwargs, leading_tables=True)
+        cursors, err, search_mode, skipped, locks = target_cursors(ctx, kwargs)
         if err is not None:
             return err
         if target == "selection" and cursors[0].isCollapsed():

@@ -557,6 +557,8 @@ def _apply_sub_edit(
     se: SubEdit,
     split_author: bool,
     flattened: list[Any] | None,
+    *,
+    allow_host_cell: bool = False,
 ) -> None:
     sub = _select_verified(text, anchor, segments, se)
     if sub is None:
@@ -571,11 +573,12 @@ def _apply_sub_edit(
         split_author=split_author,
         flattened=flattened,
         across_bookmarks=True,
+        allow_host_cell=allow_host_cell,
     )
 
 
 def _paired_paragraph_words(
-    doc: Any, split_author: bool, flattened: list[Any]
+    doc: Any, split_author: bool, flattened: list[Any], *, allow_host_cell: bool = False
 ) -> Callable[[Any, str], bool]:
     """Return a paragraph editor that records each changed paired paragraph word by word.
 
@@ -607,7 +610,9 @@ def _paired_paragraph_words(
         # Re-select at apply time: a cursor's end grows over an insert at its position
         # (see format_preserving_replace._ClippedParas).
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
-            _apply_sub_edit(doc, text, anchor, segments, se, split_author, flattened)
+            _apply_sub_edit(
+                doc, text, anchor, segments, se, split_author, flattened, allow_host_cell=allow_host_cell
+            )
         return True
 
     return edit
@@ -623,6 +628,7 @@ def record_preserve_replace(
     old_text: str | None = None,
     before_write: Callable[[list[Any]], None] | None = None,
     deleted_notes: list[str] | None = None,
+    allow_host_cell: bool = False,
 ) -> write_report.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
@@ -714,6 +720,7 @@ def record_preserve_replace(
                     review,
                     before_write=before_write,
                     deleted_notes=deleted_notes,
+                    allow_host_cell=allow_host_cell,
                 )
             )
         return report.formatting
@@ -723,7 +730,7 @@ def record_preserve_replace(
             before_write([found])
         remapped: list[Any] = []
         flattened: list[Any] = []
-        edit_para = _paired_paragraph_words(doc, split_author, flattened)
+        edit_para = _paired_paragraph_words(doc, split_author, flattened, allow_host_cell=allow_host_cell)
         if split_author:
             wrote = run_in_undo_group(
                 doc, session,
@@ -732,7 +739,8 @@ def record_preserve_replace(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author,
                         deleted_notes=deleted_notes, edit_paragraph=edit_para,
-                        flattened=flattened, remapped=remapped),
+                        flattened=flattened, remapped=remapped,
+                        allow_host_cell=allow_host_cell),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -743,7 +751,8 @@ def record_preserve_replace(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author,
                     deleted_notes=deleted_notes, edit_paragraph=edit_para,
-                    flattened=flattened, remapped=remapped),
+                    flattened=flattened, remapped=remapped,
+                    allow_host_cell=allow_host_cell),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED
@@ -796,7 +805,15 @@ def record_preserve_replace(
         for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             session.record_mutation(
                 functools.partial(
-                    _apply_sub_edit, doc, text, anchor, segments, se, split_author, flattened
+                    _apply_sub_edit,
+                    doc,
+                    text,
+                    anchor,
+                    segments,
+                    se,
+                    split_author,
+                    flattened,
+                    allow_host_cell=allow_host_cell,
                 ),
                 original_preview=bounded_preview(se.old_text),
                 proposed_preview=bounded_preview(se.new_text))

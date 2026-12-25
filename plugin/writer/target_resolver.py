@@ -15,6 +15,7 @@ from plugin.framework.uno_context import supports_service
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.writer.recorded_edit import commit_recorded_mutation, edit_is_recorded
+from plugin.writer.table_nesting import ensure_beginning_paragraph
 from plugin.writer.table_protection import edit_lock
 
 if TYPE_CHECKING:
@@ -64,6 +65,20 @@ def leading_tables(text: Any) -> list[Any]:
             lambda el: el.supportsService("com.sun.star.text.TextTable"),
             iter_elements(text.createEnumeration()),
         )
+    )
+
+
+def beginning_before_leading_table(doc: Any, target: str, *, review: bool | None = None) -> bool:
+    """True when *target* will open a paragraph before a leading body table (unrecorded).
+
+    Matches ``ensure_beginning_paragraph`` so pre-write protection checks skip the
+    post-table cursor only when the insert will land ahead of the table and outside
+    any leading section.
+    """
+    return (
+        target == "beginning"
+        and not edit_is_recorded(doc, review=review)
+        and bool(leading_tables(doc.getText()))
     )
 
 
@@ -237,7 +252,7 @@ def insert_at_target(
         return make_tool_error(str(exc), code="DOCUMENT_INDEX"), False
     except ValueError as ve:
         return make_tool_error(str(ve)), False
-    if (lock := edit_lock(ctx.doc, cursor)) is not None:
+    if not beginning_before_leading_table(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:
@@ -252,12 +267,16 @@ def insert_at_target(
             # restored on rollback if the subsequent insert fails. Otherwise, a failed insert
             # would leave the document with missing text.
             cursor.setString("")
+        insert_cursor = cursor
+        if target == "beginning" and ensure_beginning_paragraph(ctx.doc):
+            insert_cursor = ctx.doc.getText().createTextCursor()
+            insert_cursor.gotoStart(False)
         # Upstream LibreOffice SwXText::insertTextContent (sw/source/core/unocore/unotext.cxx)
         # attaches content with bAbsorb=False at xRange->getStart(). When the match is deleted
         # untracked, the cursor is collapsed at the insert point; when the deletion is recorded
         # (or replace_match is False), the cursor still spans the match and the new content
         # attaches at its start.
-        return insert(cursor)
+        return insert(insert_cursor)
 
     err, recording = commit_recorded_mutation(
         ctx.doc,
