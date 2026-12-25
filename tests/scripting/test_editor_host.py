@@ -632,8 +632,8 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
     pe.focused_id = None
     pe.set_run_script_document(None)
     on_save = MagicMock(return_value={"type": "saved", "ok": True})
-    doc1 = object()
-    doc2 = doc1 if same_doc else object()
+    # PyUNO can hand out a new wrapper for the same document, so only doc_uid tells documents apart.
+    doc1, doc2 = object(), object()
     load1: dict[str, Any] = {
         "type": "load",
         "mode": "run_script",
@@ -1594,6 +1594,7 @@ def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.Monke
                 "mode": "run_script",
                 "script_name": "Alpha",
                 "run_script_doc": doc,
+                "doc_uid": "1",
                 "code": "1",
             },
             on_save,
@@ -1606,6 +1607,7 @@ def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.Monke
                 "mode": "run_script",
                 "script_name": "Beta",
                 "run_script_doc": doc,
+                "doc_uid": "1",
                 "code": "2",
             },
             on_save,

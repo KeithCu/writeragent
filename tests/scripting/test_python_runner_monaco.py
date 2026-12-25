@@ -18,7 +18,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolate_monaco_run_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each test its own _monaco_run_in_flight set so reused MagicMock ids cannot collide across tests."""
+    """Give each test its own _monaco_run_in_flight set so MagicMock documents, which have no RuntimeUID, cannot collide across tests."""
     monkeypatch.setattr(pr, "_monaco_run_in_flight", set())
 
 
@@ -1007,13 +1007,6 @@ def test_run_python_monaco_on_save_reports_save_user_script_failure():
 
     assert res["type"] == "error"
     assert "Permission denied" in res["message"]
-
-
-def test_monaco_run_document_key_unrelated_docs_without_uid_differ():
-    with patch.object(pr, "get_runtime_uid", return_value=""):
-        first, second = object(), object()
-        assert pr._monaco_run_document_key(first) != pr._monaco_run_document_key(second)
-        assert pr._monaco_run_document_key(first) == pr._monaco_run_document_key(first)
 
 
 def test_monaco_editor_run_payload_reports_printed_lines():
