@@ -15,7 +15,7 @@ import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import lo_version_below, supports_service, uno_any
+from plugin.framework.uno_context import lo_version_below, supports_service, uno_any, uno_same
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -976,7 +976,7 @@ def clone_graphics(
     steps = 0
     contents = uno_read(lambda: host.createContentEnumeration("com.sun.star.text.TextContent"), None)
     for shape in iter_elements(contents):
-        if not supports_service(shape, "com.sun.star.text.TextGraphicObject"):
+        if not is_graphic(shape):
             continue
         if deletions is not None and deletions.removes_anchored(shape):
             continue
@@ -1244,6 +1244,68 @@ def iter_nested_texts(doc: Any, text_obj: Any, state: DeletionState) -> Iterator
             cell = uno_read(lambda: el.getCellByName(cell_name), None)
             if cell is not None:
                 yield from iter_nested_texts(doc, cell, DeletionState())
+
+
+def shape_name(shape: Any) -> str:
+    """The shape's name, or ``"unnamed"``."""
+    text = uno_read(shape.getName, "").strip()
+    return text or "unnamed"
+
+
+def is_graphic(shape: Any) -> bool:
+    """True for a Writer picture, the one anchored object header and footer HTML carries."""
+    return supports_service(shape, "com.sun.star.text.TextGraphicObject")
+
+
+def _anchored_shapes(text_obj: Any) -> Iterator[Any]:
+    """Yield each shape anchored in the paragraphs of *text_obj*, once.
+
+    A paragraph lists its AT_PARAGRAPH shapes, and its ``Frame`` portions hold the AT_CHARACTER
+    and AS_CHARACTER ones (``CollectFrameAtNode``, sw/source/core/unocore/unoobj2.cxx).
+    """
+    for para in iter_elements(text_obj.createEnumeration()):
+        if supports_service(para, "com.sun.star.text.TextTable"):
+            continue
+        yield from iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent"))
+        for portion, kind in iter_portions(para.createEnumeration()):
+            if kind == "Frame":
+                yield from iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent"))
+
+
+def region_shapes(
+    doc: Any,
+    text_obj: Any,
+) -> tuple[list[tuple[Any, Any]], bool]:
+    """Return ``(live_shapes, has_struck)`` for shapes anchored in *text_obj* or its live tables.
+
+    Snapshots shapes from the draw page first so copy's insertTextContent does
+    not mutate the list being iterated. A read failure raises and each caller
+    decides its fallback. The draw page gives the stacking order, but it lists a header
+    or footer shape once per page that shows it. The extra entries of a drawing shape are
+    copies that go away when the layout changes (``SwDrawVirtObj::AddToDrawingPage``,
+    sw/source/core/draw/dcontact.cxx), so only shapes the text itself lists are returned.
+    Shapes that Accept All would remove are left out of *live_shapes* and set *has_struck*.
+    """
+    draw_page = doc.getDrawPage()
+    # Every shape, with no cap: header and footer writes delete what is not reported here.
+    shapes = [draw_page.getByIndex(i) for i in range(draw_page.getCount())]
+    if not shapes:
+        return [], False
+    deletions = TrackedDeletions(doc)
+    texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
+    anchored = [shape for text in texts for shape in _anchored_shapes(text)]
+    out: list[tuple[Any, Any]] = []
+    struck = False
+    for shape in shapes:
+        at = next((i for i, other in enumerate(anchored) if uno_same(shape, other)), None)
+        if at is None:
+            continue
+        del anchored[at]
+        if deletions.removes_anchored(shape):
+            struck = True
+        else:
+            out.append((shape, shape.getAnchor()))
+    return out, struck
 
 
 def _copy_visible_portions(
