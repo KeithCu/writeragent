@@ -15,14 +15,19 @@ from typing import Any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.calc import (
+    APPLY_FILTER,
     CALC_ACTIONS,
     CALC_APP,
+    CLEAR_FILTER,
+    COPY_BLOCK,
     INSERT_ROW,
     MERGE_CELLS,
     REPLACE_TEXT,
+    SHEET_CREATE,
     SORT_RANGE,
     Allowed,
     CalcSnap,
+    _rename_sheet_in_snap,
     build_basic_document,
     calc_differences,
     calc_save_differences,
@@ -45,6 +50,29 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
+
+# Start of every diagnostic line each known failure may report.
+_KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
+    ("write_text_007", "undo"): ("by_sheet.Sales.cells.H1: '<absent>' -> {'formula': '',",),
+    ("sheet_copy", "neighbours"): ("by_sheet.CostsCopy.cells.C1.", "by_sheet.CostsCopy.cells.D1."),
+    ("sheet_copy", "undo"): ("expected 1 undo step, got 2 (",),
+    ("sheet_delete", "undo"): (
+        "by_sheet.Summary.cells.C",
+        "by_sheet.Summary.cells.D",
+        "by_sheet.Summary.pivots: length 1 -> 0",
+    ),
+}
+
+
+def _unexpected_known_lines(failures: Sequence[Failure]) -> list[str]:
+    """Lines of known failures that differ from the recorded diagnostics."""
+    return [
+        f"{failure.action} [{failure.check}]: {line}"
+        for failure in failures
+        if (failure.action, failure.check) in KNOWN_FAILURES
+        for line in failure.details.splitlines()
+        if not line.startswith(_KNOWN_FAILURE_LINES[failure.action, failure.check])
+    ]
 
 
 @dataclass(frozen=True)
@@ -108,17 +136,8 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
 
     action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
-    # The known table matches on action and check only, so pin the sheet_copy neighbour lines.
-    copy_neighbours = [
-        failure
-        for failure in baseline.all_failures
-        if failure.action == "sheet_copy" and failure.check == "neighbours"
-    ]
-    for failure in copy_neighbours:
-        for line in failure.details.splitlines():
-            assert line.startswith("by_sheet.CostsCopy.cells.C1.") or line.startswith(
-                "by_sheet.CostsCopy.cells.D1."
-            ), line
+    unexpected = _unexpected_known_lines(baseline.all_failures)
+    assert not unexpected, "known-failure diagnostics changed:\n" + "\n".join(unexpected)
 
 
 @native_test(timeout=240)
@@ -180,6 +199,8 @@ def test_calc_snapshot_stable_uno(ctx: Any) -> None:
         _rebuild(ctx, doc)
         first = calc_snapshot(doc)
         second = calc_snapshot(doc)
+        doc.getSheets().getByName("Costs").getCellRangeByName("A5").setString("#SPILL!")
+        third = calc_snapshot(doc)
     assert CALC_APP.differences(first, second, None) == []
     assert first["sheets"][0]["name"] == "Sales"
     assert "QtyBlock" in {item["name"] for item in first["names"]}
@@ -188,6 +209,7 @@ def test_calc_snapshot_stable_uno(ctx: Any) -> None:
     assert first["by_sheet"]["Sales"]["validation"] == [
         {"cell": "A2", "type": "LIST", "formula1": '"Apples";"Pears";"Plums"', "operator": "NONE"}
     ]
+    assert "A5" in third["by_sheet"]["Costs"]["cells"]
 
 
 def _look(**overrides: Any) -> dict[str, Any]:
@@ -487,3 +509,108 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     db_after["databases"] = []
     db_after["by_sheet"]["Sales"]["used"] = "<shifted>"
     assert calc_differences(db, db_after, Allowed(delete_col=("Sales", 4))) == []
+
+    def _three_sheets(snap: dict[str, Any]) -> dict[str, Any]:
+        out = copy.deepcopy(snap)
+        for name in ("Costs", "Summary"):
+            out["sheets"].append({"name": name, "visible": True, "protected": False})
+            out["by_sheet"][name] = _sheet()
+        return out
+
+    def _with_formula(snap: dict[str, Any], formula: str) -> dict[str, Any]:
+        out = copy.deepcopy(snap)
+        out["by_sheet"]["Sales"]["cells"]["C1"] = _cell(formula, 1.0, "1", cell_type="FORMULA")
+        return out
+
+    # Save comparison keys sheets by name, so a lost sheet move must show in sheet_order.
+    order_before = _three_sheets(before)
+    moved = copy.deepcopy(order_before)
+    moved["sheets"] = [moved["sheets"][-1], *moved["sheets"][:-1]]
+    assert calc_save_differences([order_before, moved], order_before, moved) == []
+    assert calc_save_differences([order_before, moved], order_before, order_before) != []
+
+    # Named-range base is kept for .ods and omitted only when the saved copy has none.
+    base_saved = copy.deepcopy(before)
+    base_saved["names"][0]["base"] = ("Sales", 5, 5)
+    assert calc_save_differences([before, before], before, base_saved) != []
+    xlsx_saved_0 = copy.deepcopy(before)
+    xlsx_saved_1 = copy.deepcopy(before)
+    del xlsx_saved_0["names"][0]["base"]
+    del xlsx_saved_1["names"][0]["base"]
+    assert calc_save_differences([before, before], xlsx_saved_0, xlsx_saved_1) == []
+
+    create_call = SHEET_CREATE.make(before, random.Random(7))
+    assert create_call is not None
+    created_name = str(create_call.args["sheet"])
+    created = copy.deepcopy(before)
+    created["sheets"].append({"name": created_name, "visible": True, "protected": False})
+    created["by_sheet"][created_name] = {**_sheet(), "cells": {}}
+    assert create_call.landed(before, created)
+    created["by_sheet"][created_name]["cells"]["A1"] = _cell("x", "x", "x", cell_type="TEXT")
+    assert not create_call.landed(before, created)
+
+    filter_view = copy.deepcopy(before)
+    filter_view["by_sheet"]["Sales"]["cells"]["F3"] = _cell("Region", "Region", "Region", cell_type="TEXT")
+    filter_view["by_sheet"]["Sales"]["hidden_rows"] = [4, 9]
+    filter_view["by_sheet"]["Sales"]["filtered_rows"] = [4]
+    apply_call = APPLY_FILTER.make(filter_view, random.Random(7))
+    clear_call = CLEAR_FILTER.make(filter_view, random.Random(7))
+    assert apply_call is not None and clear_call is not None
+    apply_after = copy.deepcopy(filter_view)
+    apply_after["by_sheet"]["Sales"]["hidden_rows"] = [3, 5, 9]
+    apply_after["by_sheet"]["Sales"]["filtered_rows"] = [3, 5]
+    apply_after["by_sheet"]["Sales"]["filter"] = {"fields": [{"value": "West"}]}
+    assert calc_differences(filter_view, apply_after, apply_call.allowed) == []
+    apply_after["by_sheet"]["Sales"]["hidden_rows"] = [3, 5]
+    assert calc_differences(filter_view, apply_after, apply_call.allowed) != []
+    clear_after = copy.deepcopy(filter_view)
+    clear_after["by_sheet"]["Sales"]["hidden_rows"] = [9]
+    clear_after["by_sheet"]["Sales"]["filtered_rows"] = []
+    clear_after["by_sheet"]["Sales"]["filter"] = None
+    assert calc_differences(filter_view, clear_after, clear_call.allowed) == []
+    clear_after["by_sheet"]["Sales"]["hidden_rows"] = []
+    assert calc_differences(filter_view, clear_after, clear_call.allowed) != []
+
+    copy_before = _three_sheets(before)
+    copy_before["by_sheet"]["Summary"]["cells"] = {}
+    copy_call = COPY_BLOCK.make(copy_before, random.Random(7))
+    assert copy_call is not None
+    copy_ok = copy.deepcopy(copy_before)
+    copy_ok["by_sheet"]["Summary"]["conditional"] = [{"ranges": ["B5"], "rules": []}]
+    assert calc_differences(copy_before, copy_ok, copy_call.allowed) == []
+    copy_bad = copy.deepcopy(copy_before)
+    copy_bad["by_sheet"]["Summary"]["conditional"] = [{"ranges": ["A1"], "rules": []}]
+    assert calc_differences(copy_before, copy_bad, copy_call.allowed) != []
+
+    merge_view = copy.deepcopy(before)
+    merge_view["by_sheet"]["Sales"]["used"] = "A1:I6"
+    merge_call = MERGE_CELLS.make(merge_view, random.Random(7))
+    assert merge_call is not None
+    merge_after = copy.deepcopy(merge_view)
+    merge_after["by_sheet"]["Sales"]["merges"] = ["H6:I6"]
+    assert merge_call.landed(merge_view, merge_after)
+    merge_after["by_sheet"]["Sales"]["cells"]["H6"] = _cell("x", "x", "x", cell_type="TEXT")
+    assert not merge_call.landed(merge_view, merge_after)
+
+    assert len(_unexpected_known_lines([Failure("undo", "sheet_delete", "undo list is empty after edit")])) == 1
+    assert not _unexpected_known_lines(
+        [Failure("undo", "sheet_delete", "by_sheet.Summary.pivots: length 1 -> 0 ([None] -> [])")]
+    )
+
+    rename_before = _with_formula(_three_sheets(before), '=Costs.B2&"Costs.B2"&OtherCosts.B2')
+    renamed = _rename_sheet_in_snap(rename_before, "Costs", "CostsX")
+    assert renamed["by_sheet"]["Sales"]["cells"]["C1"]["formula"] == '=CostsX.B2&"Costs.B2"&OtherCosts.B2'
+
+    dollar_open = _with_formula(before, "=Sales.A1")
+    dollar_saved = _with_formula(before, "=$Sales.A1")
+    dollar_open_1 = copy.deepcopy(dollar_open)
+    dollar_saved_1 = copy.deepcopy(dollar_saved)
+    c2 = _cell('=$Sales.A1&"Sales.A1"&ERROR.TYPE(A1)', 1.0, "1", cell_type="FORMULA")
+    dollar_open_1["by_sheet"]["Sales"]["cells"]["C2"] = c2
+    dollar_saved_1["by_sheet"]["Sales"]["cells"]["C2"] = copy.deepcopy(c2)
+    assert calc_save_differences([dollar_open, dollar_open_1], dollar_saved, dollar_saved_1) == []
+
+    broken_open = _with_formula(before, '=IFERROR(A1;"#REF!")')
+    broken_open_1 = _with_formula(before, '=IFERROR(B1;"#REF!")')
+    broken_saved = copy.deepcopy(broken_open)
+    assert calc_save_differences([broken_open, broken_open_1], broken_saved, broken_saved) != []

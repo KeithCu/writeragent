@@ -62,7 +62,9 @@ _ONE_REF_RE = re.compile(
     rf"^(?P<prefix>{_SHEET_PREFIX_RE})?"
     r"(?P<acol>\$?)(?P<col>[A-Za-z]{1,3})(?P<arow>\$?)(?P<row>[1-9][0-9]{0,6})$"
 )
-_SHEET_DOT_RE = re.compile(r"(?<!\$)((?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*))\.")
+_SHEET_DOT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.$])(\$?)('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\.(?![A-Za-z0-9_.]*\()"
+)
 _REF_ERROR = 524  # formula error code for #REF!, seen live after delete_column
 _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
 
@@ -79,8 +81,8 @@ class Allowed:
     comments: frozenset[tuple[str, str]] = frozenset()
     merges: frozenset[tuple[str, str]] = frozenset()
     validation: frozenset[tuple[str, str]] = frozenset()
-    conditional_sheet: str | None = None
-    visibility_sheet: str | None = None
+    conditional: frozenset[tuple[str, str]] = frozenset()
+    filter_rows: tuple[str, int, int] | None = None  # sheet, first and last 0-based data row
     insert_row: tuple[str, int] | None = None
     delete_col: tuple[str, int] | None = None
     sheet_created: str | None = None
@@ -524,10 +526,6 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
         for row in range(max(0, start_row - 2), end_row + 1):
             for col in range(start_col, end_col + 1):
                 cells.pop(format_address(col, row), None)
-    for addr, cell in list(cells.items()):
-        style = str(cell["look"].get("CellStyle", ""))
-        if style.startswith("Pivot Table") or str(cell["shown"]) in {"#SPILL!", "Err:520"}:
-            cells.pop(addr, None)
 
     heights, hidden_rows, filtered_rows = _scan_rows(sheet, int(used.EndRow))
     widths, hidden_cols, default_width = _scan_cols(sheet, int(used.EndColumn))
@@ -640,8 +638,8 @@ def _map_range_ends(
     return mapped_start, mapped_end
 
 
-def _sub_formula_refs(formula: str, repl: Any) -> str:
-    """Rewrite cell references outside double-quoted strings.
+def _sub_outside_strings(pattern: re.Pattern[str], repl: Any, formula: str) -> str:
+    """Apply *pattern* outside double-quoted strings.
 
     Calc escapes a quote inside a string by doubling it, so ``""`` stays inside the string.
     """
@@ -665,7 +663,7 @@ def _sub_formula_refs(formula: str, repl: Any) -> str:
         end = idx
         while end < length and formula[end] != '"':
             end += 1
-        out.append(_FORMULA_REF_RE.sub(repl, formula[idx:end]))
+        out.append(pattern.sub(repl, formula[idx:end]))
         idx = end
     return "".join(out)
 
@@ -722,7 +720,7 @@ def _rewrite_formula(
             f":{_format_ref(right_prefix, right.group('acol'), end_col, right.group('arow'), end_row)}"
         )
 
-    return _sub_formula_refs(formula, repl)
+    return _sub_outside_strings(_FORMULA_REF_RE, repl, formula)
 
 
 def _shift_addr_label(label: str, mapper: Any) -> str | None:
@@ -915,14 +913,12 @@ def _shift_area(
 
 
 def _rename_token(text: str, old: str, new: str) -> str:
-    quoted_old = quote_sheet_name(old)
-    quoted_new = quote_sheet_name(new)
-    text = text.replace(f"${quoted_old}.", f"${quoted_new}.")
-    text = text.replace(f"{quoted_old}.", f"{quoted_new}.")
-    if quoted_old != old:
-        text = text.replace(f"${old}.", f"${quoted_new}.")
-        text = text.replace(f"{old}.", f"{quoted_new}.")
-    return text
+    def repl(match: re.Match[str]) -> str:
+        if _prefix_sheet(match.group(0)) != old:
+            return match.group(0)
+        return f"{match.group(1)}{quote_sheet_name(new)}."
+
+    return _sub_outside_strings(_SHEET_DOT_RE, repl, text)
 
 
 def _rename_area(area: tuple[Any, ...], old: str, new: str) -> tuple[Any, ...]:
@@ -985,7 +981,7 @@ def _deleted_ref(formula: str, formula_sheet: str, deleted: str) -> str:
             return token
         return f"{_ref_error(prefix, left.group('row'))}:{_ref_error(right.group('prefix'), right.group('row'))}"
 
-    return _sub_formula_refs(formula, repl)
+    return _sub_outside_strings(_FORMULA_REF_RE, repl, formula)
 
 
 def _delete_sheet_in_snap(snap: CalcSnap, deleted: str) -> CalcSnap:
@@ -1069,11 +1065,16 @@ def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
             sheet["merges"] = [label for label in sheet["merges"] if (sheet_name, label) not in allowed.merges]
         if allowed.validation:
             sheet["validation"] = [item for item in sheet["validation"] if (sheet_name, item["cell"]) not in allowed.validation]
-        if allowed.conditional_sheet == sheet_name:
-            sheet["conditional"] = "<allowed>"
-        if allowed.visibility_sheet == sheet_name:
-            sheet["hidden_rows"] = "<allowed>"
-            sheet["filtered_rows"] = "<allowed>"
+        if allowed.conditional:
+            sheet["conditional"] = [
+                item
+                for item in sheet["conditional"]
+                if not {(sheet_name, addr) for addr in _merged_addrs(item["ranges"])} <= allowed.conditional
+            ]
+        if allowed.filter_rows is not None and allowed.filter_rows[0] == sheet_name:
+            _name, first, last = allowed.filter_rows
+            for key in ("hidden_rows", "filtered_rows"):
+                sheet[key] = [idx for idx in sheet[key] if not first <= idx <= last]
             sheet["filter"] = "<allowed>"
         cells = sheet["cells"]
         drop: list[str] = []
@@ -1220,7 +1221,7 @@ def _save_walk(open_0: Any, open_1: Any, saved_0: Any, saved_1: Any, path: str, 
 def _dollar_sheet_refs(formula: str) -> str:
     if not (formula.startswith("=") or formula.startswith("{=")):
         return formula
-    return _SHEET_DOT_RE.sub(r"$\1.", formula)
+    return _sub_outside_strings(_SHEET_DOT_RE, r"$\2.", formula)
 
 
 def _learn_export_maps(open_snap: CalcSnap, saved_snap: CalcSnap) -> tuple[dict[tuple[str, Any], Any], dict[Any, Any], bool]:
@@ -1331,7 +1332,7 @@ def _normalize_broken_refs(snap: CalcSnap) -> CalcSnap:
     out = copy.deepcopy(snap)
     for sheet in out.get("by_sheet", {}).values():
         for cell in sheet.get("cells", {}).values():
-            if "#REF!" in str(cell.get("formula", "")).upper():
+            if cell["type"] == "FORMULA" and "#REF!" in re.sub(r'"[^"]*"', "", cell["formula"]).upper():
                 cell["formula"] = "=#REF!"
                 cell["error"] = _REF_ERROR
                 cell["shown"] = "#REF!"
@@ -1341,10 +1342,18 @@ def _normalize_broken_refs(snap: CalcSnap) -> CalcSnap:
 def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap) -> list[str]:
     """Compare the saved-file delta against the open-document delta, using the unedited saved copy as the baseline."""
     diffs: list[str] = []
-    open_0 = _normalize_broken_refs(_strip_name_base(history[0]))
-    open_1 = _normalize_broken_refs(_strip_name_base(history[-1]))
-    saved_0 = _normalize_broken_refs(_strip_name_base(initial_saved))
-    saved_1 = _normalize_broken_refs(_strip_name_base(final_saved))
+    open_0 = _normalize_broken_refs(history[0])
+    open_1 = _normalize_broken_refs(history[-1])
+    saved_0 = _normalize_broken_refs(initial_saved)
+    saved_1 = _normalize_broken_refs(final_saved)
+    # Excel built-in names exist only after an .xlsx reload; drop them on every side.
+    for snap in (open_0, open_1, saved_0, saved_1):
+        snap["names"] = [item for item in snap["names"] if not _xlsx_builtin_name(str(item["name"]))]
+    # An .xlsx snapshot has no named-range base, so leave it out of the open side too.
+    if not any("base" in item for item in saved_1["names"]):
+        open_0, open_1 = _strip_name_base(open_0), _strip_name_base(open_1)
+    for snap in (open_0, open_1, saved_0, saved_1):
+        snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
     look_maps, op_maps, dollar_formulas = _learn_export_maps(open_0, saved_0)
     open_0 = _align_open_to_saved(open_0, look_maps, op_maps, dollar_formulas)
     open_1 = _align_open_to_saved(open_1, look_maps, op_maps, dollar_formulas)
@@ -1722,7 +1731,7 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
             formula_results=True,
             comments=frozenset({("Summary", "A5")}),
             validation=frozenset({("Summary", "A5")}),
-            conditional_sheet="Summary",
+            conditional=allowed_cells,
         ),
         landed=landed,
     )
@@ -1818,14 +1827,16 @@ def _make_merge(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] |
     left, right, label = pair
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return label in after["by_sheet"]["Sales"]["merges"]
+        sales = after["by_sheet"]["Sales"]
+        return label in sales["merges"] and all(
+            sales["cells"].get(addr, {}).get("formula", "") == "" for addr in (left, right)
+        )
 
     return Call(
         args={"range": [f"Sales.{label}"]},
         allowed=Allowed(
             cells=frozenset({("Sales", left), ("Sales", right)}),
             merges=frozenset({("Sales", label)}),
-            look=frozenset({("Sales", left), ("Sales", right)}),
         ),
         landed=landed,
     )
@@ -1988,7 +1999,7 @@ def _make_filter(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] 
 
     return Call(
         args={"range": ["Sales.F3:G6"], "has_header": True, "criteria": [{"field": 0, "operator": "EQUAL", "value": "West"}]},
-        allowed=Allowed(visibility_sheet="Sales"),
+        allowed=Allowed(filter_rows=("Sales", 3, 5)),
         landed=landed,
     )
 
@@ -2006,7 +2017,7 @@ def _make_clear_filter(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
 
     return Call(
         args={"range": ["Sales.F3:G6"], "has_header": True},
-        allowed=Allowed(visibility_sheet="Sales"),
+        allowed=Allowed(filter_rows=("Sales", 3, 5)),
         landed=landed,
     )
 
@@ -2017,7 +2028,7 @@ def _make_sheet_create(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
         return None
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return name in _sheet_names(after)
+        return name in _sheet_names(after) and not after["by_sheet"][name]["cells"]
 
     return Call(args={"sheet": name}, allowed=Allowed(sheet_created=name), landed=landed)
 
