@@ -784,6 +784,7 @@ class _CellLook(NamedTuple):
     props: dict[str, Any]
     para_styles: tuple[str, ...]
     para_adjusts: tuple[int, ...]
+    para_texts: tuple[str, ...]
 
 
 class _TableLook(NamedTuple):
@@ -829,16 +830,19 @@ def _snapshot_table_look(tbl: Any) -> _TableLook:
             has_value_or_formula = True
         para_styles: list[str] = []
         para_adjusts: list[int] = []
+        para_texts: list[str] = []
         for el in iter_elements(cell.createEnumeration()):
             if supports_service(el, "com.sun.star.text.TextTable"):
                 has_nested_table = True
             elif supports_service(el, "com.sun.star.text.Paragraph"):
                 para_styles.append(str(el.getPropertyValue("ParaStyleName") or ""))
                 para_adjusts.append(int(el.getPropertyValue("ParaAdjust")))
+                para_texts.append(str(el.getString()))
         cell_looks[cell_name] = _CellLook(
             props={prop: cell.getPropertyValue(prop) for prop in _CELL_LOOK_PROPS},
             para_styles=tuple(para_styles),
             para_adjusts=tuple(para_adjusts),
+            para_texts=tuple(para_texts),
         )
     return _TableLook(
         name=str(tbl.getName() or ""),
@@ -1030,17 +1034,25 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
             if all_cells_bordered or _line_is_visible(line):
                 cell.setPropertyValue(bprop, line)
         new_paras = cell_paragraphs(cell)
-        if len(new_paras) == len(cell_look.para_styles):
-            for para, style, old_adjust in zip(new_paras, cell_look.para_styles, cell_look.para_adjusts):
-                new_adjust = para.getPropertyValue("ParaAdjust")
-                requested_adjust = new_adjust not in (PARA_ADJUST_LEFT, PARA_ADJUST_START)
-                if style and style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
-                    apply_paragraph_style_preserving_direct_char(model, para, style)
-                if requested_adjust:
-                    if para.getPropertyValue("ParaAdjust") != new_adjust:
-                        para.setPropertyValue("ParaAdjust", new_adjust)
-                elif para.getPropertyValue("ParaAdjust") != old_adjust:
-                    para.setPropertyValue("ParaAdjust", old_adjust)
+        old_texts = cell_look.para_texts
+        # Trailing paragraphs whose text is unchanged keep their own look, so a line added or removed
+        # above them does not shift it. Every other paragraph takes the look at its position, or the
+        # last old one past the end.
+        tail = 0
+        while tail < min(len(new_paras), len(old_texts)) and new_paras[-1 - tail].getString() == old_texts[-1 - tail]:
+            tail += 1
+        for idx, para in enumerate(new_paras):
+            old_idx = idx - len(new_paras) + len(old_texts) if idx >= len(new_paras) - tail else min(idx, len(old_texts) - 1)
+            style, old_adjust = cell_look.para_styles[old_idx], cell_look.para_adjusts[old_idx]
+            new_adjust = para.getPropertyValue("ParaAdjust")
+            requested_adjust = new_adjust not in (PARA_ADJUST_LEFT, PARA_ADJUST_START)
+            if style and style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
+                apply_paragraph_style_preserving_direct_char(model, para, style)
+            if requested_adjust:
+                if para.getPropertyValue("ParaAdjust") != new_adjust:
+                    para.setPropertyValue("ParaAdjust", new_adjust)
+            elif para.getPropertyValue("ParaAdjust") != old_adjust:
+                para.setPropertyValue("ParaAdjust", old_adjust)
         cell.setPropertyValue("IsProtected", cell_look.props["IsProtected"])
 
 

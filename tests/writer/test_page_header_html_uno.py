@@ -16,7 +16,7 @@ import tempfile
 import uno
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import cell_paragraphs, iter_elements
 from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.testing_runner import native_test
@@ -3151,7 +3151,6 @@ def test_header_table_rewrite_keeps_borders_width_and_columns_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, doc):
     """Explicit HTML look requests apply per property group while keeping the rest of the old table look."""
-    from plugin.doc.text_helpers import cell_paragraphs
 
     def _border_line(width_hmm: int) -> object:
         ln = uno.createUnoStruct("com.sun.star.table.BorderLine2")
@@ -3209,7 +3208,9 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     assert int(cell_paragraphs(new_t3.getCellByName("B1"))[0].getPropertyValue("ParaAdjust")) == 3
 
     # 4. border='1' on a plain borderless table still adds visible borders.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
     assert _set(doc, ctx, "header", "<table><tr><td>a</td><td>b</td></tr></table>")["status"] == "ok"
+    assert int(_header_tables(doc)[0].getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) == 0
     r_b = _set(doc, ctx, "header", "<table border='1'><tr><td>a</td><td>b</td></tr></table>")
     assert r_b["status"] == "ok", r_b
     new_t4 = _header_tables(doc)[0]
@@ -3278,6 +3279,8 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
         for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
             assert int(new_t7.getCellByName(cname).getPropertyValue(bprop).OuterLineWidth) < 53
     assert int(new_t7.getCellByName("A1").getPropertyValue("TopBorder").OuterLineWidth) > 0
+    assert int(new_t7.getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) > 0
+    assert int(new_t7.getCellByName("A1").getPropertyValue("RightBorder").OuterLineWidth) > 0
 
     # 8. Table centring, cell valign, and repeating <thead> are applied while keeping the rest of the look.
     assert _set(doc, ctx, "header", "")["status"] == "ok"
@@ -3336,6 +3339,47 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     assert int(new_t9b.getPropertyValue("BackColor")) == 0x00FF00
     for cname in ("A1", "B1", "A2", "B2"):
         assert int(new_t9b.getCellByName(cname).getPropertyValue("BackColor")) == -1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, doc):
+    """Cell paragraph styles and alignment survive adding or removing paragraphs in a header table."""
+    firm = ("Heading 1", 1)
+    addr = ("Quotations", 3)
+    cases = (
+        (("Acme", "1 High St", "555"), [firm, addr, addr]),
+        (("Acme Ltd", "2 High St", "555"), [firm, addr, addr]),
+        (("Est. 1990", "Acme", "1 High St"), [firm, firm, addr]),
+        (("1 High St",), [addr]),
+        (("Acme",), [firm]),
+    )
+    for new_lines, expected in cases:
+        assert _set(doc, ctx, "header", "")["status"] == "ok"
+        header = _region_text(doc, "header")
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        header.insertTextContent(header.getStart(), tbl, False)
+        cell = tbl.getCellByName("A1")
+        cursor = cell.createTextCursor()
+        cell.insertString(cursor, "Acme", False)
+        cell.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cell.insertString(cursor, "1 High St", False)
+        paras = cell_paragraphs(cell)
+        assert len(paras) == 2
+        for para, (style, adjust) in zip(paras, (firm, addr)):
+            para.setPropertyValue("ParaStyleName", style)
+            para.setPropertyValue("ParaAdjust", adjust)
+
+        html = "<table><tr><td>" + "".join(f"<p>{line}</p>" for line in new_lines) + "</td></tr></table>"
+        res = _set(doc, ctx, "header", html)
+        assert res["status"] == "ok", (new_lines, res)
+        got_paras = cell_paragraphs(_header_tables(doc)[0].getCellByName("A1"))
+        actual = [
+            (str(p.getPropertyValue("ParaStyleName")), int(p.getPropertyValue("ParaAdjust")))
+            for p in got_paras
+        ]
+        assert actual == expected, (new_lines, actual, expected)
 
 
 @native_test
