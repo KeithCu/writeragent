@@ -235,6 +235,7 @@ _PAGE = '<span title="page-number">5</span>'
         (_TODAY, '<span title="date" data-fixed="true" data-datetime="2024-03-24T00:00:00">03/24/24</span>', None),
         (_ROMAN, _ROMAN.replace("ROMAN_UPPER", "roman_upper").replace(">V", ">VI"), "VI"),
         (_ROMAN, _ROMAN.replace("ROMAN_UPPER", "ARABIC").replace(">V", ">5"), None),
+        (_ROMAN, _PAGE.replace(">5", ">VI"), "VI"),
         (_PAGE, _PAGE.replace(">5", ' data-numbering-type="ARABIC">6'), "6"),
         (_JAN + _DEC, _JAN + _DEC.replace("24 December", "1 January"), "1 January 2024"),
         (_JAN + _DEC, _DEC, None),

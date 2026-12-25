@@ -1291,26 +1291,17 @@ class ApplyDocumentContent(ToolBase):
         def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
             """Per range, the error code the edit refuses it with, or None.
 
-            The first refusal wins: pending deletions and other authors' insertions (Track Changes
-            off), another author's pending Format change (any replace), protection, an HTML
-            literal match whose content edits the text inside a field span, then objects an
-            unrecorded HTML replace would destroy, or, while recording, a footnote or endnote under
-            HTML content that carries its read note link markup.
+            The first refusal wins, in the order the edit checks them: pending deletions and other
+            authors' insertions (Track Changes off), protection, an HTML literal match whose content
+            edits the text inside a field span, then objects an unrecorded HTML replace would destroy,
+            or, while recording, a footnote or endnote under HTML content that carries its read note
+            link markup. Another author's pending Format change (any replace) comes last.
             """
             codes: list[str | None] = (
                 replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
                 if refuse_unrecorded
                 else [None] * len(found_ranges)
             )
-            if replacing_preview:
-                kept_fmt, _refusal, _own = replace_refusals.format_change_check(
-                    ctx.doc, found_ranges, skip_crossing=True
-                )
-                kept_ids = {id(r) for r in kept_fmt}
-                codes = [
-                    code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
-                    for r, code in zip(found_ranges, codes)
-                ]
             for idx, found in enumerate(found_ranges):
                 if codes[idx] is None and (
                     lock := _search_match_lock(
@@ -1323,6 +1314,15 @@ class ApplyDocumentContent(ToolBase):
                     )
                 ) is not None:
                     codes[idx] = lock.code
+            if replacing_preview:
+                kept_fmt, _refusal, _own = replace_refusals.format_change_check(
+                    ctx.doc, found_ranges, skip_crossing=True
+                )
+                kept_ids = {id(r) for r in kept_fmt}
+                codes = [
+                    code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
+                    for r, code in zip(found_ranges, codes)
+                ]
             return codes
 
         # occurrence is the index into the same body, table, and frame ranges the
