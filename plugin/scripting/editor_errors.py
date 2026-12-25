@@ -67,18 +67,11 @@ def editor_error_markers(message: str, traceback_text: str = "", code: str = "")
         line = int(m_syntax.group(1))
     else:
         # The last <sandbox> entry is the innermost frame of this code; init-script,
-        # named-library and earlier-cell frames carry their own file names.
+        # named-library and earlier-cell frames carry their own file names. The line in "Code execution
+        # failed at line N" is not used: for a failed init script it is a line of that script.
         sandbox_matches = list(re.finditer(r'File "<sandbox>", line (\d+)', combined))
         if sandbox_matches:
             line = int(sandbox_matches[-1].group(1))
-        else:
-            m_exec = re.search(r"Code execution failed at line '(.*?)' due to:", combined, re.DOTALL)
-            if m_exec:
-                segment = m_exec.group(1)
-                if segment and segment != "None" and code:
-                    idx = code.find(segment)
-                    if idx != -1:
-                        line = code[:idx].count("\n") + 1
 
     if line is None or line < 1 or (code and line > code.count("\n") + 1):
         return []

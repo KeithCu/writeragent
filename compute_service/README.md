@@ -144,7 +144,7 @@ request shapes, why multipart exists, and the plan to retire peel.
   {
     "id": "req-123",
     "status": "error",
-    "error": "Code parsing failed on line 1 due to: SyntaxError: '(' was never closed (<unknown>, line 1)\nresult = (1,\n         ^",
+    "error": "Code parsing failed on line 1 due to: SyntaxError: '(' was never closed\nresult = (1,\n         ^",
     "stdout": ""
   }
   ```
@@ -154,7 +154,7 @@ request shapes, why multipart exists, and the plan to retire peel.
   {
     "id": "req-124",
     "status": "error",
-    "error": "Code execution failed at line 'result = f(2)' due to: ZeroDivisionError: division by zero",
+    "error": "Code execution failed at line 4, in 'result = f(2)' due to: ZeroDivisionError: division by zero",
     "stdout": "",
     "traceback": "Traceback (most recent call last):\n  File \"<sandbox>\", line 4, in <module>\n    result = f(2)\n  File \"<sandbox>\", line 2, in f\n    return x / 0\nZeroDivisionError: division by zero"
   }

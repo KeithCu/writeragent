@@ -114,7 +114,7 @@ def _executor(**kwargs: Any) -> CompiledPythonExecutor:
         # tools stay tools
         "len = 1",
         "for print in [1]: pass",
-        "[0 for sum in [1]]",
+        "def f():\n    global max\n    max = 1",
         "import math as max",
         # syntax the engine does not run
         "@staticmethod\ndef f(): pass",
@@ -126,6 +126,33 @@ def _executor(**kwargs: Any) -> CompiledPythonExecutor:
 )
 def test_refused(code: str) -> None:
     with pytest.raises(InterpreterError):
+        _executor()(code)
+
+
+@pytest.mark.parametrize(
+    ("code", "value"),
+    [
+        ("def f(xs):\n    max = 0\n    for x in xs:\n        if x > max: max = x\n    return max\n[f([1, 3, 2]), max(4, 5)]", [3, 5]),
+        ("class A:\n    def f(self):\n        sum, len = 1, 2\n        return sum + len\nA().f()", 3),
+        ("def f():\n    try: 1 / 0\n    except ZeroDivisionError as max: return str(max)\nf()", "division by zero"),
+        ("[[sum for sum in [1, 2]], sum([3, 4])]", [[1, 2], 7]),
+    ],
+)
+def test_local_variable_may_have_a_tools_name(code: str, value: Any) -> None:
+    assert _executor()(code).output == value
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def f():\n    len = inspect.currentframe\n    len()\nf()",
+        "def f():\n    len = inspect.currentframe\n    def inner(): len()\n    inner()\nf()",
+        "[len() for len in [inspect.currentframe]][0:0]",
+    ],
+)
+def test_calls_of_a_local_with_a_tools_name_are_guarded(code: str) -> None:
+    code = f"import inspect\n{code}"
+    with pytest.raises(InterpreterError, match="Forbidden access to frame object"):
         _executor()(code)
 
 
@@ -850,7 +877,7 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
     executor("def div(x):\n    return 1 / x")
     with pytest.raises(InterpreterError) as exc_info:
         executor("xs = [1,\n      div(0)]")
-    assert str(exc_info.value) == "Code execution failed at line 'xs = [1,\n      div(0)]' due to: ZeroDivisionError: division by zero"
+    assert str(exc_info.value) == "Code execution failed at line 2, in 'xs = [1,' due to: ZeroDivisionError: division by zero"
     assert exc_info.value.user_traceback.splitlines() == [
         "Traceback (most recent call last):",
         '  File "<sandbox>", line 2, in <module>',
@@ -859,6 +886,11 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
         "    return 1 / x",
         "ZeroDivisionError: division by zero",
     ]
+
+
+def test_misspelt_function_gets_a_suggestion() -> None:
+    with pytest.raises(InterpreterError, match=r"Forbidden function evaluation: 'compte' .*Maybe you meant .*\['compute'\]"):
+        _executor()("def compute(x): return x\ncompte(3)")
 
 
 @pytest.mark.parametrize("step", [".missing", ".replace(1)", ".index('z')"])
@@ -870,7 +902,7 @@ def test_traceback_names_the_line_of_the_failing_step_of_a_chain(step: str) -> N
 
 def test_error_names_the_statement_of_an_attribute_that_python_normalizes() -> None:
     """U+FDF2 is three bytes in the source and eight once normalized."""
-    with pytest.raises(InterpreterError, match="failed at line 'x.\ufdf2'"):
+    with pytest.raises(InterpreterError, match="failed at line 1, in 'x.\ufdf2'"):
         _executor()("x = 1; x.\ufdf2")
 
 
@@ -905,18 +937,19 @@ def test_name_hint_does_not_suggest_the_missing_name() -> None:
 
 
 @pytest.mark.parametrize(
-    "code, statement",
+    "code, line, statement",
     [
-        ("a = 1; b = a / 0; c = 2", "b = a / 0"),
-        ("def f(): return 1 / 0\nx = 1; f(); y = 2", "f()"),
-        ("if True: x = 1; 1 / 0\ny = 2", "if True: x = 1; 1 / 0"),
-        ("a = 'é'; [1,\n1 / 0]", "[1,\n1 / 0]"),
+        ("a = 1; b = a / 0; c = 2", 1, "b = a / 0"),
+        ("def f(): return 1 / 0\nx = 1; f(); y = 2", 2, "f()"),
+        ("if True: x = 1; 1 / 0\ny = 2", 1, "if True: x = 1; 1 / 0"),
+        ("a = 'é'; [1,\n1 / 0]", 2, "[1,"),
+        ("x = 0\nfor i in [1]:\r\n    x += i\n    1 / 0", 4, "for i in [1]:"),
     ],
 )
-def test_error_names_the_statement_that_failed(code: str, statement: str) -> None:
+def test_error_names_the_line_and_the_statement_that_failed(code: str, line: int, statement: str) -> None:
     with pytest.raises(InterpreterError) as exc_info:
         _executor()(code)
-    assert f"'{statement}' due to" in str(exc_info.value)
+    assert str(exc_info.value).startswith(f"Code execution failed at line {line}, in '{statement}' due to: ")
 
 
 @pytest.mark.parametrize(

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from plugin.contrib.compiled_python_executor._modules import DANGEROUS_MODULES
 from plugin.framework.constants import AUTO_IMPORTS
-from plugin.contrib.compiled_python_executor.policy import FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES, PROCESS_MODULES
+from plugin.contrib.compiled_python_executor.policy import BLOCKED_SYNTAX_LABELS, FILE_BLOCKED_MODULES, NETWORK_BLOCKED_MODULES, PROCESS_MODULES
 
 PYTHON_VENV_SANDBOX_CONTEXT_PREFIX = (
     "PYTHON VENV SANDBOX: You are running in a Python sandbox (AST import blocklist) inside a "
@@ -28,20 +28,6 @@ _ALLOW_ALL_NOTE = (
     "All other non-internal imports are allowed. Extra modules in Settings override this list; "
     "each also allows name.*."
 )
-# Maps every AST stmt/expr node type that is absent from _gates.BASE_SYNTAX and from
-# executor.EXTRA_SYNTAX to (compact_label, full_label). Tested against AST subclasses in test_import_policy.
-BLOCKED_SYNTAX_LABELS: dict[str, tuple[str, str]] = {
-    "Yield": ("yield", "yield"),
-    "YieldFrom": ("yield from", "yield from"),
-    "AsyncFunctionDef": ("async/await", "async / await (async def, async for, async with, await)"),
-    "AsyncFor": ("async/await", "async / await (async def, async for, async with, await)"),
-    "AsyncWith": ("async/await", "async / await (async def, async for, async with, await)"),
-    "Await": ("async/await", "async / await (async def, async for, async with, await)"),
-    "Match": ("match", "match"),
-    "NamedExpr": (":=", "walrus (:=)"),
-    "TryStar": ("except*", "except* (TryStar)"),
-    "TypeAlias": ("type aliases", "type aliases (TypeAlias)"),
-}
 
 
 def _format_blocked_syntax(*, compact: bool) -> str:

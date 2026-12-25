@@ -498,7 +498,7 @@ def test_missing_name_uncaught_worker_failure_formatting():
     with pytest.raises(InterpreterError) as exc_info:
         executor("missing_variable")
     msg = str(exc_info.value)
-    assert msg.startswith("Code execution failed at line 'missing_variable' due to: InterpreterError:")
+    assert msg.startswith("Code execution failed at line 1, in 'missing_variable' due to: InterpreterError:")
     assert "name 'missing_variable' is not defined" in msg
 
 
@@ -3076,12 +3076,12 @@ def test_user_traceback_populated_for_static_rejection() -> None:
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     with pytest.raises(InterpreterError) as exc_info:
         executor("s = 'a\u2028b'\n(x := 1)")
-    assert str(exc_info.value) == "NamedExpr is not supported on line 2.\n(x := 1)"
+    assert str(exc_info.value) == ":= is not supported on line 2.\n(x := 1)"
     assert exc_info.value.user_traceback == (
         "Traceback (most recent call last):\n"
         '  File "<sandbox>", line 2, in <module>\n'
         "    (x := 1)\n"
-        "InterpreterError: NamedExpr is not supported on line 2."
+        "InterpreterError: := is not supported on line 2."
     )
 
 
@@ -3093,7 +3093,7 @@ def test_user_traceback_static_rejection_after_form_feed() -> None:
         "Traceback (most recent call last):\n"
         '  File "<sandbox>", line 1, in <module>\n'
         "    (x := 1)\n"
-        "InterpreterError: NamedExpr is not supported on line 1."
+        "InterpreterError: := is not supported on line 1."
     )
 
 
