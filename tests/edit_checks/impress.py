@@ -46,7 +46,7 @@ from plugin.tests.testing_utils import (
     close_draw_family_doc,
     settle_after_draw_family_close,
 )
-from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName
+from tests.edit_checks.core import Action, App, Call
 from tests.writer.roundtrip import differences as roundtrip_differences
 
 ImpressSnap = dict[str, Any]
@@ -223,6 +223,7 @@ _SHAPE_PROPS = (
     "StartShape",
     "EndShape",
     "CLSID",
+    "Visible",
 )
 _PARA_PROPS = ("ParaAdjust", "ParaLeftMargin", "NumberingLevel")
 _RUN_PROPS = (
@@ -520,6 +521,10 @@ def _build_shape_dict(
                 "end": _find_shape_path(prop_map["EndShape"], flat_shapes),
             }
         skip_dynamic_master_text = is_master and short_type in _MASTER_DYNAMIC_PLACEHOLDERS
+        if skip_dynamic_master_text:
+            entry["visible"] = bool(_plain(prop_map["Visible"]))
+            if short_type in ("FooterShape", "HeaderShape"):
+                entry["text"] = str(shape.getString() or "").strip()
         if (
             not skip_dynamic_master_text
             and short_type not in _NON_TEXT_TYPES
@@ -661,6 +666,9 @@ class ImpressAllowed:
     shape_fields: frozenset[str] = frozenset()
     glued_connectors_follow: bool = False
     table_cell: tuple[int, int] | None = None
+    master_op: Literal["assign", "design", "edit_hf"] | None = None
+    master_index: int | None = None
+    master_name: str | None = None
 
 
 NO_CHANGE = ImpressAllowed()
@@ -816,11 +824,34 @@ def impress_differences(
     if not rule.current_slide and before["current_slide"] != after["current_slide"]:
         diffs.append(f"current_slide: {before['current_slide']!r} -> {after['current_slide']!r}")
 
-    include_used_by = rule.deck_op is None
-    b_masters = _comparable_masters(before["masters"], include_used_by=include_used_by)
-    a_masters = _comparable_masters(after["masters"], include_used_by=include_used_by)
-    if b_masters != a_masters:
-        diffs.extend(roundtrip_differences({"masters": b_masters}, {"masters": a_masters}))
+    if rule.master_op == "design":
+        skip = (rule.master_name or "").lower()
+        # Only the applied design's own master may appear, change, or be replaced.
+        b_masters, a_masters = (
+            [m for m in _comparable_masters(snap["masters"], include_used_by=False) if m["name"].lower() != skip]
+            for snap in (before, after)
+        )
+        if b_masters != a_masters:
+            diffs.extend(roundtrip_differences({"masters": b_masters}, {"masters": a_masters}))
+    elif rule.master_op == "edit_hf":
+        b_masters = _comparable_masters(before["masters"], include_used_by=True)
+        a_masters = _comparable_masters(after["masters"], include_used_by=True)
+        if rule.master_index is not None and 0 <= rule.master_index < len(b_masters) and len(b_masters) == len(a_masters):
+            for m_pair in (b_masters[rule.master_index], a_masters[rule.master_index]):
+                m_pair["shapes"] = [
+                    {k: v for k, v in shp.items() if k not in ("visible", "text")}
+                    if shp["type"] == "FooterShape"
+                    else shp
+                    for shp in m_pair["shapes"]
+                ]
+        if b_masters != a_masters:
+            diffs.extend(roundtrip_differences({"masters": b_masters}, {"masters": a_masters}))
+    else:
+        include_used_by = rule.deck_op is None and rule.master_op != "assign"
+        b_masters = _comparable_masters(before["masters"], include_used_by=include_used_by)
+        a_masters = _comparable_masters(after["masters"], include_used_by=include_used_by)
+        if b_masters != a_masters:
+            diffs.extend(roundtrip_differences({"masters": b_masters}, {"masters": a_masters}))
 
     b_slides = [_comparable_slide(s) for s in before["slides"]]
     a_slides = [_comparable_slide(s) for s in after["slides"]]
@@ -870,6 +901,14 @@ def impress_differences(
 
     for idx, (bs, as_) in enumerate(zip(b_slides, a_slides)):
         label = f"slides[{idx}]"
+        if rule.master_op == "design":
+            slide_fields = rule.slide_fields | frozenset({"master"})
+            b_rest = {k: v for k, v in bs.items() if k != "shapes" and k not in slide_fields}
+            a_rest = {k: v for k, v in as_.items() if k != "shapes" and k not in slide_fields}
+            if b_rest != a_rest:
+                diffs.extend(roundtrip_differences({label: b_rest}, {label: a_rest}))
+            diffs.extend(_diff_slide_shapes(bs["shapes"], as_["shapes"], rule, label))
+            continue
         if idx != rule.slide_index:
             if bs != as_:
                 diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
@@ -1097,10 +1136,10 @@ def _save_diff_slide(
         _save_rule(ob_list, oa_list, sb_list, sa_list, f"{label}.non_placeholders", out)
         # Keep placeholder text survival check after layout changes.
         oa_ph_texts = Counter(
-            _shape_plain_text(s).strip() for s in oa_s if s.get("placeholder") is not None and _shape_plain_text(s).strip()
+            shape_plain_text(s).strip() for s in oa_s if s.get("placeholder") is not None and shape_plain_text(s).strip()
         )
         sa_ph_texts = Counter(
-            _shape_plain_text(s).strip() for s in sa_s if s.get("placeholder") is not None and _shape_plain_text(s).strip()
+            shape_plain_text(s).strip() for s in sa_s if s.get("placeholder") is not None and shape_plain_text(s).strip()
         )
         missing = oa_ph_texts - sa_ph_texts
         if missing:
@@ -1359,12 +1398,21 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     while int(page0.getCount()) > 0:
         page0.remove(page0.getByIndex(int(page0.getCount()) - 1))
     masters = doc.getMasterPages()
+    if int(masters.getCount()) > 0:
+        page0.MasterPage = masters.getByIndex(0)
+    while int(masters.getCount()) > 1:
+        masters.remove(masters.getByIndex(int(masters.getCount()) - 1))
     for m_idx in range(int(masters.getCount())):
         master = masters.getByIndex(m_idx)
         for s_idx in range(int(master.getCount()) - 1, -1, -1):
             shp = master.getByIndex(s_idx)
-            if not str(shp.getShapeType() or "").startswith("com.sun.star.presentation."):
+            stype = str(shp.getShapeType() or "")
+            if not stype.startswith("com.sun.star.presentation."):
                 master.remove(shp)
+            elif stype.rsplit(".", 1)[-1] in _MASTER_DYNAMIC_PLACEHOLDERS:
+                shp.setPropertyValue("Visible", True)
+                if stype.rsplit(".", 1)[-1] in ("FooterShape", "HeaderShape") and str(shp.getString() or "").strip():
+                    shp.setString("")
     return page0
 
 
@@ -1571,11 +1619,11 @@ def build_basic_draw(ctx: Any, doc: Any) -> None:
 # --- Starter Impress and Draw actions ---------------------------------------
 
 
-def _is_impress_snap(view: ImpressSnap) -> bool:
+def is_impress_snap(view: ImpressSnap) -> bool:
     return bool(view["slides"]) and view["slides"][0]["layout"] is not None
 
 
-def _shape_plain_text(shape: dict[str, Any]) -> str:
+def shape_plain_text(shape: dict[str, Any]) -> str:
     return "\n".join(p["text"] for p in shape.get("text", ()))
 
 
@@ -1620,25 +1668,32 @@ def _table_candidates(view: ImpressSnap, *, min_cols: int = 1) -> list[tuple[int
     return out
 
 
-def _added_slide_landed(
+def added_slide_landed(
     before: ImpressSnap,
     after: ImpressSnap,
     target_idx: int,
     expected_layout: int | None,
-    expected_roles: tuple[str, ...],
+    expected_roles: tuple[str, ...] | None,
 ) -> bool:
     if len(after["slides"]) != len(before["slides"]) + 1:
         return False
     added = after["slides"][target_idx]
+    expected_master = before["slides"][0]["master"] if target_idx == 0 else before["slides"][target_idx - 1]["master"]
     if (
         added["layout"] != expected_layout
         or added["visible"] not in (True, None)
-        or added["master"] != before["slides"][target_idx - 1]["master"]
+        or added["master"] != expected_master
         or added["comments"]
         or (added["notes"] or "").strip()
     ):
         return False
-    return [s["placeholder"] for s in added["shapes"]] == [(role, True) for role in expected_roles]
+    if expected_roles is not None:
+        return [s["placeholder"] for s in added["shapes"]] == [(role, True) for role in expected_roles]
+    if expected_layout == layout_id("blank"):
+        return added["shapes"] == []
+    return bool(added["shapes"]) and all(
+        s["placeholder"] is not None and s["placeholder"][1] is True for s in added["shapes"]
+    )
 
 
 def _strip_shape_names(shapes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1654,7 +1709,7 @@ def _strip_shape_names(shapes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
 def _make_slide_add_end(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not view["slides"]:
         return None
-    is_imp = _is_impress_snap(view)
+    is_imp = is_impress_snap(view)
     args: dict[str, Any] = {"layout": "text"} if is_imp else {}
     target_idx = len(view["slides"])
     expected_layout = layout_id("text") if is_imp else None
@@ -1663,14 +1718,14 @@ def _make_slide_add_end(view: ImpressSnap, _rng: random.Random) -> Call[ImpressS
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
+        landed=lambda before, after: added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
     )
 
 
 def _make_slide_add_middle(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if len(view["slides"]) < 2:
         return None
-    is_imp = _is_impress_snap(view)
+    is_imp = is_impress_snap(view)
     target_idx = 1
     args: dict[str, Any] = {"page": target_idx}
     if is_imp:
@@ -1681,7 +1736,7 @@ def _make_slide_add_middle(view: ImpressSnap, _rng: random.Random) -> Call[Impre
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
+        landed=lambda before, after: added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
     )
 
 
@@ -1767,13 +1822,13 @@ def _make_slide_move_earlier(view: ImpressSnap, _rng: random.Random) -> Call[Imp
 
 
 def _make_slide_set_layout(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
-    if not _is_impress_snap(view):
+    if not is_impress_snap(view):
         return None
     # Prefer a slide that already holds filled placeholder text so we verify filled text stays.
     candidates = [
         idx
         for idx, slide in enumerate(view["slides"])
-        if any(s["placeholder"] is not None and _shape_plain_text(s).strip() for s in slide["shapes"])
+        if any(s["placeholder"] is not None and shape_plain_text(s).strip() for s in slide["shapes"])
     ]
     if not candidates:
         return None
@@ -1781,16 +1836,16 @@ def _make_slide_set_layout(view: ImpressSnap, _rng: random.Random) -> Call[Impre
     wanted_name = "two_column_text" if view["slides"][target_idx]["layout"] != layout_id("two_column_text") else "text"
     wanted_id = layout_id(wanted_name)
     filled_before = [
-        _shape_plain_text(s).strip()
+        shape_plain_text(s).strip()
         for s in view["slides"][target_idx]["shapes"]
-        if s["placeholder"] is not None and _shape_plain_text(s).strip()
+        if s["placeholder"] is not None and shape_plain_text(s).strip()
     ]
 
     def landed(_before: ImpressSnap, after: ImpressSnap) -> bool:
         slide = after["slides"][target_idx]
         if slide["layout"] != wanted_id:
             return False
-        texts_after = [_shape_plain_text(s).strip() for s in slide["shapes"] if s["placeholder"] is not None]
+        texts_after = [shape_plain_text(s).strip() for s in slide["shapes"] if s["placeholder"] is not None]
         return all(txt in texts_after for txt in filled_before)
 
     return Call(
@@ -1802,7 +1857,7 @@ def _make_slide_set_layout(view: ImpressSnap, _rng: random.Random) -> Call[Impre
 
 def _make_placeholder_action(role: str, kind_marker: str, prefix: str) -> Action[ImpressSnap, ImpressAllowed]:
     def make(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
-        if not _is_impress_snap(view):
+        if not is_impress_snap(view):
             return None
         for s_idx, slide in enumerate(view["slides"]):
             for sh_idx, shp in enumerate(slide["shapes"]):
@@ -1811,7 +1866,7 @@ def _make_placeholder_action(role: str, kind_marker: str, prefix: str) -> Action
 
                     def landed(_before: ImpressSnap, after: ImpressSnap) -> bool:
                         got = after["slides"][s_idx]["shapes"][sh_idx]
-                        return _shape_plain_text(got) == new_text and got["placeholder"] == (shp["placeholder"][0], False)
+                        return shape_plain_text(got) == new_text and got["placeholder"] == (shp["placeholder"][0], False)
 
                     return Call(
                         args={"page": s_idx, "role": role, "text": new_text},
@@ -1829,7 +1884,7 @@ def _make_placeholder_action(role: str, kind_marker: str, prefix: str) -> Action
 
 
 def _make_slide_set_notes(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
-    if not _is_impress_snap(view):
+    if not is_impress_snap(view):
         return None
     target_idx = 0
     new_notes = f"Speaker notes update {rng.randrange(100, 999)}."
@@ -1841,7 +1896,7 @@ def _make_slide_set_notes(view: ImpressSnap, rng: random.Random) -> Call[Impress
 
 
 def _make_slide_set_transition(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
-    if not _is_impress_snap(view):
+    if not is_impress_snap(view):
         return None
     target_idx = min(1, len(view["slides"]) - 1)
     effect = "fade_from_left" if view["slides"][target_idx]["transition"]["Effect"] != "FADE_FROM_LEFT" else "dissolve"
@@ -1856,7 +1911,7 @@ def _make_slide_set_transition(view: ImpressSnap, _rng: random.Random) -> Call[I
 
 
 def _make_slide_set_footer(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
-    if not _is_impress_snap(view):
+    if not is_impress_snap(view):
         return None
     target_idx = min(1, len(view["slides"]) - 1)
     new_footer = f"Footer {rng.randrange(100, 999)}"
@@ -2034,7 +2089,7 @@ def _make_shape_text(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap,
         b_paras = before["slides"][s_idx]["shapes"][sh_idx].get("text") or []
         a_shp = after["slides"][s_idx]["shapes"][sh_idx]
         a_paras = a_shp.get("text") or []
-        if _shape_plain_text(a_shp) != new_text or len(a_paras) != 1:
+        if shape_plain_text(a_shp) != new_text or len(a_paras) != 1:
             return False
         if b_paras:
             b0, a0 = b_paras[0], a_paras[0]
@@ -2277,89 +2332,6 @@ DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = tuple(
     action for action in IMPRESS_ACTIONS if action.name not in _IMPRESS_ONLY_ACTION_NAMES
 )
 
-# Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails classification (XPASS) until removed.
-IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
-    ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_transition", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved files reload taller",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odp reloads narrower",
-}
-
-
-def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
-    """Return IMPRESS_KNOWN_FAILURES adjusted for LibreOffice version differences."""
-    known = dict(IMPRESS_KNOWN_FAILURES)
-    if lo_ver >= (26, 8):
-        # sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates (LO 26.8, commit 6b3ba34d3ae7)
-        # puts a theme FillComplexColor on the default drawing style; oox/source/export/drawingml.cxx:
-        # DrawingML::WriteSolidFill exports that theme colour instead of the updated FillColor.
-        known[("shape_fill", "save")] = (
-            "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that"
-        )
-    else:
-        # svx/source/svdraw/svdmodel.cxx:SdrModel::InsertPage (called by SdrModel::MovePage and
-        # slide-delete undo) calls svx/source/svdraw/svdpage.cxx:SdrPage::MakePageObjectsNamesUnique,
-        # which calls svx/source/svdraw/svdobj.cxx:SdrObject::MakeNameUnique. Before LO 26.8
-        # (commit 9cab0b1bc03e), the first object's call inserts every object name across all pages
-        # (including the moved/restored slide) into the shared name set, so shapes after the first
-        # collide with themselves and get renamed ("BoxB 1").
-        known[("slide_delete", "undo")] = (
-            "SdrObject::MakeNameUnique on slide-delete undo renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "landed")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "neighbours")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
-        )
-        known[("slide_move_earlier", "undo")] = (
-            "SdrObject::MakeNameUnique on SdrModel::MovePage leaves shapes renamed after undo on LO < 26.8"
-        )
-    return known
-
-
-DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
-    ("slide_move_later", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
-    ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
-    ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_insert_row", "save"): "after row insert the open TableShape keeps its old height while saved .odg reloads taller",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odg reloads narrower",
-}
-
 
 @contextmanager
 def open_basic_impress(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
@@ -2381,21 +2353,3 @@ def open_basic_draw(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
 
         _reset()
         yield doc, _reset
-
-
-IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
-    name="impress",
-    app=IMPRESS_APP,
-    actions=IMPRESS_ACTIONS,
-    known_failures=IMPRESS_KNOWN_FAILURES,
-    open_doc=open_basic_impress,
-    known_failures_for_version=impress_known_failures_for_version,
-)
-
-DRAW_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
-    name="draw",
-    app=DRAW_APP,
-    actions=DRAW_ACTIONS,
-    known_failures=DRAW_KNOWN_FAILURES,
-    open_doc=open_basic_draw,
-)
