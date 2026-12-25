@@ -888,6 +888,11 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
             sheet.setName("Sheet1")
     except Exception:
         pass
+    # Hidden and filtered flags survive clearContents. Showing a hidden row also clears its
+    # filtered flag (ScTable::ShowRows, sc/source/core/data/table2.cxx). With rows still filtered,
+    # copyRange skips them and getSelection() leaves them out (ScTabViewObj::getSelection).
+    sheet.getRows().IsVisible = True
+    sheet.getColumns().IsVisible = True
     try:
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents start")
         cursor = sheet.createCursor()

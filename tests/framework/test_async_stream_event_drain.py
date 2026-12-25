@@ -565,6 +565,31 @@ def test_overlapping_event_drains_keep_the_pump_owner_until_both_finish() -> Non
         _clear_event_drain()
 
 
+def test_idle_drain_survives_gc_while_another_document_streams() -> None:
+    """Doc A waits for its next slice while doc B starts streaming; a collection must not free A's drain."""
+    _clear_event_drain()
+    q_a: queue.Queue = queue.Queue()
+    outcome_a = DrainOutcome()
+    rearm_a = _RecordingRearm()
+    # The idle timer thread holds only a weak reference to its re-arm.
+    rearm_a_ref = weakref.ref(rearm_a)
+    try:
+        _start_event_drain(q_a, rearm_a, outcome_a, [])
+        del rearm_a
+        _start_event_drain(queue.Queue(), _RecordingRearm(), DrainOutcome(), [])
+        gc.collect()
+        waiting = rearm_a_ref()
+        assert waiting is not None
+        q_a.put((StreamQueueKind.STREAM_DONE, "a"))
+        waiting.pump()
+        assert outcome_a.done is True
+        del waiting
+        gc.collect()
+        assert rearm_a_ref() is None
+    finally:
+        _clear_event_drain()
+
+
 def test_deferral_after_clear_does_not_attach_to_another_documents_drain() -> None:
     """Doc B's send returned without a drain; its completion must not wait for doc A."""
     from plugin.framework.async_stream import clear_drain_capture, defer_until_drain_done

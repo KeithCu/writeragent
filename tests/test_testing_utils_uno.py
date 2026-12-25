@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Native UNO tests for the pooled Writer document wipe in tests/testing_utils.py."""
+"""Native UNO tests for the pooled document wipe in tests/testing_utils.py."""
 
 from __future__ import annotations
 
@@ -132,3 +132,24 @@ def test_pooled_calc_wipe_drops_pivot_tables(ctx):
         sheets = reused.getSheets()
         for i in range(sheets.getCount()):
             assert sheets.getByIndex(i).getDataPilotTables().getElementNames() == ()
+
+
+@native_test
+def test_pooled_calc_wipe_shows_filtered_and_hidden_cells(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc") as doc:
+        sheet = doc.getSheets().getByIndex(0)
+        sheet.getCellRangeByName("A1:A3").setDataArray((("n",), (1.0,), (2.0,)))
+        criteria = [{"field": 0, "operator": "EQUAL", "value": "none"}]
+        res = execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:A3"], "criteria": criteria})
+        assert res["status"] == "ok", res
+        assert sheet.getRows().getByIndex(1).IsFiltered
+        sheet.getColumns().getByIndex(1).IsVisible = False
+
+    with TestingFactory.native_doc(ctx, doc_type="calc") as reused:
+        assert reused is doc
+        sheet = reused.getSheets().getByIndex(0)
+        assert not sheet.getRows().getByIndex(1).IsFiltered
+        assert sheet.getColumns().getByIndex(1).IsVisible
+        controller = reused.getCurrentController()
+        controller.select(sheet.getCellRangeByName("A1:C3"))
+        assert controller.getSelection().getRangeAddress().EndRow == 2

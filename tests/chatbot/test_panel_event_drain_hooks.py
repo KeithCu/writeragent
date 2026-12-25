@@ -26,6 +26,7 @@ from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
 from plugin.framework.send_cancellation import SendCancellation
 from tests.chatbot.test_panel import _make_send_listener
+from tests.framework.stream_test_helpers import _clear_event_drain
 
 
 class _Rearm:
@@ -51,15 +52,9 @@ class _Rearm:
 @pytest.fixture(autouse=True)
 def _reset_drain_and_watchdog():
     import plugin.framework.logging as logging_mod
-    from plugin.framework import async_stream as stream_mod
-    from plugin.framework.async_drain_guard import reset_sentry_state
 
     yield
-    session = stream_mod._event_drain
-    if session is not None and not session.closed:
-        session._finish()
-    stream_mod._event_drain = None
-    reset_sentry_state()
+    _clear_event_drain()
     shared = logging_mod._shared()
     with shared["activity_lock"]:
         shared["activity"]["phase"] = ""

@@ -43,12 +43,11 @@ class _RecordingRearm:
 
 
 def _clear_event_drain() -> None:
-    """Reset the global event drain session and sentry state."""
+    """Finish every open event drain, then reset the global drain session and sentry state."""
     from plugin.framework import async_stream as stream_mod
     from plugin.framework.async_drain_guard import reset_sentry_state
 
-    session = stream_mod._event_drain
-    if session is not None and not session.closed:
+    for session in list(stream_mod._open_drains):
         session._finish()
     stream_mod._event_drain = None
     reset_sentry_state()

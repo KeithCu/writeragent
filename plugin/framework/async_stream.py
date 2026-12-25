@@ -470,6 +470,13 @@ _DRAIN_YIELD_GAP_SEC = 0.02
 # after ``run_stream_drain_loop`` returns and before the VCL callback unwinds.
 _event_drain: _EventDrain | None = None
 
+# Every started, unfinished drain, main thread only. While a drain waits for its idle
+# re-arm, the timer thread holds only a weak reference to it, and ``_event_drain`` points
+# at the newest drain. With two documents streaming, the older drain would otherwise be an
+# unreachable cycle: the garbage collector would free it, which closes its
+# ``agent_session`` generator and cancels that document's send.
+_open_drains: set[_EventDrain] = set()
+
 
 def clear_drain_capture() -> None:
     """Forget the drain that :func:`defer_until_drain_done` would attach to.
@@ -684,6 +691,7 @@ class _EventDrain:
         acquire_drain_owner("stream")
         self._held = True
         _event_drain = self
+        _open_drains.add(self)
         try:
             self._schedule_next()
         except Exception as exc:
@@ -810,6 +818,7 @@ class _EventDrain:
             return
         self.closed = True
         self._generation += 1
+        _open_drains.discard(self)
         if _event_drain is self:
             _event_drain = None
         try:
