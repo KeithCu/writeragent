@@ -476,13 +476,17 @@ def test_html_import_live_roundtrip_fields_and_image_uno(ctx: Any, doc: Any) -> 
         got_img = GetDocumentContent().execute(tool_ctx, scope="full", include_images=False)
         assert got_img.get("status") == "ok", got_img
         img_html = got_img.get("content") or ""
-        # logo_32.png is a user path, so it is linked (_should_link_image_path); the export keeps the file URL and only strips data: payloads.
+        # logo_32.png is linked (_should_link_image_path); default reads blank linked picture src so
+        # the wrapper id carries the picture through write-back, while include_images=True keeps the URL.
         assert (
             "<img" in img_html.lower()
             and 'id="Image' in img_html
-            and "logo_32.png" in img_html
+            and 'src=""' in img_html
             and "data:image" not in img_html
         ), img_html[:500]
+        got_img_with_url = GetDocumentContent().execute(tool_ctx, scope="full", include_images=True)
+        assert got_img_with_url.get("status") == "ok", got_img_with_url
+        assert "logo_32.png" in (got_img_with_url.get("content") or ""), got_img_with_url
         res_img = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=img_html)
         assert res_img.get("status") == "ok", res_img
         count_after = len(doc.getGraphicObjects().getElementNames())
