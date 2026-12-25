@@ -1257,10 +1257,6 @@ def is_graphic(shape: Any) -> bool:
     return supports_service(shape, "com.sun.star.text.TextGraphicObject")
 
 
-# Only bounds a runaway draw page.
-_REGION_SHAPE_LIMIT = 5000
-
-
 def region_shapes(
     doc: Any,
     text_obj: Any,
@@ -1274,8 +1270,8 @@ def region_shapes(
     Shapes that Accept All would remove are left out of *live_shapes* and set *has_struck*.
     """
     draw_page = doc.getDrawPage()
-    count = int(draw_page.getCount())
-    shapes = [draw_page.getByIndex(i) for i in range(min(count, _REGION_SHAPE_LIMIT))]
+    # Every shape, with no cap: header and footer writes delete what is not reported here.
+    shapes = [draw_page.getByIndex(i) for i in range(draw_page.getCount())]
     deletions = TrackedDeletions(doc)
     texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
     out: list[tuple[Any, Any]] = []

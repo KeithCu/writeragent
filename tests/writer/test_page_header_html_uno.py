@@ -37,7 +37,7 @@ from plugin.writer.page import (
 )
 from plugin.writer.range_copy import region_shapes, shape_name
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
-from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, list_redline_types, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, insert_form_field, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -2723,6 +2723,8 @@ def test_header_rewrite_keeps_watermark_and_frames_uno(ctx, doc):
 
     # Tables, and a header that holds a watermark and no text.
     assert _set(doc, ctx, "header", "<table><tr><td>A</td><td>B</td></tr></table>")["status"] == "ok"
+    table = header.createEnumeration().nextElement()
+    assert [table.getCellByName(cell).getString() for cell in table.getCellNames()] == ["A", "B"]
     assert _shape_names(doc) == names
     assert _set(doc, ctx, "header", "<p>After table</p>")["status"] == "ok"
     assert header.getString() == "After table"
@@ -2738,7 +2740,23 @@ def test_empty_watermarked_header_write_keeps_watermark_uno(ctx, doc):
     assert _set(doc, ctx, "header", _get(doc, ctx, "header")["content"] or "<p></p>")["status"] == "ok"
     assert _shape_names(doc) == names
     assert _set(doc, ctx, "header", "<p>Title</p>")["status"] == "ok"
-    assert _region_text(doc, "header").getString() == "Title"
+    header = _region_text(doc, "header")
+    assert header.getString() == "Title"
+    assert _shape_names(doc) == names
+
+    # Content that imports as nothing empties the text and still keeps every shape.
+    _add_frame(doc, header, header.getStart(), "ParaFrame", AT_PARAGRAPH)
+    names = _shape_names(doc)
+    assert _set(doc, ctx, "header", "<p>A</p><p>B</p>")["status"] == "ok"
+    res = _set(doc, ctx, "header", "<p></p>")
+    assert res["status"] == "ok", res
+    assert header.getString() == ""
+    assert _shape_names(doc) == names
+    doc.getUndoManager().undo()
+    assert header.getString() == "A\nB"
+    assert _shape_names(doc) == names
+    doc.getUndoManager().redo()
+    assert header.getString() == ""
     assert _shape_names(doc) == names
 
 
@@ -2756,6 +2774,13 @@ def test_footer_rewrite_replaces_floating_logo_and_keeps_frame_uno(ctx, doc):
     assert _shape_names(doc, "footer") == ["Logo", "PageFrame"]
     assert _set(doc, ctx, "footer", "<p>Bare</p>")["status"] == "ok"
     assert footer.getString() == "Bare"
+    assert _shape_names(doc, "footer") == ["PageFrame"]
+
+    # A footer with a logo and a frame but no text.
+    assert _set(doc, ctx, "footer", "<p></p>")["status"] == "ok"
+    _add_logo(doc, footer)
+    assert _set(doc, ctx, "footer", "<p>Text only</p>")["status"] == "ok"
+    assert footer.getString() == "Text only"
     assert _shape_names(doc, "footer") == ["PageFrame"]
 
 
@@ -2817,6 +2842,56 @@ def test_header_rewrite_refuses_when_a_shape_cannot_stay_uno(ctx, doc):
     assert "'Inline'" in res["message"] and names[0] not in res["message"]
     assert header.getString() == "One\nTwo"
     assert _shape_names(doc) == ["Inline", *names]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_rewrite_refuses_content_control_beside_a_shape_uno(ctx, doc):
+    """LibreOffice dies when the control is cleared around a frame while *control* is still held."""
+    assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
+    header = _region_text(doc, "header")
+    _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
+    word = header.createTextCursorByRange(header.getStart())
+    word.goRight(6, False)
+    word.goRight(5, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    header.insertTextContent(word, control, True)
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+    assert "content control" in res["message"] and "'Fr'" in res["message"], res
+    assert header.getString() == "Hello world"
+    assert _shape_names(doc) == ["Fr"]
+    assert control.getAnchor() is not None
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_rewrite_clears_fieldmark_beside_watermark_uno(ctx, doc):
+    assert _set(doc, ctx, "header", "<p>Hello </p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    names = _shape_names(doc)
+    header = _region_text(doc, "header")
+    insert_form_field(doc, header.getEnd(), "formtext")
+    assert "Goods" in header.getString()
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    assert res["status"] == "ok", res
+    assert header.getString() == "New"
+    assert len(list(iter_elements(header.createEnumeration()))) == 1
+    assert _shape_names(doc) == names
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_rewrite_warns_when_a_frame_changes_paragraph_uno(ctx, doc):
+    """Only shapes positioned from their anchor are named: the watermark is placed on the page."""
+    assert _set(doc, ctx, "header", "<p>One</p>")["status"] == "ok"
+    _set_watermark(doc, ctx)
+    header = _region_text(doc, "header")
+    _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
+    assert "warnings" not in _set(doc, ctx, "header", "<p>Same</p>")
+    res = _set(doc, ctx, "header", "<p>One</p><p>Two</p>")
+    moved = [w["message"] for w in res["warnings"] if w["code"] == "SHAPES_MOVED"]
+    assert len(moved) == 1 and "'Fr'" in moved[0] and "WaterMark" not in moved[0], res
 
 
 @native_test
