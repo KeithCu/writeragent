@@ -70,6 +70,7 @@ from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
+    TablesKeptApart,
     cell_hosted_table_names,
     cell_plain_siblings,
     host_paragraphs,
@@ -1243,11 +1244,13 @@ class TableInsert(ToolWriterTableBase):
                 table.initialize(rows, columns)
                 if host is not None:
                     # After existing cell text so setString-refuse still applies to the host.
-                    host.insertTextContent(host.getEnd(), table, False)
+                    with TablesKeptApart(doc):
+                        host.insertTextContent(host.getEnd(), table, False)
                 else:
                     text = doc.getText()
                     target = cursor if cursor is not None else text.getEnd()
-                    text.insertTextContent(target, table, False)
+                    with TablesKeptApart(doc):
+                        text.insertTextContent(target, table, False)
 
                 if data:
                     written_cells = fill_table_cells(table, data)

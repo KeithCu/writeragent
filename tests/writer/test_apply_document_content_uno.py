@@ -512,7 +512,8 @@ def test_full_document_leading_tables_off_keeps_page_desc_and_undoes_uno(ctx, do
     prev = get_config(flag)
     save({flag: "off"})
     try:
-        for count in (1, 2):
+        # One table last: @roundtrip writes the final document back, which would put a paragraph between two.
+        for count in (2, 1):
             _setup_leading_tables(doc, count=count, page_desc="First Page")
             before = _body_structure(doc)
             res = ApplyDocumentContent().execute(tctx, target="full_document", content="<p>NEW</p>")
@@ -7511,3 +7512,22 @@ def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
         assert html_sel.get("status") == "ok", html_sel
         assert html_sel["deleted_notes"] == ["footnote 1"], html_sel
         assert "NOTES_DELETED" in _warn_codes(html_sel), html_sel
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_adjacent_tables_before_kept_list_report_no_numbering_loss_uno(ctx, doc):
+    """The paragraph that keeps two tables apart does not shift which paragraphs are compared."""
+    tctx = native_writer_tool_context(doc, ctx)
+    table = "<table><tr><td>x</td></tr></table>"
+    items = "<ol><li>one</li><li>two</li><li>three</li></ol>"
+    for recording in (False, True):
+        for between in ("", "<p></p>", "<p>&nbsp;</p>"):
+            reset_body(doc, ctx, "one", "two", "three")
+            for para in body_paragraphs(doc.getText()):
+                para.setPropertyValue("NumberingStyleName", "Numbering 123")
+            doc.setPropertyValue("RecordChanges", recording)
+            res = ApplyDocumentContent().execute(tctx, target="full_document", content=[table + between + table + items])
+            assert res.get("status") == "ok", res
+            assert not any(w.get("code") == "NUMBERING_LOST" for w in res.get("warnings") or []), (recording, between, res)
+    doc.setPropertyValue("RecordChanges", False)

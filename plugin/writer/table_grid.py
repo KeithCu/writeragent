@@ -13,7 +13,7 @@ from typing import Any
 from plugin.doc.text_helpers import FAILED
 from plugin.framework.errors import uno_read
 from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
-from plugin.writer.table_nesting import cell_hosted_table_names
+from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
 
 # LibreOffice relative column-separator total (sw/inc/fmtclds.hxx / TableColumnSeparators).
 _UNO_TABLE_COLUMN_SUM = 10000
@@ -93,17 +93,6 @@ def writer_nesting(
     for name in names:
         child_nesting.setdefault(name, not_nested())
     return child_nesting, hosted, cell_counts
-
-
-def table_parent_text(table: Any) -> Any:
-    """Containing XText via the top-left cell's ``ParentText``.
-
-    ``getAnchor().getText()`` is None for a text table: the table ``SwXTextRange`` constructor
-    calls ``SetPositions``, whose ``InvalidateImpl`` clears ``m_pTableOrSectionFormat``, so
-    ``SwXTextRange::getText`` (``sw/source/core/unocore/unoobj2.cxx``) skips
-    ``sw::CreateParentXText`` and returns an empty reference.
-    """
-    return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
 
 
 def _table_parent(table: Any) -> dict[str, Any] | None:
