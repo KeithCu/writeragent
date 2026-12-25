@@ -23,12 +23,11 @@ from plugin.framework.i18n import _
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures
+from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.faults import (
     FAULT_BOOKMARK_LOST,
     FAULT_HEADER_PICTURE_LOST,
     PLANTED_FAULTS,
-    run_with_fault,
 )
 from tests.edit_checks.generic_faults import GENERIC_FAULTS, can_attempt_fault
 from tests.edit_checks.runner import (
