@@ -14,14 +14,18 @@ from pathlib import Path
 from typing import Any
 
 from plugin.draw.layouts import LAYOUT_TABLE, layout_id
-from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call
+from tests.edit_checks.core import SAMPLE_TEXTS, Action, AppTarget, Call, CheckName
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
+    DRAW_APP,
     IMPRESS_ACTIONS,
+    IMPRESS_APP,
     ImpressAllowed,
     ImpressSnap,
     added_slide_landed,
     is_impress_snap,
+    open_basic_draw,
+    open_basic_impress,
     shape_plain_text,
 )
 
@@ -454,3 +458,91 @@ IMPRESS_EXTRA_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = (
 
 ALL_IMPRESS_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = IMPRESS_ACTIONS + IMPRESS_EXTRA_ACTIONS
 ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS + (SLIDE_ADD_START,)
+
+# Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
+# Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
+IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
+    ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
+    ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
+    ("design_apply", "save"): "design_apply updates master placeholder geometry that only takes effect after .odp reload",
+    ("design_apply_twice", "undo"): "design_apply reapply undo restores the removed master beside the new one",
+    ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
+    ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
+    ("placeholder_set_by_index", "undo"): "placeholder_set_text writes shape text without recording an undo step",
+    ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
+    ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
+    ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
+    ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
+    ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
+    ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
+    ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
+    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
+    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
+    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
+    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
+    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
+    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
+}
+
+
+def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
+    """Return IMPRESS_KNOWN_FAILURES adjusted for LibreOffice version differences."""
+    known = dict(IMPRESS_KNOWN_FAILURES)
+    if lo_ver < (26, 8):
+        # svx/source/svdraw/svdmodel.cxx:SdrModel::InsertPage (called by SdrModel::MovePage and
+        # slide-delete undo) calls svx/source/svdraw/svdpage.cxx:SdrPage::MakePageObjectsNamesUnique,
+        # which calls svx/source/svdraw/svdobj.cxx:SdrObject::MakeNameUnique. Before LO 26.8
+        # (commit 9cab0b1bc03e), the first object's call inserts every object name across all pages
+        # (including the moved/restored slide) into the shared name set, so shapes after the first
+        # collide with themselves and get renamed ("BoxB 1").
+        known[("slide_delete", "undo")] = (
+            "SdrObject::MakeNameUnique on slide-delete undo renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "landed")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "neighbours")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "undo")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage leaves shapes renamed after undo on LO < 26.8"
+        )
+    return known
+
+
+DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("slide_add_start", "neighbours"): "slide_add page=0 drops page 0 comments and collapses page 0 shape geometry",
+    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
+    ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
+    ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
+    ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
+    ("slide_move_later", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
+    ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
+    ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
+    ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
+    ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
+    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
+    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
+    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
+    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
+    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
+    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
+}
+
+IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
+    name="impress",
+    app=IMPRESS_APP,
+    actions=ALL_IMPRESS_ACTIONS,
+    known_failures=IMPRESS_KNOWN_FAILURES,
+    open_doc=open_basic_impress,
+    known_failures_for_version=impress_known_failures_for_version,
+)
+
+DRAW_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
+    name="draw",
+    app=DRAW_APP,
+    actions=ALL_DRAW_ACTIONS,
+    known_failures=DRAW_KNOWN_FAILURES,
+    open_doc=open_basic_draw,
+)

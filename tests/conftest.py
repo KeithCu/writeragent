@@ -874,6 +874,7 @@ setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
 setattr(document, "XUndoAction", MockXUndoAction)
 _style = _create_mock_module("com.sun.star.style")
+setattr(_style, "DropCapFormat", MockBase)
 setattr(_style, "LineSpacing", MockBase)
 setattr(_style, "TabStop", MockBase)
 # Real UNO values: page.py and table_nesting.py import these at load and write them into mocked properties.
@@ -950,6 +951,8 @@ setattr(_drawing_mod, "EnhancedCustomShapeAdjustmentValue", MockEnhancedCustomSh
 setattr(_create_mock_module("com.sun.star.drawing.FillStyle"), "NONE", 0)
 setattr(_create_mock_module("com.sun.star.drawing.LineStyle"), "NONE", 0)
 setattr(util, "Date", MockDate)
+for _util_struct in ("DateTime", "DateTimeWithTimezone", "DateWithTimezone", "Duration", "Time"):
+    setattr(util, _util_struct, MockBase)
 setattr(clipboard, "XClipboardListener", MockXClipboardListener)
 setattr(awt, "XCallback", MockXCallback)
 # unohelper.Base is also its own sys.modules entry.
