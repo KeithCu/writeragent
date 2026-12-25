@@ -13,6 +13,8 @@ import functools
 import gc
 import importlib
 import inspect
+import multiprocessing
+import os
 import pathlib
 import signal
 import subprocess
@@ -235,11 +237,10 @@ def test_cell_value_is_the_last_statements(code: str, expected: Any) -> None:
 
 def test_session_state_and_prints() -> None:
     executor = _executor()
-    executor("n = 1\ndef twice(): return n * 2\nprint('first', end='!')")
-    assert executor.logs == "first!"
+    assert executor("n = 1\ndef twice(): return n * 2\nprint('first', end='!')").logs == "first!"
     # A function of an earlier cell reads the name's value of today.
-    assert executor("n = 10\ntwice()").output == 20
-    assert executor.logs == ""
+    second = executor("n = 10\ntwice()")
+    assert (second.output, second.logs) == (20, "")
     assert executor("def twice(): return -1\ntwice()").output == -1
 
 
@@ -584,7 +585,7 @@ def test_time_limit_stops_a_script_that_discards_it(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor(code)
     # The script is gone, so the next cell has its own time.
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
     assert executor("1 + 1").output == 2
 
 
@@ -616,7 +617,7 @@ def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.Mo
     executor.authorized_imports = [*executor.authorized_imports, "wave"]
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("spin()")
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
     assert executor("1 + 1").output == 2
 
 
@@ -632,7 +633,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
     assert executor("1 + 1").output == 2
 
 
@@ -664,12 +665,12 @@ def test_alarm_during_the_cleanup_leaves_nothing_behind(monkeypatch: pytest.Monk
     monkeypatch.setattr(run, "_forget_verdicts", slow)
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("class A: pass\nprint(A())")
-    assert not run.active and not run.abandoned and not run._verdicts
+    assert not run.active and not run.still_running() and not run._verdicts
     # The time stays up, so that a thread the script left behind stops. The next run starts with its own.
     assert run.expired()
     assert "__builtins__" not in executor.state
-    assert executor("print('next')\n1 + 1").output == 2
-    assert executor.logs == "next\n"
+    following = executor("print('next')\n1 + 1")
+    assert (following.output, following.logs) == (2, "next\n")
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -694,9 +695,10 @@ def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pyte
     executor.send_tools({"wait": release.wait})
     try:
         with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
-            executor("wait()")
+            executor("print('old')\nwait()")
         with pytest.raises(InterpreterError, match="still running"):
             executor("1 + 1")
+        assert _gates.print_outputs_from_state(executor.state) == ""
     finally:
         release.set()
         still_running = executor.runner.drain()
@@ -742,7 +744,8 @@ def test_second_thread_on_a_busy_runner_is_refused() -> None:
         thread.join()
 
     executor.send_tools({"run_intruder": run_intruder})
-    assert executor("value = 'cell'\nrun_intruder()\nvalue").output == "cell"
+    cell = executor("value = 'cell'\nprint('mine')\nrun_intruder()\nvalue")
+    assert (cell.output, cell.logs) == ("cell", "mine\n")
     assert len(errors) == 1
     assert "Another thread" in str(errors[0])
 
@@ -1388,10 +1391,9 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
 
     # Abandoned check happens before state/script_builtins are touched.
     runner = Runner()
-    runner.abandoned = True
     sentinel_builtins = {"keep": 1}
     sentinel_state: dict[Any, Any] = {"existing": 2}
-    with pytest.raises(InterpreterError, match="still running"):
+    with patch.object(runner, "still_running", return_value=True), pytest.raises(InterpreterError, match="still running"):
         engine.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins, runner=runner)
     assert sentinel_builtins == {"keep": 1}
     assert sentinel_state == {"existing": 2}
@@ -1817,6 +1819,236 @@ def test_thread_mode_deadline_leaves_a_stuck_script_and_refuses_the_next() -> No
         release.set()
         assert runner.drain() is False
     assert ex.run("1 + 1").value == 2
+
+
+# Ends by itself, so that a missing time limit fails the test and does not hang it.
+_SPIN = "import time\nend = time.monotonic() + 2\nwhile time.monotonic() < end: pass"
+
+
+def test_infinite_timeout_leaves_the_runner_its_time_limit() -> None:
+    ex = Executor(timeout=float("inf"))
+    assert ex.run("1 + 1").value == 2
+    ex.timeout = 0.1
+    with pytest.raises(CodeTimeout):
+        ex.run(_SPIN)
+    ex.timeout, ex.interrupt = float("inf"), "thread"
+    assert ex.run("1 + 1").value == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="No fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+def test_forked_child_has_a_time_limit() -> None:
+    ex = Executor(timeout=60)
+    ex.run("1")
+
+    def child() -> None:
+        ex.run("1")  # starts a watchdog, which the next run has to wake
+        time.sleep(0.05)
+        ex.timeout = 0.1
+        try:
+            ex.run(_SPIN)
+        except CodeTimeout:
+            os._exit(7)
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    process.join(30)
+    assert process.exitcode == 7
+
+
+def test_drain_keeps_a_script_that_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    ex = Executor(functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread")
+    ended: list[bool] = []
+
+    def grace_is_over(_future: Any, timeout: float | None = None) -> None:
+        raise concurrent.futures.TimeoutError
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(concurrent.futures.Future, "exception", grace_is_over)
+            with pytest.raises(CodeTimeout):
+                ex.run("block()")
+            ex.runner.when_drained(lambda: ended.append(True))
+            assert [ex.runner.drain(), ex.runner.drain()] == [True, True]
+        assert ended == []
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+    assert ended == [True]
+    assert ex.run("1 + 1").value == 2
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_host_stop_in_thread_mode_passes_and_keeps_track_of_the_script(monkeypatch: pytest.MonkeyPatch, stop: type[BaseException]) -> None:
+    """Ctrl-C, or a signal handler of the host that exits, while the caller waits for the script."""
+    entered, release = threading.Event(), threading.Event()
+    ex = Executor(functions={"block": lambda: entered.set() or release.wait(10)}, interrupt="thread")
+
+    def interrupted(_future: Any, timeout: float | None = None) -> None:
+        assert entered.wait(10)
+        raise stop
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(concurrent.futures.Future, "result", interrupted)
+            with pytest.raises(stop):
+                ex.run("block()")
+        with pytest.raises(CodeError, match="still running"):
+            ex.run("1 + 1")
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+    assert ex.run("1 + 1").value == 2
+
+
+def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, release = threading.Event(), threading.Event()
+    ex = Executor(interrupt="thread")
+    begin = Runner.begin
+
+    def slow_begin(self: Runner, *args: Any, **kwargs: Any) -> None:
+        entered.set()
+        release.wait(10)
+        begin(self, *args, **kwargs)
+
+    def interrupted(_future: Any, timeout: float | None = None) -> None:
+        assert entered.wait(10)
+        raise KeyboardInterrupt
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(Runner, "begin", slow_begin)
+            with monkeypatch.context() as waiting:
+                waiting.setattr(concurrent.futures.Future, "result", interrupted)
+                with pytest.raises(KeyboardInterrupt):
+                    ex.run("1")
+            with pytest.raises(CodeError, match="still running"):
+                ex.run("2", variables={"y": 2})
+            assert "y" not in ex.state
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+    assert ex.run("3").value == 3
+
+
+def test_when_drained_runs_before_the_next_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also before that script's *variables* are set and its audit window opens, which would block file access of the cleanup."""
+    release = threading.Event()
+    ex = Executor(
+        functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread", runner=Runner(drain_on_timeout=False)
+    )
+    window_open = False
+    cleaned_in_window: list[bool] = []
+
+    @contextlib.contextmanager
+    def window(_policy: Policy) -> typing.Generator[None]:
+        nonlocal window_open
+        window_open = True
+        try:
+            yield
+        finally:
+            window_open = False
+
+    def clean_up() -> None:
+        cleaned_in_window.append(window_open)
+        ex.state.update(x="restored", y="restored")
+
+    monkeypatch.setattr(engine, "audit_window", window)
+    try:
+        with pytest.raises(CodeTimeout):
+            ex.run("block()")
+        ex.runner.when_drained(clean_up)
+        pending = ex.runner._pending
+        assert pending is not None
+        release.set()
+        concurrent.futures.wait([pending[0]])
+        ex.timeout = 60
+        assert ex.run("x, y", variables={"y": "from the caller"}).value == ("restored", "from the caller")
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+    assert cleaned_in_window == [False]
+
+
+def test_returned_function_runs_in_time_limited_after_the_deadline() -> None:
+    ex = Executor(timeout=0.1)
+    f = ex.run("def f(spin):\n    while spin: pass\n    return 5\nf").value
+    ex.runner.expire()  # what the watchdog does when the deadline of an ended run passes
+    with ex.time_limited(5):
+        assert f(False) == 5
+    with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
+        f(True)
+    assert "in f" in exc_info.value.user_traceback
+
+
+def test_time_limited_reports_a_call_that_returns_after_the_limit() -> None:
+    ex = Executor()
+    ex.functions["block"] = lambda: ex.runner.expire()  # the limit passes during a call that then returns normally
+    f = ex.run("def f(): return block()\nf").value
+    with pytest.raises(CodeTimeout), ex.time_limited(60):
+        f()
+
+
+@pytest.mark.parametrize("call", ["joined()", "nested()"])
+def test_timeout_inside_a_running_script_stays_a_timeout(call: str) -> None:
+    runner = Runner()
+    inner = Executor(runner=runner)
+
+    def joined() -> None:
+        with outer.time_limited(60):
+            outer.state["spin"]()
+
+    outer = Executor(functions={"joined": joined, "nested": lambda: inner.run(_SPIN)}, timeout=0.1, runner=runner)
+    with pytest.raises(CodeTimeout):
+        outer.run(f"def spin():\n    while True: pass\n{call}")
+
+
+def test_host_gets_the_public_timeout_while_a_script_is_left_on_another_thread() -> None:
+    release = threading.Event()
+    ex = Executor(
+        functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread", runner=Runner(drain_on_timeout=False)
+    )
+    try:
+        with pytest.raises(CodeTimeout):
+            ex.run("def spin():\n    while True: pass\nblock()")
+        with pytest.raises(CodeTimeout), ex.time_limited(60):
+            ex.state["spin"]()
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+
+
+def test_refused_script_leaves_no_prints_of_the_previous_one() -> None:
+    executor = _executor()
+    executor("print('old')")
+    with pytest.raises(InterpreterError):
+        executor("import subprocess")
+    assert _gates.print_outputs_from_state(executor.state) == ""
+
+
+def test_system_exit_leaves_the_public_executor_as_code_error() -> None:
+    ex = Executor(timeout=0.2)
+    with pytest.raises(CodeError, match="SystemExit: 3") as exc_info:
+        ex.run("print('before')\nraise SystemExit(3)")
+    assert "line 2, in <module>" in exc_info.value.user_traceback
+    assert ex.stdout == "before\n"
+    for base in ("SystemExit", "Exception"):
+        with pytest.raises(CodeError, match="str\\(\\) failed"):
+            ex.run(f"class E({base}):\n    def __str__(self): raise SystemExit(9)\nraise E()")
+
+
+def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:
+    release = threading.Event()
+    ex = Executor(
+        functions={"block": functools.partial(release.wait, 5)}, timeout=0.1, interrupt="thread", runner=Runner(drain_on_timeout=False)
+    )
+    try:
+        with pytest.raises(CodeTimeout):
+            ex.run("class E(SystemExit):\n    def __str__(self):\n        block()\n        return 'x'\nraise E()")
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
 
 
 def test_default_mode_leaves_sigalrm_alone() -> None:

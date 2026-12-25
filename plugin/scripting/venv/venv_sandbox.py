@@ -41,7 +41,7 @@ from plugin.contrib.compiled_python_executor._gates import (
     USER_CODE_FILE,
     print_outputs_from_state,
 )
-from plugin.contrib.compiled_python_executor import _gates, audit
+from plugin.contrib.compiled_python_executor import audit
 from plugin.scripting.session_key import (
     SessionKey,
     SessionKind,
@@ -1367,10 +1367,6 @@ def _run_on_executor(
             deadline=deadline,
         )
 
-    # The engine replaces the prints only when the script starts. One that is refused before
-    # that must not report the prints of the previous cell.
-    state: dict[Any, Any] = executor.state
-    state.pop(_gates._PRINT_OUTPUTS_KEY, None)
     # Keep ``result`` in the namespace. Egress uses it when this cell stored
     # the name. Popping it after every cell would make ``result * 2`` in a
     # later cell a NameError, and a leftover binding would also be the egress

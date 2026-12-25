@@ -628,11 +628,8 @@ def test_injected_print_sep_end_file_unknown():
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
-    executor('print("a", "b", sep="-")')
-    assert executor.logs.endswith("a-b\n")
-
-    executor('print(1, 2, end="!")')
-    assert executor.logs.endswith("1 2!")
+    assert executor('print("a", "b", sep="-")').logs == "a-b\n"
+    assert executor('print(1, 2, end="!")').logs == "1 2!"
 
     with pytest.raises(InterpreterError) as exc_info:
         executor('print("foo", file="something")')
@@ -653,12 +650,10 @@ def f():
 p = print
 """)
 
-    executor("""
+    assert executor("""
 f()
 p("from p")
-""")
-    assert "from f" in executor.logs
-    assert "from p" in executor.logs
+""").logs == "from f\nfrom p\n"
 
     exec_a = CompiledPythonExecutor(additional_authorized_imports=[])
     exec_a.send_tools({})
@@ -671,9 +666,8 @@ def fn_a():
     exec_b = CompiledPythonExecutor(additional_authorized_imports=[])
     exec_b.send_tools({})
     exec_b.send_variables({"fn_b": fn_obj})
-    exec_b("fn_b()")
-    assert "hello from fn_a" in exec_b.logs
-    assert exec_a.logs == ""
+    assert exec_b("fn_b()").logs == "hello from fn_a\n"
+    assert _gates.print_outputs_from_state(exec_a.state) == ""
 
 
 def test_dotted_import_binding_xml():
@@ -1642,12 +1636,8 @@ def test_print_alias_and_map():
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
-    executor('p = print\np("alias_output")')
-    assert "alias_output" in executor.logs
-
-    executor('list(map(print, ["map_out1", "map_out2"]))')
-    assert "map_out1" in executor.logs
-    assert "map_out2" in executor.logs
+    assert executor('p = print\np("alias_output")').logs == "alias_output\n"
+    assert executor('list(map(print, ["map_out1", "map_out2"]))').logs == "map_out1\nmap_out2\n"
 
 
 def test_top_level_signals_and_with_cleanup():
@@ -1856,7 +1846,7 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
     with pytest.raises(ExecutionTimeoutError):
         executor("x = slow_call()")
 
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
     assert executor.state["x"] == 1
 
 
@@ -1893,7 +1883,7 @@ def test_drain_reports_a_script_thread_that_is_stuck(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM timeout path is Unix-only")
-def test_sigalrm_timeout_leaves_abandoned_flag_clear():
+def test_sigalrm_timeout_leaves_no_script_running():
     # Tip: normal SIGALRM path unwinds on the same thread without abandoning the script.
     import time
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
@@ -1905,7 +1895,7 @@ def test_sigalrm_timeout_leaves_abandoned_flag_clear():
     with pytest.raises(ExecutionTimeoutError):
         executor("sleep(2.5)")
 
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
 
 
 def test_snippets_match_exec():
@@ -2298,10 +2288,10 @@ def test_bounded_print_container_during_execution():
 for i in range(100):
     print(f"iter={i}")
 """
-    executor(code)
-    assert len(executor.logs) < 200
-    assert "truncated to stay below 80 characters" in executor.logs
-    assert "iter=99" in executor.logs
+    logs = executor(code).logs
+    assert len(logs) < 200
+    assert "truncated to stay below 80 characters" in logs
+    assert "iter=99" in logs
 
 
 def test_cpython_divergences():
@@ -3210,7 +3200,7 @@ def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.Mo
     executor.send_variables({"slow_call": lambda: time.sleep(1.3)})
     with pytest.raises(ExecutionTimeoutError):
         executor("slow_call()\n1/0")
-    assert executor.runner.abandoned is False
+    assert executor.runner.still_running() is False
 
 
 def test_user_traceback_text_for_unraised_cause() -> None:
