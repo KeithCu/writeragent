@@ -6,6 +6,8 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer.field_restore import (
     _FIELD_TITLE_TO_SERVICE,
+    _carried_fields,
+    _first_edited_span,
     _insert_restored_field,
     carried_field_counts,
     raise_if_unrestorable_field_spans,
@@ -209,6 +211,40 @@ def test_carried_field_counts_matches_rewritable_spans():
     assert carried_field_counts(
         '<p><span title="page-number">1</span> of <span title="page-number">2</span></p>'
     ) == Counter({"page-number": 2})
+
+
+_FIXED = 'data-fixed="true" data-datetime="2024-12-24T00:00:00" data-number-format="D MMMM YYYY" data-number-format-locale="en-US"'
+_DEC = f'<span title="date" {_FIXED}>24 December 2024</span>'
+_JAN = _DEC.replace("2024-12-24", "2024-01-01").replace("24 December", "1 January")
+_TODAY = '<span title="date">12/25/26</span>'
+_ROMAN = '<span title="page-number" data-numbering-type="ROMAN_UPPER">V</span>'
+_PAGE = '<span title="page-number">5</span>'
+
+
+@pytest.mark.parametrize(
+    "live, sent, edited",
+    [
+        (_DEC, _DEC, None),
+        (_DEC, _DEC.replace("December", "March"), "24 March 2024"),
+        (_DEC, '<span title="date">24 March 2024</span>', "24 March 2024"),
+        (_DEC, _DEC.replace("2024-12-24", "2024-03-24").replace("December", "March"), None),
+        (_DEC, _DEC.replace("en-US", "de-DE").replace("December", "Dezember"), None),
+        (_TODAY, '<span title="date" data-datetime="2024-03-24T00:00:00">03/24/24</span>', "03/24/24"),
+        (_TODAY, '<span title="date" data-fixed="true" data-datetime="2024-03-24T00:00:00">03/24/24</span>', None),
+        (_ROMAN, _ROMAN.replace("ROMAN_UPPER", "roman_upper").replace(">V", ">VI"), "VI"),
+        (_ROMAN, _ROMAN.replace("ROMAN_UPPER", "ARABIC").replace(">V", ">5"), None),
+        (_PAGE, _PAGE.replace(">5", ' data-numbering-type="ARABIC">6'), "6"),
+        (_JAN + _DEC, _JAN + _DEC.replace("24 December", "1 January"), "1 January 2024"),
+        (_JAN + _DEC, _DEC, None),
+        (_DEC, _DEC + '<span title="date">1 May 2025</span>', None),
+        (_DEC, '<span title="date"/><span title="date">1 May 2025</span>', None),
+        (_JAN + _DEC, '<span title="date"/>' + _JAN, None),
+        ("", '<span title="date">1 May 2025</span>', None),
+    ],
+)
+def test_first_edited_span_pairs_each_live_field_once(live: str, sent: str, edited: str | None) -> None:
+    found = _first_edited_span(_carried_fields(live), _carried_fields(sent))
+    assert (found[1].text if found else None) == edited
 
 
 def test_restore_field_placeholders_creates_mapped_services():

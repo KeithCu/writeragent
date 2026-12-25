@@ -1290,7 +1290,8 @@ class ApplyDocumentContent(ToolBase):
             """Per range, the error code the edit refuses it with, or None.
 
             The first refusal wins: pending deletions and other authors' insertions (Track Changes
-            off), another author's pending Format change (any replace), protection, then objects an
+            off), another author's pending Format change (any replace), protection, an HTML
+            literal match whose content edits the text inside a field span, then objects an
             unrecorded HTML replace would destroy, or, while recording, a footnote or endnote under
             HTML content that carries its read note link markup.
             """

@@ -23,14 +23,17 @@ import re
 from typing import Any, Iterator, NamedTuple, Sequence
 
 from plugin.doc.text_helpers import (
+    TrackedDeletions,
     enumerable_range,
     go_right,
     held_redlines,
     is_whole_text,
     iter_elements,
     iter_portions,
+    iter_xtext_paragraphs,
     nested_portions,
     redline_bounds,
+    visible_portions,
 )
 from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
@@ -972,9 +975,15 @@ def object_lock_message(
 
 def field_text_lock(doc: Any, found: Any, content: str) -> EditLock | None:
     """Return the lock for HTML *content* that edits the text inside a field span carried from *found*, or None."""
+    if not field_restore.carried_field_counts(content):
+        return None
+    # A read leaves out fields inside a tracked deletion, so only visible ones can stand for a span.
+    rng = enumerable_range(found)
     fields = [
         portion.getPropertyValue("TextField")
-        for portion in record_changes.range_portions(enumerable_range(found), frozenset(("TextField",)))
+        for para, state in iter_xtext_paragraphs(rng, TrackedDeletions(doc).state_at(rng))
+        for portion, _text in visible_portions(para, state=state)
+        if portion.getPropertyValue("TextPortionType") == "TextField"
     ]
     edited = field_restore.edited_field_text(doc, fields, content)
     if edited is None:
@@ -986,7 +995,7 @@ def field_text_lock(doc: Any, found: Any, content: str) -> EditLock | None:
         subject,
         f"The text {live.text!r} is inside {subject}. Writer generates that text, so it cannot be replaced "
         f"with {carried.text!r} as plain text; nothing was changed. Keep the field's span as it was read and "
-        "edit only the text around it. To write plain text in place of the field, send the text without the "
+        f"edit only the text around it.{field_restore.fixed_value_hint(live.title)} To write plain text in place of the field, send the text without the "
         "span, which needs Track Changes on.",
     )
 
