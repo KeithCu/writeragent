@@ -34,7 +34,9 @@ from com.sun.star.text import GraphicCrop
 from plugin.framework.errors import (
     NetworkError,
     ToolExecutionError,
+    WriterAgentException,
     best_effort,
+    format_error_payload,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
@@ -62,6 +64,7 @@ from plugin.framework.model_lru import update_lru_history
 from plugin.doc.document_research import list_nearby_files
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import flag_page_style_undo_cleared
@@ -1393,21 +1396,33 @@ class ImageInsert(ToolWriterImageBase):
                         "target='%s' is only supported for Writer documents." % target,
                         code="UNSUPPORTED_DOC_TYPE",
                     )
-                # Insert failures propagate. execute_safe reports them, including disposal.
-                placed, recorded = record_write(
-                    doc,
-                    ctx.ctx,
-                    lambda: insert_image_into_header_footer(
+                # Disposal propagates to execute_safe; other failures are reported here
+                # because a page-style write may already have emptied the undo stack.
+                undo_before = undo_titles(doc)
+                try:
+                    placed, recorded = record_write(
                         doc,
-                        image_path,
-                        target,
-                        width_mm=width_mm,
-                        height_mm=height_mm,
-                        style_name=style_name,
-                        auto_height=kwargs["auto_height"],
-                        ctx=ctx.ctx,
-                    ),
-                )
+                        ctx.ctx,
+                        lambda: insert_image_into_header_footer(
+                            doc,
+                            image_path,
+                            target,
+                            width_mm=width_mm,
+                            height_mm=height_mm,
+                            style_name=style_name,
+                            auto_height=kwargs["auto_height"],
+                            ctx=ctx.ctx,
+                        ),
+                    )
+                except Exception as e:
+                    reraise_if_disposed(e)
+                    log.exception("image_insert: failed to insert image into %s", target)
+                    err = (
+                        format_error_payload(e)
+                        if isinstance(e, WriterAgentException)
+                        else self._tool_error(f"Error inserting image into {target}: {resolve_exception_message(e)}")
+                    )
+                    return flag_page_style_undo_cleared(err, doc, undo_before)
                 graphic = placed["graphic"]
                 image_name = graphic.getName()
                 result: dict[str, Any] = {
@@ -1421,7 +1436,7 @@ class ImageInsert(ToolWriterImageBase):
                 }
                 if placed["layout_changed"]:
                     flag_style_unreviewed(result, doc)
-                flag_page_style_undo_cleared(result, doc, None, cleared=placed["undo_cleared"])
+                flag_page_style_undo_cleared(result, doc, undo_before, cleared=placed["undo_cleared"])
                 if recorded:
                     flag_tracked(result)
                 return result

@@ -7,12 +7,16 @@
 from __future__ import annotations
 
 import os
+from unittest.mock import patch
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import clone_text_range
+from plugin.framework.i18n import _ as tr
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer.images.image_tools import insert_image_at_locator
 from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList
+from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
@@ -514,6 +518,55 @@ def test_image_insert_header_keeps_undo_history_unless_it_turns_the_header_on_un
             assert um.getAllUndoActionTitles() == ()
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
+    """A failed header image_insert warns when turning the header on already cleared earlier undo history,
+    and does not warn when no page-style write ran."""
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    text = doc.getText()
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", False)
+    text.insertString(text.getEnd(), "earlier edit", False)
+    assert undo_titles(doc), "body edit should populate the undo stack"
+
+    with patch(
+        "plugin.writer.images.image_tools._insert_embedded_at_writer_cursor",
+        side_effect=RuntimeError("boom"),
+    ):
+        res_cleared = ImageInsert().execute_safe(
+            tctx,
+            path=logo_32_path(),
+            target="header",
+            style="Standard",
+            auto_height=True,
+            width_mm=10,
+            height_mm=10,
+        )
+        assert res_cleared["status"] == "error", res_cleared
+        assert "boom" in res_cleared.get("message", ""), res_cleared
+        assert undo_titles(doc) == ()
+        assert res_cleared.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res_cleared
+
+        # Header and auto height are now on, so a second failure makes no page-style write.
+        text.insertString(text.getEnd(), " second edit", False)
+        before_second = undo_titles(doc)
+        assert before_second
+        res_kept = ImageInsert().execute_safe(
+            tctx,
+            path=logo_32_path(),
+            target="header",
+            style="Standard",
+            auto_height=True,
+            width_mm=10,
+            height_mm=10,
+        )
+        assert res_kept["status"] == "error", res_kept
+        assert "boom" in res_kept.get("message", ""), res_kept
+        assert undo_titles(doc) == before_second
+        assert "warning" not in res_kept, res_kept
 
 
 @native_test
