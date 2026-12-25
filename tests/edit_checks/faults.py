@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Generic, TypeVar
 from unittest.mock import patch
 
 import uno
@@ -19,21 +19,24 @@ from plugin.doc.compound_undo import UndoLock
 from plugin.framework.uno_context import enum_has_more, uno_any
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.core import Action, App, CheckName, Failure, check_edits
-from tests.edit_checks.writer import Allowed, REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, WriterSnap
+from tests.edit_checks.writer import REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL
 from tests.writer.doc_builders import body_elements, body_paragraphs
 
 _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
 _PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
 _SAVE_ONLY_SUFFIX = " [saved-only drift]"
 
+SnapT = TypeVar("SnapT")
+AllowT = TypeVar("AllowT")
+
 
 @dataclass(frozen=True)
-class PlantedFault:
+class PlantedFault(Generic[SnapT, AllowT]):
     """One planted fault paired with the action it follows and the check(s) that must catch it."""
 
     name: str
     caught_by: frozenset[CheckName]
-    action: Action[WriterSnap, Allowed]
+    action: Action[SnapT, AllowT]
     apply: Callable[[Any], None]
     on_save_only: bool = False
     restore: Callable[[Any], None] | None = None
@@ -280,7 +283,7 @@ def run_with_fault(
     ctx: Any,
     doc: Any,
     app: App[Any, Any],
-    fault: Any,
+    fault: PlantedFault[Any, Any],
     *,
     seed: int,
     initial_saved: dict[str, Any] | None = None,

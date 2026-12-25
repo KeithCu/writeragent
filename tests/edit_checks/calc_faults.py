@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from plugin.doc.compound_undo import UndoLock
@@ -20,23 +18,10 @@ from tests.edit_checks.calc import (
     Allowed,
     CalcSnap,
 )
-from tests.edit_checks.core import Action, CheckName
+from tests.edit_checks.faults import PlantedFault
 
 _SAVE_ONLY_ADDR = ("Costs", 0, 0)  # Costs.A1, left unchanged by WRITE_VALUE on a numeric cell
 _SAVE_WRITTEN_ADDR = ("Costs", 1, 1)  # Costs.B2, the cell WRITE_VALUE edits
-
-
-@dataclass(frozen=True)
-class PlantedFault:
-    """One planted fault paired with the action it follows and the check(s) that must catch it."""
-
-    name: str
-    caught_by: frozenset[CheckName]
-    action: Action[CalcSnap, Allowed]
-    apply: Callable[[Any], None]
-    on_save_only: bool = False
-    restore: Callable[[Any], None] | None = None
-    in_undo: bool = False
 
 
 def _sales(doc: Any) -> Any:
@@ -206,7 +191,15 @@ def fault_sort_leaves_names(doc: Any) -> None:
     second.setString(left)
 
 
-PLANTED_FAULTS: tuple[PlantedFault, ...] = (
+def fault_write_wipes_look(doc: Any) -> None:
+    """The written cell loses the formatting it had before the write."""
+    cell = doc.getSheets().getByName("Costs").getCellRangeByName("B2")
+    cell.setPropertyValue("CharWeight", 100.0)
+    cell.setPropertyValue("CellBackColor", -1)
+    cell.setPropertyValue("IsCellBackgroundTransparent", True)
+
+
+PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
     PlantedFault("other_cell_value", frozenset({"neighbours"}), WRITE_VALUE, fault_other_cell_value),
     PlantedFault("other_cell_formula", frozenset({"neighbours"}), WRITE_VALUE, fault_other_cell_formula),
     PlantedFault("other_cell_number_format", frozenset({"neighbours"}), WRITE_VALUE, fault_other_cell_number_format),
@@ -258,6 +251,13 @@ PLANTED_FAULTS: tuple[PlantedFault, ...] = (
         frozenset({"landed", "neighbours"}),
         SORT_RANGE,
         fault_sort_leaves_names,
+        in_undo=True,
+    ),
+    PlantedFault(
+        "write_wipes_look",
+        frozenset({"neighbours"}),
+        WRITE_VALUE,
+        fault_write_wipes_look,
         in_undo=True,
     ),
 )

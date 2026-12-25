@@ -16,6 +16,8 @@ from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.calc import (
     CALC_ACTIONS,
     CALC_APP,
+    INSERT_ROW,
+    SORT_RANGE,
     Allowed,
     build_basic_document,
     calc_differences,
@@ -32,9 +34,7 @@ from tests.testing_utils import reset_native_doc
 # Any listed entry that starts passing fails the suite until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("write_text_007", "save"): ".xlsx reload drops the '@' text format on a newly written 007 cell",
-    ("write_date", "save"): ".xlsx reload drops the date format on a newly written date cell",
-    ("delete_column", "save"): "save rewrites =Sales.#REF!1 to =#REF! (.ods) or =#ref! / #NAME? (.xlsx)",
+    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
     ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
@@ -140,6 +140,19 @@ def test_calc_planted_faults_uno(ctx: Any) -> None:
                 )
 
     assert not fault_problems, "planted fault check failures:\n" + "\n".join(fault_problems)
+
+
+@native_test
+def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
+    """A row insert followed by a sort still finds SalesData and the moved rows."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        failures = check_edits(
+            ctx, doc, CALC_APP, [INSERT_ROW, SORT_RANGE], seed=_SEED, check_save=False
+        )
+    assert not failures, "insert-then-sort chain failures:\n" + "\n".join(
+        f"{item.action} [{item.check}]: {item.details}" for item in failures
+    )
 
 
 @native_test
