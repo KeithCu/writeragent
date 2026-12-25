@@ -58,10 +58,10 @@ from plugin.calc.calc_utils import (
     CELL_CONTENT_FLAGS,
     CELL_FLAG_FORMULA,
     REF_SHEET_DELETED,
-    REF_SHEET_RELATIVE,
     NumberFormatCategories,
     elapsed_format_key,
     resolve_document_locale,
+    source_ref_sheet,
 )
 from plugin.calc.error_detector import formula_error_cells
 from plugin.calc.formula_dialect import FormulaDialects, make_cell_address
@@ -230,12 +230,9 @@ def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
 
 def _ref_target_tab(ref: Any, base_tab: int) -> int | None:
     """Resolve a ``SingleReference`` to its 0-based sheet index, or None if any part is already deleted."""
-    flags = int(ref.Flags)
-    if flags & _REF_ANY_DELETED:
+    if int(ref.Flags) & _REF_ANY_DELETED:
         return None
-    if flags & REF_SHEET_RELATIVE:
-        return base_tab + int(ref.RelativeSheet)
-    return int(ref.Sheet)
+    return source_ref_sheet(ref, base_tab)
 
 
 def _tokens_reference_sheet(

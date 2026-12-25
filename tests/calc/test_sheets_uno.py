@@ -474,29 +474,38 @@ def test_sheet_copy_reports_unfixable_refs_on_protected_copy_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
-def test_sheet_copy_preserves_external_range_and_names_mixed_external_uno(ctx, doc):
-    """External-file ranges keep their formula and value on copy; mixed external + self-sheet formulas are named if broken."""
+def test_sheet_copy_preserves_external_ranges_and_unloaded_links_uno(ctx, doc):
+    """External ranges (including same-named external sheets and mixed self-refs) stay right; unloaded links are not erased."""
     ext_url = "file:///tmp/wa-calc-sheet-copy-ext-cache.ods"
-    ext_link = doc.ExternalDocLinks.addDocLink(ext_url)
-    ext_cache = ext_link.addSheetCache("Ext", True)
-    ext_cache.setCellValue(0, 0, 100.0)
-    ext_cache.setCellValue(0, 1, 101.0)
-    ext_cache.setCellValue(0, 2, 102.0)
+    ext_costs_url = "file:///tmp/wa-calc-sheet-copy-ext-costs.ods"
+    for url, tab in ((ext_url, "Ext"), (ext_costs_url, "Costs")):
+        ext_cache = doc.ExternalDocLinks.addDocLink(url).addSheetCache(tab, True)
+        ext_cache.setCellValue(0, 0, 100.0)
+        ext_cache.setCellValue(0, 1, 101.0)
+        ext_cache.setCellValue(0, 2, 102.0)
 
     sheets = doc.getSheets()
-    sheets.getByIndex(0).setName("Sales")
+    sales = sheets.getByIndex(0)
+    sales.setName("Sales")
     sheets.insertNewByName("Costs", 1)
     sheets.insertNewByName("Third", 2)
     costs = sheets.getByName("Costs")
+    sales.getCellRangeByName("A1").setValue(10)
     costs.getCellRangeByName("A1").setValue(1)
 
-    ext_sum = f"=SUM('{ext_url}'#$Ext.A1:A3)"
-    mixed_ext = f"=SUM('{ext_url}'#$Ext.A1:A3)+Costs.A1"
-    for addr, formula in (("G1", ext_sum), ("G2", mixed_ext)):
+    ext_cases = (
+        ("G1", f"=SUM('{ext_url}'#$Ext.A1:A3)", 303.0),
+        ("G2", f"=SUM('{ext_url}'#$Ext.A1:A3)+Costs.A1", 304.0),
+        # External sheet shares the copied sheet's name ('Costs'): must take the text path and stay 303.
+        ("G3", f"=SUM('{ext_costs_url}'#$Costs.A1:A3)", 303.0),
+        # Absolute self-ref ($Costs.A1) as .xlsx produces: must take the text path and stay 314.
+        ("G4", f"=SUM('{ext_url}'#$Ext.A1:A3)+$Costs.A1+$Sales.A1", 314.0),
+    )
+    for addr, formula, _expected in ext_cases:
         cell = costs.getCellRangeByName(addr)
         cell.setFormula(formula)
         # Match interactive Calc's sheet-relative second corner on an external range
-        # (RelativeSheet=-1 on Costs idx 1 -> Ext idx 0), which CopyTab turns into #REF! at pos 0.
+        # (RelativeSheet=-1 on Costs idx 1 -> external sheet idx 0), which CopyTab shifts on copy.
         updated = []
         for tok in cell.getTokens():
             data = tok.Data
@@ -504,8 +513,8 @@ def test_sheet_copy_preserves_external_range_and_names_mixed_external_uno(ctx, d
                 comp = data.Reference
                 r2 = comp.Reference2
                 r2.Flags = int(r2.Flags) | 0x10  # ReferenceFlags.SHEET_RELATIVE
-                r2.Sheet = 0
                 r2.RelativeSheet = -1
+                r2.Sheet = 0
                 comp.Reference2 = r2
                 data.Reference = comp
                 tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=tok.OpCode, Data=data)
@@ -513,15 +522,83 @@ def test_sheet_copy_preserves_external_range_and_names_mixed_external_uno(ctx, d
         cell.setTokens(tuple(updated))
 
     doc.calculateAll()
-    g1 = costs.getCellRangeByName("G1")
-    g2 = costs.getCellRangeByName("G2")
-    assert g1.getValue() == 303.0, (g1.getFormula(), g1.getValue(), g1.getString())
-    assert g2.getValue() == 304.0, (g2.getFormula(), g2.getValue(), g2.getString())
+    for addr, _formula, expected in ext_cases:
+        c = costs.getCellRangeByName(addr)
+        assert c.getValue() == expected, (addr, c.getFormula(), c.getValue(), c.getString())
 
     res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyZero", "position": 0})
     assert res.get("status") == "ok", res
+    assert "Could not adjust" not in res.get("message", ""), res
     doc.calculateAll()
     copied = sheets.getByName("CopyZero")
     assert copied.getCellRangeByName("G1").getValue() == 303.0, copied.getCellRangeByName("G1").getFormula()
-    assert "#REF!" not in copied.getCellRangeByName("G1").getFormula()
-    assert "formula G2" in res.get("message", ""), (res, copied.getCellRangeByName("G2").getFormula(), copied.getCellRangeByName("G2").getValue())
+    assert copied.getCellRangeByName("G2").getValue() == 304.0, copied.getCellRangeByName("G2").getFormula()
+    assert copied.getCellRangeByName("G2").getFormula() == f"=SUM('{ext_url}'#$Ext.A1:A3)+CopyZero.A1"
+    assert copied.getCellRangeByName("G3").getValue() == 303.0, copied.getCellRangeByName("G3").getFormula()
+    assert copied.getCellRangeByName("G4").getValue() == 314.0, copied.getCellRangeByName("G4").getFormula()
+
+    # Unloaded external link (never cached) mixed with self-ref + shifted cross-sheet ref:
+    # token writeback would turn the link into #NAME?; sheet_copy must restore the source text and name the cell.
+    missing_formula = "='file:///tmp/wa-nonexistent-external-link.ods'#$S.A1+Costs.A1+Sales.A1"
+    costs.getCellRangeByName("G5").setFormula(missing_formula)
+    res_end = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyEnd"})
+    assert res_end.get("status") == "ok", res_end
+    assert "Could not adjust" in res_end.get("message", ""), res_end
+    assert "formula G5" in res_end.get("message", ""), res_end
+    copy_end_g5 = sheets.getByName("CopyEnd").getCellRangeByName("G5").getFormula()
+    assert copy_end_g5 == missing_formula, copy_end_g5
+    assert "#NAME?" not in copy_end_g5
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_copy_preserves_overlapping_conditional_formats_uno(ctx, doc):
+    """Overlapping conditional formats (using ScConditionEntryObj native-grammar path) keep both rules and their formulas."""
+    sheets = doc.getSheets()
+    sales = sheets.getByIndex(0)
+    sales.setName("Sales")
+    sheets.insertNewByName("Costs", 1)
+    sheets.insertNewByName("Third", 2)
+    costs = sheets.getByName("Costs")
+    sales.getCellRangeByName("A1").setValue(10)
+    sales.getCellRangeByName("A2").setValue(2)
+    sales.getCellRangeByName("A3").setValue(1)
+    costs.getCellRangeByName("A1").setValue(5)
+
+    # Rule 1 on A1:A3 via ConditionalFormat property (API grammar ';').
+    rng_a = costs.getCellRangeByName("A1:A3")
+    cf_a = rng_a.getPropertyValue("ConditionalFormat")
+    cf_a.addNew(
+        (
+            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+            create_property_value("Formula1", "IF(Sales.A1>1;Sales.A2<5;Costs.A1>0)"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value("SourcePosition", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0)),
+        )
+    )
+    rng_a.setPropertyValue("ConditionalFormat", cf_a)
+
+    # Rule 2 on overlapping A2:B3 via XConditionalFormats so both rules coexist on A2:A3.
+    ranges_b = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    ranges_b.addRangeAddress(costs.getCellRangeByName("A2:B3").getRangeAddress(), False)
+    cf_b_id = costs.ConditionalFormats.createByRange(ranges_b)
+    cf_b = [cf for cf in costs.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_b_id)][0]
+    cf_b.createEntry(0, 0)  # ConditionEntryType.CONDITION
+    entry_b = cf_b.getByIndex(0)
+    entry_b.setPropertyValue("Operator", 9)  # ConditionOperator2.FORMULA
+    entry_b.setPropertyValue("StyleName", "Accent")
+    entry_b.setPropertyValue("Formula1", "AND(Sales.A1>1,Sales.A3>0)")
+
+    src_formulas = [str(cf.getByIndex(0).getPropertyValue("Formula1")) for cf in costs.ConditionalFormats.getConditionalFormats()]
+    assert len(src_formulas) == 2, src_formulas
+
+    for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
+        res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
+        assert res.get("status") == "ok", res
+        assert "Could not adjust" not in res.get("message", ""), res
+        copied = sheets.getByName(name)
+        copied_cfs = copied.ConditionalFormats.getConditionalFormats()
+        assert len(copied_cfs) == 2, name
+        copied_formulas = [str(cf.getByIndex(0).getPropertyValue("Formula1")) for cf in copied_cfs]
+        expected = [f.replace("Costs.", f"{name}.") for f in src_formulas]
+        assert copied_formulas == expected, (name, copied_formulas, expected)

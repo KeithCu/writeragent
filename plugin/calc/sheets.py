@@ -38,9 +38,7 @@ from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
 from plugin.calc.calc_utils import (
-    REF_SHEET_3D,
-    REF_SHEET_DELETED,
-    REF_SHEET_RELATIVE,
+    has_explicit_self_ref,
     retarget_copied_tokens,
     restore_copied_formulas,
 )
@@ -367,30 +365,6 @@ class ProtectSheet(ToolCalcSheetBase):
         return make_tool_ok(message=msg)
 
 
-def _has_explicit_self_ref(tokens: Any) -> bool:
-    """True when *tokens* contain a 3-D relative reference pointing at the source sheet itself."""
-    for tok in tokens:
-        data = tok.Data
-        if data is None:
-            continue
-        tname = type(data).__name__
-        refs = (
-            (data,)
-            if tname.endswith("SingleReference")
-            else ((data.Reference1, data.Reference2) if tname.endswith("ComplexReference") else ())
-        )
-        for ref in refs:
-            flags = int(ref.Flags)
-            if (
-                not (flags & REF_SHEET_DELETED)
-                and (flags & REF_SHEET_RELATIVE)
-                and (flags & REF_SHEET_3D)
-                and int(ref.RelativeSheet) == 0
-            ):
-                return True
-    return False
-
-
 def _retarget_formula_str(
     parser: Any,
     formula: str,
@@ -404,7 +378,7 @@ def _retarget_formula_str(
     """Parse *formula* at *src_pos* (on *src_idx*), retarget cross-sheet refs to *dst_idx*, print at *dst_pos*."""
     toks = parser.parseFormula(formula, src_pos)
     fixed = retarget_copied_tokens(toks, toks, src_idx, dst_idx)
-    if fixed is None and not (include_explicit_self and _has_explicit_self_ref(toks)):
+    if fixed is None and not (include_explicit_self and has_explicit_self_ref(toks)):
         return formula, False
     return str(parser.printFormula(fixed if fixed is not None else toks, dst_pos)), True
 
