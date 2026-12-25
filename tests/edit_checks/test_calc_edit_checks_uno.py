@@ -71,7 +71,7 @@ def _unexpected_known_lines(failures: Sequence[Failure]) -> list[str]:
         for failure in failures
         if (failure.action, failure.check) in KNOWN_FAILURES
         for line in failure.details.splitlines()
-        if not line.startswith(_KNOWN_FAILURE_LINES[failure.action, failure.check])
+        if not line.startswith(_KNOWN_FAILURE_LINES.get((failure.action, failure.check), ()))
     ]
 
 
@@ -194,11 +194,12 @@ def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
 
 @native_test
 def test_calc_snapshot_stable_uno(ctx: Any) -> None:
-    """Two snapshots of the unedited basic workbook compare equal."""
+    """Two snapshots of the unedited basic workbook compare equal, and an ordinary #SPILL! cell stays."""
     with TestingFactory.native_doc(ctx, doc_type="calc") as doc:
         _rebuild(ctx, doc)
         first = calc_snapshot(doc)
         second = calc_snapshot(doc)
+        # Only the pivot's own cells are left out, so an ordinary cell showing #SPILL! must stay.
         doc.getSheets().getByName("Costs").getCellRangeByName("A5").setString("#SPILL!")
         third = calc_snapshot(doc)
     assert CALC_APP.differences(first, second, None) == []
@@ -534,10 +535,14 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     base_saved["names"][0]["base"] = ("Sales", 5, 5)
     assert calc_save_differences([before, before], before, base_saved) != []
     xlsx_saved_0 = copy.deepcopy(before)
-    xlsx_saved_1 = copy.deepcopy(before)
     del xlsx_saved_0["names"][0]["base"]
-    del xlsx_saved_1["names"][0]["base"]
-    assert calc_save_differences([before, before], xlsx_saved_0, xlsx_saved_1) == []
+    xlsx_open_1 = copy.deepcopy(before)
+    xlsx_open_1["names"].append(
+        {"scope": "global", "name": "New", "content": "$Sales.$A$1", "base": ("Sales", 0, 0)}
+    )
+    xlsx_saved_1 = copy.deepcopy(xlsx_saved_0)
+    xlsx_saved_1["names"].append({"scope": "global", "name": "New", "content": "$Sales.$A$1"})
+    assert calc_save_differences([before, xlsx_open_1], xlsx_saved_0, xlsx_saved_1) == []
 
     create_call = SHEET_CREATE.make(before, random.Random(7))
     assert create_call is not None
@@ -597,9 +602,9 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
         [Failure("undo", "sheet_delete", "by_sheet.Summary.pivots: length 1 -> 0 ([None] -> [])")]
     )
 
-    rename_before = _with_formula(_three_sheets(before), '=Costs.B2&"Costs.B2"&OtherCosts.B2')
+    rename_before = _with_formula(_three_sheets(before), '=Costs.B2&"Costs.B2"&OtherCosts.B2&ÜCosts.B2')
     renamed = _rename_sheet_in_snap(rename_before, "Costs", "CostsX")
-    assert renamed["by_sheet"]["Sales"]["cells"]["C1"]["formula"] == '=CostsX.B2&"Costs.B2"&OtherCosts.B2'
+    assert renamed["by_sheet"]["Sales"]["cells"]["C1"]["formula"] == '=CostsX.B2&"Costs.B2"&OtherCosts.B2&ÜCosts.B2'
 
     dollar_open = _with_formula(before, "=Sales.A1")
     dollar_saved = _with_formula(before, "=$Sales.A1")

@@ -62,8 +62,9 @@ _ONE_REF_RE = re.compile(
     rf"^(?P<prefix>{_SHEET_PREFIX_RE})?"
     r"(?P<acol>\$?)(?P<col>[A-Za-z]{1,3})(?P<arow>\$?)(?P<row>[1-9][0-9]{0,6})$"
 )
+# Look-behind stops a match inside a longer name; look-ahead skips dotted function names such as ERROR.TYPE(.
 _SHEET_DOT_RE = re.compile(
-    r"(?<![A-Za-z0-9_.$])(\$?)('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\.(?![A-Za-z0-9_.]*\()"
+    r"(?<![\w.$])(\$?)('(?:[^']|'')+'|[^\W\d]\w*)\.(?![\w.]*\()"
 )
 _REF_ERROR = 524  # formula error code for #REF!, seen live after delete_column
 _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
@@ -1137,8 +1138,6 @@ def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
     with reloaded_as(ctx, doc, ".xlsx", "Calc MS Excel 2007 XML") as xlsx_doc:
         snap = calc_snapshot(xlsx_doc, materialize_comments=True)
         # .xlsx reload reports every named-range base on sheet 0, even after a sheet move.
-        # Built-in print-area names track the print area and exist only in the saved file.
-        snap["names"] = [item for item in snap["names"] if not _xlsx_builtin_name(str(item["name"]))]
         for item in snap["names"]:
             item.pop("base", None)
         out[".xlsx"] = snap
@@ -1146,12 +1145,9 @@ def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
 
 
 def _strip_name_base(snap: CalcSnap) -> CalcSnap:
-    """Copy *snap* without named-range ``base`` or Excel built-in export names."""
+    """Copy *snap* without named-range ``base``."""
     stripped = copy.deepcopy(snap)
-    stripped["names"] = [
-        item for item in stripped.get("names", []) if not _xlsx_builtin_name(str(item["name"]))
-    ]
-    for item in stripped["names"]:
+    for item in stripped.get("names", []):
         item.pop("base", None)
     return stripped
 
