@@ -319,7 +319,7 @@ def report_worker_results(
     return int(failed[0].returncode) or 1
 
 
-def _worker_tempdir_env(base_env: dict[str, str], worker_tmp: Path) -> dict[str, str]:
+def worker_tempdir_env(base_env: dict[str, str], worker_tmp: Path) -> dict[str, str]:
     """Point Python and LibreOffice temp paths at *worker_tmp* so profiles and temp files stay isolated."""
     env = base_env.copy()
     tmp_str = str(worker_tmp)
@@ -329,7 +329,7 @@ def _worker_tempdir_env(base_env: dict[str, str], worker_tmp: Path) -> dict[str,
     return env
 
 
-def _cleanup_worker_tempdir(worker_tmp: Path) -> None:
+def cleanup_worker_tempdir(worker_tmp: Path) -> None:
     """Stop only LibreOffice processes using profiles inside *worker_tmp* and delete *worker_tmp*."""
     try:
         pids = lo_kill.office_pids_under(worker_tmp)
@@ -367,7 +367,12 @@ def reap_stale_worker_dirs(temp_root: Path | None = None) -> None:
         if not match:
             continue
         if _pid_is_dead(int(match.group(1))):
-            _cleanup_worker_tempdir(entry)
+            cleanup_worker_tempdir(entry)
+
+
+def make_worker_tempdir(idx: int) -> Path:
+    """Create a worker temp directory tagged with the current PID so :func:`reap_stale_worker_dirs` can reclaim it."""
+    return Path(tempfile.mkdtemp(prefix=f"{_WORKER_TMP_PREFIX}{os.getpid()}-{idx}-")).resolve()
 
 
 def _make_lo_worker_spec(
@@ -380,15 +385,15 @@ def _make_lo_worker_spec(
     files: list[str],
     target_label: str = "",
 ) -> WorkerSpec:
-    worker_tmp = Path(tempfile.mkdtemp(prefix=f"{_WORKER_TMP_PREFIX}{os.getpid()}-{idx}-")).resolve()
+    worker_tmp = make_worker_tempdir(idx)
     cmd = [lo_python, "-u", "-m", "plugin.testing_runner", *runner_args]
     return WorkerSpec(
         index=idx,
         files=files,
         cmd=cmd,
-        env=_worker_tempdir_env(base_env, worker_tmp),
+        env=worker_tempdir_env(base_env, worker_tmp),
         cwd=repo_root,
-        cleanup=lambda: _cleanup_worker_tempdir(worker_tmp),
+        cleanup=lambda: cleanup_worker_tempdir(worker_tmp),
         target_label=target_label,
     )
 
