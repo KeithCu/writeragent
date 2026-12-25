@@ -347,8 +347,7 @@ def test_delete_named_range_used_by_formula_requires_confirm_uno(ctx, doc):
         assert sheet.getCellRangeByName("C3").getValue() == 50.0
         refused_shadow = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "ShadowRate", "scope": sn})
         assert refused_shadow.get("status") == "error" and refused_shadow.get("code") == "REFS_WOULD_BREAK", refused_shadow
-        assert "rebind" in refused_shadow.get("message", ""), refused_shadow
-        assert "#NAME?" not in refused_shadow.get("message", ""), refused_shadow
+        assert f"{sn}.C3" in refused_shadow.get("details", {}).get("broken_cells", []), refused_shadow
         assert sheet.NamedRanges.hasByName("ShadowRate")
 
         confirmed = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "TaxRate", "confirm": True})

@@ -72,6 +72,7 @@ def test_delete_only_visible_sheet_refused_uno(ctx, doc):
 @with_native_doc("calc")
 def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
     assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "Src"}).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "Old"}).get("status") == "ok"
     sheets = doc.getSheets()
     src = sheets.getByName("Src")
     src.getCellRangeByName("A1").setValue(25)
@@ -80,23 +81,37 @@ def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
     if db_ranges.hasByName("SrcDB"):
         db_ranges.removeByName("SrcDB")
     db_ranges.addNewByName("SrcDB", src.getCellRangeByName("A1:A2").getRangeAddress())
+    named_ranges = doc.NamedRanges
+    if named_ranges.hasByName("RelSrc"):
+        named_ranges.removeByName("RelSrc")
+    assert _execute_calc_tool(
+        doc, ctx, "named_range_add", {"name": "RelSrc", "content": "$A$2", "base_cell": "Src.A1"}
+    ).get("status") == "ok"
     sheet1 = sheets.getByName("Sheet1")
     sheet1.getCellRangeByName("B1").setFormula("=Src.A1*2")
     sheet1.getCellRangeByName("B2").setFormula("=SUM(SrcDB)")
+    # Formula holding one dead #REF! reference alongside a live reference to Src.
+    a1 = sheet1.getCellRangeByName("A1")
+    a1.setFormula("=IFERROR($Old.A1;100)+$Src.A1")
+    sheets.removeByName("Old")
     doc.calculate()
     assert sheet1.getCellRangeByName("B1").getValue() == 50.0
     assert sheet1.getCellRangeByName("B2").getValue() == 35.0
+    assert a1.getValue() == 125.0, (a1.getFormula(), a1.getString(), a1.getValue())
 
     try:
         refused = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src"})
         assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
         broken = refused.get("details", {}).get("broken_cells", [])
-        assert "Sheet1.B1" in broken and "Sheet1.B2" in broken, refused
+        assert "Sheet1.A1" in broken and "Sheet1.B1" in broken and "Sheet1.B2" in broken, refused
+        broken_names = refused.get("details", {}).get("broken_names", [])
+        assert {"name": "RelSrc", "scope": "global"} in broken_names, refused
         assert sheets.hasByName("Src")
         # Formulas on Sheet1 must remain intact (not turned into #REF! or #NAME?).
         assert "#REF!" not in sheet1.getCellRangeByName("B1").getFormula()
         assert sheet1.getCellRangeByName("B1").getValue() == 50.0
         assert sheet1.getCellRangeByName("B2").getValue() == 35.0
+        assert a1.getValue() == 125.0
 
         confirmed = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src", "confirm": True})
         assert confirmed.get("status") == "ok", confirmed
@@ -105,3 +120,7 @@ def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
     finally:
         if db_ranges.hasByName("SrcDB"):
             db_ranges.removeByName("SrcDB")
+        if named_ranges.hasByName("RelSrc"):
+            named_ranges.removeByName("RelSrc")
+        if sheets.hasByName("Old"):
+            sheets.removeByName("Old")

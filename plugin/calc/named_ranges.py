@@ -475,12 +475,15 @@ class NamedRangeDelete(ToolCalcRangeBase):
 
         def _would_break(what: str) -> str:
             if shadows_global:
-                return f"Deleting sheet-local named range '{nr_name}' would rebind {what} to the global name '{nr_name}'."
+                return (
+                    f"Deleting sheet-local named range '{nr_name}' would rebind {what} "
+                    f"to the global name '{nr_name}' or turn them into #NAME?."
+                )
             return f"Deleting named range '{nr_name}' would turn {what} into #NAME?."
 
         def _now_broken(what: str) -> str:
             if shadows_global:
-                return f"{what} now refer to the global name '{nr_name}'. One Ctrl+Z undoes the deletion."
+                return f"{what} now refer to the global name '{nr_name}' or show #NAME?. One Ctrl+Z undoes the deletion."
             return f"{what} now show #NAME?. One Ctrl+Z undoes the deletion."
 
         result = confirm_or_refuse_delete(

@@ -1607,8 +1607,17 @@ def test_tokens_reference_sheet_handles_single_2d_3d_db_area_and_deleted():
     assert _tokens_reference_sheet([_tok(SingleReference(sheet=1))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is True
     # Relative single ref from tab 2 to tab 1 (RelativeSheet = -1, SHEET_RELATIVE = 16)
     assert _tokens_reference_sheet([_tok(SingleReference(rel=-1, flags=16))], 2, 1, oc_name=oc_name, oc_db_area=oc_db) is True
-    # Already deleted ref (SHEET_DELETED = 32) is ignored
-    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=32))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
+    # Any already-deleted ref flag (COLUMN_DELETED=2, ROW_DELETED=8, SHEET_DELETED=32) is ignored
+    for dead_flag in (2, 8, 32):
+        assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=dead_flag))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
+    # One dead ref plus one live ref to target_tab still matches
+    assert _tokens_reference_sheet(
+        [_tok(SingleReference(sheet=1, flags=32)), _tok(SingleReference(sheet=1))],
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
+    ) is True
     # 2-D range on tab 1 breaks; 3-D range spanning tab 0..tab 2 shrinks instead of breaking
     assert _tokens_reference_sheet(
         [_tok(ComplexReference(SingleReference(sheet=1), SingleReference(sheet=1)))],

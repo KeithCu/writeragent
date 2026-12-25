@@ -621,5 +621,5 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
         shadow_refused = calc_tool("named_range_delete").execute_safe(ctx_shadow, name="MyRate", scope="Sheet1")
     assert shadow_refused["status"] == "error"
     assert shadow_refused["code"] == "REFS_WOULD_BREAK"
-    assert "rebind" in shadow_refused["message"]
-    assert "#NAME?" not in shadow_refused["message"]
+    assert shadow_refused["details"]["broken_cells"] == ["Sheet1.A1"]
+    sheet1.NamedRanges.removeByName.assert_not_called()

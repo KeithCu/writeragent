@@ -130,8 +130,12 @@ class _DeleteHeldBack(CalcError):
 _MAP_GROUP_SPECIAL = 0  # com.sun.star.sheet.FormulaMapGroup.SPECIAL
 _SPECIAL_OFFSET_NAME = 4  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.NAME
 _SPECIAL_OFFSET_DB_AREA = 10  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.DB_AREA
-_REF_SHEET_RELATIVE = 16  # com.sun.star.sheet.ReferenceFlags.SHEET_RELATIVE
-_REF_SHEET_DELETED = 32  # com.sun.star.sheet.ReferenceFlags.SHEET_DELETED
+# com.sun.star.sheet.ReferenceFlags (offapi/com/sun/star/sheet/ReferenceFlags.idl).
+_REF_COLUMN_DELETED = 2
+_REF_ROW_DELETED = 8
+_REF_SHEET_RELATIVE = 16
+_REF_SHEET_DELETED = 32
+_REF_ANY_DELETED = _REF_COLUMN_DELETED | _REF_ROW_DELETED | _REF_SHEET_DELETED
 
 
 def _special_opcodes(doc: Any) -> tuple[int, int]:
@@ -141,14 +145,27 @@ def _special_opcodes(doc: Any) -> tuple[int, int]:
     return int(mappings[_SPECIAL_OFFSET_NAME].Token.OpCode), int(mappings[_SPECIAL_OFFSET_DB_AREA].Token.OpCode)
 
 
-def _iter_matching_formula_cells(
+def _named_range_containers(doc: Any, *, skip_sheet_idx: int | None = None) -> list[tuple[str, Any]]:
+    """Return ``(scope, container)`` for global and each agent-visible sheet's named ranges."""
+    containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
+    sheets = doc.getSheets()
+    for sheet_idx in range(sheets.getCount()):
+        if sheet_idx == skip_sheet_idx:
+            continue
+        sheet = sheets.getByIndex(sheet_idx)
+        name = str(sheet.getName())
+        if is_agent_visible_sheet(name):
+            containers.append((name, sheet.NamedRanges))
+    return containers
+
+
+def _iter_matching_formula_coords(
     doc: Any,
     needles: Sequence[str],
     *,
     skip_sheet_idx: int | None = None,
-    skip_existing_ref: bool = False,
 ) -> Any:
-    """Yield ``(sheet_idx, sheet_name, col, row, cell)`` for formula cells matching any needle.
+    """Yield ``(sheet_idx, sheet_name, col, row, sheet)`` for formula cells matching any needle.
 
     Reads formula blocks with ``getFormulaArray`` first so cells whose text cannot
     mention the target never pay a per-cell ``getCellByPosition`` / ``getTokens`` call.
@@ -172,12 +189,9 @@ def _iter_matching_formula_cells(
                 for c_off, text in enumerate(row):
                     if not isinstance(text, str) or not text:
                         continue
-                    if skip_existing_ref and "#REF!" in text:
-                        continue
                     folded = text.casefold()
                     if any(needle in folded for needle in needles_cf):
-                        col, row_idx = sc + c_off, sr + r_off
-                        yield sheet_idx, name, col, row_idx, sheet.getCellByPosition(col, row_idx)
+                        yield sheet_idx, name, sc + c_off, sr + r_off, sheet
 
 
 def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
@@ -187,22 +201,7 @@ def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
     (``sc/source/ui/unoobj/cellsuno.cxx``, ``lcl_GetInputString``), so ``#REF!``
     is locale-independent.
     """
-    refs: set[tuple[str, int, int]] = set()
-    sheets = doc.getSheets()
-    for sheet_idx in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_idx)
-        name = str(sheet.getName())
-        if not is_agent_visible_sheet(name):
-            continue
-        formula_ranges = sheet.queryContentCells(CELL_FLAG_FORMULA)
-        for ra in formula_ranges.getRangeAddresses():
-            sc, sr, ec, er = int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)
-            formulas = sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
-            for r_off, row in enumerate(formulas):
-                for c_off, text in enumerate(row):
-                    if isinstance(text, str) and "#REF!" in text:
-                        refs.add((name, sc + c_off, sr + r_off))
-    return refs
+    return {(name, col, row) for _idx, name, col, row, _sheet in _iter_matching_formula_coords(doc, ("#REF!",))}
 
 
 def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
@@ -218,25 +217,18 @@ def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
     (``sc/source/ui/unoobj/nameuno.cxx``, ``ScNamedRangeObj::getContent``, ``GRAM_API``),
     so the check does not depend on the UI language.
     """
-    containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
-    sheets = doc.getSheets()
-    for sheet_idx in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_idx)
-        sheet_name = str(sheet.getName())
-        if is_agent_visible_sheet(sheet_name):
-            containers.append((sheet_name, sheet.NamedRanges))
     return {
         (scope, str(n))
-        for scope, nrs in containers
+        for scope, nrs in _named_range_containers(doc)
         for n in nrs.getElementNames()
         if "#REF!" in str(nrs.getByName(n).getContent())
     }
 
 
 def _ref_target_tab(ref: Any, base_tab: int) -> int | None:
-    """Resolve a ``SingleReference`` to its 0-based sheet index, or None if already deleted."""
+    """Resolve a ``SingleReference`` to its 0-based sheet index, or None if any part is already deleted."""
     flags = int(ref.Flags)
-    if flags & _REF_SHEET_DELETED:
+    if flags & _REF_ANY_DELETED:
         return None
     if flags & _REF_SHEET_RELATIVE:
         return base_tab + int(ref.RelativeSheet)
@@ -306,8 +298,7 @@ def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> tuple[list[tupl
     another sheet follows the deleted one. String-based references such as
     ``INDIRECT("Sheet.A1")`` are not parsed or detected.
     """
-    sheets = doc.getSheets()
-    target_sheet = sheets.getByIndex(target_idx)
+    target_sheet = doc.getSheets().getByIndex(target_idx)
     db_tokens: set[int] = set()
     db_names: list[str] = []
     db_ranges = doc.DatabaseRanges
@@ -318,7 +309,6 @@ def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> tuple[list[tupl
             db_names.append(str(db_name))
     local_names = [str(n) for n in target_sheet.NamedRanges.getElementNames()]
     needles = [sheet_name, *([sheet_name.replace("'", "''")] if "'" in sheet_name else []), *db_names, *local_names]
-    needles_cf = tuple(n.casefold() for n in needles if n)
 
     opcodes: tuple[int, int] | None = None
 
@@ -329,34 +319,24 @@ def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> tuple[list[tupl
         return opcodes
 
     broken_cells: list[tuple[str, int, int]] = []
-    for sheet_idx, name, col, row, cell in _iter_matching_formula_cells(
-        doc, needles, skip_sheet_idx=target_idx, skip_existing_ref=True
-    ):
+    for sheet_idx, name, col, row, sheet in _iter_matching_formula_coords(doc, needles, skip_sheet_idx=target_idx):
         oc_name, oc_db_area = _get_opcodes()
         if _tokens_reference_sheet(
-            cell.getTokens(), sheet_idx, target_idx, oc_name=oc_name, oc_db_area=oc_db_area, db_tokens=db_tokens
+            sheet.getCellByPosition(col, row).getTokens(),
+            sheet_idx,
+            target_idx,
+            oc_name=oc_name,
+            oc_db_area=oc_db_area,
+            db_tokens=db_tokens,
         ):
             broken_cells.append((name, col, row))
 
-    containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
-    for sheet_idx in range(sheets.getCount()):
-        if sheet_idx == target_idx:
-            continue
-        sheet = sheets.getByIndex(sheet_idx)
-        name = str(sheet.getName())
-        if is_agent_visible_sheet(name):
-            containers.append((name, sheet.NamedRanges))
-
+    # Named ranges can omit the sheet name (relative to ReferencePosition.Sheet),
+    # so always check their tokens rather than pre-filtering by definition text.
     broken_names: list[tuple[str, str]] = []
-    for scope, nrs in containers:
+    for scope, nrs in _named_range_containers(doc, skip_sheet_idx=target_idx):
         for nr_name in nrs.getElementNames():
             nr = nrs.getByName(nr_name)
-            content = str(nr.getContent())
-            if "#REF!" in content:
-                continue
-            folded = content.casefold()
-            if not any(needle in folded for needle in needles_cf):
-                continue
             oc_name, oc_db_area = _get_opcodes()
             base_tab = int(nr.getReferencePosition().Sheet)
             if _tokens_reference_sheet(
@@ -380,7 +360,6 @@ def refs_to_named_range(
     nr_name = str(nr.getName())
     nr_cf = nr_name.casefold()
     target_tab = -1 if target_sheet_idx is None else target_sheet_idx
-    sheets = doc.getSheets()
 
     state: tuple[int, int] | None = None
 
@@ -392,20 +371,13 @@ def refs_to_named_range(
         return state
 
     broken_cells: list[tuple[str, int, int]] = []
-    for _sheet_idx, name, col, row, cell in _iter_matching_formula_cells(doc, (nr_name,)):
+    for _sheet_idx, name, col, row, sheet in _iter_matching_formula_coords(doc, (nr_name,)):
         oc_name, token_index = _get_target()
-        if _tokens_use_named_range(cell.getTokens(), oc_name, token_index, target_tab):
+        if _tokens_use_named_range(sheet.getCellByPosition(col, row).getTokens(), oc_name, token_index, target_tab):
             broken_cells.append((name, col, row))
 
-    containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
-    for sheet_idx in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_idx)
-        name = str(sheet.getName())
-        if is_agent_visible_sheet(name):
-            containers.append((name, sheet.NamedRanges))
-
     broken_names: list[tuple[str, str]] = []
-    for scope, nrs in containers:
+    for scope, nrs in _named_range_containers(doc):
         for other_name in nrs.getElementNames():
             if scope == self_scope and str(other_name) == nr_name:
                 continue
