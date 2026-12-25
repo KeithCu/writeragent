@@ -18,7 +18,7 @@ from plugin.contrib.compiled_python_executor._gates import ALLOWED_DUNDER_ATTRIB
 from plugin.contrib.compiled_python_executor._modules import BASE_BUILTIN_MODULES
 from plugin.contrib.compiled_python_executor import _validate as hot_cache
 from plugin.contrib.compiled_python_executor._validate import get_hot_entry, refused_import, validate_sandbox_ast
-from plugin.contrib.compiled_python_executor.policy import Allow, Block, Policy, SandboxPolicy, applied
+from plugin.contrib.compiled_python_executor.policy import BLOCKED_SYNTAX_LABELS, Allow, Block, Policy, SandboxPolicy, applied
 from tests.scripting.sandbox_support import sandbox_run
 
 
@@ -123,7 +123,7 @@ def test_validate_sandbox_ast_rejects_global() -> None:
 
     yield_entry = get_hot_entry("def f():\n    x = 1\n    yield x", list(BASE_BUILTIN_MODULES))
     assert yield_entry.error is not None
-    assert "Yield is not supported on line 3." in yield_entry.error
+    assert "yield is not supported on line 3." in yield_entry.error
     assert "yield x" in yield_entry.error
 
 
@@ -229,6 +229,7 @@ def test_syntax_error_caret_is_under_offset() -> None:
     entry = get_hot_entry("def f(:", list(BASE_BUILTIN_MODULES))
     assert entry.error is not None
     assert entry.error.startswith("Code parsing failed on line 1 due to: SyntaxError:")
+    assert "<unknown>" not in entry.error
     assert entry.error.endswith("def f(:\n" + (" " * 6) + "^")
     assert "line None" not in entry.error
 
@@ -346,7 +347,8 @@ def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
         instance.lineno = 1
         mod = ast.Module(body=[cast("ast.stmt", instance)], type_ignores=[])
         err = validate_sandbox_ast(mod, imports)
-        assert err is not None and f"{node_cls.__name__} is not supported" in err[0]
+        label = BLOCKED_SYNTAX_LABELS.get(node_cls.__name__, (node_cls.__name__,))[0]
+        assert err is not None and f"{label} is not supported" in err[0]
 
 
 @pytest.mark.verification

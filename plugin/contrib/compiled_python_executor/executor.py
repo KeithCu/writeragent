@@ -226,6 +226,8 @@ class _Rewriter(ast.NodeTransformer):
         self._tools = tools
         self._direct = direct
         self._in_class = False
+        # Inside a function or on a comprehension's target, where a new variable leaves the cell's names alone.
+        self._is_local = False
         self._class_name = ""
 
     def rewrite(self, module: ast.Module) -> ast.Module:
@@ -318,7 +320,7 @@ class _Rewriter(ast.NodeTransformer):
                 return self._call("undefined", self._constant(node.id, node), at=node)
             return node
         self._refuse_binding(node.id, node)
-        if isinstance(node.ctx, ast.Store) and not self._in_class:
+        if isinstance(node.ctx, ast.Store) and not self._in_class and not self._is_local:
             self._refuse_tool(node.id, node)
         return node
 
@@ -417,7 +419,9 @@ class _Rewriter(ast.NodeTransformer):
     def visit_comprehension(self, node: ast.comprehension) -> ast.comprehension:
         iterable = node.iter
         node.iter = self._iterable(iterable, node.target)
+        outer, self._is_local = self._is_local, True
         node.target = self.visit(node.target)
+        self._is_local = outer
         running = ast.UnaryOp(ast.Not(), self._call("expired", at=iterable), **_at(iterable))
         step = ast.BoolOp(ast.Or(), [running, self._call("stop", at=iterable)], **_at(iterable))
         node.ifs = [step, *(self.visit(test) for test in node.ifs)]
@@ -467,7 +471,8 @@ class _Rewriter(ast.NodeTransformer):
         node.returns = None
         checks = self._checked_parameters(node.args, node)
         node.args = self.visit(node.args)
-        outer, self._in_class = self._in_class, False
+        outer = self._in_class, self._is_local
+        self._in_class, self._is_local = False, True
         has_docstring = ast.get_docstring(node, clean=False) is not None
         prologue: list[ast.stmt] = [self._deadline(node)]
         for name, guard in checks:
@@ -480,7 +485,7 @@ class _Rewriter(ast.NodeTransformer):
             prologue.append(assign)
         body = self._statements(node.body)
         node.body = [*body[:has_docstring], *prologue, *body[has_docstring:]]
-        self._in_class = outer
+        self._in_class, self._is_local = outer
         return node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.expr:
@@ -535,7 +540,8 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
         self._refuse_binding(node.name, node)
-        self._refuse_tool(node.name, node)
+        if not self._is_local:
+            self._refuse_tool(node.name, node)
         if node.type is None:
             node.type = self._guard("any_error", node)
         else:
@@ -1818,7 +1824,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
         for node in ast.walk(tree)
     ):
         text = f"Forbidden function evaluation: '{name}' is not among the explicitly allowed tools or defined/imported in the preceding code"
-    elif hint is None:
+    if hint is None:
         text += _gates._close_match_hint(name, [other for other in state if other not in ("__builtins__", name)], label="variables")
     return text if hint is None else f"{text}. {hint}"
 
@@ -1848,7 +1854,11 @@ def _failure(exc: Exception, code: str, module: ast.Module, at: tuple[int, int])
     statement = before[-1] if before else module.body[0]
     # An uncaught NameError is labelled InterpreterError so that Calc shows #VALUE! and not #NAME?.
     kind = "InterpreterError" if isinstance(exc, (NameError, _Refusal)) else type(exc).__name__
-    return InterpreterError(f"Code execution failed at line '{ast.get_source_segment(code, statement)}' due to: {kind}: {_safe_str(exc)}")
+    segment = ast.get_source_segment(code, statement)
+    assert segment is not None
+    # The line that failed can be deep inside a long statement, which is named by its first line only.
+    first_line = _gates.PHYSICAL_LINE_END_RE.split(segment, maxsplit=1)[0]
+    return InterpreterError(f"Code execution failed at line {at[0]}, in '{first_line}' due to: {kind}: {_safe_str(exc)}")
 
 
 def _repeat_alarm(runner: Runner) -> None:

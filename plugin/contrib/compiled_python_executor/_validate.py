@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, check_import_authorized, is_forbidden_dunder_attribute
-from .policy import Policy, active_policy
+from .policy import BLOCKED_SYNTAX_LABELS, Policy, active_policy
 
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
@@ -48,7 +48,9 @@ def validate_sandbox_ast(
             node_type = type(node)
             if node_type not in BASE_SYNTAX and node_type not in extra_syntax:
                 lineno = node.lineno
-                return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
+                kind = node_type.__name__
+                label = BLOCKED_SYNTAX_LABELS[kind][0] if kind in BLOCKED_SYNTAX_LABELS else kind
+                return f"{label} is not supported on line {lineno}.", lineno
         elif not isinstance(node, _HELPER_NODES):
             # Type parameters (``class A[T, U = expr]``) hold expressions that the engine does not rewrite or
             # check, and CPython runs them. Refusing every other class also covers what a later Python adds.
@@ -164,10 +166,11 @@ def _format_syntax_error(exc: SyntaxError) -> str:
     # offset is 1-based. Spacing by offset puts the caret one column to the
     # right of the token CPython underlines (ast.parse("def f(:") is offset 7,
     # the ':'). A null byte on 3.12+ is a SyntaxError with lineno/offset/text
-    # None; "line None" and a caret are not a location.
+    # None; "line None" and a caret are not a location. str(exc) would add
+    # "(<unknown>, line 1)" to the message; the header has the line already.
     if exc.lineno is None:
-        return f"Code parsing failed due to: {type(exc).__name__}: {exc}"
-    header = f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc}"
+        return f"Code parsing failed due to: {type(exc).__name__}: {exc.msg}"
+    header = f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc.msg}"
     return _format_line_context(header, exc.text or "", exc.offset or 0)
 
 
