@@ -107,8 +107,6 @@ _IMPRESS_ODP_APP = replace(IMPRESS_APP, save_snapshots=impress_odp_save_snapshot
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_start", "landed"): "slide_add page=0 clones/moves slide 0 via create_slide and drops slide 0 metadata",
-    ("slide_add_start", "neighbours"): "slide_add page=0 drops slide 0 header/footer when shifting slide 0",
     ("slide_add_start", "undo"): "slide_add page=0 leaves 8 separate undo steps instead of one compound step",
     **{
         (a.name, "undo"): "slide_add uses insertNewByIndex without recording an undo step"
@@ -135,7 +133,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_hide_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
     ("slide_set_date_time", "undo"): "slide_set_header_footer sets slide date/time properties without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
-    ("ppt_master_template_fill", "neighbours"): "apply_ppt_master_template_fill creates slide 0 via create_slide(0) and drops slide 0 header/footer and comments",
     ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
     ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
@@ -186,7 +183,6 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_start", "landed"): "slide_add page=0 via create_slide(0) leaves page 0 shapes collapsed",
     ("slide_add_start", "neighbours"): "slide_add page=0 drops page 0 comments and collapses page 0 shape geometry",
     ("slide_add_start", "undo"): "slide_add page=0 leaves multiple undo steps instead of one compound step",
     ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
@@ -250,6 +246,7 @@ def _run_impress_actions(
         if needs_rebuild:
             build_basic_impress(ctx, doc)
         else:
+            doc.getCurrentController().setCurrentPage(doc.getDrawPages().getByIndex(0))
             doc.getUndoManager().clear()
         setup_calls = _IMPRESS_SETUP_BEFORE.get(action.name, ())
         if setup_calls:
