@@ -1574,14 +1574,15 @@ def test_apply_content_text_keeps_plain_list_literal_when_asked() -> None:
     ("old_content", "regex", "content", "expected"),
     [
         ("$420,000", False, '["$465,000"]', "$465,000"),
-        ("[$420,000]", False, '["$465,000"]', '["$465,000"]'),
+        ("[$420,000]", False, '["$465,000"]', "$465,000"),
+        ("[TBD]", False, '["$465,000"]', "$465,000"),
         (' ["a"] ', False, '["a", "b"]', '["a", "b"]'),
         ("[1] note", False, '["a"]', "a"),
         ("see [1]", False, '["a"]', "a"),
-        ("[$][0-9,]+[0-9]", True, '["$465,000"]', "$465,000"),
+        ('["$"]', True, '["$465,000"]', "$465,000"),
     ],
 )
-def test_search_replace_keeps_list_literal_only_for_bracketed_old_content(
+def test_search_replace_keeps_list_literal_only_for_json_list_old_content(
     old_content: str, regex: bool, content: str, expected: str
 ) -> None:
     params = ApplyDocumentContent()._parse_edit_params(
