@@ -13,7 +13,7 @@ from typing import Any
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -7052,3 +7052,96 @@ def test_mid_paragraph_block_search_keeps_host_half_cm_bottom_margin_uno(ctx: An
     paras = body_paragraphs(text)
     assert len(paras) == 2, [p.getString() for p in paras]
     assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 499
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Inserting <ul> or <ol> next to a directly formatted paragraph keeps the first item's numbering."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    def _seed_anchor(kind: str) -> None:
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setAllPropertiesToDefault()
+        clear_direct_numbering(cur)
+        if kind == "centered":
+            cur.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+        elif kind == "bold":
+            cur.setPropertyValue("CharWeight", 150.0)
+        text.insertString(cur, "Anchor", False)
+
+    places = (
+        ("after", {"target": "search", "old_content": "Anchor", "position": "after"}, True),
+        ("before", {"target": "search", "old_content": "Anchor", "position": "before"}, False),
+        ("end", {"target": "end"}, True),
+        ("beginning", {"target": "beginning"}, False),
+    )
+
+    for kind in ("centered", "bold"):
+        for place, kwargs, anchor_first in places:
+            for tag in ("ul", "ol"):
+                _seed_anchor(kind)
+                res = tool.execute(
+                    tctx, content=f"<{tag}><li>One</li><li>Two</li></{tag}>", **kwargs
+                )
+                assert res.get("status") == "ok", (kind, place, tag, res)
+                paras = body_paragraphs(text)
+                expected = ["Anchor", "One", "Two"] if anchor_first else ["One", "Two", "Anchor"]
+                assert [p.getString() for p in paras] == expected, (kind, place, tag)
+                anchor, item1, item2 = (paras[0], paras[1], paras[2]) if anchor_first else (paras[2], paras[0], paras[1])
+                assert anchor.getPropertyValue("NumberingStyleName") == "", (kind, place, tag)
+                if kind == "centered":
+                    assert int(anchor.getPropertyValue("ParaAdjust")) == 3, (place, tag)
+                else:
+                    assert anchor.getPropertyValue("CharWeight") == 150.0, (place, tag)
+
+                num1 = item1.getPropertyValue("NumberingStyleName")
+                num2 = item2.getPropertyValue("NumberingStyleName")
+                assert num1 and num1 == num2, (kind, place, tag, num1, num2)
+                assert item1.getPropertyValue("ListId") == item2.getPropertyValue("ListId"), (kind, place, tag)
+                if tag == "ol":
+                    assert item1.getPropertyValue("ListLabelString") == "1.", (kind, place)
+                    assert item2.getPropertyValue("ListLabelString") == "2.", (kind, place)
+
+    # Single-item lists keep their numbering too.
+    for tag in ("ul", "ol"):
+        _seed_anchor("centered")
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="Anchor",
+            position="after",
+            content=f"<{tag}><li>Solo</li></{tag}>",
+        )
+        assert res.get("status") == "ok", (tag, res)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["Anchor", "Solo"]
+        assert paras[1].getPropertyValue("NumberingStyleName"), tag
+        if tag == "ol":
+            assert paras[1].getPropertyValue("ListLabelString") == "1."
+
+    # target="end" still carries the preceding paragraph's direct font onto inserted list items.
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setAllPropertiesToDefault()
+    clear_direct_numbering(cur)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cur.setPropertyValue("CharHeight", 20.0)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    text.insertString(cur, "Styled", False)
+    res = tool.execute(tctx, target="end", content="<ul><li>One</li><li>Two</li></ul>")
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Styled", "One", "Two"]
+    for item in paras[1:]:
+        assert item.getPropertyValue("NumberingStyleName")
+        p_cur = text.createTextCursorByRange(item.getStart())
+        p_cur.gotoEndOfParagraph(True)
+        assert p_cur.getPropertyValue("CharWeight") == 150.0
+        assert p_cur.getPropertyValue("CharHeight") == 20.0
+        assert int(p_cur.getPropertyValue("CharColor")) == 0xFF0000
