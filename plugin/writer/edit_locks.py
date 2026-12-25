@@ -267,9 +267,9 @@ _SECTION_LOCK_KINDS = frozenset((
 
 
 _HORI_LEFT = 3  # text::HoriOrientation::LEFT (StarWriter HTML import default)
-_HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
-_PARA_ADJUST_LEFT = 0
-_PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
+HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
+PARA_ADJUST_LEFT = 0
+PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
 _IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
 # SwHTMLParser::InsertTableContents (sw/source/filter/html/htmltab.cxx) creates every <td>
 # paragraph in this pool style (SwPoolFormatId::COLL_TABLE); a <th> paragraph gets Table Heading.
@@ -342,13 +342,13 @@ def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
         pstyle = _uno_prop(para, "ParaStyleName", "")
         if isinstance(pstyle, str) and pstyle and pstyle not in (TD_PARA_STYLE, "Standard"):
             return True
-        padj = _uno_prop(para, "ParaAdjust", _PARA_ADJUST_LEFT)
-        if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
+        padj = _uno_prop(para, "ParaAdjust", PARA_ADJUST_LEFT)
+        if isinstance(padj, int) and padj not in (PARA_ADJUST_LEFT, PARA_ADJUST_START):
             return True
     return False
 
 
-def _table_has_formatting(tbl: Any) -> bool:
+def table_has_formatting(tbl: Any) -> bool:
     """True when *tbl* has formatting or cell types that our HTML write-back drops.
 
     A table written by our own HTML import (and plain 1-row ``TextTable.initialize`` tables with
@@ -375,8 +375,8 @@ def _table_has_formatting(tbl: Any) -> bool:
         margin = uno_read(lambda: tbl.getPropertyValue(margin_prop), 0)
         if isinstance(margin, int) and margin > 0:
             return True
-    ho = uno_read(lambda: tbl.getPropertyValue("HoriOrient"), _HORI_FULL)
-    if isinstance(ho, int) and ho not in (_HORI_LEFT, _HORI_FULL):
+    ho = uno_read(lambda: tbl.getPropertyValue("HoriOrient"), HORI_FULL)
+    if isinstance(ho, int) and ho not in (_HORI_LEFT, HORI_FULL):
         return True
     tb = uno_read(lambda: tbl.getPropertyValue("TableBorder2"), None)
     if tb is not None:
@@ -396,7 +396,7 @@ def _table_has_formatting(tbl: Any) -> bool:
 
 
 def _table_formatting_object(tbl: Any) -> RangeObject | None:
-    if not _table_has_formatting(tbl):
+    if not table_has_formatting(tbl):
         return None
     tbl_name = uno_read(lambda: str(tbl.getName() or ""), "")
     label = f"formatted table {tbl_name!r}" if tbl_name else "formatted table"

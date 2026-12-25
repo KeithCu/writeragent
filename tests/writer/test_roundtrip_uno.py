@@ -1221,11 +1221,6 @@ _RECORD_LIST_JOIN = Xfail(
     "recorded selection write renumbers adjacent lists after Accept All",
     "ListLabelString",
 )
-# The untracked header snapshot includes table Width.
-_HEADER_TABLE_STYLES = Xfail(
-    "header table layout and cell styles change on page_set_header_footer_text",
-    "HeaderText[0].Width: ",
-)
 _BIDI_SLOTS = Xfail(
     "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     "body[2].runs: length 2 -> 1",
@@ -1310,8 +1305,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("custom_shape_text", "span"): Xfail("FRAMES-01: selection write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): Xfail("HEADINGS-01: empty heading is deleted on selection write", "-> ['Chapter One', 'Chapter Two'"),
-    # --- Header & Footer ---
-    ("letter_docx", "header"): _HEADER_TABLE_STYLES,
 }
 
 XFAILS.update({

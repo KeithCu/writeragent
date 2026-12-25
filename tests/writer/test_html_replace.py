@@ -511,3 +511,253 @@ def test_replace_xtext_ruby_base_matches_tokenized_text() -> None:
     imported, ruby_spans = _capture_replace_xtext("<p><ruby>漢\t字<rt>かんじ</rt></ruby></p>")
     assert len(ruby_spans) == 1
     assert f"[[WA-RUBY:11223344:0]]{ruby_spans[0].base}" in imported
+
+
+def _fake_table(
+    name: str,
+    rows: int,
+    cols: int,
+    cell_names: tuple[str, ...],
+    *,
+    formatted: bool,
+    cell_type: str = "TEXT",
+    nested_table: bool = False,
+    table_back_color: int | None = None,
+    row_back_color: int = -1,
+    cell_back_color: int = -1,
+    cell_border_width: int = 0,
+    is_width_relative: bool = False,
+    relative_width: int = 0,
+    hori_orient: int = 3,
+    vert_orient: int = 2,
+    header_row_count: int = 0,
+) -> MagicMock:
+    tbl = MagicMock()
+    tbl.getName.return_value = name
+    tbl.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    tbl.getRows.return_value.getCount.return_value = rows
+    tbl.getColumns.return_value.getCount.return_value = cols
+    tbl.getCellNames.return_value = cell_names
+    row_props = {
+        "BackColor": row_back_color,
+        "BackTransparent": row_back_color == -1,
+        "SizeType": 0,
+        "Height": 0,
+        "IsSplitAllowed": True,
+        "HasTextChangesOnly": True,
+        "TableColumnSeparators": (),
+    }
+    row_obj = MagicMock()
+    row_obj.getPropertyValue.side_effect = lambda prop: row_props.get(prop)
+    tbl.getRows.return_value.getByIndex.return_value = row_obj
+    border_line = None
+    if cell_border_width > 0:
+        border_line = MagicMock()
+        border_line.OuterLineWidth = cell_border_width
+        border_line.InnerLineWidth = 0
+    cell_props = {
+        "BackColor": cell_back_color,
+        "BackTransparent": cell_back_color == -1,
+        "TopBorder": border_line,
+        "BottomBorder": border_line,
+        "LeftBorder": border_line,
+        "RightBorder": border_line,
+        "TopBorderDistance": 0,
+        "BottomBorderDistance": 0,
+        "LeftBorderDistance": 0,
+        "RightBorderDistance": 0,
+        "VertOrient": vert_orient,
+        "WritingMode": 4,
+        "IsProtected": False,
+    }
+    cell_obj = MagicMock()
+    cell_obj.getString.return_value = ""
+    cell_obj.getType.return_value.value = cell_type
+    nested_el = MagicMock()
+    nested_el.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    cell_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([nested_el] if nested_table else [])
+    cell_obj.getPropertyValue.side_effect = lambda prop: cell_props[prop]
+    tbl.getCellByName.return_value = cell_obj
+    tbl_bg = (0xFFEECC if formatted else -1) if table_back_color is None else table_back_color
+    props = {
+        "TableTemplateName": "",
+        "TableBorder2": MagicMock() if formatted else None,
+        "TableBorderDistances": None,
+        "TableColumnSeparators": (),
+        "IsWidthRelative": is_width_relative,
+        "RelativeWidth": relative_width,
+        "BackColor": tbl_bg,
+        "BackTransparent": tbl_bg == -1,
+        "HoriOrient": hori_orient,
+        "TopMargin": 0,
+        "BottomMargin": 0,
+        "LeftMargin": 0,
+        "RightMargin": 0,
+        "Width": 4000,
+        "CollapsingBorders": True,
+        "ShadowFormat": None,
+        "KeepTogether": False,
+        "Split": True,
+        "HeaderRowCount": header_row_count,
+        "RepeatHeadline": False,
+    }
+    tbl.getPropertyValue.side_effect = lambda prop: props.get(prop, 0)
+    return tbl
+
+
+def test_replace_xtext_refuses_dropping_formatted_table_before_clear() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    model = _undo_model()
+    text = MagicMock()
+    text.getString.return_value = ""
+    tbl = _fake_table("Letterhead", 1, 2, ("A1", "B1"), formatted=True)
+    text.createEnumeration.side_effect = lambda: FakeUnoEnum([tbl])
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        html_replace.replace_xtext_with_html(text, "<p>Plain</p>", model=model)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Letterhead" in str(exc_info.value)
+    assert "table_manage_structure" in str(exc_info.value)
+    assert "page_replace_header_footer_text" in str(exc_info.value)
+    text.removeTextContent.assert_not_called()
+    text.setString.assert_not_called()
+
+
+def test_replace_xtext_refuses_nested_table_and_value_formula_cells_before_clear() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    for kwargs, expected in (
+        ({"nested_table": True}, "nested table"),
+        ({"cell_type": "FORMULA"}, "value or formula"),
+        ({"cell_type": "VALUE"}, "value or formula"),
+    ):
+        model = _undo_model()
+        text = MagicMock()
+        text.getString.return_value = ""
+        tbl = _fake_table("Outer", 1, 2, ("A1", "B1"), formatted=False, **kwargs)
+        text.createEnumeration.side_effect = lambda: FakeUnoEnum([tbl])
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            html_replace.replace_xtext_with_html(text, "<table><tr><td>a</td><td>b</td></tr></table>", model=model)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+        assert "Outer" in str(exc_info.value)
+        assert expected in str(exc_info.value)
+        text.removeTextContent.assert_not_called()
+        text.setString.assert_not_called()
+
+        # Blank content still clears the region.
+        with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
+            html_replace.replace_xtext_with_html(text, "", model=_undo_model())
+
+
+def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    def _run_with_imported(old_tbl: MagicMock, new_tbls: list[MagicMock]) -> None:
+        model = _undo_model()
+        text = MagicMock()
+        text.getString.return_value = ""
+        text.getText.return_value = text
+        text.createTextCursorByRange.return_value = text
+        cleared: list[bool] = []
+        text.setString.side_effect = lambda _s: cleared.append(True)
+        text.createEnumeration.side_effect = lambda: FakeUnoEnum(new_tbls if cleared else [old_tbl])
+        tables_by_name = {t.getName(): t for t in new_tbls}
+        tables_obj = model.getTextTables.return_value
+        tables_obj.getElementNames.return_value = ()
+        tables_obj.getByName.side_effect = lambda name: tables_by_name[name]
+        with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
+            html_replace.replace_xtext_with_html(text, "<table><tr><td>x</td></tr></table>", model=model)
+
+    # Shape mismatch refuses without mutating the imported table.
+    wrong_tbl = _fake_table("Table1", 1, 3, ("A1", "B1", "C1"), formatted=False)
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [wrong_tbl])
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "table_manage_structure" in str(exc_info.value)
+    wrong_tbl.setPropertyValue.assert_not_called()
+
+    # Count mismatch (more tables) refuses.
+    t_a = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False)
+    t_b = _fake_table("Table2", 1, 1, ("A1",), formatted=False)
+    with pytest.raises(ToolExecutionError) as exc_info2:
+        _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [t_a, t_b])
+    assert exc_info2.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Matching shape applies saved properties and restores table name.
+    good_tbl = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False)
+    _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [good_tbl])
+    set_calls = {call.args[0]: call.args[1] for call in good_tbl.setPropertyValue.call_args_list}
+    assert set_calls["Width"] == 4000
+    assert set_calls["BackColor"] == 0xFFEECC
+    good_tbl.setName.assert_called_with("T1")
+
+    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested
+    # TableBorder2 is restored first and imported cell borders are overlaid last; requested
+    # table/cell BackColor, HoriOrient=CENTER, VertOrient!=2, and HeaderRowCount>0 stay.
+    override_tbl = _fake_table(
+        "Table1",
+        1,
+        2,
+        ("A1", "B1"),
+        formatted=False,
+        cell_back_color=0xFF0000,
+        cell_border_width=9,
+        is_width_relative=True,
+        relative_width=50,
+        hori_orient=2,
+        vert_orient=3,
+        header_row_count=1,
+    )
+    _run_with_imported(
+        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, hori_orient=6, vert_orient=0),
+        [override_tbl],
+    )
+    tbl_props_written = {call.args[0] for call in override_tbl.setPropertyValue.call_args_list}
+    assert "Width" not in tbl_props_written
+    assert "HoriOrient" not in tbl_props_written
+    assert "HeaderRowCount" not in tbl_props_written
+    assert "TableBorder2" in tbl_props_written
+    assert "BackColor" in tbl_props_written  # table BackColor was -1, so old table bg restored
+    cell_calls = override_tbl.getCellByName("A1").setPropertyValue.call_args_list
+    cell_props_written = {call.args[0] for call in cell_calls}
+    assert "BackColor" not in cell_props_written
+    assert "BackTransparent" not in cell_props_written
+    assert "VertOrient" not in cell_props_written
+    assert "WritingMode" in cell_props_written
+    assert "IsProtected" in cell_props_written
+    last_bottom = [call.args[1] for call in cell_calls if call.args[0] == "BottomBorder"][-1]
+    assert last_bottom.OuterLineWidth == 9
+
+    # Requested table BackColor suppresses restoring old row and cell fills.
+    green_tbl = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False, table_back_color=0x00FF00)
+    _run_with_imported(
+        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, cell_back_color=0x0000FF, row_back_color=0x0000FF),
+        [green_tbl],
+    )
+    assert "BackColor" not in {c.args[0] for c in green_tbl.setPropertyValue.call_args_list}
+    assert "BackColor" not in {c.args[0] for c in green_tbl.getRows().getByIndex(0).setPropertyValue.call_args_list}
+    assert "BackColor" not in {c.args[0] for c in green_tbl.getCellByName("A1").setPropertyValue.call_args_list}
+
+
+def test_pair_cell_paragraph_indices() -> None:
+    pair = html_replace._pair_cell_paragraph_indices
+    # Equal counts map 1:1 whether trailing lines match or all lines changed.
+    assert pair(["a", "b"], ["a", "b"]) == [0, 1]
+    assert pair(["x", "y"], ["a", "b"]) == [0, 1]
+    assert pair(["x", "b"], ["a", "b"]) == [0, 1]
+    # Longer: appended or all-changed lines clamp to the last old index; prepended lines preserve trailing matches.
+    assert pair(["Acme", "1 High St", "555"], ["Acme", "1 High St"]) == [0, 1, 1]
+    assert pair(["Acme Ltd", "2 High St", "555"], ["Acme", "1 High St"]) == [0, 1, 1]
+    assert pair(["Est. 1990", "Acme", "1 High St"], ["Acme", "1 High St"]) == [0, 0, 1]
+    # Shorter: unchanged trailing lines keep their old index; otherwise match by position.
+    assert pair(["1 High St"], ["Acme", "1 High St"]) == [1]
+    assert pair(["Acme"], ["Acme", "1 High St"]) == [0]
+    assert pair(["Other"], ["Acme", "1 High St"]) == [0]
+    assert pair(["x", "z"], ["x", "y", "z"]) == [0, 2]
+    # Repeated lines match from the tail.
+    assert pair(["", "", ""], ["", ""]) == [0, 0, 1]
+    assert pair(["b", "b"], ["a", "b", "b"]) == [1, 2]
+    # Empty old list yields no pairings.
+    assert pair(["a"], []) == []
