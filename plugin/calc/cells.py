@@ -226,12 +226,14 @@ def _mutate_ranges(
         entered = group is not None and group.entered
         if group is not None and group.rolled_back:
             msg = f"Failed on range {target!r}: {exc}. Nothing was kept."
-        elif len(results) > 0:
-            if not entered:
-                msg = f"Failed on range {target!r}: {exc}. {len(results)} range(s) were already changed individually."
-            else:
-                msg = f"Failed on range {target!r}: {exc}. {len(results)} range(s) were already changed; one Ctrl+Z undoes them."
+        elif results and not entered:
+            msg = f"Failed on range {target!r}: {exc}. {len(results)} range(s) were already changed individually."
+        elif results and group is not None and group.deferred_to_outer:
+            # The earlier ranges' edits sit in an enclosing undo group that is still open.
+            msg = f"Failed on range {target!r}: {exc}. {len(results)} range(s) were already changed; one Ctrl+Z undoes them."
         else:
+            # Either no range was reached, or the earlier ranges already held what was asked, so the
+            # group was empty and left no undo entry. Ctrl+Z would then undo the user's own last edit.
             msg = str(exc)
         # Preserve WriterAgentException code and details (such as a missing sheet's
         # available list) so execute_safe does not flatten them to a generic error.

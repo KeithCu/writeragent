@@ -337,3 +337,25 @@ def test_nested_py_array_refused_uno(ctx, doc):
     c1 = sheet.getCellByPosition(2, 0)
     assert c1.getString() == ""
     assert sheet.getCellRangeByPosition(2, 0, 2, 0).getArrayFormula() == ""
+
+
+@native_test
+@with_native_doc("calc")
+def test_array_write_starting_inside_another_array_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    block = sheet.getCellRangeByName("G1:G3")
+    block.setArrayFormula("=ROW(A1:A3)")
+
+    res = _execute_calc_tool(
+        doc, ctx, "write_range", {"range": ["D1:D3", "G3:G5"], "values": "=ROW(A1:A3)*2", "array": True}
+    )
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    assert "G1:G3" in res["message"], res
+    assert block.getArrayFormula() == "{=ROW(A1:A3)}"
+    assert sheet.getCellRangeByName("D1:D3").getDataArray() == (("",),) * 3
+
+    # Starting at the array's own first cell is an update in place.
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["G1:G3"], "values": "=ROW(A1:A3)*2", "array": True})
+    assert res["status"] == "ok", res
+    assert block.getDataArray() == ((2.0,), (4.0,), (6.0,))
