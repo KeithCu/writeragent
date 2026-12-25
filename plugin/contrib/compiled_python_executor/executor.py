@@ -105,7 +105,7 @@ class Runner:
         self._pending: tuple[Future[Any], float, ThreadPoolExecutor] | None = None
         # What ``drain`` calls once that script has ended.
         self._when_drained: Callable[[], Any] | None = None
-        _RUNNERS.add(weakref.ref(self, _RUNNERS.discard))
+        _RUNNERS.add(self)
 
     def _after_fork(self) -> None:
         # The parent's watchdog thread does not survive fork() and may have held
@@ -192,17 +192,20 @@ class Runner:
 
     def _watch(self) -> None:
         with self._changed:
-            while self._deadline is not None:
-                now = time.monotonic()
-                if now >= self._deadline:
-                    self._deadline = None
-                    self.expire()
-                    break
-                self._next_look = self._deadline
-                # A longer wait, such as for an infinite limit, is an OverflowError.
-                self._changed.wait(min(self._deadline - now, threading.TIMEOUT_MAX))
-            self._next_look = None
-            self._watchdog = None
+            try:
+                while self._deadline is not None:
+                    now = time.monotonic()
+                    if now >= self._deadline:
+                        self._deadline = None
+                        self.expire()
+                        break
+                    self._next_look = self._deadline
+                    # A longer wait, such as for an infinite limit, is an OverflowError.
+                    self._changed.wait(min(self._deadline - now, threading.TIMEOUT_MAX))
+            finally:
+                # Also when the wait raises, such as a MemoryError: a dead thread left in the slot would leave every later run unwatched.
+                self._next_look = None
+                self._watchdog = None
 
     def note_verdict(self, forget: Callable[[], Any]) -> None:
         """Remember how to drop a verdict on an object of the script. A class of a script holds its whole session."""
@@ -317,14 +320,13 @@ class Runner:
         return False
 
 
-_RUNNERS: set[weakref.ref[Runner]] = set()
+# An at-fork hook cannot be unregistered, so one hook serves all runners. The references are weak so that it keeps none alive.
+_RUNNERS: weakref.WeakSet[Runner] = weakref.WeakSet()
 
 
 def _reset_runners_after_fork() -> None:
-    for ref in list(_RUNNERS):
-        runner = ref()
-        if runner is not None:
-            runner._after_fork()
+    for runner in _RUNNERS:
+        runner._after_fork()
 
 
 if hasattr(os, "register_at_fork"):  # absent on Windows

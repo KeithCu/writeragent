@@ -1957,6 +1957,27 @@ def test_forked_child_resets_watchdog_lock_held_across_fork() -> None:
         holder.join(5)
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_run_after_the_watchdog_died_has_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex = Executor(timeout=60)
+    died: list[threading.Thread] = []
+    waiting = threading.Event()
+
+    def out_of_memory(_timeout: float | None = None) -> None:
+        died.append(threading.current_thread())
+        waiting.set()
+        raise MemoryError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ex.runner._changed, "wait", out_of_memory)
+        ex.run("1")
+        assert waiting.wait(5)
+        died[0].join(5)
+    ex.timeout = 0.1
+    with pytest.raises(CodeTimeout):
+        ex.run(_SPIN)
+
+
 def test_drain_keeps_a_script_that_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
     ex = Executor(functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread")
