@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for scripts/translate_missing.py."""
+"""Tests for scripts/translate_missing.py, and checks of the shipped .po catalogs."""
 
 from __future__ import annotations
 
@@ -21,9 +21,12 @@ from unittest.mock import patch
 import polib
 import pytest
 
+from plugin.chatbot import slash_commands
 from plugin.framework.client.llm_client import LlmClient as RealLlmClient
 from plugin.framework.errors import NetworkError
 from scripts import translate_missing as tm
+
+_CATALOGS = sorted((Path(__file__).parents[2] / "locales").glob("*/LC_MESSAGES/writeragent.po"))
 
 
 class _FakeLlmClient:
@@ -837,3 +840,37 @@ def test_execute_counts_worker_exception_as_rejected_batch(
     assert exc_info.value.code == 1
     assert po_path.read_bytes() == before_bytes
     assert "Summary: 1/1 batches rejected, 2 entries rejected." in capsys.readouterr().out
+
+
+def test_shipped_catalogs_are_found() -> None:
+    """An empty glob would make every per-catalog test below pass without checking anything."""
+    assert _CATALOGS
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_keeps_placeholders(path: Path) -> None:
+    bad = [
+        (entry.msgid, entry.msgstr)
+        for entry in polib.pofile(str(path))
+        if entry.msgstr and tm.placeholder_mismatch(entry.msgid, entry.msgstr)
+    ]
+    assert bad == []
+
+
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_slash_aliases_are_unique(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two commands sharing an alias both run the earlier one, so ``/compact`` would summarize."""
+    msgstrs = {entry.msgid: entry.msgstr for entry in polib.pofile(str(path))}
+    monkeypatch.setattr(slash_commands, "_", lambda msgid: msgstrs.get(msgid) or msgid)
+    commands_by_alias: dict[str, list[str]] = {}
+    for cmd in slash_commands.SLASH_COMMANDS:
+        for alias in slash_commands.slash_command_tokens(cmd):
+            commands_by_alias.setdefault(alias, []).append(cmd.name)
+    assert {alias: names for alias, names in commands_by_alias.items() if len(names) > 1} == {}
+
+
+@pytest.mark.skipif(shutil.which("msgfmt") is None, reason="msgfmt is not on PATH")
+@pytest.mark.parametrize("path", _CATALOGS, ids=lambda p: p.parts[-3])
+def test_shipped_catalog_passes_msgfmt_check(path: Path) -> None:
+    proc = subprocess.run(["msgfmt", "-c", "-o", os.devnull, str(path)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

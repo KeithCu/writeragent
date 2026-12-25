@@ -281,7 +281,7 @@ def placeholder_mismatch(msgid: str, msgstr: str) -> bool:
     if wanted != _extract_placeholders(msgstr):
         return True
     has_fields = any(token.startswith("{") for token in wanted)
-    return has_fields and _braces_parse(msgid) and not _braces_parse(msgstr)
+    return has_fields and not _braces_parse(msgstr)
 
 
 def _resolve_api_key(api_key: Optional[str]) -> Optional[str]:

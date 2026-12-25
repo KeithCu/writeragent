@@ -41,7 +41,7 @@ String extraction and catalog updates are driven by [`scripts/extract_strings.py
 | `make compile-translations-core` | LibrePy only: build `build/generated/librepy.pot` from bundled sources (`_()` and `N_()` via ast, no GNU `xgettext`), filter each `writeragent.po` to those msgids, compile slim `.mo` with polib (no `msgfmt`) under `build/generated/locales/` (part of `make build-core`). Windows CI does not have gettext on PATH (GHA 33780509372). |
 | `make add-language LANG=xx` | Creates `locales/xx/LC_MESSAGES/writeragent.po` from the POT and compiles an initial `.mo`. |
 
-**Catalog checks:** [`tests/framework/test_i18n.py`](../../tests/framework/test_i18n.py) reads every shipped `.po` and fails when a translation changes the `%` or `{}` placeholders of its `msgid` (reordering numbered or named placeholders is fine), when two slash commands share a localized alias, or when `msgfmt -c` rejects the file (skipped without `msgfmt` on PATH).
+**Catalog checks:** [`tests/scripts/test_translate_missing.py`](../../tests/scripts/test_translate_missing.py) reads every shipped `.po` and fails when a translation changes the `%` or `{}` placeholders of its `msgid` (reordering numbered or named placeholders is fine), when two slash commands share a localized alias, or when `msgfmt -c` rejects the file (skipped without `msgfmt` on PATH).
 
 **Note:** `make build` runs `preview-translations` (refresh POT + preview), not necessarily the full `extract-strings` + merge. Run **`make extract-strings`** when you add or change marked strings and need all locale files updated from the new template.
 
