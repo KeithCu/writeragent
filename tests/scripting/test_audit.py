@@ -569,7 +569,12 @@ def test_host_threading_hook_allowed_in_script_and_fallback_threads(
         set_sys_hook(old_sys_hook)
 
 
-def test_script_installed_threading_settrace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_threading_settrace_installed_by_a_library_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    # The gates refuse threading.settrace to the script itself; a library it calls can still install the hook.
+    (tmp_path / "_hooking_lib.py").write_text(
+        "import threading\n\ndef install():\n    threading.settrace(lambda *a: None)\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
     old_thread_trace = threading.gettrace()
     old_sys_trace = sys.gettrace()
     caught: list[sys.UnraisableHookArgs] = []
@@ -577,15 +582,12 @@ def test_script_installed_threading_settrace_is_refused(monkeypatch: pytest.Monk
     # (Lib/threading.py, Thread._bootstrap_inner), so CPython reports the refusal via sys.unraisablehook.
     monkeypatch.setattr(sys, "unraisablehook", caught.append)
     code = (
-        "import threading\n"
+        "import threading, _hooking_lib\n"
         "box = []\n"
-        "threading.settrace(lambda *a: None)\n"
-        "try:\n"
-        "    t = threading.Thread(target=lambda: box.append(1))\n"
-        "    t.start()\n"
-        "    t.join()\n"
-        "finally:\n"
-        "    threading.settrace(None)\n"
+        "_hooking_lib.install()\n"
+        "t = threading.Thread(target=lambda: box.append(1))\n"
+        "t.start()\n"
+        "t.join()\n"
         "result = box\n"
     )
     try:
@@ -593,6 +595,7 @@ def test_script_installed_threading_settrace_is_refused(monkeypatch: pytest.Monk
     finally:
         threading.settrace(old_thread_trace)
         sys.settrace(old_sys_trace)
+        sys.modules.pop("_hooking_lib", None)
     assert res["status"] == "ok", res
     assert res["result"] == []
     assert len(caught) == 1
