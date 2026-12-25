@@ -1,0 +1,197 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for ppt_master UNO template-fill adapter."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from plugin.draw.layouts import layout_id
+from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
+from plugin.ppt_master.adapter.uno_template_fill import _choose_layout_id, apply_fill_plan_to_doc
+
+
+class _FakePlaceholder:
+    def __init__(self, shape_type: str) -> None:
+        self._type = shape_type
+        self.text = ""
+        self.Name = ""
+
+    def getShapeType(self) -> str:
+        return self._type
+
+    def getString(self) -> str:
+        return self.text
+
+    def setString(self, value: str) -> None:
+        self.text = value
+
+
+class _FakeSlide:
+    def __init__(self, master: object) -> None:
+        self.MasterPage = master
+        self._layout = layout_id("blank")
+        self.shapes: list[_FakePlaceholder] = []
+
+    @property
+    def Layout(self) -> int | None:
+        return self._layout
+
+    @Layout.setter
+    def Layout(self, val: int) -> None:
+        self._layout = val
+        if val == layout_id("title_only"):
+            self.shapes = [_FakePlaceholder("com.sun.star.presentation.TitleTextShape")]
+        elif val == layout_id("title"):
+            self.shapes = [
+                _FakePlaceholder("com.sun.star.presentation.TitleTextShape"),
+                _FakePlaceholder("com.sun.star.presentation.SubtitleShape"),
+            ]
+        elif val == layout_id("text"):
+            self.shapes = [
+                _FakePlaceholder("com.sun.star.presentation.TitleTextShape"),
+                _FakePlaceholder("com.sun.star.presentation.OutlinerShape"),
+            ]
+        else:
+            self.shapes = []
+
+    def getCount(self) -> int:
+        return len(self.shapes)
+
+    def getByIndex(self, idx: int) -> _FakePlaceholder:
+        return self.shapes[idx]
+
+
+class _FakePages:
+    def __init__(self, slides: list[_FakeSlide], master: object) -> None:
+        self.slides = slides
+        self._master = master
+
+    def getCount(self) -> int:
+        return len(self.slides)
+
+    def getByIndex(self, idx: int) -> _FakeSlide:
+        return self.slides[idx]
+
+    def insertNewByIndex(self, idx: int) -> _FakeSlide:
+        slide = _FakeSlide(self._master)
+        # Match LibreOffice InsertSdPage: insert after min(count-1, idx).
+        pos = min(len(self.slides) - 1, idx) + 1 if self.slides else 0
+        self.slides.insert(pos, slide)
+        return slide
+
+    def remove(self, page: _FakeSlide) -> None:
+        self.slides.remove(page)
+
+
+class _FakeUM:
+    def __init__(self) -> None:
+        self.locks = 0
+        self.actions: list[Any] = []
+
+    def isLocked(self) -> bool:
+        return self.locks > 0
+
+    def lock(self) -> None:
+        self.locks += 1
+
+    def unlock(self) -> None:
+        self.locks -= 1
+
+    def addUndoAction(self, action: Any) -> None:
+        self.actions.append(action)
+
+    def getParent(self) -> None:
+        return None
+
+
+class _FakeImpressDoc:
+    def __init__(self) -> None:
+        self._master = type("_Master", (), {"Name": "DesignMaster"})()
+        self._pages = _FakePages([_FakeSlide(self._master)], self._master)
+        self._um = _FakeUM()
+
+    def supportsService(self, service: str) -> bool:
+        return service == IMPRESS_DOCUMENT_SERVICE
+
+    def getDrawPages(self) -> _FakePages:
+        return self._pages
+
+    def getCurrentController(self) -> None:
+        return None
+
+    def getUndoManager(self) -> _FakeUM:
+        return self._um
+
+
+def test_choose_layout_id_matches_requested_placeholders() -> None:
+    assert _choose_layout_id({}, {"title": "Hello"}) == layout_id("title_only")
+    assert _choose_layout_id({}, {"title": "Hello", "subtitle": "Sub"}) == layout_id("title")
+    assert _choose_layout_id({}, {"title": "Hello", "body": "Body"}) == layout_id("text")
+    assert _choose_layout_id({}, "Raw body text") == layout_id("text")
+    assert _choose_layout_id({}, {"unknown": "X"}) == layout_id("blank")
+    assert _choose_layout_id({"layout": "two_column_text"}, {"title": "T"}) == layout_id("two_column_text")
+
+
+def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_step() -> None:
+    doc = _FakeImpressDoc()
+    plan = {
+        "slides": [
+            {"replacements": {"title": "Cover", "subtitle": "Deck Subtitle"}},
+            {"replacements": {"title": "Agenda", "body": "Point 1", "sidebar": "Missing"}},
+        ]
+    }
+    res = apply_fill_plan_to_doc(doc, plan)
+    assert res["status"] == "ok"
+    assert res["slides_created"] == 2
+    assert res["fills_recorded"] == 4
+    assert res["unmatched_replacements"] == [{"slide": 1, "key": "sidebar"}]
+
+    slides = doc._pages.slides
+    assert len(slides) == 3
+    assert slides[0].Layout == layout_id("title")
+    assert [s.text for s in slides[0].shapes] == ["Cover", "Deck Subtitle"]
+    assert slides[1].Layout == layout_id("text")
+    assert [s.text for s in slides[1].shapes] == ["Agenda", "Point 1"]
+
+    # Whole plan is one undo step; Undo removes both added slides and Redo restores them.
+    assert len(doc._um.actions) == 1
+    assert doc._um.locks == 0
+    doc._um.actions[0].undo()
+    assert len(doc._pages.slides) == 1
+    doc._um.actions[0].redo()
+    assert len(doc._pages.slides) == 3
+    assert [s.text for s in doc._pages.slides[1].shapes] == ["Agenda", "Point 1"]
+
+
+def test_apply_fill_plan_rejects_empty_or_non_dict_slides() -> None:
+    doc = _FakeImpressDoc()
+    assert apply_fill_plan_to_doc(doc, {"slides": []})["status"] == "error"
+    assert apply_fill_plan_to_doc(doc, {"slides": ["not-a-dict"]})["status"] == "error"
+    assert len(doc._pages.slides) == 1
+    assert doc._um.actions == []
+
+
+def test_apply_fill_plan_rolls_back_partial_slides_on_error() -> None:
+    doc = _FakeImpressDoc()
+    calls = {"n": 0}
+    real_insert = doc._pages.insertNewByIndex
+
+    def _fail_second(idx: int) -> _FakeSlide:
+        calls["n"] += 1
+        if calls["n"] == 3:  # 1st slide + temp page during front exchange, then 2nd slide insert fails
+            raise RuntimeError("boom")
+        return real_insert(idx)
+
+    doc._pages.insertNewByIndex = _fail_second  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="boom"):
+        apply_fill_plan_to_doc(
+            doc,
+            {"slides": [{"replacements": {"title": "One"}}, {"replacements": {"title": "Two"}}]},
+        )
+    assert len(doc._pages.slides) == 1
+    assert doc._um.actions == []

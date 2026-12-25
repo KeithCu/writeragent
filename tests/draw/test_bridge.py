@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -564,7 +565,7 @@ def test_create_slide_front_keeps_unnamed_slides_unnamed():
     assert [p.real_name for p in deck] == ["", "", "B"]  # type: ignore[attr-defined]
 
 
-def test_move_slide_copies_then_removes_source():
+def test_move_slide_preserves_original_shapes_without_duplicating():
     rich = _MoveShape("c")
     rich.payload = ("group", 2)
     pages = _MovePages(
@@ -578,41 +579,19 @@ def test_move_slide_copies_then_removes_source():
     assert bridge.move_slide(2, 0) is True
     assert [page.Name for page in pages.pages] == ["C", "A", "B"]
     moved = pages.pages[0].shapes[0]
+    assert moved is rich
     assert moved.getString() == "c"
-    # The surviving shape is the duplicate's clone, not a createInstance shell.
-    assert moved.from_duplicate is True
     assert moved.payload == ("group", 2)
     assert bridge.move_slide(0, 2) is True
     assert [page.Name for page in pages.pages] == ["A", "B", "C"]
-    assert pages.pages[2].shapes[0].getString() == "c"
-    assert pages.pages[2].shapes[0].payload == ("group", 2)
+    assert pages.pages[2].shapes[0] is rich
     assert bridge.move_slide(0, 0) is True
     assert bridge.move_slide(99, 99) is False
     assert [page.Name for page in pages.pages] == ["A", "B", "C"]
 
 
-def test_move_slide_keeps_source_when_copy_fails():
-    original = _MoveShape("a")
-    pages = _MovePages(
-        [
-            _MovePage("A", [original]),
-            _MovePage("B", [_MoveShape("b")]),
-        ]
-    )
-    doc = _MoveDoc(pages)
-
-    def _boom(page: _MovePage) -> _MovePage:
-        raise RuntimeError("no duplicate")
-
-    doc.duplicate = _boom  # type: ignore[method-assign]
-    bridge = DrawBridge(doc)
-    assert bridge.move_slide(0, 1) is False
-    assert [page.Name for page in pages.pages] == ["A", "B"]
-    assert pages.pages[0].shapes[0] is original
-
-
 def test_move_slide_to_front_restores_order_when_reorder_fails():
-    """A failed bubble must not leave the clone parked between other slides."""
+    """A failed bubble must not leave shapes parked between other slides."""
 
     rich = _MoveShape("c")
     rich.payload = ("group", 2)
@@ -637,9 +616,9 @@ def test_move_slide_to_front_restores_order_when_reorder_fails():
     assert bridge.move_slide(2, 0) is False
     assert [page.Name for page in pages.pages] == ["A", "B", "C"]
     survivor = pages.pages[2].shapes[0]
+    assert survivor is rich
     assert survivor.getString() == "c"
     assert survivor.payload == ("group", 2)
-    assert survivor.from_duplicate is True
     assert len(pages.pages) == 3
 
 
@@ -2075,3 +2054,151 @@ def test_move_slide_native_groups_undo_and_front_insert_locks_undo() -> None:
     assert landed == 0
     assert um.stack == []
     assert um.locked == 0
+
+
+def test_move_shapes_restores_transformation_and_table_pos_size_including_rollback() -> None:
+    class _GeomShape:
+        def __init__(self, shape_type: str, pos: tuple[int, int], size: tuple[int, int], tf: object | None) -> None:
+            self._type = shape_type
+            self._pos = pos
+            self._size = size
+            self._tf = tf
+            self.primed_before_remove = False
+
+        def getShapeType(self) -> str:
+            return self._type
+
+        def getPosition(self) -> tuple[int, int]:
+            return self._pos
+
+        def setPosition(self, pos: tuple[int, int]) -> None:
+            self._pos = pos
+
+        def getSize(self) -> tuple[int, int]:
+            return self._size
+
+        def setSize(self, size: tuple[int, int]) -> None:
+            self._size = size
+
+        def getPropertyValue(self, name: str) -> object:
+            if name == "Transformation" and self._tf is not None:
+                return self._tf
+            raise RuntimeError("unknown prop")
+
+        def setPropertyValue(self, name: str, value: object) -> None:
+            if name == "Transformation":
+                self._tf = value
+                self._pos = (9999, 9999)  # mark that Transformation was applied
+
+        def squash(self) -> None:
+            self._pos = (0, 0)
+            self._size = (100, 100)
+            if self._tf is not None:
+                self._tf = "SQUASHED"
+
+    class _SquashingPage:
+        def __init__(self, shapes: list[_GeomShape], *, fail_on: _GeomShape | None = None) -> None:
+            self.shapes = list(shapes)
+            self._fail_on = fail_on
+
+        def getCount(self) -> int:
+            return len(self.shapes)
+
+        def getByIndex(self, i: int) -> _GeomShape:
+            return self.shapes[i]
+
+        def remove(self, shape: _GeomShape) -> None:
+            self.shapes.remove(shape)
+
+        def add(self, shape: _GeomShape) -> None:
+            if shape is self._fail_on:
+                raise RuntimeError("dest rejected shape")
+            shape.squash()
+            self.shapes.append(shape)
+
+    rect = _GeomShape("com.sun.star.drawing.RectangleShape", (2000, 3000), (5000, 3000), "TF_RECT")
+    tbl = _GeomShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000), "TF_TBL")
+    no_tf = _GeomShape("com.sun.star.drawing.CustomShape", (4000, 5000), (3000, 2000), None)
+    src = _SquashingPage([rect, tbl, no_tf])
+    dest = _SquashingPage([])
+    doc = MagicMock()
+    doc.getDrawPages.return_value = SimpleNamespace(getCount=lambda: 2, getByIndex=lambda i: [src, dest][i])
+    bridge = DrawBridge(doc)
+
+    bridge._move_shapes([rect, tbl, no_tf], src, dest)
+    assert rect._tf == "TF_RECT"
+    assert tbl._pos == (1000, 2000) and tbl._size == (15000, 9000)
+    assert tbl._tf == "SQUASHED"  # TableShape uses Position/Size, not Transformation
+    assert no_tf._pos == (4000, 5000) and no_tf._size == (3000, 2000)
+
+    # Rollback restores geometry of earlier moved shapes when a later add fails.
+    bad_dest = _SquashingPage([], fail_on=no_tf)
+    rect2 = _GeomShape("com.sun.star.drawing.RectangleShape", (2000, 3000), (5000, 3000), "TF_RECT2")
+    tbl2 = _GeomShape("com.sun.star.drawing.TableShape", (1000, 2000), (15000, 9000), "TF_TBL2")
+    src2 = _SquashingPage([rect2, tbl2, no_tf])
+    with pytest.raises(RuntimeError, match="dest rejected shape"):
+        bridge._move_shapes([rect2, tbl2, no_tf], src2, bad_dest)
+    assert src2.shapes == [no_tf, rect2, tbl2]
+    assert rect2._tf == "TF_RECT2"
+    assert tbl2._pos == (1000, 2000) and tbl2._size == (15000, 9000)
+    assert no_tf._pos == (4000, 5000) and no_tf._size == (3000, 2000)
+
+
+def test_snapshot_shapes_skips_annotation_pins_and_fallback_move_records_one_undo_step() -> None:
+    pin = SimpleNamespace(getShapeType=lambda: "com.sun.star.drawing.AnnotationShape")
+    box = _MoveShape("box")
+    p0 = _MovePage("First", [box, pin])  # type: ignore[list-item]
+    p1 = _MovePage("Second", [_MoveShape("other")])
+    pages = _MovePages([p0, p1])
+
+    class _RecordingUM:
+        def __init__(self, *, locked: bool = False) -> None:
+            self._locked = locked
+            self.locks = 0
+            self.actions: list[Any] = []
+
+        def isLocked(self) -> bool:
+            return self._locked or self.locks > 0
+
+        def lock(self) -> None:
+            self.locks += 1
+
+        def unlock(self) -> None:
+            self.locks -= 1
+
+        def addUndoAction(self, action: Any) -> None:
+            self.actions.append(action)
+
+        def getParent(self) -> None:
+            return None
+
+    class _UndoMoveDoc(_MoveDoc):
+        def __init__(self, pages_obj: _MovePages, um: _RecordingUM) -> None:
+            super().__init__(pages_obj)
+            self._um = um
+
+        def getUndoManager(self) -> _RecordingUM:
+            return self._um
+
+    um = _RecordingUM()
+    doc = _UndoMoveDoc(pages, um)
+    bridge = DrawBridge(doc)
+    assert bridge._snapshot_shapes(p0) == [box]
+    assert bridge._snapshot_shapes(p0, include_annotations=True) == [box, pin]
+
+    assert bridge.move_slide(0, 1) is True
+    assert bridge.last_move_undo_recorded is True
+    assert [p.Name for p in pages.pages] == ["Second", "First"]
+    assert len(um.actions) == 1
+    assert um.locks == 0
+
+    um.actions[0].undo()
+    assert [p.Name for p in pages.pages] == ["First", "Second"]
+    um.actions[0].redo()
+    assert [p.Name for p in pages.pages] == ["Second", "First"]
+
+    locked_um = _RecordingUM(locked=True)
+    locked_bridge = DrawBridge(_UndoMoveDoc(pages, locked_um))
+    assert locked_bridge.move_slide(1, 0) is True
+    assert locked_bridge.last_move_undo_recorded is False
+    assert locked_um.actions == []

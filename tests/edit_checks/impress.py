@@ -763,6 +763,16 @@ def _diff_slide_shapes(
     slide_label: str,
 ) -> list[str]:
     if rule.shape_op is None:
+        if rule.master_op in ("design", "assign") and len(b_shapes) == len(a_shapes):
+            diffs: list[str] = []
+            for idx, (bs, as_) in enumerate(zip(b_shapes, a_shapes)):
+                label = f"{slide_label}.shapes[{idx}]"
+                if bs.get("placeholder") is not None:
+                    # Changing a slide's master repositions master-dependent placeholders to the new master's layout.
+                    diffs.extend(_shape_diff_with_fields(bs, as_, frozenset({"pos", "size"}), None, label))
+                elif bs != as_:
+                    diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
+            return diffs
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "add_top":

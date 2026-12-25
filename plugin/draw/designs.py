@@ -50,7 +50,7 @@ from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE, is_impress
 from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_directory_path, should_skip_filename
 from plugin.draw.bridge import page_size
 from plugin.draw.design_look import derive_otp_look
-from plugin.draw.masters import find_master, iter_masters
+from plugin.draw.masters import assign_master_page, find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, clone_shape, copy_prop, fill_style_kind, read_prop
 from plugin.framework.tool import ToolBase, ToolContext
@@ -598,7 +598,7 @@ def assign_master_to_all_slides(doc: Any, master: Any) -> int:
     updated = 0
     for i in range(pages.getCount()):
         try:
-            pages.getByIndex(i).MasterPage = master
+            assign_master_page(pages.getByIndex(i), master)
             updated += 1
         except Exception as exc:
             if is_disposal(exc):
@@ -627,7 +627,7 @@ def _restore_slide_masters(snapshot: list[tuple[Any, Any]], *, swallow_disposal:
     restored = 0
     for page, old_master in snapshot:
         try:
-            page.MasterPage = old_master
+            assign_master_page(page, old_master)
             restored += 1
         except Exception as exc:
             if not swallow_disposal and is_disposal(exc):

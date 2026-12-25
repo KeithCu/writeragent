@@ -86,7 +86,7 @@ class ApplyPptMasterTemplateFill(ToolDrawPptMasterBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         apply_data_root_env()
         plan_path = self._required_path(kwargs, "fill_plan_path")
-        return apply_template_fill(ctx.doc, plan_path)
+        return apply_template_fill(ctx.doc, plan_path, ctx=ctx.ctx)
 
 
 class ApplyPptMasterNativeEnhance(ToolDrawPptMasterBase):

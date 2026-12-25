@@ -1,0 +1,73 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Native UNO tests for apply_ppt_master_template_fill."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from plugin.draw.placeholders import find_placeholder
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import TestingFactory
+from tests.edit_checks.impress import open_draw_doc
+
+
+def _exec(doc: Any, ctx: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    res = TestingFactory.execute_tool(doc, ctx, name, args, doc_type="impress")
+    return res if isinstance(res, dict) else json.loads(res)
+
+
+@native_test
+def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_undoes_in_one_step(ctx: Any) -> None:
+    """apply_ppt_master_template_fill picks matching layouts, fills title/body, lists misses, and undoes in one step."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        assert int(pages.getCount()) == 1
+        pages.getByIndex(0).Name = "Original"
+
+        with tempfile.TemporaryDirectory() as td:
+            plan_path = Path(td) / "fill_plan.json"
+            plan_path.write_text(
+                json.dumps({
+                    "slides": [
+                        {"replacements": {"title": "Cover Title", "subtitle": "Deck Subtitle"}},
+                        {"replacements": {"title": "Agenda", "body": "Point A\nPoint B", "sidebar": "No slot"}},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+
+            um = doc.getUndoManager()
+            um.clear()
+
+            out = _exec(doc, ctx, "apply_ppt_master_template_fill", {"fill_plan_path": str(plan_path)})
+            assert out.get("status") == "ok", out
+            assert out.get("slides_created") == 2, out
+            assert out.get("fills_recorded") == 4, out
+            assert out.get("unmatched_replacements") == [{"slide": 1, "key": "sidebar"}], out
+
+            assert int(pages.getCount()) == 3
+            s0, s1, s2 = pages.getByIndex(0), pages.getByIndex(1), pages.getByIndex(2)
+            assert s2.Name == "Original"
+
+            t0, _idx = find_placeholder(s0, "title")
+            sub0, _idx = find_placeholder(s0, "subtitle")
+            assert t0 is not None and t0.getString() == "Cover Title"
+            assert sub0 is not None and sub0.getString() == "Deck Subtitle"
+
+            t1, _idx = find_placeholder(s1, "title")
+            b1, _idx = find_placeholder(s1, "body")
+            assert t1 is not None and t1.getString() == "Agenda"
+            assert b1 is not None and b1.getString() == "Point A\nPoint B"
+
+            titles = tuple(um.getAllUndoActionTitles() or ())
+            assert len(titles) == 1, f"expected 1 undo step, got {titles!r}"
+
+            um.undo()
+            assert int(pages.getCount()) == 1
+            assert pages.getByIndex(0).Name == "Original"

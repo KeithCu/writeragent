@@ -16,11 +16,67 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideMastersBase
-from plugin.draw.bridge import DrawBridge
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.draw.bridge import (
+    DrawBridge,
+    drop_added_shapes,
+    restore_shape_geometry,
+    snapshot_shape_geometry,
+)
+from plugin.draw.layouts import layout_id
+from plugin.framework.errors import available_miss_details, is_disposal, uno_read
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
+
+_BLANK_LAYOUT_ID = layout_id("blank")
+assert _BLANK_LAYOUT_ID is not None
+
+
+def _is_presentation_placeholder(shape: Any) -> bool:
+    return uno_read(lambda: str(shape.getShapeType() or ""), "").startswith("com.sun.star.presentation.")
+
+
+def assign_master_page(page: Any, master: Any) -> None:
+    """Assign *master* to *page* and re-lay out master-dependent placeholders.
+
+    ``SdDrawPage::setMasterPage`` (``sd/source/ui/unoidl/unopage.cxx:2370-2405``) updates
+    the master reference without calling ``SetAutoLayout``, leaving placeholders at the old
+    master's rectangles until the document is saved and reopened. Writing
+    ``page.Layout = layout`` invokes ``SdPage::SetAutoLayout(layout, true)``
+    (``sd/source/core/sdpage.cxx:1701``), which moves every presentation shape and recreates
+    deleted ones. Snapshot shapes beforehand so any placeholder the user moved by hand
+    (``IsPlaceholderDependent == False``, ``sd/source/ui/unoidl/unoobj.cxx:997-1021``)
+    keeps its placement and any deleted placeholder stays absent.
+    """
+    raw_layout = uno_read(lambda: page.getPropertyValue("Layout"), None)
+    layout = raw_layout if isinstance(raw_layout, int) and not isinstance(raw_layout, bool) else None
+
+    before_shapes: list[Any] = []
+    hand_moved: list[tuple[Any, tuple[Any, Any, Any]]] = []
+    has_dependent = False
+
+    if layout is not None and layout != _BLANK_LAYOUT_ID:
+        count = uno_read(lambda: int(page.getCount()), 0)
+        for i in range(count):
+            shape = page.getByIndex(i)
+            before_shapes.append(shape)
+            if not _is_presentation_placeholder(shape):
+                continue
+            dep = uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None)
+            if dep is False:
+                hand_moved.append((shape, snapshot_shape_geometry(shape)))
+            elif dep is True:
+                has_dependent = True
+
+    page.MasterPage = master
+
+    if not has_dependent:
+        return
+    page.Layout = layout
+    drop_added_shapes(page, before_shapes)
+    for shape, geom in hand_moved:
+        restore_shape_geometry(shape, geom)
+        shape.setPropertyValue("IsPlaceholderDependent", False)
 
 
 def iter_masters(doc: Any) -> list[tuple[int, Any, str]]:
@@ -124,5 +180,5 @@ class SetSlideMaster(ToolDrawSlideMastersBase):
                 **available_miss_details(master_name, available),
             )
 
-        page.MasterPage = target
+        assign_master_page(page, target)
         return {"status": "ok", "page": actual_idx, "master": target.Name}
