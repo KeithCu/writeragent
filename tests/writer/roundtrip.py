@@ -221,6 +221,17 @@ _TABLE_PROPS = (
 _CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
+_PAGE_STYLE_PROPS = (
+    "Width",
+    "Height",
+    "IsLandscape",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "HeaderIsOn",
+    "FooterIsOn",
+)
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
 _REPLACE_GUARDS = frozenset({
     "DOCUMENT_INDEX",
@@ -359,6 +370,10 @@ def _field_services(field: Any) -> tuple[str, ...]:
     )
 
 
+def _field_key_props(field: Any) -> tuple[tuple[str, Any], ...]:
+    return tuple((p, v) for p in _FIELD_KEY_PROPS if (v := _get(field, p)) is not None)
+
+
 def _paragraph(
     para: Any,
     lists: dict[str, int],
@@ -387,7 +402,7 @@ def _paragraph(
             runs.append(("Footnote", note.getAnchor().getString(), note.getText().getString()))
         elif kind == "TextField":
             field = portion.getPropertyValue("TextField")
-            runs.append(("TextField", _field_services(field), field.getPresentation(False)))
+            runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
         elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
             runs.append(("Annotation", _get(field, "Author"), _get(field, "Content"), bool(_get(field, "ParentName"))))
@@ -476,15 +491,16 @@ def _is_range_anchor(anchor: Any) -> bool:
     return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
 
 
-def _page_regions(
+def _page_styles_and_regions(
     doc: Any,
     body: list[dict[str, Any]],
     first_page_style: Any,
     lists: dict[str, int],
     named_lists: frozenset[str],
     include_direct: bool,
-) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    page_styles: dict[str, dict[str, Any]] = {}
+    regions: dict[str, Any] = {}
     styles = doc.getStyleFamilies().getByName("PageStyles")
     queue: list[str] = []
     if isinstance(first_page_style, str) and first_page_style:
@@ -502,6 +518,7 @@ def _page_regions(
             continue
         seen.add(style_name)
         style = styles.getByName(style_name)
+        page_styles[style_name] = {prop: _get(style, prop) for prop in _PAGE_STYLE_PROPS}
         follow = _get(style, "FollowStyle")
         if isinstance(follow, str) and follow and follow not in seen:
             queue.append(follow)
@@ -517,8 +534,8 @@ def _page_regions(
                 except UnknownPropertyException:
                     continue
                 if region is not None:
-                    out[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
-    return out
+                    regions[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
+    return page_styles, regions
 
 
 def _project_basic_runs(runs: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
@@ -638,11 +655,13 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
                 _is_range_anchor(anchor),
             ))
         else:
-            kprops = tuple((p, v) for p in _FIELD_KEY_PROPS if (v := _get(fld, p)) is not None)
-            fields.append((services, fld.getPresentation(False), kprops))
+            fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
 
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
+    page_styles, page_regions = _page_styles_and_regions(
+        doc, body, first_page_style, lists, named_lists, include_direct
+    )
 
     return {
         "direct_pairs": include_direct,
@@ -658,7 +677,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "fields": sorted(fields, key=repr),
         "comments": sorted(comments, key=repr),
         "first_page_style": first_page_style,
-        "page_regions": _page_regions(doc, body, first_page_style, lists, named_lists, include_direct),
+        "page_styles": page_styles,
+        "page_regions": page_regions,
         "redlines": doc.getRedlines().getCount(),
     }
 
@@ -814,6 +834,7 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
         "indexes": len(snap["indexes"]),
         "fields": sorted((shown for _services, shown, _props in snap["fields"]), key=repr),
         "comments": snap["comments"],
+        "page_styles": snap["page_styles"],
         "page_regions": {name: _visible_elements(els) for name, els in snap["page_regions"].items()},
     }
 
