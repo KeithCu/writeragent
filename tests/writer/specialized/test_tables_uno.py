@@ -1132,6 +1132,45 @@ def test_table_insert_uses_pinned_caret_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer")
+def test_table_insert_refuses_cursor_in_header_uno(ctx, doc):
+    """A caret in a page header or footer gets a coded refusal naming the header/footer tool."""
+    doc.getText().setString("Body text")
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    controller = doc.getCurrentController()
+    for region in ("Header", "Footer"):
+        style.setPropertyValue(region + "IsOn", True)
+        region_text = style.getPropertyValue(region + "Text")
+        region_text.setString(region + " words")
+        controller.getViewCursor().gotoRange(region_text.getEnd(), False)
+        assert controller.getViewCursor().getText() == region_text
+
+        res = TableInsert().execute_safe(native_writer_tool_context(doc, ctx), rows=2, columns=2)
+
+        assert res["status"] == "error" and res["code"] == "CURSOR_NOT_IN_BODY", res
+        assert "%s (page style" % region.lower() in res["message"], res
+        assert "page_set_header_footer_text" in res["message"], res
+        assert region_text.getString() == region + " words"
+        assert doc.getText().getString() == "Body text"
+        assert doc.getTextTables().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer")
+def test_table_insert_refuses_cursor_in_table_cell_uno(ctx, doc):
+    """A caret in a table cell is refused with the cell named, so the caller can pass parent and cell."""
+    table = insert_named_table(doc, "CaretHost", 2, 2, {"B2": "host"})
+    doc.getCurrentController().getViewCursor().gotoRange(table.getCellByName("B2").getEnd(), False)
+
+    res = TableInsert().execute_safe(native_writer_tool_context(doc, ctx), rows=1, columns=1)
+
+    assert res["status"] == "error" and res["code"] == "CURSOR_NOT_IN_BODY", res
+    assert "table 'CaretHost' cell B2" in res["message"], res
+    assert table.getCellByName("B2").getString() == "host"
+    assert doc.getTextTables().getCount() == 1
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_protected_cell_band_delete_refused_and_covered_band_not_deleted_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
