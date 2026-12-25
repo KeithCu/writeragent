@@ -14,7 +14,7 @@ message only.
 Execution preparation returns an EarlyOutcome, PreparedVision, or PreparedScript record,
 and downstream steps switch on type rather than inspect dictionary keys.
 
-Concurrency: _monaco_run_in_flight is a process-wide set of document keys.
+Concurrency: _monaco_run_in_flight is a process-wide set of document RuntimeUIDs.
 Monaco on_save checks and updates it on the UI thread only. It is not locked.
 """
 
@@ -125,12 +125,6 @@ class PreparedScript:
 
 
 PreparedRun = PreparedVision | PreparedScript
-
-
-def _monaco_run_document_key(doc: Any) -> str:
-    """``uid:`` + RuntimeUID, or ``id:`` + ``id(doc)`` when the uid is empty."""
-    uid = get_runtime_uid(doc)
-    return ("uid:" + uid) if uid else f"id:{id(doc)}"
 
 
 def _html_row(cells: list[Any] | tuple[Any, ...], tag: str = "td") -> str:
@@ -673,11 +667,15 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         initial_binding = calc_selection_to_a1(doc) or ""
     show_binding = ScriptFacts.from_source(initial_code).needs_data_binding(doc=doc)
     session_doc_url = document_scripts_identity(doc)
+    # The one document key: the run flag below and the editor session's target both use it.
+    # It needs no fallback: LibreOffice gives every document model a RuntimeUID when it is constructed
+    # (IMPL_SfxBaseModel_DataContainer, sfx2/source/doc/sfxbasemodel.cxx), so only test doubles have an
+    # empty one, and those share one key.
+    doc_uid = get_runtime_uid(doc)
 
     def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
-        run_key = _monaco_run_document_key(doc)
-        if action != "save" and run_key in _monaco_run_in_flight:
+        if action != "save" and doc_uid in _monaco_run_in_flight:
             return {"type": "error", "message": _("A script is already running.")}
         # Save the edited code back to the currently selected script
         name_config_key = resolve_run_script_name_config_key(doc)
@@ -709,12 +707,12 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         # The library write above stays on the UI thread; the run goes through
         # start_native_script_run (the native Run button's prepare/finish split),
         # and the Monaco frame is delivered when that run finishes.
-        _monaco_run_in_flight.add(run_key)
+        _monaco_run_in_flight.add(doc_uid)
         cancel = SendCancellation()
 
         def _start(deliver: Callable[[dict[str, Any]], None]) -> None:
             def _on_complete(outcome: dict[str, Any]) -> None:
-                _monaco_run_in_flight.discard(run_key)
+                _monaco_run_in_flight.discard(doc_uid)
                 deliver(_monaco_editor_run_payload(outcome, run_ok_text, code, persisted=persisted))
 
             try:
@@ -722,7 +720,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                     ctx, doc, code, data_range=data_binding, on_complete=_on_complete, cancel=cancel
                 )
             except Exception:
-                _monaco_run_in_flight.discard(run_key)
+                _monaco_run_in_flight.discard(doc_uid)
                 raise
 
         return DeferredEditorResult(_start, stop=cancel.cancel)
@@ -746,7 +744,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         "run_script_doc": doc,
         "script_name": selected_script_name,
         "doc_url": session_doc_url,
-        "doc_uid": get_runtime_uid(doc),
+        "doc_uid": doc_uid,
         "resource": "run_script",
     }
     return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)

@@ -599,7 +599,7 @@ def test_same_target_reuses_session_id():
 
 
 @pytest.mark.parametrize(
-    ("running", "script_name", "url1", "url2", "same_doc", "expect_reuse"),
+    ("running", "script_name", "url1", "url2", "same_uid", "expect_reuse"),
     [
         (False, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
         (True, "Alpha", "file:///a.ods", "file:///a.ods", True, True),
@@ -624,7 +624,7 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
     script_name: str,
     url1: str,
     url2: str,
-    same_doc: bool,
+    same_uid: bool,
     expect_reuse: bool,
 ):
     pe = launch_mod._PERSISTENT_EDITOR
@@ -632,8 +632,8 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
     pe.focused_id = None
     pe.set_run_script_document(None)
     on_save = MagicMock(return_value={"type": "saved", "ok": True})
-    doc1 = object()
-    doc2 = doc1 if same_doc else object()
+    # PyUNO can hand out a new wrapper for the same document, so only doc_uid tells documents apart.
+    doc1, doc2 = object(), object()
     load1: dict[str, Any] = {
         "type": "load",
         "mode": "run_script",
@@ -649,7 +649,7 @@ def test_register_load_session_sets_run_in_flight_from_stop_run(
         "mode": "run_script",
         "script_name": script_name,
         "run_script_doc": doc2,
-        "doc_uid": "1" if same_doc else "2",
+        "doc_uid": "1" if same_uid else "2",
         "code": "2",
     }
     if url2:
@@ -1594,6 +1594,7 @@ def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.Monke
                 "mode": "run_script",
                 "script_name": "Alpha",
                 "run_script_doc": doc,
+                "doc_uid": "1",
                 "code": "1",
             },
             on_save,
@@ -1606,6 +1607,7 @@ def test_run_reply_keeps_dirty_after_same_session_load(monkeypatch: pytest.Monke
                 "mode": "run_script",
                 "script_name": "Beta",
                 "run_script_doc": doc,
+                "doc_uid": "1",
                 "code": "2",
             },
             on_save,

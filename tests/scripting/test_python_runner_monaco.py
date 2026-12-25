@@ -18,7 +18,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolate_monaco_run_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each test its own _monaco_run_in_flight set so reused MagicMock ids cannot collide across tests."""
+    """Give each test its own _monaco_run_in_flight set so MagicMock documents, which have no RuntimeUID, cannot collide across tests."""
     monkeypatch.setattr(pr, "_monaco_run_in_flight", set())
 
 
@@ -325,6 +325,7 @@ def test_run_python_monaco_reopen_refuses_second_run():
 
     def fake_launch1(_ctx, *, exe, load_message, on_save, on_closed=None):
         captured1["on_save"] = on_save
+        captured1["load_message"] = load_message
         return True
 
     def fake_launch2(_ctx, *, exe, load_message, on_save, on_closed=None):
@@ -367,6 +368,8 @@ def test_run_python_monaco_reopen_refuses_second_run():
                         res1 = on_save1("result = 2", False, None, "run")
                         assert isinstance(res1, DeferredEditorResult)
                         mock_execute.assert_not_called()
+                        # The run flag and the editor session's target hold the same document key.
+                        assert pr._monaco_run_in_flight == {captured1["load_message"]["doc_uid"]}
 
                         # Second closure, action "run", returns error frame and must not call start_native_script_run again
                         with patch.object(pr, "start_native_script_run") as mock_run:
@@ -1007,13 +1010,6 @@ def test_run_python_monaco_on_save_reports_save_user_script_failure():
 
     assert res["type"] == "error"
     assert "Permission denied" in res["message"]
-
-
-def test_monaco_run_document_key_unrelated_docs_without_uid_differ():
-    with patch.object(pr, "get_runtime_uid", return_value=""):
-        first, second = object(), object()
-        assert pr._monaco_run_document_key(first) != pr._monaco_run_document_key(second)
-        assert pr._monaco_run_document_key(first) == pr._monaco_run_document_key(first)
 
 
 def test_monaco_editor_run_payload_reports_printed_lines():
