@@ -38,7 +38,6 @@ from plugin.calc.manipulator import (
     check_editable,
     confirm_or_refuse_delete,
     refs_to_named_range,
-    unrewritable_refs_to_named_range,
 )
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.errors import ToolExecutionError, make_tool_ok, name_miss_details, uno_read
@@ -421,27 +420,21 @@ class NamedRangeEdit(ToolCalcRangeBase):
         if pos is not None:
             pending.append((nr.setReferencePosition, pos))
 
-        # ScNamedRangeObj::setName (sc/source/ui/unoobj/nameuno.cxx:199-227) preserves the
-        # ScRangeData TokenIndex (so other named ranges keep resolving), but SetNewRangeNames
-        # recompiles formula cells via PreprocessRangeNameUpdate + CompileHybridFormula, which
-        # turns uses of the old name into #NAME?. Snapshotting each using cell's or array's
-        # FormulaToken sequence before setName and writing it back via setTokens / setArrayTokens
-        # inside the same undo group keeps the TokenIndex bound to the renamed range.
+        # ScNamedRangeObj::setName and Modify_Impl (sc/source/ui/unoobj/nameuno.cxx) preserve the
+        # ScRangeData TokenIndex (so other named ranges, conditional formats, and data validations
+        # keep resolving by index), but SetNewRangeNames recompiles formula cells via
+        # PreprocessRangeNameUpdate + CompileHybridFormula, which turns uses of the old name into
+        # #NAME?. Snapshotting each using cell's or array's FormulaToken sequence before setName
+        # and writing it back via setTokens / setArrayTokens inside the same undo group keeps the
+        # TokenIndex bound to the renamed range.
         scalar_writes: list[tuple[Any, Any]] = []
         array_writes: list[tuple[Any, Any]] = []
         if new_clean:
             target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
-            blockers = unrewritable_refs_to_named_range(doc, nr, target_sheet_idx)
-            if blockers:
-                listed = ", ".join(blockers[:5])
-                if len(blockers) > 5:
-                    listed += f", and {len(blockers) - 5} more"
-                return self._tool_error(
-                    f"Cannot rename '{old_name}' to '{new_clean}': it is used by {listed}, which cannot be updated automatically.",
-                    code="INVALID_PARAM",
-                )
             used_cells, used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
             if sheet_obj is None:
+                # Tokens stay bound by index now, but a reload or any later name edit recompiles
+                # from text and a same-spelled local name on a using sheet would win.
                 using_sheets = {s for s, _c, _r in used_cells} | {
                     sc for sc, _nm in used_names if sc != "global"
                 }
@@ -452,8 +445,20 @@ class NamedRangeEdit(ToolCalcRangeBase):
                             f"Cannot rename '{old_name}' to '{new_clean}': sheet '{s_name}' already has a local named range '{new_clean}', which would shadow it.",
                             code="INVALID_PARAM",
                         )
+            elif doc.NamedRanges.hasByName(new_clean):
+                # Renaming a sheet-local name onto a global name's spelling would make
+                # PreprocessRangeNameUpdate + CompileHybridFormula rebind formulas on this sheet
+                # from the global name to the newly renamed local name.
+                global_nr = doc.NamedRanges.getByName(new_clean)
+                g_cells, g_names = refs_to_named_range(doc, global_nr, None, "global")
+                if any(s == effective_scope for s, _c, _r in g_cells) or any(
+                    sc == effective_scope for sc, _nm in g_names
+                ):
+                    return self._tool_error(
+                        f"Cannot rename '{old_name}' to '{new_clean}': sheet '{effective_scope}' uses the global named range '{new_clean}', which the renamed local name would shadow.",
+                        code="INVALID_PARAM",
+                    )
             if used_cells:
-                check_editable(doc)
                 sheets = doc.getSheets()
                 seen_arrays: set[tuple[str, int, int, int, int]] = set()
                 for s_name, col, row in used_cells:

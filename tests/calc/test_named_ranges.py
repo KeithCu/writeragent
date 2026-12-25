@@ -625,28 +625,33 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
     sheet1.NamedRanges.removeByName.assert_not_called()
 
 
-def test_edit_rename_refuses_unrewritable_uses_and_shadow_conflicts():
+def test_edit_rename_refuses_shadow_conflicts():
     nr = _nr("Qty", "$Sales.$A$1")
-    sales = _sheet("Sales", {})
+    sales = _sheet("Sales", {"LocalRate": _nr("LocalRate", "$Sales.$B$1")})
+    sales.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     summary = _sheet("Summary", {"Amount": _nr("Amount", "$Summary.$A$1")})
-    ctx = _workbook("Sales", [sales, summary], {"Qty": nr})
+    summary.getRangeAddress.return_value = SimpleNamespace(Sheet=1)
+    global_rate = _nr("GlobalRate", "$Sales.$C$1")
+    ctx = _workbook("Sales", [sales, summary], {"Qty": nr, "GlobalRate": global_rate})
 
+    # Global rename shadowed by an existing local name on a using sheet.
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Summary", 1, 0)], [])):
+        res_global = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
+    assert res_global["status"] == "error"
+    assert res_global["code"] == "INVALID_PARAM"
+    assert "shadow" in res_global["message"]
+    nr.setName.assert_not_called()
+
+    # Sheet-local rename onto a global name's spelling when this sheet uses that global name.
+    local_rate = sales.NamedRanges.getByName("LocalRate")
     with patch(
-        "plugin.calc.named_ranges.unrewritable_refs_to_named_range",
-        return_value=["conditional format on Sales.E1:E3"],
+        "plugin.calc.named_ranges.refs_to_named_range",
+        side_effect=[([], []), ([("Sales", 2, 0)], [])],
     ):
-        res_cf = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
-    assert res_cf["status"] == "error"
-    assert res_cf["code"] == "INVALID_PARAM"
-    assert "conditional format" in res_cf["message"]
-    nr.setName.assert_not_called()
-
-    with (
-        patch("plugin.calc.named_ranges.unrewritable_refs_to_named_range", return_value=[]),
-        patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Summary", 1, 0)], [])),
-    ):
-        res_shadow = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
-    assert res_shadow["status"] == "error"
-    assert res_shadow["code"] == "INVALID_PARAM"
-    assert "shadow" in res_shadow["message"]
-    nr.setName.assert_not_called()
+        res_local = calc_tool("named_range_edit").execute_safe(
+            ctx, name="LocalRate", new_name="GlobalRate", scope="Sales"
+        )
+    assert res_local["status"] == "error"
+    assert res_local["code"] == "INVALID_PARAM"
+    assert "shadow" in res_local["message"]
+    local_rate.setName.assert_not_called()

@@ -126,11 +126,13 @@ class PreserveCalcView:
         self._selection = None
 
     def __enter__(self) -> PreserveCalcView:
-        ctrl = uno_read(self._doc.getCurrentController, None)
+        ctrl = uno_read(lambda: self._doc.getCurrentController(), None)
         if ctrl is not None:
             self._controller = ctrl
-            self._sheet = uno_read(ctrl.getActiveSheet, None)
-            self._selection = uno_read(ctrl.getSelection, None)
+            # Controllers such as ScPreviewObj (Print Preview, sc/inc/viewuno.hxx) lack
+            # getActiveSheet/getSelection; resolve the attributes inside the lambdas.
+            self._sheet = uno_read(lambda: ctrl.getActiveSheet(), None)
+            self._selection = uno_read(lambda: ctrl.getSelection(), None)
         return self
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:

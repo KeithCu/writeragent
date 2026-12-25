@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from com.sun.star.uno import RuntimeException
 
-from plugin.calc.conditional import _entry_to_dict
+from plugin.calc.conditional import _entry_to_dict, _read_conditional_format
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import FakeUndoManager
 from tests.calc.tool_lookup import calc_tool
@@ -469,3 +469,45 @@ def test_conditional_formatting_rolls_back_on_write_failure():
         res_rem = calc_tool("conditional_formatting_remove").execute_safe(ctx, range=["A1:A6"], rule_index=0)
         assert res_rem["status"] == "error"
         assert fake_undo.undone == 2
+
+
+def test_read_conditional_format_checks_source_position():
+    def _entry(col: int, row: int) -> MagicMock:
+        e = MagicMock()
+        e.getConditionOperator.return_value = 9
+        e.getFormula1.return_value = "A1>5"
+        e.getFormula2.return_value = ""
+        e.getStyleName.return_value = "Good"
+        e.getSourcePosition.return_value = SimpleNamespace(Sheet=0, Column=col, Row=row)
+        return e
+
+    def _container(entries: list[MagicMock], label: str) -> MagicMock:
+        c = MagicMock(name=label)
+        c.getCount.return_value = len(entries)
+        c.getByIndex.side_effect = lambda i: entries[i]
+        return c
+
+    def _group(fmt: MagicMock) -> MagicMock:
+        g = MagicMock()
+        g.getCount.return_value = 1
+        g.getByIndex.return_value.getCellByPosition.return_value.getPropertyValue.return_value = fmt
+        return g
+
+    def _range_with_groups(mixed: MagicMock, groups: list[MagicMock]) -> MagicMock:
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = [True] * len(groups) + [False]
+        enum.nextElement.side_effect = groups
+        rng = MagicMock()
+        rng.getPropertyValue.return_value = mixed
+        rng.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+        return rng
+
+    # Distinct SourcePositions must NOT collapse into the first group's container.
+    based_a1 = _container([_entry(0, 0)], "A1:A3")
+    based_a4 = _container([_entry(0, 3)], "A4:A6")
+    mixed = _container([], "DONTCARE")
+    assert _read_conditional_format(_range_with_groups(mixed, [_group(based_a1), _group(based_a4)])) is mixed
+
+    # Cloned split IDs from Undo share one SourcePosition and DO recover the rules.
+    split_clone = _container([_entry(0, 0)], "A4:A6 clone")
+    assert _read_conditional_format(_range_with_groups(mixed, [_group(based_a1), _group(split_clone)])) is based_a1

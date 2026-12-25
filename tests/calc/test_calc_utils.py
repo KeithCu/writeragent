@@ -13,6 +13,7 @@ import pytest
 
 from plugin.calc.calc_utils import (
     NumberFormatCategories,
+    PreserveCalcView,
     cell_value_and_type,
     classify_array_cell,
     elapsed_format_key,
@@ -302,3 +303,14 @@ def test_selection_top_left_cell():
     shape_controller = MagicMock()
     shape_controller.getSelection.return_value = SimpleNamespace()
     assert selection_top_left_cell(shape_controller, sheet) is None
+
+
+def test_preserve_calc_view_tolerates_controller_without_sheet_or_selection():
+    class _PreviewController:
+        """Controller without getActiveSheet/getSelection/select, like ScPreviewObj."""
+
+    doc = SimpleNamespace(getCurrentController=lambda: _PreviewController())
+    ran = False
+    with PreserveCalcView(doc):
+        ran = True
+    assert ran is True

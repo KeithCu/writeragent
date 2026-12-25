@@ -148,11 +148,6 @@ class FormulaDialects:
             parser.OpCodeMap = opmap
         return parser
 
-    def parse_api(self, text: str, pos: Any) -> Any:
-        """Parse *text* with the Calc API grammar at *pos* and return its ``FormulaToken`` sequence."""
-        self._ensure_parsers()
-        return self._api.parseFormula(text, pos)
-
     def _clean(self, parser: Any, text: str, pos: Any) -> bool:
         tokens = parser.parseFormula(text, pos)
         return accepted([int(t.OpCode) for t in tokens], self._bad, self._array_open, self._array_seps)

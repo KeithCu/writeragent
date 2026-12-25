@@ -8,6 +8,7 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.awt import FontWeight
@@ -241,13 +242,24 @@ def test_conditional_formatting_undo_cases_uno(ctx, doc):
     doc.getUndoManager().undo()
     assert _all_rules() == baseline
 
-    # 2. Clear all rules and undo: undo step exists and brings both rules back.
+    # 2. Clear all rules, undo, and redo: undo restores both rules and redo clears sheet.ConditionalFormats too.
     res_clear = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"]})
     assert res_clear.get("status") == "ok", res_clear
     assert all(len(_cell_rules(r)) == 0 for r in range(6))
     assert len(sheet.ConditionalFormats.getConditionalFormats()) == 0
     doc.getUndoManager().undo()
     assert _all_rules() == baseline
+    doc.getUndoManager().redo()
+    assert all(len(_cell_rules(r)) == 0 for r in range(6))
+    assert len(sheet.ConditionalFormats.getConditionalFormats()) == 0
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # Clearing a plain range with no rules leaves the undo stack untouched.
+    before_plain = undo_titles(doc)
+    res_plain = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["D1:D5"]})
+    assert res_plain.get("status") == "ok", res_plain
+    assert undo_titles(doc) == before_plain
 
     # 3. Add a rule on a sub-range A3:A4 and undo: A3:A4 keeps its original two rules.
     res_sub = _execute_calc_tool(

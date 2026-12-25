@@ -47,7 +47,6 @@ from plugin.calc.address_utils import (
     column_to_index,
     format_address,
     format_range,
-    format_range_address,
     index_to_column,
     local_a1,
     parse_range_string,
@@ -86,7 +85,7 @@ from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException,
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import enum_has_more, get_ctx, uno_any
+from plugin.framework.uno_context import get_ctx, uno_any
 
 
 log = logging.getLogger("writeragent.calc")
@@ -491,87 +490,6 @@ def refs_to_named_range(
     broken_cells.sort(key=lambda t: (t[0], t[2], t[1]))
     broken_names.sort()
     return broken_cells, broken_names
-
-
-_CF_ENTRY_PROPS: dict[int, str] = {
-    1: "ColorScaleEntries",
-    2: "DataBarEntries",
-    3: "IconSetEntries",
-}
-
-
-def _cf_entry_formulas(entry: Any) -> tuple[str, ...]:
-    """Return formula strings carried by a ``sheet.ConditionalFormats`` entry."""
-    etype = int(entry.getType())
-    if etype == 0:
-        return (
-            str(entry.getPropertyValue("Formula1") or ""),
-            str(entry.getPropertyValue("Formula2") or ""),
-        )
-    prop = _CF_ENTRY_PROPS.get(etype)
-    if prop is None:
-        return ()
-    return tuple(str(item.getFormula() or "") for item in entry.getPropertyValue(prop))
-
-
-def unrewritable_refs_to_named_range(doc: Any, nr: Any, target_sheet_idx: int | None) -> list[str]:
-    """Return descriptions of conditional formats and data validations whose formulas use *nr*.
-
-    Parses candidate formula strings through ``FormulaParser`` at each range's
-    origin cell so sheet-local shadowing, string literals, and substring names
-    match Calc's own name resolution.
-    """
-    nr_name = str(nr.getName())
-    nr_cf = nr_name.casefold()
-    target_tab = -1 if target_sheet_idx is None else target_sheet_idx
-
-    state: tuple[int, int, FormulaDialects] | None = None
-
-    def _uses_name(formula_text: str, ref_pos: Any) -> bool:
-        nonlocal state
-        if not formula_text or nr_cf not in formula_text.casefold():
-            return False
-        if state is None:
-            oc_name, _oc_db_area = _special_opcodes(doc)
-            state = (oc_name, int(nr.getPropertyValue("TokenIndex")), FormulaDialects(doc))
-        oc_name, token_index, dialects = state
-        return _tokens_use_named_range(dialects.parse_api(formula_text, ref_pos), oc_name, token_index, target_tab)
-
-    blockers: list[str] = []
-    sheets = doc.getSheets()
-    for sheet_idx in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_idx)
-        sheet_name = str(sheet.getName())
-        for fmt in sheet.ConditionalFormats.getConditionalFormats():
-            ras = fmt.getPropertyValue("Range").getRangeAddresses()
-            if not ras:
-                continue
-            ref_pos = make_cell_address(sheet_idx, int(ras[0].StartColumn), int(ras[0].StartRow))
-            hit = False
-            for idx in range(fmt.getCount()):
-                if any(_uses_name(text, ref_pos) for text in _cf_entry_formulas(fmt.getByIndex(idx))):
-                    hit = True
-                    break
-            if hit:
-                label = format_range_address(ras[0], collapse_single=True)
-                blockers.append(f"conditional format on {qualify_a1(sheet_name, label)}")
-
-        grp_enum = sheet.getUniqueCellFormatRanges().createEnumeration()
-        while enum_has_more(grp_enum):
-            group = grp_enum.nextElement()
-            if group.getCount() == 0:
-                continue
-            first = group.getByIndex(0)
-            val = first.getCellByPosition(0, 0).getPropertyValue("Validation")
-            vtype = val.getPropertyValue("Type")
-            if vtype.value == "ANY":
-                continue
-            ra = first.getRangeAddress()
-            ref_pos = make_cell_address(sheet_idx, int(ra.StartColumn), int(ra.StartRow))
-            if _uses_name(str(val.getFormula1() or ""), ref_pos) or _uses_name(str(val.getFormula2() or ""), ref_pos):
-                label = format_range_address(ra, collapse_single=True)
-                blockers.append(f"data validation on {qualify_a1(sheet_name, label)}")
-    return blockers
 
 
 def _broken_refs_payload(
@@ -1731,10 +1649,9 @@ class CellManipulator:
         # Per-side TopBorder2/BottomBorder2/LeftBorder2/RightBorder2 on a range boxes every cell
         # (cellsuno.cxx comment above lcl_GetCellsPropertySet), whereas TableBorder2 separates the
         # outer frame from inner grid lines (ScHelperFunctions::FillBoxItems). Setting Is*LineValid=True
-        # with an empty BorderLine2 removes that line, but ScHelperFunctions::ApplyBorder
-        # (sc/source/ui/unoobj/cellsuno.cxx:2199-2211) records no prior state for removed lines.
-        # Resetting TopBorder2 first calls ClearItems on ATTR_BORDER (cellsuno.cxx:1814-1843),
-        # recording the full prior borders in the active undo group so Undo restores them.
+        # with an empty BorderLine2 removes that line, but on LibreOffice 26.8.3 Undo of TableBorder2
+        # does not bring back removed lines. Resetting TopBorder2 first calls ClearItems on ATTR_BORDER
+        # (sc/source/ui/unoobj/cellsuno.cxx:1814-1843), whose undo restores the prior borders.
         line = uno.createUnoStruct(
             "com.sun.star.table.BorderLine2",
             Color=color,

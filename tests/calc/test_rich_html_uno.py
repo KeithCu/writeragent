@@ -344,4 +344,5 @@ def test_insert_cell_html_other_sheet_keeps_active_sheet_and_selection_uno(ctx):
         assert ctrl.getActiveSheet().getName() == "Sales"
         sel_addr = ctrl.getSelection().getRangeAddress()
         assert (sel_addr.Sheet, sel_addr.StartColumn, sel_addr.StartRow) == (0, 2, 2)
-        assert costs.getCellRangeByName("A2").getString() == "H1" or costs.getCellRangeByName("A1").getString() == "H1"
+        assert costs.getCellRangeByName("A1").getString() == ""
+        assert costs.getCellRangeByName("A2").getString() == "H1"
