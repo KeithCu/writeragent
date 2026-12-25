@@ -376,3 +376,31 @@ def test_pivot_create_checks_default_sum_function() -> None:
     counted = copy.deepcopy(good)
     counted["by_sheet"]["Summary"]["pivots"][-1]["fields"][1]["function"] = "COUNT"
     assert not call.landed(v, counted)
+
+
+def test_replace_actions_skip_pivot_source_headers() -> None:
+    """replace_text and replace_all_sheets never pick pivot source header cells and return None when only headers remain."""
+    v = calc.sample_calc_snapshot()
+    headers = calc.pivot_header_cells(v)
+    assert ("Sales", "A1") in headers and ("Sales", "D1") in headers
+
+    # replace_all_sheets skips "Item" (Sales.A1 is a pivot header) and picks a non-header shared word ("Apples").
+    call_all = ca.REPLACE_ALL_SHEETS.make(v, _rng())
+    assert call_all is not None
+    assert call_all.args["search"] != "Item"
+    assert not (call_all.allowed.content & headers)
+
+    # replace_text skips all Sales pivot headers across seeds.
+    for sd in range(30):
+        call_one = calc.REPLACE_TEXT.make(v, random.Random(sd))
+        assert call_one is not None
+        assert not (call_one.allowed.content & headers)
+
+    # When only pivot header words remain as candidates, both actions return None.
+    only_headers = copy.deepcopy(v)
+    only_headers["by_sheet"]["Sales"]["cells"] = {
+        a: only_headers["by_sheet"]["Sales"]["cells"][a] for a in ("A1", "B1", "C1", "D1")
+    }
+    only_headers["by_sheet"]["Costs"]["cells"] = {"A1": only_headers["by_sheet"]["Costs"]["cells"]["A1"]}
+    assert ca.REPLACE_ALL_SHEETS.make(only_headers, _rng()) is None
+    assert calc.REPLACE_TEXT.make(only_headers, _rng()) is None

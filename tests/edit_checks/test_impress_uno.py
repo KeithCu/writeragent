@@ -49,6 +49,7 @@ from tests.edit_checks.impress_actions import (
     ALL_IMPRESS_ACTIONS,
     DRAW_KNOWN_FAILURES,
     IMPRESS_EXTRA_ACTIONS,
+    IMPRESS_SETUP_BEFORE,
     PPT_MASTER_TEMPLATE_FILL,
     SLIDE_ADD_LAYOUT_ACTIONS,
     SLIDE_ADD_START,
@@ -57,12 +58,6 @@ from tests.edit_checks.impress_actions import (
 from tests.edit_checks.impress_faults import IMPRESS_PLANTED_FAULTS
 
 _SEED = 7
-
-# Precondition tool calls for Impress actions whose target needs a second master or prior design.
-_IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
-    "slide_set_master": (("design_apply", {"design": "beehive"}),),
-    "design_apply_twice": (("design_apply", {"design": "beehive"}),),
-}
 
 # Skip per-layout .odp save/reopen for repetitive layout/transition variants beyond the
 # representative slide_add and transition actions so the full Impress suite stays under two minutes.
@@ -150,7 +145,7 @@ def _run_impress_actions(
         else:
             doc.getCurrentController().setCurrentPage(doc.getDrawPages().getByIndex(0))
             doc.getUndoManager().clear()
-        setup_calls = _IMPRESS_SETUP_BEFORE.get(action.name, ())
+        setup_calls = IMPRESS_SETUP_BEFORE.get(action.name, ())
         if setup_calls:
             apply_setup(ctx, doc, "impress", action.name, setup_calls)
             if design_saved_cache is None:

@@ -150,3 +150,111 @@ def test_impress_save_matches_slides_across_add_remove_move_and_multi_add() -> N
     lost_added = copy.deepcopy(add_2)
     lost_added["slides"][4]["notes"] = ""
     assert impress_save_differences([open_0, add_1, add_2], copy.deepcopy(open_0), lost_added) != []
+
+
+def test_impress_save_layout_and_transition_format_limits() -> None:
+    """Format-limited layout (5/34 -> 20) and transition reloads pass while real layout/transition losses fail."""
+    s0 = _slide("Overview")
+    open_0 = _snap([s0])
+
+    # Layout 5 (org_chart) -> 20 passes on both .odp and .pptx; layout 34 (six_objects) -> 20 passes only on .pptx.
+    for lid, odp_ok, pptx_ok in ((5, True, True), (34, False, True), (1, False, False)):
+        added_slide = _slide(None)
+        added_slide["layout"] = lid
+        open_1 = _snap([copy.deepcopy(s0), added_slide])
+        odp_1 = copy.deepcopy(open_1)
+        odp_1["slides"][1]["layout"] = 20
+        assert (impress_save_differences([open_0, open_1], copy.deepcopy(open_0), odp_1) == []) is odp_ok
+        pptx_1 = _pptx(open_1)
+        pptx_1["slides"][1]["layout"] = 20
+        assert (impress_save_differences([open_0, open_1], _pptx(open_0), pptx_1) == []) is pptx_ok
+
+    # Layout 5 reloading as an unrelated layout (1) still fails.
+    org_open = _snap([copy.deepcopy(s0), {**_slide(None), "layout": 5}])
+    org_wrong = copy.deepcopy(org_open)
+    org_wrong["slides"][1]["layout"] = 1
+    assert impress_save_differences([open_0, org_open], copy.deepcopy(open_0), org_wrong) != []
+
+    # Manual-advance Duration (Change=0) is omitted on both .odp and .pptx; Change=1 (auto) stays strict.
+    tr_manual = copy.deepcopy(open_0)
+    tr_manual["slides"][0]["transition"].update(Speed="FAST", TransitionDuration=1.0, Duration=5)
+    odp_manual = copy.deepcopy(tr_manual)
+    odp_manual["slides"][0]["transition"]["Duration"] = 1
+    assert impress_save_differences([open_0, tr_manual], copy.deepcopy(open_0), odp_manual) == []
+    # On .pptx with Effect=NONE and standard 1.0s duration, <p:transition> is omitted so baseline stays.
+    assert impress_save_differences([open_0, tr_manual], _pptx(open_0), _pptx(open_0)) == []
+
+    # Fail: auto-advance (Change=1) losing Duration fails on both .odp and .pptx.
+    tr_auto = copy.deepcopy(open_0)
+    tr_auto["slides"][0]["transition"].update(Change=1, Duration=5)
+    odp_auto_lost = copy.deepcopy(tr_auto)
+    odp_auto_lost["slides"][0]["transition"]["Duration"] = 1
+    assert impress_save_differences([open_0, tr_auto], copy.deepcopy(open_0), odp_auto_lost) != []
+    assert impress_save_differences([open_0, tr_auto], _pptx(open_0), _pptx(odp_auto_lost)) != []
+
+    # .odp with Effect=NONE quantizes TransitionDuration (1.5 -> 1.0 for FAST), while wrong Speed or Effect!=NONE fails.
+    tr_dur = copy.deepcopy(open_0)
+    tr_dur["slides"][0]["transition"].update(Speed="FAST", TransitionDuration=1.5)
+    odp_dur = copy.deepcopy(tr_dur)
+    odp_dur["slides"][0]["transition"]["TransitionDuration"] = 1.0
+    assert impress_save_differences([open_0, tr_dur], copy.deepcopy(open_0), odp_dur) == []
+
+    odp_wrong_speed = copy.deepcopy(odp_dur)
+    odp_wrong_speed["slides"][0]["transition"].update(Speed="SLOW", TransitionDuration=3.0)
+    assert impress_save_differences([open_0, tr_dur], copy.deepcopy(open_0), odp_wrong_speed) != []
+
+    dissolve_0 = copy.deepcopy(open_0)
+    dissolve_0["slides"][0]["transition"]["Effect"] = "DISSOLVE"
+    dissolve_1 = copy.deepcopy(dissolve_0)
+    dissolve_1["slides"][0]["transition"].update(Speed="FAST", TransitionDuration=1.5)
+    dissolve_odp_lost = copy.deepcopy(dissolve_1)
+    dissolve_odp_lost["slides"][0]["transition"]["TransitionDuration"] = 1.0
+    assert impress_save_differences([dissolve_0, dissolve_1], copy.deepcopy(dissolve_0), dissolve_odp_lost) != []
+
+    # On .pptx, non-standard 1.5s TransitionDuration even with Effect=NONE is exported and must not be lost.
+    assert impress_save_differences([open_0, tr_dur], _pptx(open_0), _pptx(open_0)) != []
+
+
+def test_impress_save_pptx_hidden_footer_and_fixed_date_shape() -> None:
+    """On .pptx, hidden footer text loss and fixed-date DateTimeShape reload pass, while visible footer loss, missing/wrong date, and .odp loss fail."""
+    s0 = _slide("Overview", footer="Confidential Deck")
+    open_0 = _snap([s0])
+
+    # Hidden footer: .pptx drops FooterText when IsFooterVisible=False; visible footer loss and .odp loss still fail.
+    hide_open = copy.deepcopy(open_0)
+    hide_open["slides"][0]["header_footer"]["IsFooterVisible"] = False
+    hide_pptx = _pptx(hide_open)
+    hide_pptx["slides"][0]["header_footer"]["FooterText"] = ""
+    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx) == []
+
+    hide_odp_lost = copy.deepcopy(hide_open)
+    hide_odp_lost["slides"][0]["header_footer"]["FooterText"] = ""
+    assert impress_save_differences([open_0, hide_open], copy.deepcopy(open_0), hide_odp_lost) != []
+
+    vis_open = copy.deepcopy(open_0)
+    vis_open["slides"][0]["header_footer"]["FooterText"] = "Updated Footer"
+    vis_pptx_lost = _pptx(vis_open)
+    vis_pptx_lost["slides"][0]["header_footer"]["FooterText"] = ""
+    assert impress_save_differences([open_0, vis_open], _pptx(open_0), vis_pptx_lost) != []
+
+    # Fixed date: .pptx reloads fixed DateTimeText as a DateTimeShape; missing or wrong date text still fails.
+    date_open = copy.deepcopy(open_0)
+    date_open["slides"][0]["header_footer"].update(DateTimeText="2026-12-22", IsDateTimeVisible=True, IsDateTimeFixed=True)
+    date_pptx = _pptx(date_open)
+    date_pptx["slides"][0]["header_footer"].update(DateTimeText="", IsDateTimeVisible=False)
+    dt_shape = {**_shape("PlaceHolder 2", text="2026-12-22"), "type": "DateTimeShape"}
+    date_pptx["slides"][0]["shapes"].append(dt_shape)
+    assert impress_save_differences([open_0, date_open], _pptx(open_0), date_pptx) == []
+
+    # Fail: date genuinely lost (no DateTimeShape) or wrong text in DateTimeShape or lost in .odp.
+    date_pptx_lost = copy.deepcopy(date_pptx)
+    date_pptx_lost["slides"][0]["shapes"].pop()
+    assert impress_save_differences([open_0, date_open], _pptx(open_0), date_pptx_lost) != []
+
+    date_pptx_wrong = copy.deepcopy(date_pptx)
+    date_pptx_wrong["slides"][0]["shapes"][-1]["text"][0]["text"] = "1999-01-01"
+    assert impress_save_differences([open_0, date_open], _pptx(open_0), date_pptx_wrong) != []
+
+    date_odp_lost = copy.deepcopy(date_open)
+    date_odp_lost["slides"][0]["header_footer"]["DateTimeText"] = ""
+    assert impress_save_differences([open_0, date_open], copy.deepcopy(open_0), date_odp_lost) != []

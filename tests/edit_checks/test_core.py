@@ -457,3 +457,39 @@ def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=silent_exec):
         f_missing = check_edits(None, doc_missing_undo, app, [action], check_save=False)
     assert [f.check for f in f_missing] == ["undo"]
+
+
+def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
+    """Call.skip_save_formats skips only that format while still failing other formats and non-skipping chains."""
+    app_docx_bad = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["a", "b"]})
+    app_odt_bad = _make_fake_app(saved_override={".odt": ["a", "b"], ".docx": ["a", "b"]})
+
+    skip_docx = Action(
+        name="refresh_like",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            skip_save_formats=frozenset({".docx"}),
+        ),
+    )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        # Skipping .docx passes when only .docx diverges.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx]) == []
+        # .odt is not skipped, so an .odt failure next to it still fails.
+        odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx])
+        assert [f.check for f in odt_fails] == ["save"] and "[.odt]" in odt_fails[0].details
+        # Without skip_save_formats (or in a chain with a normal edit), .docx divergence still fails.
+        normal_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [_edit_line_action(0, "A")])
+        assert [f.check for f in normal_fails] == ["save"] and "[.docx]" in normal_fails[0].details
+        chain_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")])
+        assert [f.check for f in chain_fails] == ["save"] and "[.docx]" in chain_fails[0].details
