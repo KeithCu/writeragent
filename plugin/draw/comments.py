@@ -24,11 +24,11 @@ from typing import TYPE_CHECKING, Any
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawCommentBase
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, iter_page_annotations, page_supports_annotations
 from plugin.framework.errors import make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
-from plugin.framework.uno_context import enum_has_more, uno_same
+from plugin.framework.uno_context import uno_same
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -61,36 +61,12 @@ def _annotation_xy(ann: Any) -> tuple[Any, Any]:
     return uno_read(lambda: pos.X, None), uno_read(lambda: pos.Y, None)
 
 
-def _page_supports_annotations(page: Any) -> bool:
-    # Live Impress/Draw pages implement offapi/com/sun/star/office/XAnnotationAccess.idl
-    # on SdGenericDrawPage (sd/source/ui/inc/unopage.hxx); drawing.DrawPage does not
-    # publish XAnnotationAccess as a service, so check the three IDL methods directly.
-    return (
-        hasattr(page, "createAnnotationEnumeration")
-        and hasattr(page, "createAndInsertAnnotation")
-        and hasattr(page, "removeAnnotation")
-    )
-
-
 def _annotations_unavailable(page_index: int) -> dict[str, Any]:
     return make_tool_error(
         "Page %d does not support comments (annotations)." % page_index,
         code="ANNOTATIONS_UNAVAILABLE",
         page=page_index,
     )
-
-
-def _iter_annotations_on_page(page: Any) -> list[Any]:
-    """Return annotations in ``createAnnotationEnumeration`` order.
-
-    That order is the ``index`` contract for ``page_comment_delete`` (see
-    ``offapi/com/sun/star/office/XAnnotationAccess.idl``).
-    """
-    enum = page.createAnnotationEnumeration()
-    items: list[Any] = []
-    while enum_has_more(enum):
-        items.append(enum.nextElement())
-    return items
 
 
 def _comment_row(page_index: int, index: int, ann: Any) -> dict[str, Any]:
@@ -125,9 +101,9 @@ def _collect_comments(
 ) -> tuple[list[tuple[int, int, Any]], dict[str, Any] | None]:
     rows: list[tuple[int, int, Any]] = []
     for page_index, page in page_targets:
-        if not _page_supports_annotations(page):
+        if not page_supports_annotations(page):
             return rows, _annotations_unavailable(page_index)
-        for idx, ann in enumerate(_iter_annotations_on_page(page)):
+        for idx, ann in enumerate(iter_page_annotations(page)):
             rows.append((page_index, idx, ann))
     return rows, None
 
@@ -228,7 +204,7 @@ class AddPageComment(ToolDrawCommentBase):
 
         bridge = DrawBridge(ctx.doc)
         page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        if not _page_supports_annotations(page):
+        if not page_supports_annotations(page):
             return _annotations_unavailable(actual_idx)
 
         text = normalize_linebreaks(raw_text)
@@ -245,7 +221,7 @@ class AddPageComment(ToolDrawCommentBase):
                 new_ann.Author = author_strip
             # Re-scan enumeration: PyUNO may hand back a different wrapper for the same UNO object
             # (plugin/framework/uno_context.py uno_same); do not assume "last index" after insert.
-            for idx, ann in enumerate(_iter_annotations_on_page(page)):
+            for idx, ann in enumerate(iter_page_annotations(page)):
                 if uno_same(ann, new_ann):
                     outcome["index"] = idx
                     outcome["author"] = uno_read(lambda: new_ann.Author, "") or ""
@@ -293,10 +269,10 @@ class DeletePageComment(ToolDrawCommentBase):
 
         bridge = DrawBridge(ctx.doc)
         page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        if not _page_supports_annotations(page):
+        if not page_supports_annotations(page):
             return _annotations_unavailable(actual_idx)
 
-        annotations = _iter_annotations_on_page(page)
+        annotations = iter_page_annotations(page)
         if index >= len(annotations):
             return self._tool_error(
                 "No comment at index %d on page %d." % (index, actual_idx),

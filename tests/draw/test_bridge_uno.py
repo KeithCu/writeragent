@@ -5,11 +5,15 @@
 """Native checks for slide insert index and chat-context page identity."""
 
 import json
+from unittest.mock import patch
+
+from com.sun.star.awt import Point, Size
+from com.sun.star.drawing.FillStyle import SOLID
+from com.sun.star.util import DateTime
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
-from com.sun.star.awt import Point, Size
 
 
 def _exec(doc, ctx, name, args):
@@ -217,3 +221,198 @@ def test_shape_text_and_has_text_on_impress_shapes(ctx, doc):
     assert page_shapes, "expected a PageShape on the Impress notes page"
     assert shape_has_text(page_shapes[0]) is False
     assert shape_text(page_shapes[0]) is None
+
+
+def _page_comments(page):
+    from plugin.draw.bridge import iter_page_annotations
+
+    out = []
+    for ann in iter_page_annotations(page):
+        dt = ann.DateTime
+        out.append((ann.Author, (dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes), ann.TextRange.getString()))
+    return out
+
+
+def _add_comment(page, author: str, text: str):
+    ann = page.createAndInsertAnnotation()
+    ann.Author = author
+    ann.DateTime = DateTime(0, 0, 15, 10, 25, 12, 2026, False)
+    ann.TextRange.setString(text)
+    return ann
+
+
+def _set_solid_bg(doc, page, color: int):
+    bg = doc.createInstance("com.sun.star.drawing.Background")
+    bg.setPropertyValue("FillStyle", SOLID)
+    bg.setPropertyValue("FillColor", color)
+    page.setPropertyValue("Background", bg)
+
+
+def _bg_color(page):
+    bg = page.getPropertyValue("Background")
+    return None if bg is None else int(bg.getPropertyValue("FillColor"))
+
+
+def _add_shape_animation(ctx, doc, page):
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.setPosition(Point(500, 500))
+    rect.setSize(Size(2000, 1000))
+    page.add(rect)
+    smgr = ctx.getServiceManager()
+    seq = smgr.createInstanceWithContext("com.sun.star.animations.SequenceTimeContainer", ctx)
+    anim = smgr.createInstanceWithContext("com.sun.star.animations.AnimateSet", ctx)
+    anim.Target = rect
+    anim.AttributeName = "Visibility"
+    anim.To = True
+    seq.appendChild(anim)
+    page.getAnimationNode().appendChild(seq)
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_keeps_comment_background_footer_hidden_and_animation(ctx, doc):
+    """Moving a slide keeps comments, footer/date/number, red background, hidden flag, notes, transition, and animation."""
+    from plugin.draw.bridge import notes_text, set_notes_text
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    _add_comment(p0, "Alice", "Slide 1 note")
+    p0.setPropertyValue("FooterText", "Footer One")
+    p0.setPropertyValue("IsFooterVisible", True)
+    p0.setPropertyValue("DateTimeText", "2026-12-25")
+    p0.setPropertyValue("IsDateTimeVisible", True)
+    p0.setPropertyValue("IsDateTimeFixed", True)
+    p0.setPropertyValue("IsPageNumberVisible", True)
+    p0.setPropertyValue("Visible", False)
+    _set_solid_bg(doc, p0, 0xFF0000)
+    set_notes_text(p0, "Speaker note 1")
+    p0.setPropertyValue("Effect", 1)
+    _add_shape_animation(ctx, doc, p0)
+
+    moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+    assert moved.get("status") == "ok", moved
+
+    dest = pages.getByIndex(2)
+    assert _page_comments(dest) == [("Alice", (2026, 12, 25, 10, 15), "Slide 1 note")]
+    assert dest.getPropertyValue("FooterText") == "Footer One"
+    assert dest.getPropertyValue("IsFooterVisible") is True
+    assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
+    assert dest.getPropertyValue("IsDateTimeVisible") is True
+    assert dest.getPropertyValue("IsDateTimeFixed") is True
+    assert dest.getPropertyValue("IsPageNumberVisible") is True
+    assert dest.getPropertyValue("Visible") is False
+    assert _bg_color(dest) == 0xFF0000
+    assert notes_text(dest) == "Speaker note 1"
+    assert dest.getAnimationNode().hasElements() is True
+
+    first = pages.getByIndex(0)
+    assert _page_comments(first) == []
+    assert first.getPropertyValue("FooterText") == ""
+    assert first.getPropertyValue("Visible") is True
+    assert _bg_color(first) is None
+    assert first.getAnimationNode().hasElements() is False
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_add_page_zero_keeps_existing_comment_background_footer_and_hidden(ctx, doc):
+    """Inserting a slide at index 0 shifts the old first slide's comment, footer, background, and hidden mark to index 1."""
+    pages = doc.getDrawPages()
+    first = pages.getByIndex(0)
+    _add_comment(first, "Bob", "Keep on original")
+    first.setPropertyValue("FooterText", "Original footer")
+    first.setPropertyValue("IsFooterVisible", True)
+    first.setPropertyValue("Visible", False)
+    _set_solid_bg(doc, first, 0xCC0000)
+
+    added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+    assert added.get("status") == "ok", added
+    assert added.get("active_page_index") == 0, added
+
+    new_first = pages.getByIndex(0)
+    assert _page_comments(new_first) == []
+    assert new_first.getPropertyValue("FooterText") == ""
+    assert new_first.getPropertyValue("Visible") is True
+    assert _bg_color(new_first) is None
+
+    shifted = pages.getByIndex(1)
+    assert _page_comments(shifted) == [("Bob", (2026, 12, 25, 10, 15), "Keep on original")]
+    assert shifted.getPropertyValue("FooterText") == "Original footer"
+    assert shifted.getPropertyValue("IsFooterVisible") is True
+    assert shifted.getPropertyValue("Visible") is False
+    assert _bg_color(shifted) == 0xCC0000
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_fallback_carries_comments_footer_and_visible(ctx, doc):
+    """When native move is unavailable, fallback exchange carries comments, footer/date/number, and Visible."""
+    from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    _add_comment(p0, "Carol", "Fallback comment")
+    p0.setPropertyValue("FooterText", "Fallback footer")
+    p0.setPropertyValue("IsFooterVisible", True)
+    p0.setPropertyValue("DateTimeText", "2026-12-25")
+    p0.setPropertyValue("IsDateTimeVisible", True)
+    p0.setPropertyValue("IsDateTimeFixed", True)
+    p0.setPropertyValue("IsPageNumberVisible", True)
+    p0.setPropertyValue("Visible", False)
+
+    bridge = DrawBridge(doc, ctx=ctx)
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        assert bridge.move_slide(0, 2) is True
+
+    dest = pages.getByIndex(2)
+    assert _page_comments(dest) == [("Carol", (2026, 12, 25, 10, 15), "Fallback comment")]
+    assert dest.getPropertyValue("FooterText") == "Fallback footer"
+    assert dest.getPropertyValue("IsFooterVisible") is True
+    assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
+    assert dest.getPropertyValue("IsDateTimeVisible") is True
+    assert dest.getPropertyValue("IsDateTimeFixed") is True
+    assert dest.getPropertyValue("IsPageNumberVisible") is True
+    assert dest.getPropertyValue("Visible") is False
+    assert _page_comments(pages.getByIndex(0)) == []
+    assert pages.getByIndex(0).getPropertyValue("FooterText") == ""
+    assert pages.getByIndex(0).getPropertyValue("Visible") is True
+
+    # Also pin fallback refusal for animations on Impress.
+    _add_shape_animation(ctx, doc, pages.getByIndex(0))
+    refused = False
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        try:
+            bridge.move_slide(0, 1)
+        except SlideMoveUnsupportedError as exc:
+            refused = "animations" in str(exc)
+    assert refused, "fallback must refuse moving a slide with animations"
+
+
+@native_test
+@with_native_doc("draw")
+def test_draw_fallback_carries_comments_and_refuses_background(ctx, doc):
+    """Headless Draw uses fallback: comments move along, while a custom background refuses the move."""
+    pages = doc.getDrawPages()
+    pages.insertNewByIndex(0)
+    p0 = pages.getByIndex(0)
+    p0.Name = "One"
+    pages.getByIndex(1).Name = "Two"
+    _add_comment(p0, "Dana", "Draw comment")
+
+    moved = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1}, doc_type="draw")
+    moved_data = moved if isinstance(moved, dict) else json.loads(moved)
+    assert moved_data.get("status") == "ok", moved_data
+    assert _page_comments(pages.getByIndex(1)) == [("Dana", (2026, 12, 25, 10, 15), "Draw comment")]
+    assert _page_comments(pages.getByIndex(0)) == []
+
+    _set_solid_bg(doc, pages.getByIndex(1), 0x0088FF)
+    refused = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 1, "to_page": 0}, doc_type="draw")
+    refused_data = refused if isinstance(refused, dict) else json.loads(refused)
+    assert refused_data.get("status") == "error", refused_data
+    assert "background" in (refused_data.get("message") or "").lower(), refused_data
+    assert _names(pages) == ["Two", "One"]
+    assert _bg_color(pages.getByIndex(1)) == 0x0088FF
