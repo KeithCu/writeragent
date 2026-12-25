@@ -1168,7 +1168,20 @@ def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
     assert chk_model.HelpText == "Speak responses aloud (TTS)"
     chk_voice.getPeer.return_value.setProperty.assert_any_call("AccessibleName", "Speak responses aloud (TTS)")
 
-    xdl_path = Path(__file__).resolve().parents[2] / "extension" / "Dialogs" / "ChatPanelDialog.xdl"
+    root = Path(__file__).resolve().parents[2]
+    # Repo: extension/Dialogs/; make release bundle: Dialogs/ at OXT root.
+    xdl_path = next(
+        (
+            candidate
+            for candidate in (
+                root / "extension" / "Dialogs" / "ChatPanelDialog.xdl",
+                root / "Dialogs" / "ChatPanelDialog.xdl",
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    assert xdl_path is not None, "ChatPanelDialog.xdl not found"
     dlg_ns = "{http://openoffice.org/2000/dialog}"
     chk_elem = ET.parse(xdl_path).getroot().find(f".//{dlg_ns}checkbox[@{dlg_ns}id='chk_voice']")
     assert chk_elem is not None

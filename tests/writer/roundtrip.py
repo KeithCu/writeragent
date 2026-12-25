@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import copy
 import functools
-import html as html_mod
 import math
 import os
 import re
@@ -68,6 +67,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
 from tests.writer.doc_builders import accept_all_changes, body_elements, body_paragraphs, reject_all_changes
+from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 RoundTripOp = Literal[
     "full", "search", "edit3", "range", "plain", "paragraph", "list", "span", "header", "footer"
@@ -221,6 +221,17 @@ _TABLE_PROPS = (
 _CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
+_PAGE_STYLE_PROPS = (
+    "Width",
+    "Height",
+    "IsLandscape",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "HeaderIsOn",
+    "FooterIsOn",
+)
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
 _REPLACE_GUARDS = frozenset({
     "DOCUMENT_INDEX",
@@ -247,9 +258,6 @@ _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
     "span": _REPLACE_GUARDS | _REDLINE_GUARDS,
 }
 _TABLE = "com.sun.star.text.TextTable"
-_PDIV = "<!--Next 'div' was a 'text:p'.-->"
-_TAG_RE = re.compile(r"<!--.*?-->|<(/?)([A-Za-z][A-Za-z0-9]*)\b[^>]*?(/?)>", re.S)
-_VOID_TAGS = frozenset({"img", "br", "hr", "col", "meta", "input"})
 _WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _ASCII_FOLD = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2013": "-", "\u2014": "-", "\t": " "})
 
@@ -359,6 +367,10 @@ def _field_services(field: Any) -> tuple[str, ...]:
     )
 
 
+def _field_key_props(field: Any) -> tuple[tuple[str, Any], ...]:
+    return tuple((p, v) for p in _FIELD_KEY_PROPS if (v := _get(field, p)) is not None)
+
+
 def _paragraph(
     para: Any,
     lists: dict[str, int],
@@ -387,7 +399,7 @@ def _paragraph(
             runs.append(("Footnote", note.getAnchor().getString(), note.getText().getString()))
         elif kind == "TextField":
             field = portion.getPropertyValue("TextField")
-            runs.append(("TextField", _field_services(field), field.getPresentation(False)))
+            runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
         elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
             runs.append(("Annotation", _get(field, "Author"), _get(field, "Content"), bool(_get(field, "ParentName"))))
@@ -470,21 +482,35 @@ def _elements(
     return body
 
 
-def _is_range_anchor(anchor: Any) -> bool:
+def is_range_anchor(anchor: Any) -> bool:
+    """True when *anchor* spans at least one character or non-collapsed range."""
     if anchor.getString():
         return True
     return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
 
 
-def _page_regions(
+def comment_tuple(field: Any) -> tuple[Any, Any, bool, str, bool]:
+    """Snapshot tuple ``(author, content, is_reply, marked_text, is_range)`` for an annotation field."""
+    anchor = field.getAnchor()
+    return (
+        _get(field, "Author"),
+        _get(field, "Content"),
+        bool(_get(field, "ParentName")),
+        anchor.getString(),
+        is_range_anchor(anchor),
+    )
+
+
+def _page_styles_and_regions(
     doc: Any,
     body: list[dict[str, Any]],
     first_page_style: Any,
     lists: dict[str, int],
     named_lists: frozenset[str],
     include_direct: bool,
-) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    page_styles: dict[str, dict[str, Any]] = {}
+    regions: dict[str, Any] = {}
     styles = doc.getStyleFamilies().getByName("PageStyles")
     queue: list[str] = []
     if isinstance(first_page_style, str) and first_page_style:
@@ -502,6 +528,7 @@ def _page_regions(
             continue
         seen.add(style_name)
         style = styles.getByName(style_name)
+        page_styles[style_name] = {prop: _get(style, prop) for prop in _PAGE_STYLE_PROPS}
         follow = _get(style, "FollowStyle")
         if isinstance(follow, str) and follow and follow not in seen:
             queue.append(follow)
@@ -517,8 +544,8 @@ def _page_regions(
                 except UnknownPropertyException:
                     continue
                 if region is not None:
-                    out[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
-    return out
+                    regions[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
+    return page_styles, regions
 
 
 def _project_basic_runs(runs: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
@@ -574,7 +601,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     bm_coll = doc.getBookmarks()
     for name in bm_coll.getElementNames():
         anchor = bm_coll.getByName(name).getAnchor()
-        bookmarks[name] = (_is_range_anchor(anchor), anchor.getString())
+        bookmarks[name] = (is_range_anchor(anchor), anchor.getString())
 
     sections: dict[str, tuple[Any, Any, int]] = {}
     sec_coll = doc.getTextSections()
@@ -608,6 +635,9 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
+        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
+        if shp is None:
+            continue
         name = shp.getName()
         # A picture in a header can be listed once per page.
         if shp.getShapeType() == "FrameShape":
@@ -629,20 +659,15 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         fld = fenum.nextElement()
         services = _field_services(fld)
         if "Annotation" in services:
-            anchor = fld.getAnchor()
-            comments.append((
-                _get(fld, "Author"),
-                _get(fld, "Content"),
-                bool(_get(fld, "ParentName")),
-                anchor.getString(),
-                _is_range_anchor(anchor),
-            ))
+            comments.append(comment_tuple(fld))
         else:
-            kprops = tuple((p, v) for p in _FIELD_KEY_PROPS if (v := _get(fld, p)) is not None)
-            fields.append((services, fld.getPresentation(False), kprops))
+            fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
 
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
+    page_styles, page_regions = _page_styles_and_regions(
+        doc, body, first_page_style, lists, named_lists, include_direct
+    )
 
     return {
         "direct_pairs": include_direct,
@@ -658,7 +683,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "fields": sorted(fields, key=repr),
         "comments": sorted(comments, key=repr),
         "first_page_style": first_page_style,
-        "page_regions": _page_regions(doc, body, first_page_style, lists, named_lists, include_direct),
+        "page_styles": page_styles,
+        "page_regions": page_regions,
         "redlines": doc.getRedlines().getCount(),
     }
 
@@ -753,13 +779,13 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
     return tuple(sorted(seen.items()))
 
 
-def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for item in elements:
         if "table" in item:
             table: dict[str, Any] = {name: item[name] for name in _VISIBLE_TABLE}
             table["cells"] = [
-                (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, _visible_elements(els))
+                (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, visible_elements(els))
                 for name, _text, cprops, els in item["cells"]
             ]
             out.append(table)
@@ -785,6 +811,9 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         runs.append(("text", look, part))
             elif run[0] == "object":
                 runs.append((run[0], run[1], *run[3:]))
+            elif run[0] == "TextField":
+                # Keep only service names and shown text; hidden field properties stay in raw snapshot().
+                runs.append(run[:3])
             elif run[0] not in _UNSEEN_PORTIONS:
                 runs.append(run)
         while runs and runs[-1][0] == "text" and not runs[-1][2].strip(" \t") and not _MARKS_BLANKS & dict(runs[-1][1]).keys():
@@ -804,114 +833,23 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
     notes and field results stay, because a reader meets them.
     """
     return {
-        "body": _visible_elements(snap["body"]),
-        "notes": [(kind, label, _visible_elements(els)) for kind, label, els in snap["notes"]],
+        "body": visible_elements(snap["body"]),
+        "notes": [(kind, label, visible_elements(els)) for kind, label, els in snap["notes"]],
         "sections": sorted(((shown, cols) for shown, _locked, cols in snap["sections"].values()), key=repr),
-        "frames": sorted(((anchor, _visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
+        "frames": sorted(((anchor, visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
         "graphics": sorted((g[1:] for g in snap["graphics"]), key=repr),
         "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
         "shapes": snap["shapes"],
         "indexes": len(snap["indexes"]),
         "fields": sorted((shown for _services, shown, _props in snap["fields"]), key=repr),
         "comments": snap["comments"],
-        "page_regions": {name: _visible_elements(els) for name, els in snap["page_regions"].items()},
+        "page_styles": snap["page_styles"],
+        "page_regions": {name: visible_elements(els) for name, els in snap["page_regions"].items()},
     }
 
 
 def content_str(content: Any) -> str:
     return "\n".join(content) if isinstance(content, list) else str(content or "")
-
-
-def _parse_elements(html: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    stack: list[int] = []
-    for m in _TAG_RE.finditer(html):
-        if m.group(0).startswith("<!--"):
-            continue
-        close, tag, selfclose = m.group(1), m.group(2).lower(), m.group(3)
-        if close:
-            while stack:
-                idx = stack.pop()
-                out[idx]["end"] = m.end()
-                if out[idx]["tag"] == tag:
-                    break
-            continue
-        out.append({"tag": tag, "start": m.start(), "end": m.end(), "open": m.group(0), "depth": len(stack), "parent": stack[-1] if stack else None})
-        if not selfclose and tag not in _VOID_TAGS:
-            stack.append(len(out) - 1)
-    return out
-
-
-def _find_in_text(html: str, needle: str, start: int, end: int) -> int:
-    """``html.find`` that skips hits inside a tag, such as the same words in a link's address."""
-    pos = html.find(needle, start, end)
-    while pos >= 0 and html.rfind("<", 0, pos) > html.rfind(">", 0, pos):
-        pos = html.find(needle, pos + 1, end)
-    return pos
-
-
-def block_span_for(
-    html: str, needle: str, *, search_from: int = 0, search_to: int | None = None
-) -> tuple[int, int, str] | None:
-    """Return ``(start, end, block_html)`` for the outermost block holding *needle* (wrapping ``<li>`` in its list tag)."""
-    hi = len(html) if search_to is None else search_to
-    els = _parse_elements(html)
-    candidates = [
-        e for e in els
-        if e["start"] >= search_from and e["end"] <= hi
-        and (e["tag"] == "p" or re.fullmatch(r"h[1-6]", e["tag"]) or (e["tag"] == "div" and "data-lo-style=" in e["open"]))
-    ]
-    norm_needle = needle.replace("\xa0", " ")
-    chosen: dict[str, Any] | None = None
-    pos = _find_in_text(html, needle, search_from, hi)
-    if pos < 0:
-        pos = _find_in_text(html, html_mod.escape(needle, quote=False), search_from, hi)
-    if pos >= 0:
-        holds = [e for e in candidates if e["start"] <= pos < e["end"]]
-        if holds:
-            chosen = min(holds, key=lambda x: x["depth"])
-    if chosen is None:
-        # Match against tag-stripped text (stripping ruby readings and normalising whitespace)
-        # when inline markup splits *needle* or HTML normalises leading/tab spaces.
-        norm_ws = re.sub(r"[ \t]+", " ", norm_needle).strip()
-        for el in candidates:
-            chunk = re.sub(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", "", html[el["start"]:el["end"]], flags=re.S)
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", chunk)).replace("\xa0", " ")
-            if norm_needle in plain or (norm_ws and norm_ws in re.sub(r"[ \t]+", " ", plain).strip()):
-                chosen = el
-                break
-    if chosen is None and len(norm_needle.strip()) >= 8:
-        # Fallback when an inline annotation/footnote body sits inside the paragraph text.
-        stripped = norm_needle.strip()
-        head, tail = stripped[:5], stripped[-5:]
-        for el in candidates:
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", html[el["start"]:el["end"]])).replace("\xa0", " ")
-            hpos = plain.find(head)
-            if hpos >= 0 and plain.find(tail, hpos + len(head)) >= 0:
-                chosen = el
-                break
-    if chosen is None:
-        return None
-    parent = els[chosen["parent"]] if chosen["parent"] is not None else None
-    if parent is not None and parent["tag"] == "li" and parent["parent"] is not None:
-        lst = els[parent["parent"]]
-        wrapped = f"{lst['open']}{html[parent['start']:parent['end']]}</{lst['tag']}>"
-        return parent["start"], parent["end"], wrapped
-    start = chosen["start"]
-    lead = html[:start].rstrip()
-    if lead.endswith(_PDIV):
-        start = len(lead) - len(_PDIV)
-    return start, chosen["end"], html[start:chosen["end"]]
-
-
-def _replace_in_html_text(fragment: str, old: str, new: str) -> str | None:
-    """Replace the first occurrence of *old* with *new* in HTML text nodes only (never inside tags/attributes)."""
-    parts = re.split(r"(<[^>]+>)", fragment)
-    for idx in range(0, len(parts), 2):
-        if old in parts[idx]:
-            parts[idx] = parts[idx].replace(old, new, 1)
-            return "".join(parts)
-    return None
 
 
 def _balance_list_slice(raw_slice: str, first_block: str, last_block: str) -> str:
@@ -1367,7 +1305,7 @@ def _run_edit3(
         raise RoundtripMismatchError(f"edit3 could not locate 3 blocks around [{idx}] in read:\n{html[:600]}")
 
     mid_orig = html[s_mid[0]:s_mid[1]]
-    mid_edited = _replace_in_html_text(mid_orig, old_word, new_word)
+    mid_edited = replace_in_html_text(mid_orig, old_word, new_word)
     if mid_edited is None:
         raise RoundtripMismatchError(f"edit3 word {old_word!r} missing from middle block text:\n{mid_orig[:400]}")
     raw_edited = html[s_first[0]:s_mid[0]] + mid_edited + html[s_mid[1]:s_last[1]]

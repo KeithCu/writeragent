@@ -201,7 +201,7 @@ def test_execute_named_image_missing_is_clear_error(doc_type, expected_source):
     assert "Missing" in res["message"]
     assert expected_source in res["message"]
     if doc_type == "draw":
-        assert "image_list" not in res["message"]
+        assert "image_list" in res["message"]
 
 
 def test_execute_selection_none_is_clear_error():
@@ -209,7 +209,8 @@ def test_execute_selection_none_is_clear_error():
         res = GetImage().execute(_tctx(FakeDrawDoc()), selection=True)
     assert res["status"] == "error"
     assert "No image selected" in res["message"]
-    assert "image_list" not in res["message"]
+    assert "shape_get_tree" in res["message"]
+    assert "image_list" in res["message"]
 
     fake_obj = object()
     with (
@@ -219,7 +220,8 @@ def test_execute_selection_none_is_clear_error():
         res = GetImage().execute(_tctx(FakeDrawDoc()), selection=True)
     assert res["status"] == "error"
     assert "No image selected" in res["message"]
-    assert "image_list" not in res["message"]
+    assert "shape_get_tree" in res["message"]
+    assert "image_list" in res["message"]
 
 
 def test_writer_page_store_disposal_propagates():

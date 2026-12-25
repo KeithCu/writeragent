@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 from plugin.framework.constants import AUTO_IMPORTS
 from plugin.scripting.import_policy import (
     format_matplotlib_plot_hint,
@@ -125,10 +129,17 @@ def test_python_sub_agent_uses_compact_import_policy() -> None:
         assert "Blocked networking" not in hint
 
 
+def test_import_policy_does_not_load_the_engine() -> None:
+    """The host imports it on LibreOffice's own Python, and ``_gates`` does not load on 3.9 (LibreOffice 24.8)."""
+    code = "import sys, plugin.scripting.import_policy; print('plugin.contrib.compiled_python_executor._gates' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[2], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
 def test_venv_policy_lists_blocked_syntax() -> None:
     import ast
     from plugin.contrib.compiled_python_executor._gates import BASE_SYNTAX
-    from plugin.scripting.import_policy import BLOCKED_SYNTAX_LABELS
+    from plugin.contrib.compiled_python_executor.policy import BLOCKED_SYNTAX_LABELS
     from plugin.contrib.compiled_python_executor.executor import EXTRA_SYNTAX
 
     def _subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:

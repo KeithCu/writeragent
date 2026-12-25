@@ -2241,6 +2241,11 @@ def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) 
     return "".join(out)
 
 
+def read_field_span(field: Any, title: str, model: Any) -> str:
+    """Return the empty *title* span, with its ``data-*`` attributes, that a read emits for live *field*."""
+    return _inject_header_field_attributes(f'<span title="{title}"/>', [_header_field_props(field, title, model)])
+
+
 def _with_field_attributes(content: str, model: Any, text_obj: Any) -> str:
     """Add data-* field attributes to *content* exported from *text_obj*.
 

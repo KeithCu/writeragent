@@ -64,11 +64,13 @@ from plugin.writer.replace_refusals import (
     unrecorded_replace_refusals,
 )
 
+from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
+    TablesKeptApart,
     cell_hosted_table_names,
     cell_plain_siblings,
     host_paragraphs,
@@ -116,6 +118,17 @@ _ROW_INSERTION_REFUSAL = (
     "Changes off, writing into it would keep the row when the user rejects that insertion, so the cell was not "
     "changed. Tell the user; with Track Changes on the write is recorded and rejecting the insertion still "
     "removes the row. Do not accept or reject the insertion yourself."
+)
+_SELECTION_NOT_TEXT = (
+    "The selection is not text (a frame, shape, other object or block of cells is selected); nothing was changed. "
+    "Put the cursor in the body text, or pass parent and cell to nest the table in an existing table cell."
+)
+_CURSOR_NOT_IN_BODY = (
+    "table_insert only inserts into body text, but the cursor is elsewhere: %s. Nothing was changed. "
+    "Move the cursor into the body text, or pass parent and cell to nest the table in an existing table cell. "
+    "For a table in a header or footer, use page_set_header_footer_text (page toolset, "
+    "delegate_to_subagent domain='page') with the region's full HTML including the <table> "
+    "(it replaces the region, so read it with page_get_header_footer_text first)."
 )
 
 
@@ -1207,8 +1220,21 @@ class TableInsert(ToolWriterTableBase):
                     return lock.error()
             else:
                 cursor = request_selection_range(ctx)
-                if cursor is not None and (lock := edit_lock(doc, cursor)) is not None:
-                    return lock.error()
+                if cursor is not None:
+                    # SwXTextViewCursor::getText (sw/source/uibase/uno/unotxvw.cxx) raises when a frame,
+                    # shape or block of cells is selected.
+                    if uno_read(lambda: cursor.getText(), None) is None:
+                        return self._tool_error(_SELECTION_NOT_TEXT, code="SELECTION_NOT_TEXT")
+                    # The body's insertTextContent raises "text interface and cursor not related" for a
+                    # cursor in any other XText (SwXText::insertTextContent, sw/source/core/unocore/unotext.cxx).
+                    # An index is part of the body text, so has_indexes=False leaves it labelled "body".
+                    location = describe_match_location(cursor, doc, has_indexes=False)
+                    if location != "body":
+                        return self._tool_error(_CURSOR_NOT_IN_BODY % location, code="CURSOR_NOT_IN_BODY")
+                    # After the location check: unprotecting a cell or header section would not make
+                    # the insert possible there, so only a protected place in the body asks for it.
+                    if (lock := edit_lock(doc, cursor)) is not None:
+                        return lock.error()
             written_cells = 0
             created_name = ""
 
@@ -1218,26 +1244,13 @@ class TableInsert(ToolWriterTableBase):
                 table.initialize(rows, columns)
                 if host is not None:
                     # After existing cell text so setString-refuse still applies to the host.
-                    host.insertTextContent(host.getEnd(), table, False)
+                    with TablesKeptApart(doc):
+                        host.insertTextContent(host.getEnd(), table, False)
                 else:
                     text = doc.getText()
                     target = cursor if cursor is not None else text.getEnd()
-                    try:
+                    with TablesKeptApart(doc):
                         text.insertTextContent(target, table, False)
-                    except Exception as exc:
-                        if is_disposal(exc):
-                            raise
-                        # Body XText + cursor already in a cell: do not guess a nest target.
-                        # doc.getText().insertTextContent(cursor, table) raises when the
-                        # cursor already sits in a nested XText (table cell, frame):
-                        # "End of content node doesn't have the proper start node".
-                        msg = str(exc).lower()
-                        if "start node" in msg and "content node" in msg:
-                            raise ValueError(
-                                "Cannot insert a table at the cursor (it is probably inside a cell). "
-                                "Pass parent and cell to nest, or move the cursor out of the table."
-                            )
-                        raise
 
                 if data:
                     written_cells = fill_table_cells(table, data)

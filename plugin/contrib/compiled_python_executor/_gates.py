@@ -38,7 +38,7 @@ import typing
 import functools
 import weakref
 from collections import ChainMap
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import Field as _DataclassField
 from dataclasses import dataclass
 from functools import wraps
@@ -110,10 +110,13 @@ ALLOWED_DUNDER_ATTRIBUTES = frozenset({
 
 _PRINT_OUTPUTS_KEY = object()
 
-# WriterAgent local patch (2026-11): exception __dict__ key for the user frames, innermost
-# first: a list of ((function name, source, filename), node). Written through __dict__ so
-# an exception class that refuses setattr (a frozen dataclass) still records.
-_USER_FRAMES_ATTR = "_script_user_frames"
+# A script's exception class can define these names itself, and what it gives need not have an end. The slots of
+# BaseException hold the real chain. CPython keeps a traceback free of loops, and an exception chain made with
+# ``raise a from b`` can only come back to an exception already seen.
+_real_traceback = BaseException.__dict__["__traceback__"].__get__
+_real_cause = BaseException.__dict__["__cause__"].__get__
+_real_context = BaseException.__dict__["__context__"].__get__
+_real_suppress_context = BaseException.__dict__["__suppress_context__"].__get__
 USER_CODE_FILE = "<sandbox>"
 _EARLIER_CELL_FILE = "<earlier cell>"
 # WriterAgent local patch (2026-11): CPython's chained-exception connector lines.
@@ -121,19 +124,28 @@ _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the followin
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
 
 
-# WriterAgent local patch (2026-12): imported by _validate.py and executor.py;
+# WriterAgent local patch (2026-12): imported by _validate.py, _rewrite.py and executor.py;
 # str.splitlines also breaks on form feed and Unicode separators, which CPython does
 # not count as line ends.
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
+def _type_name(exc: BaseException) -> str:
+    """The name of the class of *exc*, as a plain ``str`` and without running code of the script.
+
+    A metaclass can override the lookup, and ``type(name, bases, namespace)`` keeps a *name* of the script's own
+    subclass of ``str``, whose ``__format__`` would run in an f-string.
+    """
+    return str.__str__(type.__dict__["__name__"].__get__(type(exc)))
+
+
+# The script's frames of one exception, innermost first: ((function name, source, filename), node).
+_UserFrames = Sequence[tuple[tuple[str, str, str], "ast.stmt | ast.expr | ast.excepthandler"]]
+
+
 # WriterAgent local patch (2026-11): format one exception's user frames and walk chained exceptions.
-def _format_user_frames(
-    exc: BaseException,
-    frames: list[tuple[tuple[str, str, str], ast.stmt | ast.expr | ast.excepthandler]],
-    code: str,
-) -> str:
-    """CPython-style traceback of the user frames recorded on *exc*, outermost first.
+def _format_user_frames(exc: BaseException, frames: _UserFrames, code: str) -> str:
+    """CPython-style traceback of *exc* with its user *frames*, outermost first.
 
     Consecutive entries at one line of one function (recursion) print three times,
     then "[Previous line repeated N more times]", as CPython prints them. An
@@ -152,18 +164,23 @@ def _format_user_frames(
         if count > 3:
             lines.append(f"  [Previous line repeated {count - 3} more times]")
     try:
-        message = str(exc)
+        # str.__str__ makes a plain str, also when the script's __str__ returns its own subclass (see _type_name).
+        message = str.__str__(str(exc))
     except (*_TRACED_ERRORS, SystemExit):
         # A user-defined __str__ can raise, hit the engine's expired deadline (ExecutionTimeoutError is a BaseException,
         # not Exception) or exit, which would end the embedding program. CPython prints this text (traceback.py, _safe_string).
         message = "<exception str() failed>"
-    lines.append(f"{type(exc).__name__}: {message}" if message else type(exc).__name__)
+    name = _type_name(exc)
+    lines.append(f"{name}: {message}" if message else name)
     return "\n".join(lines)
 
 
 # WriterAgent local patch (2026-11): walk chained exceptions oldest-first without leaking host frames.
-def _format_user_traceback(exc: BaseException, code: str) -> str:
+def _format_user_traceback(exc: BaseException, code: str, frames_of: Mapping[int, _UserFrames]) -> str:
     """CPython-style traceback of *exc* and the exceptions it chains from, oldest first.
+
+    *frames_of* has the user frames by the ``id`` of the exception. They are not kept on the exception, where the
+    script could put its own.
 
     Exceptions without user frames (raised and caught inside the executor or a
     library) are walked through but not printed, so no host path can appear. An
@@ -176,17 +193,18 @@ def _format_user_traceback(exc: BaseException, code: str) -> str:
     separator = ""
     while link is not None and id(link) not in seen:
         seen.add(id(link))
-        frames = link.__dict__.get(_USER_FRAMES_ATTR)
+        frames = frames_of.get(id(link))
         if frames or (blocks and frames is not None):
             blocks.append(_format_user_frames(link, frames, code) + separator)
             separator = _CAUSE_SEPARATOR
         elif not blocks:
             return ""
-        if link.__cause__ is not None:
-            link = link.__cause__
+        cause = _real_cause(link)
+        if cause is not None:
+            link = cause
         else:
             separator = _CONTEXT_SEPARATOR
-            link = None if link.__suppress_context__ else link.__context__
+            link = None if _real_suppress_context(link) else _real_context(link)
     return "".join(reversed(blocks))
 
 
@@ -1114,6 +1132,13 @@ _DANGEROUS_SYS_FUNCTIONS = frozenset({
     "remote_exec", "_settraceallthreads", "_setprofileallthreads", "_dump_tracelets",
     "_clear_type_descriptors",
 })
+# These install the same hooks as their sys namesakes, for every thread the worker starts later. A hook that a script
+# leaves behind would end the threads of later runs, so whatever opens the sys functions opens these too.
+_DANGEROUS_THREADING_FUNCTIONS = frozenset({
+    "settrace", "setprofile", "settrace_all_threads", "setprofile_all_threads",
+})
+# These hand out any object in the worker, the records of the sandbox itself included.
+_DANGEROUS_GC_FUNCTIONS = frozenset({"get_objects", "get_referrers", "get_referents"})
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({
@@ -1219,8 +1244,13 @@ def _check_dangerous_value(val: Any, authorized_imports: list[str] | None = None
             if root == "builtins" and fn_name in _DANGEROUS_BUILTIN_FUNCTIONS:
                 if "builtins" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
-            if root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS:
+            if (root == "sys" and fn_name in _DANGEROUS_SYS_FUNCTIONS) or (
+                root == "threading" and fn_name in _DANGEROUS_THREADING_FUNCTIONS
+            ):
                 if "sys" not in extras_roots:
+                    raise InterpreterError(f"Forbidden access to function: {fn_name}")
+            if root == "gc" and fn_name in _DANGEROUS_GC_FUNCTIONS:
+                if "gc" not in extras_roots:
                     raise InterpreterError(f"Forbidden access to function: {fn_name}")
 
             if open_roots.isdisjoint(("os", "subprocess", "multiprocessing", "pty")):
@@ -1260,7 +1290,7 @@ def check_safer_result(result: Any, authorized_imports: list[str] | None = None)
     if result is operator.attrgetter or result is operator.methodcaller:
         raise InterpreterError(f"Forbidden access to operator dispatch type: {getattr(result, '__name__', '')}")
     if result is sys.modules:
-        # ``executor.check_new`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
+        # ``check_new`` in ``_guards`` returns a read-only view; this catches direct callers such as ``check_named_module`` (e.g. ``mock.patch.dict('sys.modules', ...)``).
         raise InterpreterError("Forbidden access to sys.modules")
     if isinstance(result, (importlib.machinery.ModuleSpec, importlib.abc.Loader)):
         raise InterpreterError(f"Forbidden access to module loader/spec: {type(result).__name__}")
@@ -1303,10 +1333,13 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
             start_time = time.monotonic()
 
             def sigalrm_handler(signum, frame):
-                # WriterAgent local patch (2026-11): the engine's deadline check (executor.py) can raise
+                # WriterAgent local patch (2026-11): the engine's deadline check (_guards.py) can raise
                 # this timeout first. Raising again while that error is being handled would replace it and lose
                 # its user_traceback, so the alarm is dropped instead.
-                if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
+                # Not isinstance: for another type it reads ``handled.__class__``, and an error from a
+                # ``__getattribute__`` of the script would replace the timeout.
+                handled = sys.exc_info()[1]
+                if handled is not None and issubclass(type(handled), ExecutionTimeoutError):
                     return
                 raise ExecutionTimeoutError(
                     f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"
@@ -1374,7 +1407,8 @@ def _is_module_authorized(name: str, authorized_imports: list[str] | None = None
 
 
 # Library functions that import a module and reach into it by name, and the parameter with the name:
-# (module, qualified name) -> parameter.
+# (module, qualified name) -> parameter. The modules other than ``pkgutil`` are in ``DANGEROUS_MODULES``, so their
+# entries matter only to a script whose policy opens the module.
 _BY_NAME_FUNCTIONS = {
     ("logging.config", "BaseConfigurator.resolve"): "s",
     ("pkgutil", "resolve_name"): "name",

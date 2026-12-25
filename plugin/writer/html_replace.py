@@ -59,7 +59,7 @@ from .math.math_mml_export import read_starmath
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
 from .range_copy import is_graphic, region_shapes, shape_name
 from .record_changes import deletion_author_or_noop, strike_keeping_comments
-from .table_nesting import raise_if_range_hosts_nested_table
+from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
 
 log = logging.getLogger("writeragent.writer")
 
@@ -146,9 +146,12 @@ def replace_full_document(
     deletes them first with ``delete_leading_tables``; tables inside a leading
     section go with the section.
     """
-    with image_placeholders.keep_placeholder_images(
-        model, content, ctx=ctx, full_document=True, pre_swapped=kept_images,
-    ) as swapped:
+    with (
+        TablesKeptApart(model, content),
+        image_placeholders.keep_placeholder_images(
+            model, content, ctx=ctx, full_document=True, pre_swapped=kept_images,
+        ) as swapped,
+    ):
         content = html_import_styles.normalize_character_references(swapped)
 
         text = model.getText()
@@ -338,9 +341,12 @@ def replace_single_range_with_content(
 
     Returns the WriteReport for this replacement.
     """
-    with image_placeholders.keep_placeholder_images(
-        model, content, ctx=ctx, target_range=text_range,
-    ) as swapped:
+    with (
+        TablesKeptApart(model, content),
+        image_placeholders.keep_placeholder_images(
+            model, content, ctx=ctx, target_range=text_range,
+        ) as swapped,
+    ):
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
 
@@ -946,14 +952,16 @@ def replace_xtext_with_html(
                 "content='' would also remove every shape in the region." % (", ".join(repr(name) for name in lost), cause),
                 code="OBJECT_IN_REPLACE_RANGE",
             )
-        else:
+
+    with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
+        with TablesKeptApart(model, html):
+            mutate()
+        # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
+        if not clearing:
             report.moved_shapes = [
                 name
                 for (shape, name), old in zip(uncarried, old_paragraphs)
                 if shape.getPropertyValue("VertOrientRelation") not in _PAGE_RELATIONS
                 and _anchor_paragraph(text_obj, shape) != old
             ]
-
-    with UndoStepOrRollback(model, title, what="this header or footer rewrite"):
-        mutate()
     return report

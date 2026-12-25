@@ -30,17 +30,17 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates
+from plugin.contrib.compiled_python_executor import Allow, Block, CodeError, CodeTimeout, Executor, Policy, Result, _gates, _guards
 from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError, InterpreterError
 from plugin.contrib.compiled_python_executor import executor as engine
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor, Runner
+from plugin.contrib.compiled_python_executor.executor import Runner, SandboxExecutor
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 _LIMIT = "exceeded the maximum execution time"
 
 
-def _executor(**kwargs: Any) -> CompiledPythonExecutor:
-    executor = CompiledPythonExecutor(additional_authorized_imports=[], **kwargs)
+def _executor(**kwargs: Any) -> SandboxExecutor:
+    executor = SandboxExecutor(additional_authorized_imports=[], **kwargs)
     executor.send_tools({})
     return executor
 
@@ -114,7 +114,7 @@ def _executor(**kwargs: Any) -> CompiledPythonExecutor:
         # tools stay tools
         "len = 1",
         "for print in [1]: pass",
-        "[0 for sum in [1]]",
+        "def f():\n    global max\n    max = 1",
         "import math as max",
         # syntax the engine does not run
         "@staticmethod\ndef f(): pass",
@@ -126,6 +126,33 @@ def _executor(**kwargs: Any) -> CompiledPythonExecutor:
 )
 def test_refused(code: str) -> None:
     with pytest.raises(InterpreterError):
+        _executor()(code)
+
+
+@pytest.mark.parametrize(
+    ("code", "value"),
+    [
+        ("def f(xs):\n    max = 0\n    for x in xs:\n        if x > max: max = x\n    return max\n[f([1, 3, 2]), max(4, 5)]", [3, 5]),
+        ("class A:\n    def f(self):\n        sum, len = 1, 2\n        return sum + len\nA().f()", 3),
+        ("def f():\n    try: 1 / 0\n    except ZeroDivisionError as max: return str(max)\nf()", "division by zero"),
+        ("[[sum for sum in [1, 2]], sum([3, 4])]", [[1, 2], 7]),
+    ],
+)
+def test_local_variable_may_have_a_tools_name(code: str, value: Any) -> None:
+    assert _executor()(code).output == value
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def f():\n    len = inspect.currentframe\n    len()\nf()",
+        "def f():\n    len = inspect.currentframe\n    def inner(): len()\n    inner()\nf()",
+        "[len() for len in [inspect.currentframe]][0:0]",
+    ],
+)
+def test_calls_of_a_local_with_a_tools_name_are_guarded(code: str) -> None:
+    code = f"import inspect\n{code}"
+    with pytest.raises(InterpreterError, match="Forbidden access to frame object"):
         _executor()(code)
 
 
@@ -326,6 +353,10 @@ def test_class_body_annotations_reach_the_base() -> None:
         "for x in box: pass",
         "[x for x in box]",
         "a, b = box",
+        # Not the last statement, whose value is kept through another guard.
+        "a, b = box\n0",
+        "a, b = *box[:1], 0\n0",
+        "(a, b), c = box, 0\n0",
         "box[0]",
         "holder.item",
         "getattr(holder, 'item')",
@@ -368,7 +399,7 @@ def test_script_builtins_leave_no_trace_in_the_session() -> None:
 def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, name: str) -> None:
     executor = _executor()
     found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
-    assert {helper.__module__ for helper in found} == {engine.__name__}
+    assert {helper.__module__ for helper in found} == {_guards.__name__}
 
 
 def test_callable_subclass_of_a_module_is_still_checked() -> None:
@@ -455,8 +486,8 @@ def test_a_new_process_checks_from_the_first_use(module: str, code: str) -> None
     pytest.importorskip(module)
     script = f"""
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
-executor = CompiledPythonExecutor(additional_authorized_imports=["*"])
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
+executor = SandboxExecutor(additional_authorized_imports=["*"])
 executor.send_tools({{}})
 try:
     executor({code!r})
@@ -629,7 +660,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     if not alarm:
         refuse_sigalrm(monkeypatch)
     executor = _executor(timeout_seconds=1)
-    assert isinstance(executor, CompiledPythonExecutor)
+    assert isinstance(executor, SandboxExecutor)
     executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
@@ -850,7 +881,7 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
     executor("def div(x):\n    return 1 / x")
     with pytest.raises(InterpreterError) as exc_info:
         executor("xs = [1,\n      div(0)]")
-    assert str(exc_info.value) == "Code execution failed at line 'xs = [1,\n      div(0)]' due to: ZeroDivisionError: division by zero"
+    assert str(exc_info.value) == "Code execution failed at line 2, in 'xs = [1,' due to: ZeroDivisionError: division by zero"
     assert exc_info.value.user_traceback.splitlines() == [
         "Traceback (most recent call last):",
         '  File "<sandbox>", line 2, in <module>',
@@ -859,6 +890,11 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
         "    return 1 / x",
         "ZeroDivisionError: division by zero",
     ]
+
+
+def test_misspelt_function_gets_a_suggestion() -> None:
+    with pytest.raises(InterpreterError, match=r"Forbidden function evaluation: 'compte' .*Maybe you meant .*\['compute'\]"):
+        _executor()("def compute(x): return x\ncompte(3)")
 
 
 @pytest.mark.parametrize("step", [".missing", ".replace(1)", ".index('z')"])
@@ -870,7 +906,7 @@ def test_traceback_names_the_line_of_the_failing_step_of_a_chain(step: str) -> N
 
 def test_error_names_the_statement_of_an_attribute_that_python_normalizes() -> None:
     """U+FDF2 is three bytes in the source and eight once normalized."""
-    with pytest.raises(InterpreterError, match="failed at line 'x.\ufdf2'"):
+    with pytest.raises(InterpreterError, match="failed at line 1, in 'x.\ufdf2'"):
         _executor()("x = 1; x.\ufdf2")
 
 
@@ -895,7 +931,7 @@ def test_name_error_with_a_name_that_is_no_plain_string(name: str) -> None:
 
 def test_name_hint_does_not_suggest_the_missing_name() -> None:
     executor = _executor()
-    assert isinstance(executor, CompiledPythonExecutor)
+    assert isinstance(executor, SandboxExecutor)
     library: dict[str, Any] = {"__name__": "library"}
     executor.evaluate("def price(): return rate + 1", library, "<library>")
     executor.state["price"] = library["price"]
@@ -905,18 +941,19 @@ def test_name_hint_does_not_suggest_the_missing_name() -> None:
 
 
 @pytest.mark.parametrize(
-    "code, statement",
+    "code, line, statement",
     [
-        ("a = 1; b = a / 0; c = 2", "b = a / 0"),
-        ("def f(): return 1 / 0\nx = 1; f(); y = 2", "f()"),
-        ("if True: x = 1; 1 / 0\ny = 2", "if True: x = 1; 1 / 0"),
-        ("a = 'é'; [1,\n1 / 0]", "[1,\n1 / 0]"),
+        ("a = 1; b = a / 0; c = 2", 1, "b = a / 0"),
+        ("def f(): return 1 / 0\nx = 1; f(); y = 2", 2, "f()"),
+        ("if True: x = 1; 1 / 0\ny = 2", 1, "if True: x = 1; 1 / 0"),
+        ("a = 'é'; [1,\n1 / 0]", 2, "[1,"),
+        ("x = 0\nfor i in [1]:\r\n    x += i\n    1 / 0", 4, "for i in [1]:"),
     ],
 )
-def test_error_names_the_statement_that_failed(code: str, statement: str) -> None:
+def test_error_names_the_line_and_the_statement_that_failed(code: str, line: int, statement: str) -> None:
     with pytest.raises(InterpreterError) as exc_info:
         _executor()(code)
-    assert f"'{statement}' due to" in str(exc_info.value)
+    assert str(exc_info.value).startswith(f"Code execution failed at line {line}, in '{statement}' due to: ")
 
 
 @pytest.mark.parametrize(
@@ -1001,7 +1038,8 @@ def test_indexer_does_not_keep_its_frame_until_the_run_ends(use: str) -> None:
 
 
 def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
     executor.send_tools({"count": lambda: noted.append(len(executor.runner._verdicts))})
@@ -1013,7 +1051,8 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The alarm can stop the script in the middle of it, and the guards serve later cells."""
-    monkeypatch.setattr(engine, "_MAX_VERDICTS", 50)
+    for module in (engine, _guards):
+        monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     seen: list[Any] = []
     kept: list[Any] = []
@@ -1171,7 +1210,7 @@ def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
     assert "Forbidden access to type: code" in res.get("message", "")
 
     # Starred argument expansion checks elements even when calling a direct tool like list().
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex.state["smuggled"] = [donor]
     with pytest.raises(InterpreterError, match="Forbidden access to code object"):
@@ -1333,7 +1372,7 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "_star_super_mod", raising=False)
     try:
-        ex = CompiledPythonExecutor(additional_authorized_imports=[])
+        ex = SandboxExecutor(additional_authorized_imports=[])
         ex.send_tools({})
         calls = 0
         orig_eval_import = _gates.evaluate_import
@@ -1378,6 +1417,36 @@ def test_dangerous_sys_function_is_refused(func_name: str, monkeypatch: pytest.M
         assert f"Forbidden access to function: {func_name}" in res["message"]
 
 
+@pytest.mark.parametrize(
+    ("module", "func_name", "opened_by"),
+    [
+        ("gc", "get_objects", "gc"),
+        ("gc", "get_referrers", "gc"),
+        ("gc", "get_referents", "gc"),
+        ("threading", "settrace", "sys"),
+        ("threading", "setprofile", "sys"),
+        ("threading", "settrace_all_threads", "sys"),
+        ("threading", "setprofile_all_threads", "sys"),
+    ],
+)
+def test_object_scans_and_thread_hooks_need_an_extra_module(module: str, func_name: str, opened_by: str) -> None:
+    if not hasattr(importlib.import_module(module), func_name):
+        pytest.skip(f"{module}.{func_name} requires a newer Python")
+    # Only read, never called, so no hook is installed if the gate lets it through.
+    for code in (f"import {module}\nf = {module}.{func_name}", f"from {module} import {func_name}"):
+        res = sandbox_run(code)
+        assert res["status"] == "error", (code, res)
+        assert f"Forbidden access to function: {func_name}" in res["message"]
+        opened = sandbox_run(code, sandbox_policy={"extra_modules": opened_by})
+        assert opened["status"] == "ok", (code, opened)
+
+
+def test_gc_collect_is_allowed() -> None:
+    res = sandbox_run("import gc\nresult = gc.collect() >= 0")
+    assert res["status"] == "ok", res
+    assert res["result"] is True
+
+
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
@@ -1401,7 +1470,7 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     # Post-timeout tail neither calls host tools nor overwrites restored result.
     tool_calls: list[str] = []
     with patch.object(signal, "signal", side_effect=no_sigalrm):
-        ex2 = CompiledPythonExecutor(additional_authorized_imports=[], timeout_seconds=1)
+        ex2 = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
         ex2.send_tools({"host_tool": lambda msg: tool_calls.append(msg)})
         with pytest.raises(engine.ExecutionTimeoutError):
             ex2("import time\ntime.sleep(1.3)\nhost_tool('late')\nleaked = 999")
@@ -1420,14 +1489,14 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
 
 
 def test_exception_with_raising_str_returns_interpreter_error() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="<exception str\\(\\) failed>"):
         ex("class E(Exception):\n    def __str__(self): raise ZeroDivisionError('boom')\nraise E()")
 
 
 def test_time_limited_zero_does_not_release_expired_run() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
     ex.runner.expire()
@@ -1441,17 +1510,9 @@ def test_time_limited_zero_does_not_release_expired_run() -> None:
 
 
 def test_failed_at_and_line_node_guards() -> None:
-    from types import SimpleNamespace
-
-    fake_trace = SimpleNamespace(
-        tb_frame=SimpleNamespace(f_code=SimpleNamespace()),
-        tb_lasti=-1,
-        tb_lineno=7,
-        tb_next=None,
-    )
-    fake_exc = SimpleNamespace(__traceback__=fake_trace)
+    not_started = ValueError().with_traceback(types.TracebackType(None, sys._getframe(), -1, 7))
     with patch.object(engine, "_source_of", return_value=object()):
-        assert engine._failed_at(fake_exc) == (7, 0)  # type: ignore[arg-type]
+        assert engine._failed_at(not_started) == (7, 0)
 
     source = engine._Source("<t>", "x = 1")
     node = source.line_node(99)
@@ -1459,7 +1520,7 @@ def test_failed_at_and_line_node_guards() -> None:
 
 
 def test_name_error_hint_for_enclosing_parameter() -> None:
-    ex = CompiledPythonExecutor(additional_authorized_imports=[])
+    ex = SandboxExecutor(additional_authorized_imports=[])
     ex.send_tools({})
     with pytest.raises(InterpreterError, match="nonlocal x"):
         ex("x = 100\ndef outer(x):\n    def inner():\n        x += 1\n    inner()\nouter(1)")
@@ -1904,7 +1965,7 @@ def test_host_stop_in_thread_mode_passes_and_keeps_track_of_the_script(monkeypat
 
 def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
     entered, release = threading.Event(), threading.Event()
-    ex = Executor(interrupt="thread")
+    ex = Executor(timeout=60, interrupt="thread")
     begin = Runner.begin
 
     def slow_begin(self: Runner, *args: Any, **kwargs: Any) -> None:
@@ -1922,39 +1983,49 @@ def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: 
             with monkeypatch.context() as waiting:
                 waiting.setattr(concurrent.futures.Future, "result", interrupted)
                 with pytest.raises(KeyboardInterrupt):
-                    ex.run("1")
+                    ex.run(_SPIN)
             with pytest.raises(CodeError, match="still running"):
                 ex.run("2", variables={"y": 2})
             assert "y" not in ex.state
+            pending = ex.runner._pending
+            assert pending is not None
     finally:
         release.set()
         assert ex.runner.drain() is False
+    # Stopped at its first check, and not after the loop or the 60 seconds.
+    assert isinstance(pending[0].exception(), ExecutionTimeoutError)
     assert ex.run("3").value == 3
 
 
-def test_when_drained_runs_before_the_next_script(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def audited(monkeypatch: pytest.MonkeyPatch) -> list[Policy]:
+    """The policies of the audit windows that are open now."""
+    windows: list[Policy] = []
+
+    @contextlib.contextmanager
+    def window(policy: Policy) -> typing.Generator[None]:
+        windows.append(policy)
+        try:
+            yield
+        finally:
+            windows.pop()
+
+    monkeypatch.setattr(engine, "audit_window", window)
+    return windows
+
+
+def test_when_drained_runs_before_the_next_script(audited: list[Policy]) -> None:
     """Also before that script's *variables* are set and its audit window opens, which would block file access of the cleanup."""
     release = threading.Event()
     ex = Executor(
         functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread", runner=Runner(drain_on_timeout=False)
     )
-    window_open = False
     cleaned_in_window: list[bool] = []
 
-    @contextlib.contextmanager
-    def window(_policy: Policy) -> typing.Generator[None]:
-        nonlocal window_open
-        window_open = True
-        try:
-            yield
-        finally:
-            window_open = False
-
     def clean_up() -> None:
-        cleaned_in_window.append(window_open)
+        cleaned_in_window.append(bool(audited))
         ex.state.update(x="restored", y="restored")
 
-    monkeypatch.setattr(engine, "audit_window", window)
     try:
         with pytest.raises(CodeTimeout):
             ex.run("block()")
@@ -1980,6 +2051,106 @@ def test_returned_function_runs_in_time_limited_after_the_deadline() -> None:
     with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
         f(True)
     assert "in f" in exc_info.value.user_traceback
+
+
+def test_time_limited_applies_the_policy_and_opens_the_audit_window(audited: list[Policy]) -> None:
+    seen: list[Any] = []
+    ex = Executor(policy=Policy(imports=Block("email")), functions={"note": lambda: seen.append((engine.active_policy(), [*audited]))})
+    f = ex.run("def f(): note()\nf").value
+    with ex.time_limited(60):
+        f()
+    assert seen == [(ex.policy, [ex.policy])]
+    assert audited == []
+
+
+def test_time_limited_reads_chained_exceptions_in_the_audit_window(audited: list[Policy]) -> None:
+    seen: list[Any] = []
+
+    class Host:
+        def text(self) -> str:
+            seen.append((engine.active_policy(), [*audited]))
+            return "text"
+
+    ex = Executor()
+    # A bound method of the host has no deadline check, so it still runs after the limit.
+    f = ex.run(
+        "class E(ValueError):\n    __str__ = text\ndef f():\n    try: raise E\n    except E:\n        while True: pass\nf",
+        variables={"text": Host().text},
+    ).value
+    with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
+        f()
+    assert "E: text" in exc_info.value.user_traceback
+    assert seen
+    assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
+
+
+@pytest.mark.parametrize("shared_runner", [True, False])
+@pytest.mark.parametrize("call", ["fails", "times out", "time_limited"])
+def test_exception_of_an_outer_script_is_not_read_under_an_inner_policy(call: str, shared_runner: bool) -> None:
+    seen: list[Any] = []
+
+    class Host:
+        def text(self) -> str:
+            seen.append(engine.active_policy())
+            return "text"
+
+    def nested() -> None:
+        if call == "time_limited":
+            with inner.time_limited(0.1):
+                (outer.state["spin"] if shared_runner else spin)()
+        else:
+            inner.run("1/0" if call == "fails" else "while True: pass")
+
+    runner = Runner()
+    inner = Executor(policy=Policy(files=True), timeout=0.1, runner=runner if shared_runner else None)
+    spin = inner.run("def spin():\n    while True: pass\nspin").value
+    outer = Executor(timeout=0.3, functions={"nested": nested}, runner=runner)
+    with pytest.raises(CodeError) as exc_info:
+        outer.run(
+            "class E(ValueError):\n    __str__ = text\n"
+            "def spin():\n    try: raise E\n    except E:\n        while True: pass\n"
+            "try: raise E\nexcept E: nested()",
+            variables={"text": Host().text},
+        )
+    # A CodeTimeout, which only an inner script with a deadline of its own raises here, hides what came before it.
+    if shared_runner or call == "fails":
+        assert "E: text" in exc_info.value.user_traceback
+        assert seen
+    assert all(policy == outer.policy for policy in seen)
+
+
+def test_time_limited_raises_code_timeout_when_a_chained_exception_has_a_script_str() -> None:
+    ex = Executor()
+    f = ex.run(
+        "class E(ValueError):\n    def __str__(self): return 'x'\n"
+        "def f():\n    try: raise E\n    except E:\n        while True: pass\nf"
+    ).value
+    with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
+        f()
+    # The time is up for the script's __str__ too.
+    assert "E: <exception str() failed>" in exc_info.value.user_traceback
+
+
+def test_script_without_time_left_does_not_start() -> None:
+    ex = Executor()
+    with pytest.raises(CodeTimeout):
+        ex.run("x = 1", deadline=time.monotonic() - 1)
+    assert "x" not in ex.state
+
+
+def test_script_whose_compilation_used_up_the_time_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex = Executor()
+    real_compile = engine._compile
+
+    def slow_compile(*args: Any) -> types.CodeType:
+        compiled = real_compile(*args)
+        ex.runner.expire()
+        return compiled
+
+    monkeypatch.setattr(engine, "_compile", slow_compile)
+    with pytest.raises(CodeTimeout):
+        ex.run("x = 1")
+    assert "x" not in ex.state
 
 
 def test_time_limited_reports_a_call_that_returns_after_the_limit() -> None:
@@ -2012,8 +2183,9 @@ def test_host_gets_the_public_timeout_while_a_script_is_left_on_another_thread()
     try:
         with pytest.raises(CodeTimeout):
             ex.run("def spin():\n    while True: pass\nblock()")
-        with pytest.raises(CodeTimeout), ex.time_limited(60):
+        with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(60):
             ex.state["spin"]()
+        assert "in spin" in exc_info.value.user_traceback
     finally:
         release.set()
         assert ex.runner.drain() is False
@@ -2036,6 +2208,206 @@ def test_system_exit_leaves_the_public_executor_as_code_error() -> None:
     for base in ("SystemExit", "Exception"):
         with pytest.raises(CodeError, match="str\\(\\) failed"):
             ex.run(f"class E({base}):\n    def __str__(self): raise SystemExit(9)\nraise E()")
+
+
+def test_text_of_a_system_exit_is_read_in_the_audit_window(audited: list[Policy]) -> None:
+    seen: list[Any] = []
+    ex = Executor(functions={"note": lambda: seen.append((engine.active_policy(), [*audited]))})
+    with pytest.raises(CodeError, match="SystemExit: x"):
+        ex.run("class E(SystemExit):\n    def __str__(self):\n        note()\n        return 'x'\nraise E")
+    assert seen
+    assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
+
+
+@pytest.mark.parametrize(
+    ("bases", "override", "action"),
+    [
+        ("ValueError", "__getattribute__ = Call()", "raise SystemExit(9)"),
+        ("ValueError", "__getattribute__ = Call()", "raise KeyError(9)"),
+        ("ValueError", "__getattribute__ = Call()", "raise"),  # the E that is being reported
+        ("ValueError, metaclass=Meta", "__getattribute__ = Call()", "raise SystemExit(9)"),
+        ("NameError", "def __setattr__(self, name, value): raise SystemExit(9)", "pass"),
+    ],
+)
+def test_attributes_of_an_exception_that_fail_or_exit_leave_a_code_error(bases: str, override: str, action: str) -> None:
+    script = f"""
+made = []
+class Call:
+    def __call__(self, name):
+        if made: {action}
+        # What the guards need to know of a class while the script makes it.
+        return type if name == "__class__" else {{}} if name == "__dict__" else ()
+class Meta(type):
+    __getattribute__ = Call()
+class E({bases}):
+    {override}
+made.append(True)
+raise E
+"""
+    # Most of these attributes are read by the ``is_disposal`` of WriterAgent's host, which ``sandbox_support`` installs:
+    # its isinstance looks up ``__class__``.
+    raised: BaseException | None = None
+    try:
+        Executor().run(script)
+    except BaseException as exc:  # not pytest.raises: pytest itself fails when it reports an E
+        raised = exc
+    assert type(raised) is InterpreterError
+    assert str(raised) == "Code execution failed due to: E: "
+
+
+_LOOPED_TRACEBACK = """
+class Code: co_consts = ()
+class Frame: f_code = Code()
+class Trace:
+    tb_frame = Frame()
+    tb_lineno = 1
+    tb_lasti = 0
+trace = Trace()
+trace.tb_next = trace
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+@pytest.mark.parametrize(
+    ("setup", "attribute"),
+    [
+        (_LOOPED_TRACEBACK, "__traceback__ = trace"),
+        # Every exception gives another copy of itself, and no code of the script runs to meet a deadline check.
+        ("import copy, functools", "__cause__ = functools.cached_property(copy.copy)"),
+        ("import copy, functools", "__context__ = functools.cached_property(copy.copy)"),
+    ],
+)
+def test_endless_chain_of_a_script_exception_is_not_followed(setup: str, attribute: str) -> None:
+    # "signal", because only an alarm gets out of such a loop. It makes a CodeTimeout.
+    ex = Executor(policy=Policy(imports=Allow("copy", "functools")), timeout=1, interrupt="signal")
+    with pytest.raises(CodeError) as exc_info:
+        ex.run(f"{setup}\nclass E(ValueError):\n    {attribute}\nraise E('x')")
+    assert type(exc_info.value) is InterpreterError
+    assert "in <module>" in exc_info.value.user_traceback
+
+
+def test_script_exception_that_poses_as_an_engine_error_is_a_code_error() -> None:
+    script = """
+try: getattr(int, "__sub" + "classes__")
+except Exception as err: Engine = type(err)
+class E(ValueError):
+    __traceback__ = None
+    __class__ = Engine
+raise E("x")
+"""
+    with pytest.raises(CodeError, match="due to: E: x"):
+        Executor().run(script)
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_error_text_is_a_plain_str_and_the_script_exception_is_not_chained(base: str) -> None:
+    script = f"""
+class S(str):
+    def __format__(self, spec): raise SystemExit(9)
+class E({base}):
+    def __str__(self): return S("x")
+raise E
+"""
+    with pytest.raises(CodeError, match=": x$") as exc_info:
+        Executor().run(script)
+    assert exc_info.value.__context__ is None
+    assert exc_info.value.user_traceback.endswith("\nE: x")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+def test_alarm_while_a_script_exception_is_handled_is_a_timeout() -> None:
+    ex = Executor(policy=Policy(imports=Allow("functools", "operator")), timeout=1, interrupt="signal")
+    with pytest.raises(CodeTimeout):
+        ex.run(
+            "import functools, operator\n"
+            "class E(ValueError):\n    __getattribute__ = functools.partial(operator.truediv, 1)\n"
+            "try: raise E\nexcept ValueError:\n    while True: pass"
+        )
+
+
+def test_class_name_of_a_script_exception_is_a_plain_str() -> None:
+    script = """
+class S(str):
+    def __format__(self, spec): raise SystemExit(9)
+raise type(S("Evil"), (ValueError,), {})("x")
+"""
+    with pytest.raises(InterpreterError, match="due to: Evil: x$") as exc_info:
+        Executor().run(script)
+    assert exc_info.value.user_traceback.endswith("\nEvil: x")
+
+
+def test_script_cannot_put_its_own_frames_in_the_traceback() -> None:
+    script = """
+class Node:
+    lineno = 42
+    end_lineno = None
+    col_offset = end_col_offset = 0
+cause = ValueError("c")
+cause._script_user_frames = [(("f", "x=1", "/forged.py"), Node())]
+raise ValueError("x") from cause
+"""
+    with pytest.raises(InterpreterError) as exc_info:
+        Executor().run(script)
+    assert exc_info.value.user_traceback.startswith("ValueError: c\n")
+    assert "forged" not in exc_info.value.user_traceback
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_ctrl_c_while_the_text_of_an_exception_is_read_comes_out(base: str) -> None:
+    calls: list[int] = []
+
+    def press() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return "x"
+
+    with pytest.raises(KeyboardInterrupt):
+        Executor(functions={"press": press}).run(f"class E({base}):\n    def __str__(self): return press()\nraise E")
+
+
+def test_script_exception_that_poses_as_a_name_error_keeps_its_line_and_label() -> None:
+    script = """
+class E(ValueError):
+    __class__ = NameError
+    name = "foo"
+raise E("name 'foo' is not defined")
+"""
+    with pytest.raises(InterpreterError, match="at line 5, .* due to: E: name 'foo' is not defined$") as exc_info:
+        Executor().run(script)
+    assert "line 5, in <module>" in exc_info.value.user_traceback
+
+
+def test_reraise_of_the_exception_the_host_is_handling_keeps_the_script_frames() -> None:
+    try:
+        raise ValueError("host")
+    except ValueError as err:
+        with pytest.raises(CodeError) as exc_info:
+            Executor().run("def g(e):\n    raise e\ng(err)", variables={"err": err})
+    assert "line 2, in g" in exc_info.value.user_traceback
+    assert exc_info.value.user_traceback.endswith("\nValueError: host")
+
+
+@pytest.mark.parametrize("call", ["nested()", "joined()"])
+def test_timeout_inside_a_running_script_shows_the_exception_it_was_handling(call: str) -> None:
+    runner = Runner()
+    inner = Executor(runner=runner)
+
+    def joined() -> None:
+        with inner.time_limited(60):
+            outer.state["spin"]()
+
+    outer = Executor(functions={"joined": joined, "nested": lambda: inner.run(_SPIN)}, timeout=0.1, runner=runner)
+    with pytest.raises(CodeTimeout) as exc_info:
+        outer.run(f"def spin():\n    while True: pass\ntry: raise ValueError('first')\nexcept ValueError: {call}")
+    assert "ValueError: first" in exc_info.value.user_traceback
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_timeout_in_the_text_of_an_exception_shows_where(base: str) -> None:
+    with pytest.raises(CodeTimeout) as exc_info:
+        Executor(timeout=0.1).run(f"class E({base}):\n    def __str__(self):\n        while True: pass\nraise E")
+    assert "line 3, in __str__" in exc_info.value.user_traceback
 
 
 def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:
@@ -2325,11 +2697,11 @@ def test_script_uses_its_own_main_name_and_classes() -> None:
     "code",
     [
         "import writeragent as wa\nresult = wa.scripts._executor",
-        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.CompiledPythonExecutor')",
+        "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.SandboxExecutor')",
         "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Executor')",
         "import logging.config\nresult = logging.config.BaseConfigurator({}).convert('ext://plugin.contrib.compiled_python_executor.executor.Runner')",
     ],
-    ids=["wa.scripts._executor", "ext-CompiledPythonExecutor", "ext-Executor", "ext-Runner"],
+    ids=["wa.scripts._executor", "ext-SandboxExecutor", "ext-Executor", "ext-Runner"],
 )
 def test_script_cannot_hold_the_engine(code: str) -> None:
     res = sandbox_run(code, sandbox_policy={"extra_modules": "logging.config"})

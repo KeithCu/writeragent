@@ -11,7 +11,8 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.selection import SetSelection
-from tests.writer.doc_builders import build_chain_deletion_doc
+from plugin.writer.specialized.indexes import IndexesCreate
+from tests.writer.doc_builders import body_paragraphs, build_chain_deletion_doc, reset_body
 
 
 @native_test
@@ -187,3 +188,24 @@ def test_set_selection_crossing_deletion_and_occurrence_uno(ctx, doc):
     lead = text.createTextCursorByRange(vc.getStart())
     lead.gotoStartOfParagraph(True)
     assert lead.getString() == "Word OLD here and "
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_selection_prefers_body_and_falls_back_to_index_uno(ctx, doc):
+    """set_selection prefers body matches over TOC rows, but still selects index-only text."""
+    reset_body(doc, ctx, "Budget plan", "Body text.")
+    body_paragraphs(doc.getText())[0].setPropertyValue("ParaStyleName", "Heading 1")
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    body_res = SetSelection().execute(tctx, search_text="Budget plan", occurrence=0)
+    assert body_res["status"] == "ok", body_res
+    assert body_res["location"] == "body", body_res
+    assert body_res.get("skipped_index_matches") == 1, body_res
+
+    toc_res = SetSelection().execute(tctx, search_text="Table of Contents", occurrence=0)
+    assert toc_res["status"] == "ok", toc_res
+    assert toc_res["selected_text"] == "Table of Contents", toc_res
+    assert toc_res["location"].startswith("index "), toc_res
+    assert "skipped_index_matches" not in toc_res, toc_res

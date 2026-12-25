@@ -8,7 +8,7 @@
 # (at your option) any later version.
 """Long-lived venv worker: length-prefixed pickle requests on stdin, responses on stdout.
 
-Each execute request runs user code in CompiledPythonExecutor. Without ``session_id`` the
+Each execute request runs user code in SandboxExecutor. Without ``session_id`` the
 namespace is fresh per call; with ``session_id`` the same executor is reused (shared kernel).
 """
 from __future__ import annotations

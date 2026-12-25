@@ -1371,7 +1371,7 @@ def test_venv_worker_blocked_statements_include_line_and_traceback():
         res_match = mgr.execute(ExecRequest(code='y = 1\nmatch y:\n    case 1: result = 2', timeout_sec=10))
         assert res_match['status'] == 'error'
         assert res_match.get('code') == 'VENV_EXEC_ERROR'
-        assert res_match.get('message') == 'Match is not supported on line 2.'
+        assert res_match.get('message') == 'match is not supported on line 2.'
         assert 'File "<sandbox>", line 2, in <module>' in res_match.get('traceback', '')
         assert 'match y' in res_match.get('traceback', '')
 

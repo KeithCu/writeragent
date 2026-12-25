@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Greek <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Μετατροπή φύλλου σε Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Μετατροπή συναρτήσεων VBA σε Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -446,8 +450,8 @@ msgstr "Σφάλμα: Η εκτέλεση στο κύριο νήμα έληξε 
 msgid "Error: {0}"
 msgstr "Σφάλμα: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Άγνωστο σφάλμα"
 
@@ -633,6 +637,54 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Εισαγωγή HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr ""
+"ένας σύνδεσμος σε άλλο αρχείο, #REF! ή κάτι άλλο που δεν μπορεί να διαβαστεί"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "μια προτροπή AI"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "ένας τύπος πίνακα"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "μια κυκλική αναφορά"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "ένα μη αναμενόμενο σφάλμα, δείτε το αρχείο καταγραφής"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Η Python έδωσε άλλη τιμή"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "Το {0} δεν μετατρέπεται εδώ"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "μέρος του τύπου"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… και {0} ακόμη λόγοι"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Αυτοί παρέμειναν τύποι του Calc:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} τύπος(οι) χωρίς συνάρτηση, όπως =A1*2, παραμένουν ως έχουν."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Η μετατροπή ολοκληρώθηκε με αναντιστοιχίες"
 
@@ -666,22 +718,309 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Το ενεργό έγγραφο δεν είναι υπολογιστικό φύλλο."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Η μετατροπή απέτυχε: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Αυτό το υπολογιστικό φύλλο είναι ανοιχτό μόνο για ανάγνωση. Ενεργοποιήστε "
+"την επιλογή Επεξεργασία > Λειτουργία επεξεργασίας και, στη συνέχεια, "
+"μετατρέψτε το."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Αποτυχία ανοίγματος διαλόγου εισαγωγής: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Η μετατροπή απέτυχε: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Μετατροπή φύλλου σε Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Εισαγωγή αποτελέσματος"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "ένα σφάλμα"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "Το {0} έδωσε {1} αντί για {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr ""
+"Το {0} από μια προηγούμενη μετατροπή χρειάζεται μια άλλη τιμή του {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Η Python δεν μπόρεσε να εκτελέσει τις μετατραπείσες συναρτήσεις: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Αυτό το βιβλίο εργασίας είναι μόνο για ανάγνωση."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr ""
+"Αυτό το βιβλίο εργασίας μετρά τις ημερομηνίες από {0}, και η VBA από "
+"1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"Η δέσμη ενεργειών αρχικοποίησης αυτού του βιβλίου εργασίας έχει ένα σφάλμα "
+"στη γραμμή {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Το σενάριο αρχικοποίησης ορίζει ήδη το {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Καλεί μια συνάρτηση που παραμένει VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Καλεί μια συνάρτηση που έδωσε διαφορετική απάντηση."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Μετατροπή συναρτήσεων VBA σε Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "Το {0} παραμένει VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Κελιά που το καλούν: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "Το {0} μπορεί να μετατραπεί."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Κελιά που δίνουν την απάντηση που αποθήκευσε το Excel: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Κελιά που δίνουν την απάντηση που εμφανίζουν τώρα: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Κελιά χωρίς απάντηση για σύγκριση: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Κελιά που εμφανίζουν σφάλμα, και εμφάνιζαν και πριν ή δεν είχαν αποτέλεσμα: "
+"{0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Κελιά που συνεχίζουν να καλούν τη συνάρτηση VBA: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Κανένα κελί δεν την καλεί."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Συναρτήσεις VBA που μπορούν να μετατραπούν: {0} από {1}. Κελιά που θα "
+"άλλαζαν: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Οι μακροεντολές είναι ανενεργές, επομένως ένα κελί που συνεχίζει να καλεί "
+"μια συνάρτηση VBA εμφανίζει σφάλμα μόλις επανυπολογιστεί."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Η μετατροπή κάνει {0} από αυτά να το κάνουν τώρα, επειδή χρησιμοποιούν ένα "
+"κελί που αλλάζει και η αναίρεση δεν επαναφέρει τα αποτελέσματά τους."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Κελιά που θα εμφάνιζαν σφάλμα μετά τη μετατροπή: {0}. Με τις μακροεντολές "
+"ενεργές συνεχίζουν να λειτουργούν."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Ένα κελί συνεχίζει να καλεί μια συνάρτηση που μπορεί να μετατραπεί όταν "
+"μεταβιβάζει μια λογική τιμή, μια ημερομηνία ή τίποτα όπου αυτό θα "
+"υπολογιζόταν διαφορετικά στην Python, όταν καλεί επίσης μία που παραμένει σε"
+" VBA και όταν είναι προστατευμένο ή μέρος ενός τύπου πίνακα."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Μετατροπή συναρτήσεων VBA σε Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Αυτό το βιβλίο εργασίας δεν περιέχει συναρτήσεις VBA που μπορούν να καλέσουν"
+" τα κελιά."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"Το LibreOffice δεν ανέγνωσε τον κώδικα VBA του, επειδή η επιλογή «Φόρτωση "
+"κώδικα Basic» είναι απενεργοποιημένη στο Εργαλεία > Επιλογές > "
+"Φόρτωση/Αποθήκευση > Ιδιότητες VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Αποτυχία ανοίγματος της αναφοράς μετατροπής: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "μια πολύ μεγάλη έκφραση"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Δεν ήταν δυνατή η ανάγνωση της γραμμής {line} ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί κελιά ή φύλλα που δεν είναι ορίσματα ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr ""
+"Η γραμμή {line} καλεί μια συνάρτηση φύλλου εργασίας του Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Η γραμμή {line} ζητά κάτι από το Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Η γραμμή {line} χρησιμοποιεί ένα αντικείμενο ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί αρχεία, το σύστημα ή άλλο πρόγραμμα ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Η γραμμή {line} εμφανίζει ένα παράθυρο διαλόγου ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί μια τιμή που διατηρείται μεταξύ των κλήσεων "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Η γραμμή {line} δίνει διαφορετική απάντηση σε κάθε εκτέλεση ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Η γραμμή {line} αλλάζει ένα κελί ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Η γραμμή {line} μεταβαίνει σε άλλη γραμμή ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr ""
+"Γραμμή {line}: η συνάρτηση επιστρέφει περισσότερες από μία τιμές ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί μια εντολή που δεν μετατρέπεται ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί ένα όνομα που δεν υπάρχει στο βιβλίο εργασίας "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr ""
+"Γραμμή {line}: το {word} ορίζεται περισσότερες από μία φορές στο βιβλίο "
+"εργασίας."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr ""
+"Η γραμμή {line} χρησιμοποιεί κάτι που δεν έχει μετατραπεί ακόμα ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Η γραμμή {line} καλεί το {word}, το οποίο δεν μπορεί να μετατραπεί."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -891,7 +1230,8 @@ msgstr "Ο πράκτορας ζητά έγκριση"
 msgid "Proceed with this action?"
 msgstr "Να προχωρήσετε με αυτή την ενέργεια;"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Εργαλείο: %s"
@@ -968,6 +1308,21 @@ msgstr "Διακομιστής MCP (Σε εκτέλεση)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Διακομιστής MCP (Σε διακοπή)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Ενημέρωση μνήμης: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Ενημέρωση μνήμης: κλειδί %(key)s τιμή %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1753,6 +2108,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Τιμή κελιού {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Απαντήστε μόνο με τη μετάφραση, στην πλευρική γραμμή. Μην καλέσετε ούτε να "
+"αναγράψετε κανένα εργαλείο."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1763,11 +2126,6 @@ msgstr "Η συνομιλία συμπυκνώθηκε."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Δεν υπάρχει τίποτα προς συμπύκνωση."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr ""
-"Δεν υπάρχει ακόμη τίποτα προς συμπύκνωση (το ιστορικό είναι ακόμα μικρό)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1864,9 +2222,18 @@ msgstr "Διακόπηκε."
 msgid "Formula generation failed."
 msgstr "Η δημιουργία του τύπου απέτυχε."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Εργαλείο: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Το μοντέλο δεν υποστηρίζει ήχο. Επαναφορά σε STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Αποτυχία φόρτωσης εργαλείων.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1896,6 +2263,36 @@ msgstr "Ολοκλήρωση..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Εκτέλεση εκπροσώπου (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Εκτέλεση εκπροσώπου (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[εκπρόσωπος (%(label)s) απέτυχε: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[εκπρόσωπος (%(label)s) μη ολοκληρωμένος: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[εκπρόσωπος (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[ανάθεση (%s): ολοκληρώθηκε]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Εκτέλεση: delegate (%s)"
 
@@ -1909,8 +2306,23 @@ msgid "Stopped"
 msgstr "Διακόπηκε"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Εκτέλεση εργαλείου: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Εκτέλεση εργαλείου: %(name)s με %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Επιτεύχθηκε ο μέγιστος αριθμός γύρων εργαλείων."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Αυτό το ερώτημα αναζήτησης '%s' θα σταλεί στο Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4957,8 +5369,8 @@ msgid "Clear"
 msgstr "Εκκαθάριση"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Μετατροπή φύλλου σε Python"
+msgid "Convert"
+msgstr "Μετατροπή"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5119,10 +5531,6 @@ msgstr "Λειτουργία εξόδου"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Παρακαλώ εισάγετε οδηγίες επεξεργασίας:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Διατήρηση μορφών αριθμών"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -5289,7 +5697,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Αντιβαρύτητα"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Ερώτημα για δικαιώματα πράκτορα"
@@ -6206,6 +6614,15 @@ msgstr ""
 "μηχανές την αγνοούν). Αυξήστε την για να απορρίψετε άχρηστο κείμενο· το 0.0 "
 "διατηρεί όλο το κείμενο."
 
+msgid "Delete image after OCR"
+msgstr "Διαγραφή εικόνας μετά το OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Αφαίρεση της εικόνας προέλευσης από το έγγραφο αφού το OCR εισαγάγει το "
+"περιεχόμενό της."
+
 msgid "Document timeout (s)"
 msgstr "Χρονικό όριο εγγράφου (s)"
 
@@ -6218,12 +6635,3 @@ msgstr ""
 "δευτερολέπτων. Ένα PDF διατηρεί τις σελίδες που έχουν ολοκληρωθεί μέχρι "
 "στιγμής· μια εικόνα δεν δίνει καθόλου κείμενο. Η λήψη και η φόρτωση του "
 "μοντέλου δεν προσμετρώνται. Το 0 απενεργοποιεί το όριο."
-
-msgid "Delete image after OCR"
-msgstr "Διαγραφή εικόνας μετά το OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Αφαίρεση της εικόνας προέλευσης από το έγγραφο αφού το OCR εισαγάγει το "
-"περιεχόμενό της."

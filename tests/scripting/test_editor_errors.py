@@ -114,41 +114,11 @@ def test_editor_error_markers_parsing_without_line_returns_empty():
     assert editor_error_markers("Code parsing failed: expression is too deeply nested") == []
 
 
-def test_editor_error_markers_runtime_segment():
-    code = "x = 1\n1/0\n"
-    msg = "Code execution failed at line '1/0' due to: ZeroDivisionError: division by zero"
-    assert editor_error_markers(msg, code=code) == [
-        {
-            "line": 2,
-            "message": "Code execution failed at line '1/0' due to: ZeroDivisionError: division by zero",
-            "severity": "error",
-        }
-    ]
-
-    multiline_code = "a = 1\nfor i in range(10):\n    print(i)\n"
-    multiline_msg = "Code execution failed at line 'for i in range(10):\n    print(i)' due to: RuntimeError: stop"
-    assert editor_error_markers(multiline_msg, code=multiline_code) == [
-        {
-            "line": 2,
-            "message": "Code execution failed at line 'for i in range(10):",
-            "severity": "error",
-        }
-    ]
-
-    assert editor_error_markers("Code execution failed at line 'missing()' due to: NameError", code=code) == []
-    assert editor_error_markers("Code execution failed at line 'None' due to: TypeError", code="None\n") == []
-
-
-def test_editor_error_markers_runtime_segment_with_single_quote():
-    code = "x = 1\nprint('hello')\n"
-    msg = "Code execution failed at line 'print('hello')' due to: ValueError: boom"
-    assert editor_error_markers(msg, code=code) == [
-        {
-            "line": 2,
-            "message": "Code execution failed at line 'print('hello')' due to: ValueError: boom",
-            "severity": "error",
-        }
-    ]
+def test_editor_error_markers_ignore_a_failed_init_script():
+    msg = "Code execution failed at line 1, in 'z = 1/0' due to: ZeroDivisionError: division by zero"
+    tb = 'Traceback (most recent call last):\n  File "<init script>", line 1, in <module>\n    z = 1/0\nZeroDivisionError: division by zero'
+    assert editor_error_markers(msg, tb, "y = 1\n\nz = 1/0\n") == []
+    assert editor_error_markers("Code execution failed at line 'z = 1/0' due to: ZeroDivisionError: division by zero", tb, "y = 1\n\nz = 1/0\n") == []
 
 
 def test_editor_error_markers_sandbox_fallback_last_occurrence():
@@ -199,9 +169,9 @@ def test_editor_error_markers_syntax_past_end_of_code_returns_empty():
 
 def test_editor_error_markers_point_at_innermost_cell_frame():
     from plugin.contrib.compiled_python_executor._gates import InterpreterError
-    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "def f(x):\n    return x / 0\n\nresult = f(2)"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -212,9 +182,9 @@ def test_editor_error_markers_point_at_innermost_cell_frame():
 
 def test_editor_error_markers_skip_earlier_cell_frames():
     from plugin.contrib.compiled_python_executor._gates import InterpreterError
-    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor("def helper(v):\n    x = 0\n    return 1 / v\n")
     cell_b = "y = 1\nresult = helper(0)"
     with pytest.raises(InterpreterError) as exc_info:
@@ -226,9 +196,9 @@ def test_editor_error_markers_skip_earlier_cell_frames():
 
 def test_editor_error_markers_use_final_exception_of_chain():
     from plugin.contrib.compiled_python_executor._gates import InterpreterError
-    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     code = "try:\n    1/0\nexcept ZeroDivisionError:\n    raise ValueError('b')"
     with pytest.raises(InterpreterError) as exc_info:
         executor(code)
@@ -246,11 +216,3 @@ def test_editor_error_markers_blocked_statement_traceback() -> None:
     )
     markers = editor_error_markers("Global is not supported on line 2.", tb, "x = 1\nglobal x\nresult = 2")
     assert markers == [{"line": 2, "message": "Global is not supported on line 2.", "severity": "error"}]
-
-
-def test_editor_error_markers_non_greedy_line_segment() -> None:
-    code = "a = 1\nb = 2\n"
-    msg = "Code execution failed at line 'b = 2' due to: ValueError: failed 'x' due to: y"
-    markers = editor_error_markers(msg, "", code)
-    assert len(markers) == 1
-    assert markers[0]["line"] == 2

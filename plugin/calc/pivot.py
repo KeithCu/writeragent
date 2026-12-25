@@ -19,7 +19,7 @@ names are unique in the document, and refresh materializes the output.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable, NoReturn
 
 try:
     from com.sun.star.sheet.GeneralFunction import (
@@ -63,13 +63,14 @@ except ImportError:
     EQUAL = "EQUAL"  # type: ignore
 import uno
 
-from plugin.calc.address_utils import format_address, format_range_address, qualify_a1, split_sheet_prefix
+from plugin.calc.address_utils import MAX_COL, MAX_ROW, format_address, format_range, format_range_address, qualify_a1, split_sheet_prefix
 from plugin.calc.base import ToolCalcPivotBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
 from plugin.calc.calc_utils import query_interface
 from plugin.calc.formula_dialect import make_cell_address
-from plugin.doc.compound_undo import UndoStepOrRollback
-from plugin.framework.errors import ToolExecutionError, WriterAgentException, is_disposal, make_tool_ok, name_miss_details, reraise_if_disposed
+from plugin.calc.manipulator import refuse_occupied_cells
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
+from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, is_disposal, make_tool_ok, name_miss_details, reraise_if_disposed
 from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
@@ -238,6 +239,135 @@ def _resolve_qualified_ref(
         raise ToolExecutionError(f"Cannot resolve {ref_label} '{ref}': {exc}", code="INVALID_PARAM") from exc
 
 
+class _PivotRollback(Exception):
+    """Internal sentinel that rolls back a blocked or probe pivot creation."""
+
+
+def _drop_stray_pivot(dp_tables: Any, pivot_name: str, context: str) -> None:
+    """Remove a stray pivot after an undo group has exited.
+
+    LibreOffice records ``removeByName`` even when the undo manager is locked
+    (``UndoLock`` does not survive DataPilot calls), so one Ctrl+Z after a
+    failed overflowing insert can bring the empty pivot back.
+    """
+    if dp_tables.hasByName(pivot_name):
+        best_effort(lambda: dp_tables.removeByName(pivot_name), context)
+
+
+def _is_single_cell_range(ra: Any) -> bool:
+    """True when *ra* spans only one cell (Calc leaves a 1x1 output when a pivot cannot materialize)."""
+    return int(ra.StartColumn) == int(ra.EndColumn) and int(ra.StartRow) == int(ra.EndRow)
+
+
+def _sheet_has_content_in_quadrant(sheet: Any, start_col: int, start_row: int) -> tuple[bool, int, int]:
+    """Return ``(may_collide, used_end_col, used_end_row)`` for a pivot anchored at *(start_col, start_row)*."""
+    cursor = sheet.createCursor()
+    cursor.gotoEndOfUsedArea(False)
+    end_addr = cursor.getRangeAddress()
+    end_col, end_row = int(end_addr.EndColumn), int(end_addr.EndRow)
+    if start_col > end_col or start_row > end_row:
+        return False, end_col, end_row
+    if end_col == 0 and end_row == 0 and not sheet.getCellByPosition(0, 0).getFormula():
+        return False, end_col, end_row
+    return True, end_col, end_row
+
+
+def _measure_pivot_size(
+    doc: Any,
+    dest_sheet: Any,
+    dp_tables: Any,
+    pivot_name: str,
+    dest_sheet_idx: int,
+    build_desc: Callable[[], Any],
+    *,
+    used_end: tuple[int, int] | None = None,
+) -> tuple[int, int] | None:
+    """Return ``(width, height)`` for *pivot_name* by inserting on empty space and rolling back.
+
+    Probing past the sheet's used area inside ``UndoStepOrRollback`` recovers the real
+    output dimensions without leaving a pivot table, cell edits, or a Redo entry behind.
+    """
+    if used_end is None:
+        cursor = dest_sheet.createCursor()
+        cursor.gotoEndOfUsedArea(False)
+        end_addr = cursor.getRangeAddress()
+        end_col, end_row = int(end_addr.EndColumn), int(end_addr.EndRow)
+    else:
+        end_col, end_row = used_end
+    probe_row = end_row + 2
+    probe_col = 0
+    if probe_row > MAX_ROW - 1000:
+        probe_row = 0
+        probe_col = end_col + 2
+        if probe_col > MAX_COL - 100:
+            return None
+    probe_addr = make_cell_address(dest_sheet_idx, probe_col, probe_row)
+    probe_title = _("WriterAgent: Create pivot table")
+    size: tuple[int, int] | None = None
+    group = UndoStepOrRollback(doc, probe_title)
+    try:
+        with group:
+            dp_tables.insertNewByName(pivot_name, probe_addr, build_desc())
+            if dp_tables.hasByName(pivot_name):
+                dpt = query_interface(dp_tables.getByName(pivot_name), "com.sun.star.sheet.XDataPilotTable")
+                if dpt is not None:
+                    ora = dpt.getOutputRange()
+                    if not _is_single_cell_range(ora):
+                        size = (
+                            int(ora.EndColumn) - int(ora.StartColumn) + 1,
+                            int(ora.EndRow) - int(ora.StartRow) + 1,
+                        )
+            raise _PivotRollback()
+    except _PivotRollback:
+        pass
+    except (RollbackFailedError, UndoContextLeakError):
+        raise
+    except Exception as exc:
+        reraise_if_disposed(exc)
+    if not group.rolled_back:
+        _drop_stray_pivot(dp_tables, pivot_name, "remove probe pivot")
+    return size
+
+
+def _raise_pivot_blocked(pivot_name: str, dest_sheet_actual: str, dest_a1: str, needed: str) -> NoReturn:
+    """Raise ``SPILL_BLOCKED`` for a pivot whose destination is blocked or overlaps its source."""
+    raise CalcError(
+        f"Pivot table '{pivot_name}' needs {needed} at {qualify_a1(dest_sheet_actual, dest_a1)}, "
+        "which is blocked or overlaps the source range. Nothing was written; choose an empty area.",
+        code="SPILL_BLOCKED",
+        details={"needed_range": needed},
+    )
+
+
+def _refuse_blocked_pivot(
+    doc: Any,
+    dest_sheet: Any,
+    dp_tables: Any,
+    pivot_name: str,
+    ra: Any,
+    dest_sheet_actual: str,
+    dest_a1: str,
+    build_desc: Callable[[], Any],
+    *,
+    size: tuple[int, int] | None = None,
+    used_end: tuple[int, int] | None = None,
+) -> NoReturn:
+    """Refuse a pivot whose destination area is occupied or overlaps source data."""
+    sc, sr = int(ra.StartColumn), int(ra.StartRow)
+    if size is None:
+        size = _measure_pivot_size(
+            doc, dest_sheet, dp_tables, pivot_name, int(ra.Sheet), build_desc, used_end=used_end
+        )
+    if size is not None:
+        ec = min(sc + size[0] - 1, MAX_COL)
+        er = min(sr + size[1] - 1, MAX_ROW)
+        refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
+        needed = format_range(sc, sr, ec, er, collapse_single=True)
+    else:
+        needed = dest_a1
+    _raise_pivot_blocked(pivot_name, dest_sheet_actual, dest_a1, needed)
+
+
 class CreatePivotTable(ToolCalcPivotBase):
     """Create a DataPilot (pivot) table from a rectangular source range."""
 
@@ -322,37 +452,110 @@ class CreatePivotTable(ToolCalcPivotBase):
                 return self._tool_error(f"Pivot table '{pivot_name}' already exists on sheet '{sname}'.", code="INVALID_PARAM")
 
         dp_tables = _get_dp_tables(dest_sheet)
-        desc = dp_tables.createDataPilotDescriptor()
-        desc.setSourceRange(src_addr)
-        _set_field_orientations(
-            desc,
-            row_fields,
-            column_fields,
-            data_fields,
-            page_fields,
-            data_functions=data_functions,
-            page_filters=page_filters,
-        )
 
-        # Raising inside the bracket undoes the insert so a failed rename check or
-        # refresh leaves no stray pivot table or extra undo entries.
-        with UndoStepOrRollback(doc, _("WriterAgent: Create pivot table")):
-            dp_tables.insertNewByName(pivot_name, dest_addr, desc)
-            if not dp_tables.hasByName(pivot_name):
-                raise ToolExecutionError(f"Pivot table '{pivot_name}' was not created; that name may already exist in the document.")
+        def _build_desc() -> Any:
+            d = dp_tables.createDataPilotDescriptor()
+            d.setSourceRange(src_addr)
+            _set_field_orientations(
+                d,
+                row_fields,
+                column_fields,
+                data_fields,
+                page_fields,
+                data_functions=data_functions,
+                page_filters=page_filters,
+            )
+            return d
 
-            # Refresh so output is materialized (avoids #VALUE! in some layouts).
-            tbl_any = dp_tables.getByName(pivot_name)
-            dpt = query_interface(tbl_any, "com.sun.star.sheet.XDataPilotTable")
-            if dpt is not None:
-                try:
-                    dpt.refresh()
-                except Exception as exc:
-                    reraise_if_disposed(exc)
-                    raise ToolExecutionError(f"Failed to refresh new pivot table '{pivot_name}': {exc}") from exc
-
-        dest_a1 = format_address(ra.StartColumn, ra.StartRow)
+        desc = _build_desc()
+        sc, sr = int(ra.StartColumn), int(ra.StartRow)
+        dest_a1 = format_address(sc, sr)
         dest_sheet_actual = dest_sheet.getName()
+
+        # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1833) skips
+        # IsBlockEmpty when bApi=true on older LibreOffice (silently overwriting occupied
+        # cells) and collapses getOutputRange() to 1x1 on newer builds. A pivot placed
+        # inside its own source range would also count its own output on refresh. When
+        # the destination quadrant overlaps the sheet's used area or can reach the source
+        # range, measure on empty space first and refuse any occupied cell or source
+        # overlap before inserting at dest_addr.
+        may_collide, used_end_col, used_end_row = _sheet_has_content_in_quadrant(dest_sheet, sc, sr)
+        may_reach_source = (
+            int(src_addr.Sheet) == int(ra.Sheet)
+            and sc <= int(src_addr.EndColumn)
+            and sr <= int(src_addr.EndRow)
+        )
+        measured_size: tuple[int, int] | None = None
+        if may_collide or may_reach_source:
+            measured_size = _measure_pivot_size(
+                doc,
+                dest_sheet,
+                dp_tables,
+                pivot_name,
+                int(ra.Sheet),
+                _build_desc,
+                used_end=(used_end_col, used_end_row),
+            )
+            w, h = measured_size or (1, 1)
+            ec = min(sc + w - 1, MAX_COL)
+            er = min(sr + h - 1, MAX_ROW)
+            refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
+            if may_reach_source and ec >= int(src_addr.StartColumn) and er >= int(src_addr.StartRow):
+                needed = format_range(sc, sr, ec, er, collapse_single=True)
+                _raise_pivot_blocked(pivot_name, dest_sheet_actual, dest_a1, needed)
+
+        # Raising inside the bracket undoes the insert so a failed rename check,
+        # blocked output, or refresh leaves no stray pivot table or extra undo entries.
+        undo_title = _("WriterAgent: Create pivot table")
+        group = UndoStepOrRollback(doc, undo_title)
+        blocked = False
+        try:
+            with group:
+                dp_tables.insertNewByName(pivot_name, dest_addr, desc)
+                if not dp_tables.hasByName(pivot_name):
+                    raise ToolExecutionError(f"Pivot table '{pivot_name}' was not created; that name may already exist in the document.")
+
+                # Refresh so output is materialized (avoids #VALUE! in some layouts).
+                tbl_any = dp_tables.getByName(pivot_name)
+                dpt = query_interface(tbl_any, "com.sun.star.sheet.XDataPilotTable")
+                if dpt is not None:
+                    try:
+                        dpt.refresh()
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        raise ToolExecutionError(f"Failed to refresh new pivot table '{pivot_name}': {exc}") from exc
+                    if _is_single_cell_range(dpt.getOutputRange()):
+                        raise _PivotRollback()
+        except _PivotRollback:
+            blocked = True
+        except UndoContextLeakError:
+            # The pivot is already in the document; leave it in place.
+            raise
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1798-1817)
+            # inserts the table before checking sheet overflow and returns false without
+            # recording undo, so drop any stray table after the undo group has exited.
+            if not group.rolled_back:
+                _drop_stray_pivot(dp_tables, pivot_name, "remove stray pivot after failed insert")
+            raise
+
+        if blocked:
+            if not group.rolled_back:
+                _drop_stray_pivot(dp_tables, pivot_name, "remove blocked pivot")
+            _refuse_blocked_pivot(
+                doc,
+                dest_sheet,
+                dp_tables,
+                pivot_name,
+                ra,
+                dest_sheet_actual,
+                dest_a1,
+                _build_desc,
+                size=measured_size,
+                used_end=(used_end_col, used_end_row),
+            )
+
         return make_tool_ok(
             message=f"Created pivot table '{pivot_name}' at {qualify_a1(dest_sheet_actual, dest_a1)}.",
             name=pivot_name,

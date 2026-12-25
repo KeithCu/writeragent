@@ -584,3 +584,42 @@ def test_named_range_create_from_titles_two_ranges_is_invalid_param():
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
     ctx.doc.NamedRanges.addNewFromTitles.assert_not_called()
+
+
+def test_named_range_delete_refuses_when_formulas_break_until_confirm():
+    from unittest.mock import patch
+
+    nr = _nr("TaxRate", "0.1")
+    ctx = _workbook("Sheet1", [_sheet("Sheet1", {})], {"TaxRate": nr})
+
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 1, 0)], [])):
+        refused = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate")
+    assert refused["status"] == "error"
+    assert refused["code"] == "REFS_WOULD_BREAK"
+    assert refused["details"]["refs_broken"] == 1
+    assert refused["details"]["broken_cells"] == ["Sheet1.B1"]
+    assert refused["details"]["name"] == "TaxRate"
+    assert refused["details"]["scope"] == "global"
+    assert "#NAME?" in refused["message"]
+    assert "confirm=true" in refused["message"]
+    ctx.doc.NamedRanges.removeByName.assert_not_called()
+
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 1, 0)], [])):
+        confirmed = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate", confirm=True)
+    assert confirmed["status"] == "ok"
+    assert confirmed["refs_broken"] == 1
+    assert confirmed["broken_cells"] == ["Sheet1.B1"]
+    assert confirmed["warnings"][0]["code"] == "REFS_BROKEN"
+    ctx.doc.NamedRanges.removeByName.assert_called_once_with("TaxRate")
+
+    # Deleting a sheet-local name that shadows a global one rebinds rather than showing #NAME?.
+    local_nr = _nr("MyRate", "0.5")
+    sheet1 = _sheet("Sheet1", {"MyRate": local_nr})
+    sheet1.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    ctx_shadow = _workbook("Sheet1", [sheet1], {"MyRate": _nr("MyRate", "0.1")})
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 0, 0)], [])):
+        shadow_refused = calc_tool("named_range_delete").execute_safe(ctx_shadow, name="MyRate", scope="Sheet1")
+    assert shadow_refused["status"] == "error"
+    assert shadow_refused["code"] == "REFS_WOULD_BREAK"
+    assert shadow_refused["details"]["broken_cells"] == ["Sheet1.A1"]
+    sheet1.NamedRanges.removeByName.assert_not_called()

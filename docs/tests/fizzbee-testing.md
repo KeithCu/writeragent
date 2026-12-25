@@ -11,8 +11,8 @@ The bar is **WriterAgent's mapping** (which `XText`, which range, which tool aft
 ## 1. Motivation
 
 WriterAgent exposes a large surface area over MCP:
-- **Writer**: 108 tools across core functions and 18 specialized domains (`bookmarks`, `footnotes`, `tables`, `tracking`, `page`, `structural`, `styles`, `shapes`, `charts`, `indexes`, `textframes`, etc.).
-- **Calc**: 61 tools across core functions and 12 specialized domains (`sheets`, `ranges`, `analysis`, `shapes`, `charts`, `cell_comments`, `conditional_formatting`, `errors`, `pivot_tables`, `python`, `search`, etc.).
+- **Writer**: tools across core functions and specialized domains (`bookmarks`, `footnotes`, `tables`, `tracking`, `page`, `structural`, `styles`, `shapes`, `charts`, `indexes`, `textframes`, etc.).
+- **Calc**: tools across core functions and specialized domains (`sheets`, `ranges`, `analysis`, `shapes`, `charts`, `cell_comments`, `conditional_formatting`, `errors`, `pivot_tables`, `python`, `search`, etc.).
 
 Testing such large surfaces requires:
 1. **Full layout discovery and validation**: Ensuring all tools produce valid MCP JSON schemas (`inputSchema`, normalized parameter types, `document_url` targeting support).
@@ -82,14 +82,14 @@ The layout extraction helpers inspect, categorize, and validate all tools for Wr
 - **Calc Layout Helper**: [`tests/mcp_server/calc_full_layout.py`](../../tests/mcp_server/calc_full_layout.py)
 
 ```python
-from tests.mcp.writer_full_layout import extract_full_writer_layout, validate_mcp_schema
-from tests.mcp.calc_full_layout import extract_full_calc_layout
+from tests.mcp_server.writer_full_layout import extract_full_writer_layout, validate_mcp_schema
+from tests.mcp_server.calc_full_layout import extract_full_calc_layout
 
 writer_layout = extract_full_writer_layout()
 calc_layout = extract_full_calc_layout()
 
-print(f"Writer tools: {writer_layout['total_count']}") # 108
-print(f"Calc tools:   {calc_layout['total_count']}")   # 61
+print(f"Writer tools: {writer_layout['total_count']}")
+print(f"Calc tools:   {calc_layout['total_count']}")
 ```
 
 ---

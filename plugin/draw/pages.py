@@ -20,7 +20,14 @@ import logging
 from typing import Any, Literal
 
 from plugin.framework.doc_type import is_impress
-from plugin.draw.bridge import DrawBridge, PageExchangeRollbackError, notes_text, page_size, shape_text
+from plugin.draw.bridge import (
+    DrawBridge,
+    PageExchangeRollbackError,
+    SlideMoveUnsupportedError,
+    notes_text,
+    page_size,
+    shape_text,
+)
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY, DRAW_REQUIRED_PAGE_PROPERTY
 from plugin.draw.layouts import apply_slide_layout, layout_id, unknown_layout_error
 from plugin.draw.masters import iter_masters
@@ -102,7 +109,7 @@ class AddSlide(ToolBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        bridge = DrawBridge(ctx.doc)
+        bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         page_idx = kwargs.get("page")
         switch_view = kwargs["activate"]
 
@@ -117,7 +124,10 @@ class AddSlide(ToolBase):
 
         # Master and layout run before switching the view; create_slide uses switch=False like
         # insert_slide_from_master. Report the landed index, not get_active_page_index after switch.
-        new_page, landed = bridge.create_slide(page_idx, switch=False)
+        try:
+            new_page, landed = bridge.create_slide(page_idx, switch=False)
+        except SlideMoveUnsupportedError as exc:
+            return self._tool_error(str(exc))
 
         result: dict[str, Any] = {"status": "ok", "message": "Slide added"}
 
@@ -453,11 +463,11 @@ class MoveSlide(_SlideMutationTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         from_page = kwargs["from_page"]
         to_page = kwargs["to_page"]
-        bridge = DrawBridge(ctx.doc)
+        bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         try:
             ok = bridge.move_slide(from_page, to_page)
-        except PageExchangeRollbackError as exc:
-            # PageExchangeRollbackError carries the real failure; return it without execute_safe prefixing.
+        except (PageExchangeRollbackError, SlideMoveUnsupportedError) as exc:
+            # Surface rollback and unsupported-fallback messages directly without execute_safe prefixing.
             return self._tool_error(str(exc))
         if not ok:
             return self._tool_error("Could not move slide from %s to %s." % (from_page, to_page))
