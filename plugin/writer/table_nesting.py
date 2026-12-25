@@ -165,7 +165,7 @@ def ensure_beginning_paragraph(doc: Any) -> bool:
     sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
     while sec is not None:
         anchor = sec
-        sec = uno_read(lambda s=sec: s.getParentSection(), None)
+        sec = uno_read(lambda: anchor.getParentSection(), None)
     has_break = break_type is not None and break_type != BREAK_NONE
     # Clear the table before inserting: undo runs in reverse, and LibreOffice keeps the wrong
     # page layout if the table gets its page style back while the new paragraph is still in front of it.
