@@ -42,9 +42,10 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
-from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title, read_field_span
 from .range_copy import copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
+from .xhtml_style_postprocess import visible_html_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -225,13 +226,58 @@ def _iter_rewritable_field_spans(
         pos = end
 
 
+class CarriedField(NamedTuple):
+    """One restorable field span: its title, its whitespace-folded shown text, and its field attributes."""
+
+    title: str
+    text: str
+    attrs: frozenset[tuple[str, str]]
+
+
+def _carried_fields(html: str) -> list[CarriedField]:
+    return [
+        CarriedField(
+            title,
+            " ".join(visible_html_text(html[start:end]).split()),
+            frozenset((p.attr, attrs[p.attr]) for p in HEADER_FIELD_SPECS[title].props if p.attr in attrs),
+        )
+        for start, end, title, attrs, restorable in _iter_rewritable_field_spans(html)
+        if restorable
+    ]
+
+
 def carried_field_counts(html: str) -> Counter[str]:
     """Return counts of restorable field spans carried in *html*, keyed by title."""
-    return Counter(
-        title
-        for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)
-        if restorable
-    )
+    return Counter(field.title for field in _carried_fields(html))
+
+
+def edited_field_text(model: Any, fields: Sequence[Any], html: str) -> tuple[CarriedField, CarriedField] | None:
+    """Return ``(live, carried)`` for the first span in *html* whose shown text was edited, or None.
+
+    The import rebuilds a carried field from the span's attributes and drops the text inside
+    the span, so an edit to that text alone has no effect. *fields* are the live text fields in
+    the range *html* replaces. A span counts as edited when no live field with its title shows
+    its text and one of them has every attribute the span carries. A span with a changed
+    attribute (such as ``data-datetime``) asks for a different field, and one whose title has
+    no live field inserts a new one, so neither counts.
+    """
+    carried = [span for span in _carried_fields(html) if span.text]
+    if not carried:
+        return None
+    live = [
+        shown._replace(text=" ".join(field_presentation(field).split()))
+        for field in fields
+        if (title := restorable_field_title(field))
+        for shown in _carried_fields(read_field_span(field, title, model))
+    ]
+    for span in carried:
+        same_title = [shown for shown in live if shown.title == span.title]
+        if any(shown.text == span.text for shown in same_title):
+            continue
+        source = next((shown for shown in same_title if span.attrs <= shown.attrs), None)
+        if source is not None:
+            return source, span
+    return None
 
 
 def raise_if_unrestorable_field_spans(html: str) -> None:

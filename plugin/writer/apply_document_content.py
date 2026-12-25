@@ -458,7 +458,9 @@ def _search_match_lock(
     While recording, an HTML match over a note refuses only when content carries
     the note's read link markup, as with Track Changes off, and refuses an
     uncarried inline or character-anchored text frame because Accept All of the
-    struck match would delete it. Plain-text matches go to
+    struck match would delete it. An HTML literal match refuses, recorded or not,
+    when content edits the text inside a field span, because the import rebuilds
+    the field and drops that text. Plain-text matches go to
     ``record_preserve_replace``, which keeps inline/character-anchored frames in
     place, strikes a note whose number the new text drops, and refuses at write
     time one whose number it keeps but would strike. ``_edit_search`` and the
@@ -478,6 +480,10 @@ def _search_match_lock(
         return None
     if params.use_preserve:
         return None
+    # A literal old_content holds the field's current text, so different text in the carried span is
+    # an edit. A regex does not show what the caller read, so a stale time or page number could look like one.
+    if not params.regex and (field_lock := edit_locks.field_text_lock(doc, found, params.content)) is not None:
+        return field_lock
     if recorded:
         # Track Changes off already refuses the same HTML match via range_replace_lock;
         # surgical plain-text replaces (use_preserve) return above and keep frames in place.

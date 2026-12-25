@@ -970,6 +970,27 @@ def object_lock_message(
     )
 
 
+def field_text_lock(doc: Any, found: Any, content: str) -> EditLock | None:
+    """Return the lock for HTML *content* that edits the text inside a field span carried from *found*, or None."""
+    fields = [
+        portion.getPropertyValue("TextField")
+        for portion in record_changes.range_portions(enumerable_range(found), frozenset(("TextField",)))
+    ]
+    edited = field_restore.edited_field_text(doc, fields, content)
+    if edited is None:
+        return None
+    live, carried = edited
+    subject = f"field {live.title!r} (TextField)"
+    return EditLock(
+        "OBJECT_IN_REPLACE_RANGE",
+        subject,
+        f"The text {live.text!r} is inside {subject}. Writer generates that text, so it cannot be replaced "
+        f"with {carried.text!r} as plain text; nothing was changed. Keep the field's span as it was read and "
+        "edit only the text around it. To write plain text in place of the field, send the text without the "
+        "span, which needs Track Changes on.",
+    )
+
+
 def range_replace_lock(
     doc: Any,
     ranges: Sequence[Any],
