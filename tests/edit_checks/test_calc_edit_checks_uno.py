@@ -34,8 +34,7 @@ from tests.edit_checks.calc import (
     calc_snapshot,
 )
 from tests.edit_checks.calc_faults import PLANTED_FAULTS
-from tests.edit_checks.faults import run_with_fault
-from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures
+from tests.edit_checks.core import Action, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.testing_utils import reset_native_doc
 
 # Known product failures keyed by (action, check) -> one-line reason.

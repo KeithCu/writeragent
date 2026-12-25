@@ -7,37 +7,20 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import Any, Generic
-from unittest.mock import patch
+from typing import Any
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.framework.uno_context import enum_has_more, uno_any
-from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits
-from tests.edit_checks.writer import REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, Allowed, WriterSnap
+from tests.edit_checks.core import PlantedFault
+from tests.edit_checks.writer import Allowed, REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, WriterSnap
 from tests.writer.doc_builders import body_elements, body_paragraphs
 
 _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
 _PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
 _SAVE_ONLY_SUFFIX = " [saved-only drift]"
-
-
-@dataclass(frozen=True)
-class PlantedFault(Generic[SnapT, AllowT]):
-    """One planted fault paired with the action it follows and the check(s) that must catch it."""
-
-    name: str
-    caught_by: frozenset[CheckName]
-    action: Action[SnapT, AllowT]
-    apply: Callable[[Any], None]
-    on_save_only: bool = False
-    restore: Callable[[Any], None] | None = None
-    in_undo: bool = False
 
 
 def _untouched_paragraphs(doc: Any) -> list[Any]:
@@ -268,16 +251,18 @@ def fault_page_margin_changes(doc: Any) -> None:
 
 def fault_paragraph_changed_only_in_saved_file(doc: Any) -> None:
     """Mutate an untouched paragraph strictly around export so only the saved file differs."""
-    para = _untouched_paragraphs(doc)[-1]
-    doc.getText().insertString(para.getEnd(), _SAVE_ONLY_SUFFIX, False)
+    with UndoLock(doc):
+        para = _untouched_paragraphs(doc)[-1]
+        doc.getText().insertString(para.getEnd(), _SAVE_ONLY_SUFFIX, False)
 
 
 def _restore_saved_only_paragraph(doc: Any) -> None:
-    for para in body_paragraphs(doc.getText()):
-        txt = para.getString()
-        if txt.endswith(_SAVE_ONLY_SUFFIX):
-            _replace_para_span(doc, para, len(txt) - len(_SAVE_ONLY_SUFFIX), len(_SAVE_ONLY_SUFFIX), "")
-            return
+    with UndoLock(doc):
+        for para in body_paragraphs(doc.getText()):
+            txt = para.getString()
+            if txt.endswith(_SAVE_ONLY_SUFFIX):
+                _replace_para_span(doc, para, len(txt) - len(_SAVE_ONLY_SUFFIX), len(_SAVE_ONLY_SUFFIX), "")
+                return
 
 
 def fault_undo_cleared(doc: Any) -> None:
@@ -303,72 +288,6 @@ def fault_refused_changed_document(doc: Any) -> None:
     """A refused call mutates the document anyway."""
     para = body_paragraphs(doc.getText())[0]
     doc.getText().insertString(para.getEnd(), " leaked", False)
-
-
-def run_with_fault(
-    ctx: Any,
-    doc: Any,
-    app: App[Any, Any],
-    fault: PlantedFault[Any, Any],
-    *,
-    seed: int,
-    initial_saved: dict[str, Any] | None = None,
-) -> list[Failure]:
-    """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
-    real_exec = TestingFactory.execute_tool
-    armed = False
-
-    check_save = "save" in fault.caught_by
-
-    if fault.on_save_only:
-        orig_save = app.save_snapshots
-        restore = fault.restore
-
-        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, Any]:
-            if not armed:
-                return orig_save(save_ctx, save_doc)
-            # Corrupt on the main thread strictly across storeToURL; re-entering UNO from a C++
-            # OnCopyTo listener deadlocks BinaryURP against the SolarMutex held by storeToURL.
-            with UndoLock(save_doc):
-                fault.apply(save_doc)
-            try:
-                return orig_save(save_ctx, save_doc)
-            finally:
-                with UndoLock(save_doc):
-                    restore(save_doc)
-
-        active_app = replace(app, save_snapshots=faulty_save_snapshots)
-
-        def arm_after_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            nonlocal armed
-            res = real_exec(target_doc, *args, **kwargs)
-            armed = True
-            return res
-
-        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
-            return check_edits(
-                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-            )
-
-    def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        if fault.in_undo:
-            # Damage inside the tool's undo step so undo restores it and only neighbours/landed can catch it.
-            um = target_doc.getUndoManager()
-            um.enterUndoContext("planted fault")
-            try:
-                res = real_exec(target_doc, *args, **kwargs)
-                fault.apply(target_doc)
-            finally:
-                um.leaveUndoContext()
-            return res
-        res = real_exec(target_doc, *args, **kwargs)
-        fault.apply(target_doc)
-        return res
-
-    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
-        return check_edits(
-            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-        )
 
 
 FAULT_BOOKMARK_LOST = PlantedFault("bookmark_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_bookmark_lost)
