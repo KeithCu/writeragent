@@ -1060,8 +1060,8 @@ def _save_diff_slide(
 ) -> None:
     if ob is _MISSING:
         if is_pptx:
-            # New placeholders in .pptx get synthetic names and defaults, and reloading turns off the visible flag of
-            # an empty footer or date; compare slide text and the slide properties .pptx keeps.
+            # New placeholders in .pptx get synthetic names and defaults, so compare slide text instead of shapes.
+            # header_footer is not compared: reloading turns off the visible flag of an empty footer or date.
             if Counter(_shape_texts(oa)) != Counter(_shape_texts(sa)):
                 out.append(f"{label}: added slide texts open={_shape_texts(oa)!r} saved={_shape_texts(sa)!r}")
             for key in ("size", "layout", "visible", "background", "transition", "notes", "comments"):
