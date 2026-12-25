@@ -1988,3 +1988,90 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
         bridge2.move_slide(0, 1)
     assert ctrl2.impl == "com.sun.star.comp.sd.SdUnoDrawView"
     assert ctrl2.page is orig_active2
+
+
+def test_move_slide_native_groups_undo_and_front_insert_locks_undo() -> None:
+    """Native multi-step move enters one undo context; front insert locks undo so Move slides is not recorded."""
+    pages = _named_deck("A", "B", "C", "D")
+
+    class _SubCtrl:
+        def getImplementationName(self) -> str:
+            return "com.sun.star.comp.sd.SdUnoSlideView"
+
+    class _FakeUndoManager:
+        def __init__(self) -> None:
+            self.locked = 0
+            self.open_contexts: list[tuple[str, int]] = []
+            self.stack: list[str] = []
+
+        def isLocked(self) -> bool:
+            return self.locked > 0
+
+        def lock(self) -> None:
+            self.locked += 1
+
+        def unlock(self) -> None:
+            self.locked -= 1
+
+        def getAllUndoActionTitles(self) -> tuple[str, ...]:
+            return tuple(reversed(self.stack))
+
+        def enterUndoContext(self, title: str) -> None:
+            self.open_contexts.append((title, 0))
+
+        def leaveUndoContext(self) -> None:
+            title, count = self.open_contexts.pop()
+            if count > 0:
+                self.stack.append(title)
+
+        def record_move(self) -> None:
+            if self.locked > 0:
+                return
+            if self.open_contexts:
+                title, count = self.open_contexts[-1]
+                self.open_contexts[-1] = (title, count + 1)
+            else:
+                self.stack.append("Move slides")
+
+    class _SorterController(_ViewController):
+        def getFrame(self) -> object:
+            return object()
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl()
+            raise AttributeError(name)
+
+    class _UndoDoc(_ViewDoc):
+        def __init__(self, p: _MovePages, c: _SorterController, um: _FakeUndoManager) -> None:
+            super().__init__(p, c)
+            self._um = um
+
+        def getUndoManager(self) -> _FakeUndoManager:
+            return self._um
+
+    um = _FakeUndoManager()
+    ctrl = _SorterController(pages.pages[0])
+    doc = _UndoDoc(pages, ctrl, um)
+
+    def _fake_dispatch(_ctx: Any, controller: _SorterController, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+        idx = pages.pages.index(controller.page)
+        if cmd == ".uno:MovePageFirst":
+            pages.pages.insert(0, pages.pages.pop(idx))
+            um.record_move()
+        elif cmd == ".uno:MovePageDown" and idx < len(pages.pages) - 1:
+            pages.pages.insert(idx + 1, pages.pages.pop(idx))
+            um.record_move()
+
+    bridge = DrawBridge(doc, ctx=object())
+    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+        assert bridge.move_slide(0, 2) is True
+    assert um.stack == ["Move slide"]
+    assert um.open_contexts == []
+
+    um.stack.clear()
+    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+        _page, landed = bridge.create_slide(0, switch=False)
+    assert landed == 0
+    assert um.stack == []
+    assert um.locked == 0

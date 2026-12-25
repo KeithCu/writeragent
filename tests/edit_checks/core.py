@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Generic, Literal, TypeVar
+from unittest.mock import patch
 
 from plugin.tests.testing_utils import TestingFactory
 
@@ -62,10 +63,89 @@ class App(Generic[SnapT, AllowT]):
     save_snapshots: Callable[[Any, Any], dict[str, SnapT]]
     save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
+    undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
 
 
-def _undo_titles(um: Any) -> tuple[str, ...]:
+@dataclass(frozen=True)
+class PlantedFault(Generic[SnapT, AllowT]):
+    """One planted post-edit fault paired with its base action and the check(s) that must catch it."""
+
+    name: str
+    caught_by: frozenset[CheckName]
+    action: Action[SnapT, AllowT]
+    apply: Callable[[Any], None]
+    on_save_only: bool = False
+    restore: Callable[[Any], None] | None = None
+    in_undo: bool = False
+    expected_paths: tuple[str, ...] = ()
+
+
+def run_with_fault(
+    ctx: Any,
+    doc: Any,
+    app: App[SnapT, AllowT],
+    fault: PlantedFault[SnapT, AllowT],
+    *,
+    seed: int,
+    initial_saved: dict[str, SnapT] | None = None,
+) -> list[Failure]:
+    """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
+    real_exec = TestingFactory.execute_tool
+    armed = False
+    check_save = "save" in fault.caught_by
+
+    if fault.on_save_only:
+        orig_save = app.save_snapshots
+
+        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, SnapT]:
+            if not armed:
+                return orig_save(save_ctx, save_doc)
+            # Corrupt on the main thread strictly across storeToURL; re-entering UNO from a C++
+            # OnCopyTo listener deadlocks BinaryURP against the SolarMutex held by storeToURL.
+            fault.apply(save_doc)
+            try:
+                return orig_save(save_ctx, save_doc)
+            finally:
+                if fault.restore is not None:
+                    fault.restore(save_doc)
+
+        active_app = replace(app, save_snapshots=faulty_save_snapshots)
+
+        def arm_after_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal armed
+            res = real_exec(target_doc, *args, **kwargs)
+            armed = True
+            return res
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
+            return check_edits(
+                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+            )
+
+    def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if fault.in_undo:
+            # Damage inside the tool's undo step so undo restores it and only neighbours/landed can catch it.
+            um = target_doc.getUndoManager()
+            um.enterUndoContext("planted fault")
+            try:
+                res = real_exec(target_doc, *args, **kwargs)
+                fault.apply(target_doc)
+            finally:
+                um.leaveUndoContext()
+            return res
+        res = real_exec(target_doc, *args, **kwargs)
+        fault.apply(target_doc)
+        return res
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
+        return check_edits(
+            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+        )
+
+
+def undo_titles(um: Any) -> tuple[str, ...]:
+    """Return the undo stack titles from *um*, newest first."""
     return tuple(um.getAllUndoActionTitles() or ())
 
 
@@ -88,8 +168,8 @@ def check_edits(
     Pass ``initial_snapshot`` only when it matches *doc*'s current state, because the final
     ``undo`` check compares the undone document against it. When ``skipped`` is passed,
     action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
-    only when a harness (such as planted non-save fault tests) explicitly opts out of
-    export/reload checks.
+    when a harness opts out of export/reload checks (for example non-save planted faults, or
+    actions a suite chooses not to save-check).
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
@@ -100,7 +180,7 @@ def check_edits(
 
     um = doc.getUndoManager()
     undo_base = current
-    titles_before = _undo_titles(um)
+    titles_before = undo_titles(um)
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
@@ -124,7 +204,7 @@ def check_edits(
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
         after = app.snapshot(doc)
-        titles_after = _undo_titles(um)
+        titles_after = undo_titles(um)
 
         if result.get("status") == "error":
             problems: list[str] = []
@@ -209,7 +289,7 @@ def check_edits(
                 failures.append(Failure("undo", last_edit_action, undo_err))
             else:
                 undone = app.snapshot(doc)
-                undo_diffs = app.differences(undo_base, undone, None)
+                undo_diffs = app.differences(undo_base, undone, app.undo_allowed)
                 if undo_diffs:
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20])))
 

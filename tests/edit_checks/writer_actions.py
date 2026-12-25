@@ -41,9 +41,7 @@ NO_CHANGE = Allowed()
 
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add a comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 
 def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:

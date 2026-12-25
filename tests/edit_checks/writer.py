@@ -377,10 +377,14 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
         entry = shape_entry(shp)
         if name:
             # LibreOffice lists header/footer draw shapes once per page; SwDrawVirtObj copies
-            # return empty text on getString() while the master shape returns its text.
+            # return empty text and 0 RotateAngle while the master shape carries the real values.
             key = (*loc, shp_type, name)
             prev = hf_named_shapes.get(key)
-            if prev is None or (not prev["text"] and entry["text"]):
+            if (
+                prev is None
+                or (not prev["text"] and entry["text"])
+                or (not prev.get("RotateAngle") and entry.get("RotateAngle"))
+            ):
                 hf_named_shapes[key] = entry
         else:
             hf_unnamed_shapes.setdefault(loc, []).append(entry)
@@ -630,7 +634,7 @@ def normalise_raw_snapshot(
 
 def writer_snapshot(doc: Any) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
-    raw = snapshot(doc)
+    raw = snapshot(doc, styles=True)
     return normalise_raw_snapshot(
         raw,
         visible(raw),
@@ -1268,7 +1272,7 @@ def writer_save_differences(
             s_init = _save_comments(s_init)
             s_final = _save_comments(s_final)
         elif part_name == "styles":
-            open_init_part, open_part = _comparable_styles_pair(open_0, open_final)
+            open_init_part, open_part = _comparable_styles_pair(open_0, open_final, strip_docx_helpers=True)
             s_init, s_final = _comparable_styles_pair(initial_saved, final_saved, strip_docx_helpers=True)
 
         if open_part == open_init_part:
@@ -1603,3 +1607,111 @@ def writer_blind_spot_examples(doc: Any) -> list[tuple[str, Any]]:
         ("index", index),
         ("footnote_settings", footnote_settings),
     ]
+
+
+def sample_writer_snapshot() -> WriterSnap:
+    """Pure-Python Writer snapshot matching ``basic_document`` so unit tests can call every action without LibreOffice."""
+
+    def para(text: str, style: str = "Text body", *, list_label: str = "", numbering: str = "") -> dict[str, Any]:
+        return {
+            "text": text,
+            "ParaStyleName": style,
+            "NumberingStyleName": numbering,
+            "NumberingLevel": 0 if (list_label or numbering) else None,
+            "ListLabelString": list_label,
+            "PageDescName": None,
+            "PageNumberOffset": None,
+            "BreakType": "NONE",
+            "runs": [("text", (), text)] if text else [],
+            "anchored": [],
+        }
+
+    def table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
+        row_prop = {
+            "Height": 0,
+            "IsAutoHeight": True,
+            "SizeType": 0,
+            "BackColor": -1,
+            "BackTransparent": True,
+            "IsSplitAllowed": True,
+        }
+        return {
+            "table_name": name,
+            "rows": 2,
+            "cols": 2,
+            "cell_names": tuple(cname for cname, _txt in cells),
+            "Width": 10000,
+            "HoriOrient": 6,
+            "RepeatHeadline": False,
+            "HeaderRowCount": 0,
+            "TableColumnSeparators": (),
+            "BreakType": "NONE",
+            "PageDescName": None,
+            "LeftMargin": 0,
+            "RightMargin": 0,
+            "TopMargin": 0,
+            "BottomMargin": 0,
+            "BackColor": -1,
+            "BackTransparent": True,
+            "KeepTogether": False,
+            "Split": True,
+            "row_props": [dict(row_prop), dict(row_prop)],
+            "cells": [(cname, {}, [para(txt, "Standard")]) for cname, txt in cells],
+        }
+
+    body: list[dict[str, Any]] = [
+        para("Project Charter", "Heading 1"),
+        para("Overview", "Heading 2"),
+        para("The vendor delivers quartz hardware on schedule."),
+        para("Every quartz milestone follows standard billing."),
+        para("Confidentiality survives termination of this contract."),
+        para("Closing notes summarize the deliverables."),
+        para("First bullet item", "Standard", list_label="•", numbering="List 1"),
+        para("Second bullet item", "Standard", list_label="•", numbering="List 1"),
+        para("First numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Second numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
+        table("ScheduleTable", (("A1", "Task"), ("B1", "Owner"), ("A2", "Design"), ("B2", "Nora"))),
+        para("Bridge paragraph between tables."),
+        table("BudgetTable", (("A1", "Item"), ("B1", "Cost"), ("A2", "Hosting"), ("B2", "Fifty"))),
+        para("Signed by both parties."),
+    ]
+    content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
+    return {
+        "body": body,
+        "first_page_style": "Standard",
+        "get_content": lambda: {"status": "ok", "content": content_html},
+        "parts": {
+            "header": {
+                "on": {"Standard": True},
+                "props": {"Standard": {}},
+                "regions": {"Standard/HeaderText": [para("Charter Header Banner", "Header")]},
+                "objects": {},
+            },
+            "footer": {
+                "on": {"Standard": True},
+                "props": {"Standard": {}},
+                "regions": {"Standard/FooterText": [para("Charter Footer Notice", "Footer")]},
+                "objects": {},
+            },
+            "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
+            "notes": [("Footnotes", "1", [para("Net thirty days from invoice.", "Footnote")])],
+            "note_settings": {"footnote": {}, "endnote": {}},
+            "comments": [("Alice", "Check duration", None, False, "survives termination", True)],
+            "bookmarks": {},
+            "sections": [],
+            "frames": [],
+            "graphics": [],
+            "embedded": [],
+            "shapes": (),
+            "indexes": 0,
+            "styles": {
+                "ParagraphStyles": {},
+                "CharacterStyles": {},
+                "FrameStyles": {},
+                "PageStyles": {},
+                "NumberingStyles": {},
+            },
+            "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
+            "redlines": 0,
+        },
+    }

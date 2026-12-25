@@ -553,3 +553,36 @@ def test_comment_delete_by_author_cascades_replies_and_counts_uno(ctx, doc):
 
     remaining = CommentList().execute(tool_ctx, start_index=0, max_comments=50)["comments"]
     assert [c["author"] for c in remaining] == ["Carol"], remaining
+
+
+@native_test
+@with_native_doc("writer")
+def test_add_comment_is_one_undo_step_with_plain_title_uno(ctx, doc):
+    """comment_add wraps spanning insert (and reply) into one undo step with a plain title."""
+    set_body_text(doc, "alpha beta gamma")
+    um = doc.getUndoManager()
+    um.clear()
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    added = AddComment().execute(tool_ctx, search="gamma", content="c", author="WriterAgent", occurrence=0)
+    assert added.get("status") == "ok", added
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, f"expected 1 undo step for comment_add, got {titles!r}"
+    assert "__Annotation__" not in titles[0], titles
+    assert titles[0].startswith("WriterAgent edit"), titles
+
+    um.undo()
+    assert list(iter_annotations(doc)) == []
+    assert doc.getText().getString() == "alpha beta gamma"
+
+    # Re-add root and check reply is also one plain undo step.
+    root = AddComment().execute(tool_ctx, search="gamma", content="root", author="WriterAgent", occurrence=0)
+    assert root.get("status") == "ok", root
+    um.clear()
+    reply = AddComment().execute(tool_ctx, parent_name=root["name"], content="reply", author="WriterAgent")
+    assert reply.get("status") == "ok", reply
+    reply_titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(reply_titles) == 1, f"expected 1 undo step for reply, got {reply_titles!r}"
+    assert "__Annotation__" not in reply_titles[0], reply_titles
+    um.undo()
+    assert len(list(iter_annotations(doc))) == 1

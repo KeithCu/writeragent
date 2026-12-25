@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """App-agnostic snapshot blind-spot prober and Writer example suite.
 
-For each ``(kind, uno_object)`` example provided by an app, :func:`probe_examples` iterates over
+For each ``(kind, uno_object)`` example provided by an app, :func:`probe_object` iterates over
 every writable property from ``getPropertySetInfo()``, mutates supported scalar values (numbers
 get +350, booleans flip, strings change; everything else is listed as not tried), compares
 snapshots as canonical JSON text, and restores the original value. Unnoticed changes restore the
@@ -452,20 +452,6 @@ def probe_object(
     )
 
 
-def probe_examples(
-    doc: Any,
-    snapshot_fn: Callable[[Any], Any],
-    examples: Sequence[tuple[str, Any]],
-) -> list[KindReport]:
-    """Probe every ``(kind, uno_object)`` example in *examples* against *snapshot_fn*."""
-    base = snapshot_json(snapshot_fn(doc))
-    reports: list[KindReport] = []
-    for kind, obj in examples:
-        report, base = probe_object(kind, obj, doc, snapshot_fn, base_json=base)
-        reports.append(report)
-    return reports
-
-
 def unaccounted_not_seen(
     report: KindReport,
     excluded: Sequence[ExcludedGroup] = EXCLUDED_GROUPS,
@@ -542,6 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    failed: list[tuple[str, int]] = []
     for kind in kinds:
         env = dict(os.environ)
         env["WRITERAGENT_BLIND_SPOTS"] = args.snapshot
@@ -559,7 +546,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             check=False,
         )
         if proc.returncode != 0:
-            return proc.returncode
+            failed.append((kind, proc.returncode))
+    if failed:
+        summary = ", ".join(f"{kind} (exit {rc})" for kind, rc in failed)
+        print(f"Blind-spot probe failed for: {summary}", file=sys.stderr)
+        return failed[0][1]
     return 0
 
 

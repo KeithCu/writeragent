@@ -20,7 +20,6 @@ from tests.edit_checks.blind_spots import (
     excluded_reason,
     format_report,
     main,
-    probe_examples,
     probe_object,
     unaccounted_not_seen,
 )
@@ -153,7 +152,7 @@ def test_probe_object_classifies_properties_and_restores_values() -> None:
     assert snap_calls == 9
 
 
-def test_probe_examples_reuses_baseline_and_skips_resnapshot_on_miss() -> None:
+def test_probe_object_reuses_baseline_and_skips_resnapshot_on_miss() -> None:
     obj_a = _FakeUnoObj({"Missed1": 1, "Missed2": 2, "Missed3": 3})
     obj_b = _FakeUnoObj({"Seen1": 10, "Missed4": 4})
     snap_calls = 0
@@ -163,11 +162,12 @@ def test_probe_examples_reuses_baseline_and_skips_resnapshot_on_miss() -> None:
         snap_calls += 1
         return {"Seen1": obj_b.values["Seen1"]}
 
-    reports = probe_examples(None, snap, [("kind_a", obj_a), ("kind_b", obj_b)])
-    assert [r.kind for r in reports] == ["kind_a", "kind_b"]
-    assert reports[0].not_seen == ("Missed1", "Missed2", "Missed3")
-    assert reports[1].seen == ("Seen1",)
-    assert reports[1].not_seen == ("Missed4",)
+    rep_a, base = probe_object("kind_a", obj_a, None, snap)
+    rep_b, _base = probe_object("kind_b", obj_b, None, snap, base_json=base)
+    assert [rep_a.kind, rep_b.kind] == ["kind_a", "kind_b"]
+    assert rep_a.not_seen == ("Missed1", "Missed2", "Missed3")
+    assert rep_b.seen == ("Seen1",)
+    assert rep_b.not_seen == ("Missed4",)
     # 1 initial + 4 misses (1 each) + 1 seen (2) = 7 calls (not 1 + 5*2 = 11).
     assert snap_calls == 7
 
@@ -229,6 +229,17 @@ def test_main_rejects_unknown_kind_and_runs_one_runner_call_per_kind(capsys: Any
         assert main([]) == 0
     called_kinds = [call.kwargs["env"]["WRITERAGENT_BLIND_SPOTS_KINDS"] for call in mock_run.call_args_list]
     assert called_kinds == list(WRITER_BLIND_SPOT_KINDS)
+
+    # A failure in one kind must not stop later kinds; main prints failed kinds and returns non-zero.
+    results = [MagicMock(returncode=1), MagicMock(returncode=0), MagicMock(returncode=124)]
+    mock_partial = MagicMock(side_effect=results)
+    with patch("tests.edit_checks.blind_spots.subprocess.run", mock_partial):
+        rc = main(["--kind", "table", "--kind", "row", "--kind", "cell"])
+    assert rc != 0
+    ran = [call.kwargs["env"]["WRITERAGENT_BLIND_SPOTS_KINDS"] for call in mock_partial.call_args_list]
+    assert ran == ["table", "row", "cell"]
+    err = capsys.readouterr().err
+    assert "table" in err and "cell" in err and "row" not in err
 
 
 def _str_literals(node: ast.AST) -> list[str]:

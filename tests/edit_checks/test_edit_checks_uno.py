@@ -26,14 +26,20 @@ from plugin.framework.i18n import _
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.blind_spots import format_report, probe_object
-from tests.edit_checks.core import Action, Call, Failure, check_edits, classify_known_failures
+from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
+from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.faults import (
     FAULT_BOOKMARK_LOST,
     FAULT_HEADER_PICTURE_LOST,
     PLANTED_FAULTS,
     SNAPSHOT_PROPERTY_FAULTS,
-    run_with_fault,
+)
+from tests.edit_checks.generic_faults import GENERIC_FAULTS, can_attempt_fault
+from tests.edit_checks.runner import (
+    DEFAULT_SEED,
+    registered_suites,
+    run_clean_action,
+    run_fault_step,
 )
 from tests.edit_checks.writer import (
     ADD_COMMENT,
@@ -72,9 +78,6 @@ from tests.writer.roundtrip import (
     snapshot as raw_writer_snapshot,
     visible,
 )
-
-_SEED = 7
-
 
 @dataclass(frozen=True)
 class _BaselineResult:
@@ -163,12 +166,18 @@ def _build_fixture_doc(
     doc.getUndoManager().clear()
 
 
+def _make_fixture_preparer(doc: Any) -> Any:
+    std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    default_left = int(std_page.getPropertyValue("LeftMargin"))
+    return lambda: _build_fixture_doc(doc, default_left_margin=default_left)
+
+
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
 
-def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
+def _ensure_baseline(ctx: Any, doc: Any, prepare: Any) -> _BaselineResult:
     """Run all six starter actions once per UNO context, caching ``base_saved`` and per-action clean results."""
-    _build_fixture_doc(doc, default_left_margin=default_left)
+    prepare()
     base_open = WRITER_APP.snapshot(doc)
     base_saved = WRITER_APP.save_snapshots(ctx, doc)
     all_failures: list[Failure] = []
@@ -177,18 +186,23 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
     needs_rebuild = False
 
     for action in WRITER_ACTIONS:
-        if needs_rebuild:
-            _build_fixture_doc(doc, default_left_margin=default_left)
-        else:
-            doc.getUndoManager().clear()
-        assert action.make(base_open, random.Random(_SEED)) is not None, (
+        assert action.make(base_open, random.Random(DEFAULT_SEED)) is not None, (
             f"{action.name}.make() returned None on the fixture document"
         )
         ran_names.append(action.name)
-        act_failures = check_edits(ctx, doc, WRITER_APP, [action], seed=_SEED, initial_saved=base_saved)
+        act_failures, needs_rebuild = run_clean_action(
+            ctx,
+            doc,
+            WRITER_APP,
+            action,
+            seed=DEFAULT_SEED,
+            initial_saved=base_saved,
+            base_open=base_open,
+            prepare=prepare,
+            needs_rebuild=needs_rebuild,
+        )
         all_failures.extend(act_failures)
         by_action[action.name] = classify_known_failures([action.name], act_failures, KNOWN_FAILURES)
-        needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
 
     _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
     return _BaselineResult(
@@ -204,9 +218,8 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
 def test_writer_six_actions_uno(ctx: Any) -> None:
     """All six starter Writer actions pass every check (modulo KNOWN_FAILURES) on the fixture document."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-        std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        default_left = int(std_page.getPropertyValue("LeftMargin"))
-        baseline = _ensure_baseline(ctx, doc, default_left)
+        prepare = _make_fixture_preparer(doc)
+        baseline = _ensure_baseline(ctx, doc, prepare)
 
     action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
@@ -216,17 +229,16 @@ def test_writer_six_actions_uno(ctx: Any) -> None:
 def test_planted_faults_uno(ctx: Any) -> None:
     """Each planted fault is caught by its expected check, and its base action passes without the fault."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-        std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        default_left = int(std_page.getPropertyValue("LeftMargin"))
+        prepare = _make_fixture_preparer(doc)
         cached = _BASELINE_CACHE.get(id(ctx))
         if cached is None:
-            baseline = _ensure_baseline(ctx, doc, default_left)
+            baseline = _ensure_baseline(ctx, doc, prepare)
             base_saved = baseline.base_saved
             clean_problems_by_action = baseline.by_action
             needs_rebuild = baseline.needs_rebuild
         else:
             base_saved, clean_problems_by_action = cached
-            _build_fixture_doc(doc, default_left_margin=default_left)
+            prepare()
             needs_rebuild = False
 
         fault_problems: list[str] = []
@@ -237,7 +249,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
                 continue
 
             if needs_rebuild:
-                _build_fixture_doc(doc, default_left_margin=default_left)
+                prepare()
             else:
                 doc.getUndoManager().clear()
             failures = run_with_fault(
@@ -245,7 +257,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
                 doc,
                 WRITER_APP,
                 fault,
-                seed=_SEED,
+                seed=DEFAULT_SEED,
                 initial_saved=base_saved,
             )
             needs_rebuild = any(f.check in ("undo", "refused") for f in failures)
@@ -369,14 +381,14 @@ def test_planted_snapshot_property_faults_uno(ctx: Any) -> None:
     """Every expanded Writer snapshot property group catches its planted fault via ``neighbours``."""
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         _build_snapshot_faults_doc(doc)
-        clean = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED, check_save=False)
+        clean = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=DEFAULT_SEED, check_save=False)
         assert clean == [], f"clean edit failed on snapshot-coverage fixture: {clean!r}"
 
     problems: list[str] = []
     for fault in SNAPSHOT_PROPERTY_FAULTS:
         with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
             _build_snapshot_faults_doc(doc)
-            failures = run_with_fault(ctx, doc, WRITER_APP, fault, seed=_SEED)
+            failures = run_with_fault(ctx, doc, WRITER_APP, fault, seed=DEFAULT_SEED)
             caught = {f.check for f in failures}
             if not (caught & fault.caught_by):
                 problems.append(
@@ -397,11 +409,12 @@ def test_blind_spots_report_uno(ctx: Any) -> None:
     mode = os.environ.get("WRITERAGENT_BLIND_SPOTS")
     if not mode:
         raise unittest.SkipTest("set WRITERAGENT_BLIND_SPOTS=writer|raw|1 to run the blind-spot report")
-    snap_fn = raw_writer_snapshot if mode == "raw" else writer_snapshot
+    snap_fn = (lambda d: raw_writer_snapshot(d, styles=True)) if mode == "raw" else writer_snapshot
     only = {k.strip() for k in os.environ.get("WRITERAGENT_BLIND_SPOTS_KINDS", "").split(",") if k.strip()}
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         examples = writer_blind_spot_examples(doc)
         valid_kinds = [kind for kind, _obj in examples]
+        assert tuple(valid_kinds) == WRITER_BLIND_SPOT_KINDS, (valid_kinds, WRITER_BLIND_SPOT_KINDS)
         unknown = sorted(only - set(valid_kinds))
         if unknown:
             raise AssertionError(f"Unknown blind-spot kind(s): {unknown}. Valid kinds: {valid_kinds}")
@@ -430,7 +443,7 @@ def test_snapshot_undo_docx_lists_utc_and_page_style_uno(ctx: Any) -> None:
         before_undo = list(um.getAllUndoActionTitles())
         before_redo = list(um.getAllRedoActionTitles())
         assert before_undo and before_redo
-        raw_writer_snapshot(doc)
+        raw_writer_snapshot(doc, styles=True)
         writer_snapshot(doc)
         assert list(um.getAllUndoActionTitles()) == before_undo
         assert list(um.getAllRedoActionTitles()) == before_redo
@@ -456,7 +469,7 @@ def test_snapshot_undo_docx_lists_utc_and_page_style_uno(ctx: Any) -> None:
                 landed=lambda b, a: len(a["body"]) == len(b["body"]) + 2,
             ),
         )
-        assert check_edits(ctx, doc, WRITER_APP, [insert_ul], seed=_SEED, check_save=True) == []
+        assert check_edits(ctx, doc, WRITER_APP, [insert_ul], seed=DEFAULT_SEED, check_save=True) == []
 
     # 3. Custom UTC DateTime property survives .odt and .docx save/reload cleanly.
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
@@ -506,6 +519,32 @@ def test_snapshot_undo_docx_lists_utc_and_page_style_uno(ctx: Any) -> None:
         s_pic_after = writer_snapshot(doc)
         assert writer_differences(s_pic_before, s_pic_after, Allowed(parts=frozenset({"graphics"}))) == []
 
+    # 6. A textless rotated header shape keeps its RotateAngle when pages are added (copies report 0).
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        text = doc.getText()
+        text.setString("Page one body.")
+        ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        ps.setPropertyValue("HeaderIsOn", True)
+        hdr = ps.getPropertyValue("HeaderText")
+        hdr.setString("Letterhead")
+        rot_shp = doc.createInstance("com.sun.star.drawing.CustomShape")
+        rot_shp.setName("RotatedLogo")
+        rot_shp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        rot_shp.setSize(Size(2000, 800))
+        hdr.insertTextContent(hdr.getStart(), rot_shp, False)
+        rot_shp.setPropertyValue("RotateAngle", 3000)
+        doc.reformat()
+        s_one_page = writer_snapshot(doc)
+        for p_idx in range(3):
+            cur = text.createTextCursorByRange(text.getEnd())
+            text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+            next_p = body_paragraphs(text)[-1]
+            next_p.setPropertyValue("BreakType", uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE"))
+            text.insertString(next_p.getEnd(), f"Added page {p_idx + 2}.", False)
+        doc.reformat()
+        s_multi_page = writer_snapshot(doc)
+        assert writer_differences(s_one_page, s_multi_page, Allowed(added=3)) == []
+
 
 @native_test(timeout=60)
 def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
@@ -517,11 +556,77 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
             doc,
             WRITER_APP,
             [REPLACE_WORD, SET_HEADER_TEXT, SET_TABLE_CELL],
-            seed=_SEED,
+            seed=DEFAULT_SEED,
         )
     assert failures == [], failures
 
 
+@native_test(timeout=180)
+def test_generic_faults_smoke_uno(ctx: Any) -> None:
+    """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
+    problems: list[str] = []
+    for suite in registered_suites():
+        with TestingFactory.native_doc(ctx, doc_type=suite.doc_type) as doc:
+            prepare = suite.make_preparer(ctx, doc)
+            prepare()
+            base_open = suite.app.snapshot(doc)
+            base_view = suite.app.prepare_view(ctx, doc, base_open) if suite.app.prepare_view is not None else base_open
+            base_saved = suite.app.save_snapshots(ctx, doc)
+            needs_rebuild = False
+            baseline_failed_by_action: dict[str, frozenset[CheckName]] = {}
+            baseline_checked_save: set[str] = set()
+
+            for fault in GENERIC_FAULTS:
+                fault_needs_save = "save" in fault.caught_by
+                ran_applicable = False
+                for action in suite.actions:
+                    if not can_attempt_fault(action, base_view, fault, DEFAULT_SEED):
+                        continue
+                    need_clean = action.name not in baseline_failed_by_action or (
+                        fault_needs_save and action.name not in baseline_checked_save
+                    )
+                    if need_clean:
+                        clean_failures, needs_rebuild = run_clean_action(
+                            ctx,
+                            doc,
+                            suite.app,
+                            action,
+                            seed=DEFAULT_SEED,
+                            initial_saved=base_saved,
+                            base_open=base_open,
+                            prepare=prepare,
+                            needs_rebuild=needs_rebuild,
+                            check_save=fault_needs_save,
+                        )
+                        baseline_failed_by_action[action.name] = baseline_failed_by_action.get(
+                            action.name, frozenset()
+                        ) | frozenset(f.check for f in clean_failures)
+                        if fault_needs_save:
+                            baseline_checked_save.add(action.name)
+
+                    outcome, needs_rebuild = run_fault_step(
+                        ctx,
+                        doc,
+                        suite.app,
+                        action,
+                        fault,
+                        seed=DEFAULT_SEED,
+                        initial_saved=base_saved,
+                        base_open=base_open,
+                        prepare=prepare,
+                        needs_rebuild=needs_rebuild,
+                        baseline_failed=baseline_failed_by_action[action.name],
+                    )
+                    if outcome.status == "inapplicable":
+                        continue
+                    ran_applicable = True
+                    if outcome.status != "caught":
+                        problems.append(f"{suite.doc_type} / {action.name} / {fault.name}: {outcome.reason}")
+                    break
+                if not ran_applicable:
+                    problems.append(f"{suite.doc_type} / {fault.name}: no applicable action found")
+
+    assert not problems, "generic fault smoke failures:\n" + "\n".join(problems)
 def _pure_para(
     text: str,
     style: str = "Standard",
@@ -1067,7 +1172,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         ("sections", [{"IsVisible": True, "TextColumns": {"count": 2}}]),
         ("frames", [("AT_PARAGRAPH", {}, [_pure_para("InFrame")])]),
         ("graphics", [("AT_PARAGRAPH", 1000, 1000, {})]),
-        ("embedded", [("AS_CHARACTER", "clsid", (1000, 1000), None)]),
+        ("embedded", [("AS_CHARACTER", "clsid", (1000, 1000), {}, None)]),
         ("shapes", (_raw_shape("RectangleShape", "AT_PAGE", ""),)),
         ("indexes", 1),
         ("styles", {"ParagraphStyles": {"Unused": {"CharHeight": 14.0}}, "CharacterStyles": {}, "FrameStyles": {}, "PageStyles": {}, "NumberingStyles": {}}),
@@ -1078,6 +1183,41 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         s_b = _pure_snap([_pure_para("One")], **{part_name: new_val})
         assert writer_save_differences([s_a, s_b], s_a, s_a) != [], f"missed lost {part_name}"
         assert writer_save_differences([s_a, s_b], s_a, s_b) == []
+
+    # Save (WWNum / ListLabel / Bullets): editing a WWNum style in open and saved passes save, while neighbours catches it.
+    ww_base = _pure_snap(
+        [_pure_para("Item")],
+        styles={
+            "ParagraphStyles": {},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {"WWNum1": ({"Prefix": "", "Suffix": "."},)},
+        },
+    )
+    ww_edited = _pure_snap(
+        [_pure_para("Item")],
+        styles={
+            "ParagraphStyles": {},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {"WWNum1": ({"Prefix": "(", "Suffix": ")"},)},
+        },
+    )
+    ww_saved_only = _pure_snap(
+        [_pure_para("Item")],
+        styles={
+            "ParagraphStyles": {},
+            "CharacterStyles": {"ListLabel 1": {"CharHeight": 12.0}, "Bullets": {"CharFontName": "OpenSymbol"}},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {"WWNum2": ({"Prefix": "", "Suffix": "."},)},
+        },
+    )
+    assert writer_differences(ww_base, ww_edited) != []
+    assert writer_save_differences([ww_base, ww_edited], ww_base, ww_edited) == []
+    assert writer_save_differences([_pure_snap([_pure_para("Item")]), _pure_snap([_pure_para("Item")])], _pure_snap([_pure_para("Item")]), ww_saved_only) == []
 
     # Tightened landed predicates catch damage inside the allowed block/part.
     tbl_before = _pure_snap([_pure_table("T1", [("A1", "keep"), ("B1", "other")])])
@@ -1204,7 +1344,7 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
                 landed=lambda _b, a: "TypedEdited123" in a["body"][0]["text"],
             ),
         )
-        assert check_edits(ctx, doc, WRITER_APP, [replace_typed], seed=_SEED) == []
+        assert check_edits(ctx, doc, WRITER_APP, [replace_typed], seed=DEFAULT_SEED) == []
 
         # 2. Replacing "Bravo" inside Bob's comment passes neighbours and save (including trailing whitespace).
         replace_bravo: Action[dict[str, Any], Allowed] = Action(
@@ -1217,7 +1357,7 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
                 landed=lambda _b, a: "BravoEdited456" in a["body"][2]["text"],
             ),
         )
-        assert check_edits(ctx, doc, WRITER_APP, [replace_bravo], seed=_SEED) == []
+        assert check_edits(ctx, doc, WRITER_APP, [replace_bravo], seed=DEFAULT_SEED) == []
 
         # 3. Save check tolerates .docx stripping spaces/tabs at line ends of marked text.
         snap_base = writer_snapshot(doc)
@@ -1264,11 +1404,11 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
 
         # 5. Clean REPLACE_WORD passes, and planted fault losing a bookmark is caught under bookmarks.
         doc.getUndoManager().clear()
-        clean_word_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED)
+        clean_word_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=DEFAULT_SEED)
         assert clean_word_failures == [], clean_word_failures
 
         doc.getUndoManager().clear()
-        fault_failures = run_with_fault(ctx, doc, WRITER_APP, FAULT_BOOKMARK_LOST, seed=_SEED)
+        fault_failures = run_with_fault(ctx, doc, WRITER_APP, FAULT_BOOKMARK_LOST, seed=DEFAULT_SEED)
         assert any(f.check == "neighbours" and "bookmarks" in f.details for f in fault_failures), fault_failures
 
     # 6. Comment covering paragraphs 1-2 when paragraph 2 is removed passes neighbours, save, and undo.
@@ -1293,7 +1433,7 @@ def test_bookmark_and_comment_around_edited_text_uno(ctx: Any) -> None:
                 landed=lambda _b, a: len(a["body"]) == 1 and a["body"][0]["text"] == "Alpha first line.",
             ),
         )
-        del_failures = check_edits(ctx, rdoc, WRITER_APP, [delete_second], seed=_SEED)
+        del_failures = check_edits(ctx, rdoc, WRITER_APP, [delete_second], seed=DEFAULT_SEED)
         assert del_failures == [], del_failures
 
     # 7. Unified overlap rule: mark growing over an added block passes; jump from removed block to untouched fails.
@@ -1437,18 +1577,18 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
         assert not any(kind == "shape" and item["type"] == "FrameShape" for kind, item in hdr_objs), hdr_objs
 
         # 1. Writing the header replaces its logo, DRAFT stamp, and frame without tripping neighbours or save.
-        hdr_failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved)
+        hdr_failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED, initial_saved=base_saved)
         assert hdr_failures == [], hdr_failures
 
         # 2. A body edit passes with header objects repeated across pages.
         doc.getUndoManager().clear()
-        body_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED, initial_saved=base_saved)
+        body_failures = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=DEFAULT_SEED, initial_saved=base_saved)
         assert body_failures == [], body_failures
 
         # 3. Planted fault: a body edit that loses the header picture is caught under header.objects.
         doc.getUndoManager().clear()
         fault_failures = run_with_fault(
-            ctx, doc, WRITER_APP, FAULT_HEADER_PICTURE_LOST, seed=_SEED, initial_saved=base_saved
+            ctx, doc, WRITER_APP, FAULT_HEADER_PICTURE_LOST, seed=DEFAULT_SEED, initial_saved=base_saved
         )
         assert any(f.check == "neighbours" and "header.objects" in f.details for f in fault_failures), fault_failures
 
@@ -1550,12 +1690,12 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
                 landed=lambda _b, a: a["body"][1]["text"] == "Inserted paragraph 1234.",
             ),
         )
-        grow_failures = check_edits(ctx, doc1p, WRITER_APP, [push_page2], seed=_SEED, initial_saved=base_saved_1p)
+        grow_failures = check_edits(ctx, doc1p, WRITER_APP, [push_page2], seed=DEFAULT_SEED, initial_saved=base_saved_1p)
         assert grow_failures == [], grow_failures
 
         doc1p.getUndoManager().clear()
         one_page_failures = check_edits(
-            ctx, doc1p, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=base_saved_1p
+            ctx, doc1p, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED, initial_saved=base_saved_1p
         )
         assert one_page_failures == [], one_page_failures
 
@@ -1598,7 +1738,7 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
             c_base_saved = WRITER_APP.save_snapshots(ctx, cdoc)
             cdoc.getUndoManager().clear()
             chart_failures = check_edits(
-                ctx, cdoc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED, initial_saved=c_base_saved
+                ctx, cdoc, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED, initial_saved=c_base_saved
             )
             assert chart_failures == [], (with_sec2_logo, chart_failures)
 
@@ -1631,7 +1771,7 @@ def test_empty_header_after_docx_save_uno(ctx: Any) -> None:
             assert len(base_open["parts"]["header"]["on"]) == 3, base_open["parts"]["header"]
 
             # Setting the first section's header passes check_edits across both .odt and .docx save checks.
-            assert check_edits(ctx, wdoc, WRITER_APP, [SET_HEADER_TEXT], seed=_SEED) == []
+            assert check_edits(ctx, wdoc, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED) == []
 
             # Pin the underlying LibreOffice .docx behavior: later sections reload with HeaderIsOn=True and empty paras.
             after_saved = writer_save_snapshots(ctx, wdoc)
@@ -1690,16 +1830,16 @@ def test_comment_skips_form_field_words_uno(ctx: Any) -> None:
         doc.getUndoManager().clear()
 
         snap_only_form = writer_snapshot(doc)
-        assert ADD_COMMENT.make(snap_only_form, random.Random(_SEED)) is None
-        word_call = REPLACE_WORD.make(snap_only_form, random.Random(_SEED))
+        assert ADD_COMMENT.make(snap_only_form, random.Random(DEFAULT_SEED)) is None
+        word_call = REPLACE_WORD.make(snap_only_form, random.Random(DEFAULT_SEED))
         assert word_call is not None and word_call.args["old_content"] == "Goods"
 
         # Add a plain unique word outside the form field; ADD_COMMENT picks it and passes save (.odt and .docx).
         text.insertString(text.getStart(), "Deliver ", False)
         doc.getUndoManager().clear()
         snap_with_plain = writer_snapshot(doc)
-        comment_call = ADD_COMMENT.make(snap_with_plain, random.Random(_SEED))
+        comment_call = ADD_COMMENT.make(snap_with_plain, random.Random(DEFAULT_SEED))
         assert comment_call is not None and comment_call.args["search"] == "Deliver"
 
-        failures = check_edits(ctx, doc, WRITER_APP, [ADD_COMMENT], seed=_SEED)
+        failures = check_edits(ctx, doc, WRITER_APP, [ADD_COMMENT], seed=DEFAULT_SEED)
         assert classify_known_failures([ADD_COMMENT.name], failures, KNOWN_FAILURES) == [], failures

@@ -334,6 +334,7 @@ _FRAME_PROPS = (
     "Title",
     "Description",
 )
+_EMBEDDED_PROPS = tuple(p for p in _FRAME_PROPS if p != "FrameIsAutomaticHeight")
 _GRAPHIC_PROPS = (
     "GraphicCrop",
     "HoriOrient",
@@ -770,7 +771,13 @@ def _document_properties(doc: Any) -> dict[str, Any]:
 
 
 def _style_family_props(fam: Any, props: tuple[str, ...]) -> dict[str, dict[str, Any]]:
-    """Snapshot every style in *fam* (including unused built-in and custom styles)."""
+    """Snapshot every style in *fam* (including unused built-in and custom styles).
+
+    Reading properties on unmaterialized built-in styles materializes them in LibreOffice
+    (``SwXStyle::GetStyleProperty<HINT_BEGIN>``, ``sw/source/core/unocore/unostyle.cxx:2348``)
+    without affecting undo/redo. Gating on ``IsPhysical`` would avoid that, but a tool changing a
+    built-in style nobody has used yet would go unseen.
+    """
     out: dict[str, dict[str, Any]] = {}
     for name in sorted(fam.getElementNames()):
         st = fam.getByName(name)
@@ -1141,13 +1148,21 @@ def _project_basic(snap: dict[str, Any]) -> dict[str, Any]:
     return {"body": body, "redlines": snap["redlines"]}
 
 
-def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> dict[str, Any]:
+def snapshot(
+    doc: Any,
+    *,
+    include_direct: bool = False,
+    wide: bool = True,
+    styles: bool = False,
+) -> dict[str, Any]:
     """Return a normalised structural snapshot of *doc*.
 
     When *include_direct* is ``True``, stateful paragraph properties and character run properties
     are recorded as ``(value, is_direct)`` pairs so restatement between style and direct formatting
     is detected. Pass ``wide=False`` to project the snapshot down to the lightweight body-only
-    contract used by ``@roundtrip`` on existing feature tests outside the identity suite.
+    contract used by ``@roundtrip`` on existing feature tests outside the identity suite. Pass
+    ``styles=True`` to include all style-family definitions (used by edit checks; omitted from the
+    default round-trip snapshot for speed).
     """
     lists: dict[str, int] = {}
     named_lists = frozenset(doc.getStyleFamilies().getByName("NumberingStyles").getElementNames())
@@ -1192,14 +1207,15 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         gprops["graphic"] = _graphic_identity(g)
         graphics.append((name, _get(g, "AnchorType"), size.Width, size.Height, gprops))
 
-    embedded: list[tuple[str, Any, Any, tuple[int, int], dict[str, Any] | None]] = []
+    embedded: list[tuple[str, Any, Any, tuple[int, int], dict[str, Any], dict[str, Any] | None]] = []
     emb_coll = doc.getEmbeddedObjects()
     for name in sorted(emb_coll.getElementNames()):
         e = emb_coll.getByName(name)
         size = e.getSize()
         clsid = _get(e, "CLSID")
+        eprops = _norm_orient_positions({p: _get(e, p) for p in _EMBEDDED_PROPS})
         chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == _CHART_CLSID else None
-        embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), chart))
+        embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), eprops, chart))
 
     page = doc.getDrawPage()
     shapes_list: list[dict[str, Any]] = []
@@ -1258,7 +1274,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "first_page_style": first_page_style,
         "page_styles": page_styles,
         "page_regions": page_regions,
-        "styles": _styles_snapshot(doc),
+        "styles": _styles_snapshot(doc) if styles else {},
         "document": _document_properties(doc),
         "redlines": doc.getRedlines().getCount(),
     }
@@ -1454,7 +1470,13 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
             ),
             key=repr,
         ),
-        "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
+        "embedded": sorted(
+            (
+                (anchor, clsid, size, {k: v for k, v in props.items() if k not in _PROTECT_PROPS}, chart)
+                for _name, anchor, clsid, size, props, chart in snap["embedded"]
+            ),
+            key=repr,
+        ),
         "shapes": tuple(
             {k: v for k, v in shp.items() if k not in _SHAPE_PROTECT_PROPS}
             for shp in snap["shapes"]

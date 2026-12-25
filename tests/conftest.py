@@ -699,6 +699,8 @@ class MockCellAddress:
 
 
 setattr(table, "CellAddress", MockCellAddress)
+setattr(table, "BorderLine", MockBase)
+setattr(table, "BorderLine2", MockBase)
 setattr(table, "BorderLineStyle", MockBase)
 setattr(table, "CellRangeAddress", MockBase)
 setattr(table, "TableSortField", MockBase)
@@ -733,6 +735,7 @@ setattr(lang, "XServiceDisplayName", MockXServiceDisplayName)
 setattr(lang, "XServiceInfo", MockXServiceInfo)
 setattr(lang, "XServiceName", MockXServiceName)
 setattr(lang, "XInitialization", MockBase)
+setattr(lang, "Locale", MockBase)
 
 uno_mod = _create_mock_module("com.sun.star.uno")
 container = _create_mock_module("com.sun.star.container")
@@ -864,9 +867,14 @@ setattr(document, "ChangedByOthersRequest", MockChangedByOthersRequest)
 setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
 setattr(document, "XUndoAction", MockXUndoAction)
-_create_mock_module("com.sun.star.style")
-# Real UNO values: page.py imports these at load and writes them into mocked properties.
-setattr(_create_mock_module("com.sun.star.style.BreakType"), "PAGE_BEFORE", 4)
+_style = _create_mock_module("com.sun.star.style")
+setattr(_style, "DropCapFormat", MockBase)
+setattr(_style, "LineSpacing", MockBase)
+setattr(_style, "TabStop", MockBase)
+# Real UNO values: page.py and table_nesting.py import these at load and write them into mocked properties.
+_break_type = _create_mock_module("com.sun.star.style.BreakType")
+setattr(_break_type, "NONE", 0)
+setattr(_break_type, "PAGE_BEFORE", 4)
 _page_style_layout = _create_mock_module("com.sun.star.style.PageStyleLayout")
 for _idx, _layout_name in enumerate(("ALL", "LEFT", "RIGHT", "MIRRORED")):
     setattr(_page_style_layout, _layout_name, _idx)
@@ -937,6 +945,8 @@ setattr(_drawing_mod, "EnhancedCustomShapeAdjustmentValue", MockEnhancedCustomSh
 setattr(_create_mock_module("com.sun.star.drawing.FillStyle"), "NONE", 0)
 setattr(_create_mock_module("com.sun.star.drawing.LineStyle"), "NONE", 0)
 setattr(util, "Date", MockDate)
+for _util_struct in ("DateTime", "DateTimeWithTimezone", "DateWithTimezone", "Duration", "Time"):
+    setattr(util, _util_struct, MockBase)
 setattr(clipboard, "XClipboardListener", MockXClipboardListener)
 setattr(awt, "XCallback", MockXCallback)
 # unohelper.Base is also its own sys.modules entry.
