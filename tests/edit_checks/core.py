@@ -37,6 +37,7 @@ class Call(Generic[SnapT, AllowT]):
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
+    expect_undo: bool = True
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,7 @@ def check_edits(
     actions: Sequence[Action[SnapT, AllowT]],
     seed: int = 0,
     *,
+    initial_open: SnapT | None = None,
     initial_saved: dict[str, SnapT] | None = None,
     check_save: bool = True,
 ) -> list[Failure]:
@@ -182,13 +184,14 @@ def check_edits(
 
     In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
     attributed to the last non-error edit's action name, whichever earlier step caused them.
+    Pass ``initial_open`` when the caller has already snapshotted *doc* in its current state.
     Pass ``check_save=False`` when a harness opts out of export/reload checks (for example non-save
     planted faults, or actions a suite chooses not to save-check).
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
 
-    current = app.snapshot(doc)
+    current = app.snapshot(doc) if initial_open is None else initial_open
     history: list[SnapT] = [current]
     saved_base = initial_saved
 
@@ -257,6 +260,16 @@ def check_edits(
             undo_base = after
             undo_actions = []
             undo_broken = False
+        elif not call.expect_undo:
+            if titles_after != titles_before:
+                failures.append(
+                    Failure(
+                        "undo",
+                        action.name,
+                        f"non-undoable call altered undo stack ({titles_before!r} -> {titles_after!r})",
+                    )
+                )
+                undo_broken = True
         else:
             added_steps = len(titles_after) - len(titles_before)
             if added_steps != 1 or titles_after[1:] != titles_before:
