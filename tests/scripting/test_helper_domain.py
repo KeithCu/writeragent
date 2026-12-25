@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from plugin.framework.errors import CalcError
 from plugin.scripting.helper_domain import (
     ScriptFacts,
     build_helper_script_template,
@@ -497,3 +498,18 @@ def test_rps_insert_failed_outcome_uses_user_facing_undo_unavailable_message() -
     assert "not recording undo" in out["message"]
     assert "Tell the user" not in out["message"]
     assert "Do not repeat the call" not in out["message"]
+
+
+@pytest.mark.parametrize("readonly", [True, False])
+def test_rps_insert_failed_outcome_hides_agent_text_of_calc_refusals(readonly) -> None:
+    from plugin.calc.manipulator import check_editable
+
+    doc = MagicMock()
+    doc.isReadonly.return_value = readonly
+    with patch("plugin.calc.manipulator.range_has_locked_cell", return_value=True), pytest.raises(CalcError) as exc_info:
+        check_editable(doc, cell_range=MagicMock())
+
+    out = rps_insert_failed_outcome(exc_info.value, t0=0.0)
+    assert out["ok"] is False
+    assert str(exc_info.value) not in out["message"]
+    assert "sheet_protect" not in out["message"] and "Ask the user" not in out["message"]

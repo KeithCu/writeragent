@@ -815,6 +815,21 @@ def check_editable(doc: Any, *, cell_range: Any = None) -> None:
             )
 
 
+def not_editable_user_text(exc: BaseException) -> str | None:
+    """Return dialog text when *exc* is a ``check_editable`` refusal, else None.
+
+    The ``check_editable`` messages are written for the model and name an agent tool.
+    Writer table locks also use CELLS_PROTECTED, so the exception type is checked too.
+    """
+    if not isinstance(exc, CalcError):
+        return None
+    if exc.code == "READ_ONLY":
+        return _("This workbook is open read-only. Choose Edit Document, then try again.")
+    if exc.code == "CELLS_PROTECTED":
+        return _("The sheet is protected and the target cells are locked. Use unlocked cells, or turn off Tools > Protect Sheet, then try again.")
+    return None
+
+
 def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]) -> dict[tuple[int, int], int]:
     """Prior NumberFormat key of every cell in the inclusive box, one read per format group.
 

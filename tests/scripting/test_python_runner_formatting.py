@@ -14,7 +14,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError
 from plugin.scripting import python_runner as pr
 from plugin.scripting.python_runner import format_result_for_writer, format_elapsed_time, is_shape_tool_status_result
-from plugin.tests.testing_utils import DisposedException, mark_calc
+from plugin.tests.testing_utils import DisposedException
 
 class TestPythonRunnerFormatting:
     def test_format_elapsed_time(self):
@@ -185,11 +185,8 @@ def _calc_doc_with_selection(start_col: int = 0, start_row: int = 0):
     selection.getRangeAddress.return_value = addr
     controller = MagicMock()
     controller.getSelection.return_value = selection
-    doc = mark_calc(MagicMock())
+    doc = MagicMock()
     doc.getCurrentController.return_value = controller
-    doc.isReadonly.return_value = False
-    sheet = controller.getActiveSheet.return_value
-    sheet.getCellByPosition.return_value.getSpreadsheet.return_value.isProtected.return_value = False
     return doc
 
 

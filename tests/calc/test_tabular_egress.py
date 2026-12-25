@@ -183,6 +183,14 @@ def test_insert_pads_ragged_grid_and_uses_data_mode(mock_bridge, mock_manipulato
     assert call_args.kwargs["data_text"] is True
 
 
+@pytest.mark.parametrize("grid", [[], [[]]])
+@patch("plugin.calc.tabular_egress.CellManipulator")
+@patch("plugin.calc.tabular_egress.CalcBridge")
+def test_insert_empty_grid_writes_nothing(mock_bridge, mock_manipulator_cls, grid):
+    assert insert_tabular_result_into_calc(MagicMock(), grid, start_col=0, start_row=0) == 0
+    mock_manipulator_cls.return_value.write_formula_range.assert_not_called()
+
+
 @patch("plugin.calc.tabular_egress.CellManipulator")
 @patch("plugin.calc.tabular_egress.CalcBridge")
 def test_insert_quotes_sheet_name(mock_bridge, mock_manipulator_cls):

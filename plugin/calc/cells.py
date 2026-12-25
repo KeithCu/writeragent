@@ -670,7 +670,6 @@ class InsertCellHtml(ToolBase):
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 
-        check_editable(ctx.doc, cell_range=CalcBridge(ctx.doc).get_cell_by_address(addr))
         replaced = insert_cell_html_rich(ctx.doc, ctx.ctx, addr, html)
         fields: dict[str, Any] = {"message": f"Inserted rich HTML into cell {addr.upper()}."}
         if replaced:

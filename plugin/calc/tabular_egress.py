@@ -152,13 +152,14 @@ def insert_tabular_result_into_calc(
         addr = qualify_a1(sheet_name, addr)
 
     grid = pad_grid(grid)
-    if grid and grid[0]:
-        rows, cols = len(grid), len(grid[0])
-        end_col, end_row = start_col + cols - 1, start_row + rows - 1
-        sheet = bridge.sheet_or_active(sheet_name)
-        check_editable(doc, cell_range=sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row))
-        # Refuse to overwrite user data, the same rule as the array-formula write.
-        refuse_occupied_cells(sheet, start_col, start_row, end_col, end_row)
+    # write_formula_range clears the anchor cell when it is given an empty grid.
+    if not grid or not grid[0]:
+        return 0
+    end_col, end_row = start_col + len(grid[0]) - 1, start_row + len(grid) - 1
+    sheet = bridge.sheet_or_active(sheet_name)
+    check_editable(doc, cell_range=sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row))
+    # Refuse to overwrite user data, the same rule as the array-formula write.
+    refuse_occupied_cells(sheet, start_col, start_row, end_col, end_row)
 
     # Group the entire grid into one Ctrl+Z step so a failed write removes any partial cells.
     with UndoStepOrRollback(doc, _("WriterAgent: Insert result")):

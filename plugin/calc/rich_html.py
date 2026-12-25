@@ -32,6 +32,7 @@ from plugin.framework.scratch_writer import (
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import FORMULA
+from plugin.calc.manipulator import check_editable
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
 
@@ -120,6 +121,8 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
 
     # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
     cell = CalcBridge(doc).get_cell_by_address(cell_address.strip())
+    # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
+    check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
 
     content = normalize_character_references(html)
