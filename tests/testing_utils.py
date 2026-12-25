@@ -1953,6 +1953,7 @@ class FakeUndoManager:
         drop_empty: bool = False,
     ) -> None:
         self.titles: list[str] = list(titles or [])
+        self.redo_titles: list[str] = []
         self.limit = limit
         self.locked = locked
         self.undo_error = undo_error
@@ -1970,6 +1971,9 @@ class FakeUndoManager:
 
     def getAllUndoActionTitles(self) -> tuple[str, ...]:
         return tuple(self.titles)
+
+    def getAllRedoActionTitles(self) -> tuple[str, ...]:
+        return tuple(self.redo_titles)
 
     def record(self) -> None:
         """Mark that an undoable change occurred inside the active context."""
@@ -2001,11 +2005,11 @@ class FakeUndoManager:
         if self.undo_error is not None:
             raise self.undo_error
         if self.titles:
-            self.titles.pop(0)
+            self.redo_titles.insert(0, self.titles.pop(0))
             self.undone += 1
 
     def clearRedo(self) -> None:
-        return None
+        self.redo_titles.clear()
 
 
 def without_edit_review():

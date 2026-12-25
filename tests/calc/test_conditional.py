@@ -80,11 +80,13 @@ def test_conditional_formatting_add_validation_errors():
 
 def test_conditional_formatting_remove_error_handling():
     doc = MagicMock()
+    doc.isReadonly.return_value = False
     ctx = MagicMock()
     ctx.doc = doc
 
     bridge = MagicMock()
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     formats = MagicMock()
     formats.getCount.return_value = 0
     cell_range.getPropertyValue.return_value = formats
@@ -144,6 +146,7 @@ def test_conditional_formatting_list_error_handling():
 
 def test_conditional_formatting_add_operator_path():
     doc = MagicMock()
+    doc.isReadonly.return_value = False
     ctx = MagicMock()
     ctx.doc = doc
 
@@ -153,6 +156,7 @@ def test_conditional_formatting_add_operator_path():
 
     bridge = MagicMock()
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     ra = SimpleNamespace(Sheet=0, StartColumn=2, StartRow=4, EndColumn=2, EndRow=8)
     cell_range.getRangeAddress.return_value = ra
     formats = MagicMock()
@@ -348,6 +352,7 @@ def test_inline_style_reuse_reapplies_properties():
     from plugin.calc.conditional import _inline_style_name
 
     doc = MagicMock()
+    doc.isReadonly.return_value = False
     ctx = MagicMock()
     ctx.doc = doc
 
@@ -368,6 +373,7 @@ def test_inline_style_reuse_reapplies_properties():
 
     bridge = MagicMock()
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     cell_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=9)
     formats = MagicMock()
     formats.getCount.return_value = 1
@@ -399,3 +405,33 @@ def test_inline_style_reuse_reapplies_properties():
     assert style_props["CharColor"] == 0xFFFFFF
     assert style_props["CharWeight"] == fake_fw.BOLD
     assert style_props["Hidden"] is True
+
+
+def test_conditional_formatting_protected_sheet_returns_cells_protected():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = True
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    ctx = SimpleNamespace(doc=doc)
+
+    bridge = MagicMock()
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value = sheet
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res_add = calc_tool("conditional_formatting_add").execute_safe(
+            ctx, range=["A1:A5"], operator="GREATER", formula1="10", bg_color="red"
+        )
+        assert res_add["status"] == "error"
+        assert res_add["code"] == "CELLS_PROTECTED"
+        doc.createInstance.assert_not_called()
+
+        res_rem = calc_tool("conditional_formatting_remove").execute_safe(ctx, range=["A1:A5"])
+        assert res_rem["status"] == "error"
+        assert res_rem["code"] == "CELLS_PROTECTED"
+        cell_range.setPropertyValue.assert_not_called()

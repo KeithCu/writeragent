@@ -584,3 +584,35 @@ def test_named_range_create_from_titles_two_ranges_is_invalid_param():
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
     ctx.doc.NamedRanges.addNewFromTitles.assert_not_called()
+
+
+def test_named_range_delete_refuses_when_formulas_break_until_confirm():
+    from unittest.mock import patch
+
+    nr = _nr("TaxRate", "0.1")
+    ctx = _workbook("Sheet1", [_sheet("Sheet1", {})], {"TaxRate": nr})
+    fake = ctx.doc.getUndoManager.return_value
+
+    with (
+        patch("plugin.calc.named_ranges.name_error_formula_cells", side_effect=[set(), {("Sheet1", 1, 0)}]),
+        patch("plugin.calc.named_ranges.named_ranges_with_token", return_value=set()),
+    ):
+        refused = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate")
+    assert refused["status"] == "error"
+    assert refused["code"] == "REFS_WOULD_BREAK"
+    assert refused["details"]["refs_broken"] == 1
+    assert refused["details"]["broken_cells"] == ["Sheet1.B1"]
+    assert refused["details"]["name"] == "TaxRate"
+    assert refused["details"]["scope"] == "global"
+    assert "confirm=true" in refused["message"]
+    assert fake.undone == 1
+
+    with (
+        patch("plugin.calc.named_ranges.name_error_formula_cells", side_effect=[set(), {("Sheet1", 1, 0)}]),
+        patch("plugin.calc.named_ranges.named_ranges_with_token", return_value=set()),
+    ):
+        confirmed = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate", confirm=True)
+    assert confirmed["status"] == "ok"
+    assert confirmed["refs_broken"] == 1
+    assert confirmed["broken_cells"] == ["Sheet1.B1"]
+    assert confirmed["warnings"][0]["code"] == "REFS_BROKEN"

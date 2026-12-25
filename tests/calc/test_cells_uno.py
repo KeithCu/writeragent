@@ -1208,6 +1208,17 @@ def test_merge_cells_refuses_overlap_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_merge_cells_refuses_single_cell_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    before_justify = sheet.getCellRangeByName("A1").getPropertyValue("HoriJustify")
+    res = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["A1"]})
+    assert res.get("status") == "error" and res.get("code") == "INVALID_PARAM", res
+    assert "at least two cells" in res.get("message", ""), res
+    assert sheet.getCellRangeByName("A1").getPropertyValue("HoriJustify") == before_justify
+
+
+@native_test
+@with_native_doc("calc")
 def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellRangeByName("A1:B2").setDataArray((("total", 10.0), ("x", 20.0)))

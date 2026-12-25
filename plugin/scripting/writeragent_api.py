@@ -1872,14 +1872,15 @@ class _NamedRangeProxy:
         """
         return _result(call_host_tool("named_range_create_from_titles", range=range_name, border=border, scope=scope))
 
-    def delete(self, name: str, *, scope: str | None = None) -> _Item:
-        """Deletes an existing named range from global or sheet-specific scope.
+    def delete(self, name: str, *, scope: str | None = None, confirm: bool = False) -> _Item:
+        """Deletes an existing named range from global or sheet-specific scope. Refused (nothing deleted) when formulas or named ranges would turn into #NAME? unless confirm=true.
 
         Args:
             name (required): Name of the range to delete.
             scope (optional): Omit to resolve like named_range_get_info (active sheet shadows a same-spelled global name). 'global' or a sheet name forces that container.
+            confirm (optional): Set true to delete even when formulas or named ranges would turn into #NAME?. When false, such a delete is refused and nothing changes.
         """
-        return _result(call_host_tool("named_range_delete", name=name, scope=scope))
+        return _result(call_host_tool("named_range_delete", name=name, scope=scope, confirm=confirm))
 
     def edit(self, name: str, *, new_name: str | None = None, content: str | None = None, scope: str | None = None, base_cell: str | None = None, flags: builtins.list[str] | None = None) -> _Item:
         """Modifies an existing named range: rename, update formula/range content, change base reference position, or update flags.
@@ -2673,12 +2674,12 @@ class _SheetProxy:
         return item
 
     def __delitem__(self, sheet: str) -> None:
-        """Deletes an existing sheet by name.
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would turn into #REF! unless confirm=true.
 
         Args:
             sheet (required): Name of the sheet to delete.
 
-        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code.
+        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (confirm); filter the items in Python.
         """
         sheet = _require_str_key(sheet)
         _check_keyed(call_host_tool("sheet_delete", sheet=sheet), sheet, lambda: call_host_tool("sheet_list"))

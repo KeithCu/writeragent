@@ -16,8 +16,9 @@ from plugin.calc.manipulator import (
     WritePlan,
     check_editable,
     delimited_text_message,
+    named_ranges_with_token,
     parse_json_array_string,
-    _ref_named_ranges,
+    _tokens_reference_sheet,
     _write_report,
     looks_numeric_text,
     parse_then_by,
@@ -1562,7 +1563,78 @@ def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
         getSheets=lambda: sheets,
     )
 
-    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
+    assert named_ranges_with_token(doc, "#REF!") == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
+
+
+def test_merge_cells_refuses_single_cell():
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0
+    )
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with pytest.raises(CalcError) as exc_info:
+        CellManipulator(bridge).merge_cells("A1")
+    assert exc_info.value.code == "INVALID_PARAM"
+    assert "at least two cells" in exc_info.value.message
+    cell_range.merge.assert_not_called()
+
+
+def test_tokens_reference_sheet_handles_single_2d_3d_and_deleted():
+    class SingleReference:
+        def __init__(self, sheet: int = 0, rel: int = 0, flags: int = 0) -> None:
+            self.Sheet = sheet
+            self.RelativeSheet = rel
+            self.Flags = flags
+
+    class ComplexReference:
+        def __init__(self, r1: SingleReference, r2: SingleReference) -> None:
+            self.Reference1 = r1
+            self.Reference2 = r2
+
+    class NameToken:
+        def __init__(self, sheet: int) -> None:
+            self.Sheet = sheet
+
+    def _tok(data):
+        return SimpleNamespace(Data=data)
+
+    # Absolute single ref to tab 1
+    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1))], base_tab=0, target_tab=1) is True
+    # Relative single ref from tab 2 to tab 1 (RelativeSheet = -1, SHEET_RELATIVE = 16)
+    assert _tokens_reference_sheet([_tok(SingleReference(rel=-1, flags=16))], base_tab=2, target_tab=1) is True
+    # Already deleted ref (SHEET_DELETED = 32) is ignored
+    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=32))], base_tab=0, target_tab=1) is False
+    # 2-D range on tab 1 breaks; 3-D range spanning tab 0..tab 2 shrinks instead of breaking
+    assert _tokens_reference_sheet(
+        [_tok(ComplexReference(SingleReference(sheet=1), SingleReference(sheet=1)))],
+        base_tab=0,
+        target_tab=1,
+    ) is True
+    assert _tokens_reference_sheet(
+        [_tok(ComplexReference(SingleReference(sheet=0), SingleReference(sheet=2)))],
+        base_tab=0,
+        target_tab=1,
+    ) is False
+    # Sheet-local NameToken on target_tab
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=1))], base_tab=0, target_tab=1) is True
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=-1))], base_tab=0, target_tab=1) is False
+
+
+def test_check_editable_allow_unlocked_false_refuses_protected_sheet():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Locked"
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value = sheet
+
+    with pytest.raises(CalcError) as exc_info:
+        check_editable(doc, cell_range=cell_range, allow_unlocked=False)
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    cell_range.getUniqueCellFormatRanges.assert_not_called()
 
 
 class _FakeDialects:

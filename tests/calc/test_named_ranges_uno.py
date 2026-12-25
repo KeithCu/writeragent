@@ -302,3 +302,32 @@ def test_named_range_edit_is_one_undo_step_uno(ctx, doc):
         for name in ("UndoOld", "UndoNew"):
             if named_ranges.hasByName(name):
                 named_ranges.removeByName(name)
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_named_range_used_by_formula_requires_confirm_uno(ctx, doc):
+    named_ranges = doc.NamedRanges
+    if named_ranges.hasByName("TaxRate"):
+        named_ranges.removeByName("TaxRate")
+    assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "TaxRate", "content": "0.1"}).get("status") == "ok"
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("C1").setFormula("=100*TaxRate")
+    doc.calculate()
+    assert sheet.getCellRangeByName("C1").getValue() == 10.0
+
+    try:
+        refused = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "TaxRate"})
+        assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
+        assert "Sheet1.C1" in refused.get("details", {}).get("broken_cells", []), refused
+        assert named_ranges.hasByName("TaxRate")
+        assert sheet.getCellRangeByName("C1").getError() == 0
+        assert sheet.getCellRangeByName("C1").getValue() == 10.0
+
+        confirmed = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "TaxRate", "confirm": True})
+        assert confirmed.get("status") == "ok", confirmed
+        assert not named_ranges.hasByName("TaxRate")
+        assert confirmed.get("warnings", [{}])[0].get("code") == "REFS_BROKEN"
+    finally:
+        if named_ranges.hasByName("TaxRate"):
+            named_ranges.removeByName("TaxRate")

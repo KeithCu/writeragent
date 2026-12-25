@@ -52,3 +52,41 @@ def test_sheet_copy_move_hide_and_list_objects(ctx, doc):
     hide_err = _execute_calc_tool(doc, ctx, "sheet_hide", {"sheet": "Sheet1", "visible": False})
     assert hide_err.get("status") == "error", hide_err
     assert "only visible" in hide_err.get("message", "")
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_only_visible_sheet_refused_uno(ctx, doc):
+    assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "HiddenTab"}).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "sheet_hide", {"sheet": "HiddenTab", "visible": False}).get("status") == "ok"
+
+    res = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Sheet1"})
+    assert res.get("status") == "error" and res.get("code") == "INVALID_PARAM", res
+    assert "HiddenTab" in res.get("message", ""), res
+    assert doc.getSheets().hasByName("Sheet1")
+    assert doc.getSheets().getByName("HiddenTab").getPropertyValue("IsVisible") is False
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
+    assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "Src"}).get("status") == "ok"
+    sheets = doc.getSheets()
+    sheets.getByName("Src").getCellRangeByName("A1").setValue(25)
+    sheet1 = sheets.getByName("Sheet1")
+    sheet1.getCellRangeByName("B1").setFormula("=Src.A1*2")
+    doc.calculate()
+    assert sheet1.getCellRangeByName("B1").getValue() == 50.0
+
+    refused = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src"})
+    assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
+    assert "Sheet1.B1" in refused.get("details", {}).get("broken_cells", []), refused
+    assert sheets.hasByName("Src")
+    # Formula on Sheet1 must remain intact (not turned into #REF!).
+    assert "#REF!" not in sheet1.getCellRangeByName("B1").getFormula()
+    assert sheet1.getCellRangeByName("B1").getValue() == 50.0
+
+    confirmed = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src", "confirm": True})
+    assert confirmed.get("status") == "ok", confirmed
+    assert not sheets.hasByName("Src")
+    assert confirmed.get("warnings", [{}])[0].get("code") == "REFS_BROKEN"

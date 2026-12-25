@@ -231,3 +231,42 @@ def test_pivot_create_is_one_undo_step_uno(ctx, doc):
     finally:
         if sheets.hasByName(sn):
             sheets.removeByName(sn)
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_create_refuses_occupied_destination_area_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sn = sheet.getName()
+    res_write = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {
+            "range": "A1:B4",
+            "values": [["Month", "Sales"], ["Jan", "100"], ["Feb", "150"], ["Mar", "200"]],
+        },
+    )
+    assert res_write.get("status") == "ok", res_write
+    sheet.getCellRangeByName("E1").setString("Existing")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_BlockedPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res.get("status") == "error" and res.get("code") == "SPILL_BLOCKED", res
+    assert "E1" in res.get("details", {}).get("blocking_cells", []), res
+    assert res.get("details", {}).get("needed_range", "").startswith("D1:"), res
+    assert not sheet.getDataPilotTables().hasByName("WA_BlockedPivot")
+    assert sheet.getCellRangeByName("E1").getString() == "Existing"
+    assert sheet.getCellRangeByName("D1").getFormula() == ""

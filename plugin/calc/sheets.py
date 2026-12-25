@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
+from plugin.calc.manipulator import delete_with_ref_guard, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 
 log = logging.getLogger(__name__)
@@ -204,22 +205,70 @@ class DeleteSheet(ToolCalcSheetBase):
     """Delete an existing sheet."""
 
     name: str | None = "sheet_delete"
-    description: str = "Deletes an existing sheet by name."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"sheet": {"type": "string", "description": "Name of the sheet to delete"}}, "required": ["sheet"]}
+    description: str = (
+        "Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, "
+        "or when formulas or named ranges on other sheets would turn into #REF! unless confirm=true."
+    )
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "sheet": {"type": "string", "description": "Name of the sheet to delete"},
+            "confirm": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Set true to delete even when formulas or named ranges would turn into #REF!. "
+                    "When false, such a delete is refused and nothing changes."
+                ),
+            },
+        },
+        "required": ["sheet"],
+    }
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         sheet_name = kwargs["sheet"]
+        confirm = kwargs.get("confirm", False) is True
 
         doc = ctx.doc
-        _user_sheet(doc, sheet_name, "delete")
+        sheet = _user_sheet(doc, sheet_name, "delete")
         sheets = doc.getSheets()
-        visible_names = filter_agent_sheet_names(sheets.getElementNames())
-        if len(visible_names) <= 1:
+        agent_names = filter_agent_sheet_names(sheets.getElementNames())
+        if len(agent_names) <= 1:
             return self._tool_error("Cannot delete the only sheet in the document.", code="INVALID_PARAM")
-        sheets.removeByName(sheet_name)
-        log.info("Sheet deleted: %s", sheet_name)
-        return make_tool_ok(message=f"Sheet '{sheet_name}' deleted.")
+        if sheet.getPropertyValue("IsVisible"):
+            other_visible = [
+                name for name in agent_names if name != sheet_name and sheets.getByName(name).getPropertyValue("IsVisible")
+            ]
+            if not other_visible:
+                hidden = [name for name in agent_names if name != sheet_name]
+                return self._tool_error(
+                    f"Cannot delete the only visible sheet in the document (hidden: {', '.join(hidden)}).",
+                    code="INVALID_PARAM",
+                )
+
+        target_idx = int(sheet.getRangeAddress().Sheet)
+
+        def _mutate() -> dict[str, Any]:
+            sheets.removeByName(sheet_name)
+            log.info("Sheet deleted: %s", sheet_name)
+            return {"message": f"Sheet '{sheet_name}' deleted."}
+
+        # ScUndoDeleteTab::Undo (sc/source/ui/undo/undotab.cxx:384) restores the
+        # deleted sheet but does not reverse SetTabDeleted on other sheets' formulas,
+        # so scan references via XFormulaTokens before deleting.
+        result = delete_with_ref_guard(
+            doc,
+            tool_name="sheet_delete",
+            action_desc=f"Deleting sheet '{sheet_name}'",
+            error_token="#REF!",
+            confirm=confirm,
+            mutate=_mutate,
+            find_broken_before=lambda: refs_to_sheet(doc, target_idx),
+            extra_details={"sheet": sheet_name},
+            undo_note_override="Ctrl+Z restores the deleted sheet, but formulas on other sheets keep #REF!.",
+        )
+        return make_tool_ok(**result)
 
 
 class ProtectSheet(ToolCalcSheetBase):
