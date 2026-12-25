@@ -2538,7 +2538,7 @@ def main() -> int:
 
     summary = json.loads(summary_json)
 
-    # _exit_after_summary stops a headless office after a clean pass; the caller reaps the rest.
+    # _exit_after_summary stops a headless office on both clean and failing exits.
 
     # Print a compact "tail" summary so callers can scan results quickly
     # even when the output above includes verbose tracebacks/log spam.
@@ -2559,9 +2559,10 @@ def _exit_after_summary(code: int) -> None:
     ``Fatal Python error: Aborted``) after every suite has printed
     ``total_passed`` with zero failures, failing ``test-uno`` with exit 134.
     A clean pass stops the headless office and deletes its profiles before
-    ``os._exit(0)`` skips atexit and GC of UNO proxies. A failure keeps both
-    so diagnostics remain available; the Makefile ``lo-kill`` still reaps
-    anything left.
+    ``os._exit(0)`` skips atexit and GC of UNO proxies. A failure stops the
+    headless office too so it does not leak across failed runs (such as module
+    import errors), while keeping the throwaway profiles on disk so diagnostics
+    remain available.
 
     A non-zero *code* still raises ``SystemExit`` so real test / bootstrap
     failures stay visible. Do not hard-exit 0 when the summary failed.
@@ -2569,6 +2570,8 @@ def _exit_after_summary(code: int) -> None:
     if code == 0:
         _remove_throwaway_profiles()
         os._exit(0)
+    if _office.throwaway_profile_dirs:
+        _terminate_bootstrap_soffice()
     for profile in _office.throwaway_profile_dirs:
         _progress("OFFICE PROFILE kept for debugging: %s" % profile)
     raise SystemExit(code)

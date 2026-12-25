@@ -992,7 +992,7 @@ def test_clean_exit_stops_office_and_removes_every_profile(
     assert office.throwaway_profile_dir is None
 
 
-def test_failed_exit_keeps_profile_and_names_it(
+def test_failed_exit_stops_office_and_keeps_profile(
     monkeypatch, tmp_path: Path, _fake_officehelper, capsys
 ) -> None:
     office = tr.current_office()
@@ -1013,19 +1013,22 @@ def test_failed_exit_keeps_profile_and_names_it(
         def terminate(self) -> None:
             terminated.append(1)
 
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
     monkeypatch.setattr(office, "soffice_proc", _FakeProc())
 
     with pytest.raises(SystemExit) as exc:
         tr._exit_after_summary(1)
 
     assert exc.value.code == 1
-    assert terminated == []
+    assert terminated == [1]
     assert profile.is_dir()
     captured = capsys.readouterr()
     assert str(profile) in captured.err
 
 
-def test_clean_exit_leaves_user_profile_office_running(monkeypatch) -> None:
+def test_exit_leaves_user_profile_office_running(monkeypatch) -> None:
     office = tr.current_office()
     assert office.throwaway_profile_dirs == []
     terminated: list[int] = []
@@ -1040,10 +1043,10 @@ def test_clean_exit_leaves_user_profile_office_running(monkeypatch) -> None:
     monkeypatch.setattr(office, "soffice_proc", _FakeProc())
     monkeypatch.setattr(tr.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
 
-    with pytest.raises(SystemExit) as exc:
-        tr._exit_after_summary(0)
-
-    assert exc.value.code == 0
+    for code in (0, 1):
+        with pytest.raises(SystemExit) as exc:
+            tr._exit_after_summary(code)
+        assert exc.value.code == code
     assert terminated == []
 
 

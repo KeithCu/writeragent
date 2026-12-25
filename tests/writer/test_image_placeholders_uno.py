@@ -509,3 +509,42 @@ def test_recorded_last_paragraph_after_carried_frame_keeps_frame_on_odt_accept_u
             _assert_single_frame_text(reloaded, "Framed new")
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_edit_with_missing_linked_picture_leaves_no_extra_frame_or_paragraph_uno(
+    ctx: Any,
+    doc: Any,
+) -> None:
+    """Editing a paragraph carrying a broken-link picture keeps the picture with no empty TextFrame."""
+    seed_styled_body(doc, [("Standard", "Hello world paragraph"), ("Standard", "Second paragraph")])
+    paras = body_paragraphs(doc.getText())
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    pic.setPropertyValue("GraphicURL", "file:///nonexistent/missing-logo.png")
+    pic.setSize(Size(3000, 2000))
+    doc.getText().insertTextContent(paras[0].getStart(), pic, False)
+    pic.setName("Logo")
+
+    tool_ctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("get_content", tool_ctx, scope="full")
+    assert read.get("status") == "ok", read
+    assert 'id="Logo"/>' in read["content"], read["content"]
+
+    first_para_html = read["content"].split("<p ", 1)[0]
+    assert "Second paragraph" not in first_para_html, first_para_html
+    edited = first_para_html.replace("world", "earth")
+    assert edited != first_para_html, first_para_html
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tool_ctx,
+        target="search",
+        old_content="Hello world paragraph",
+        content=edited,
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getTextFrames().getElementNames() == (), doc.getTextFrames().getElementNames()
+    assert doc.getGraphicObjects().getElementNames() == ("Logo",), doc.getGraphicObjects().getElementNames()
+    assert body_texts(doc.getText()) == ["Hello earth paragraph", "Second paragraph"], body_texts(doc.getText())

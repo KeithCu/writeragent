@@ -747,3 +747,41 @@ def test_strip_text_box_frames_drops_frame_text_keeps_pictures():
         '<div id="Broken"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p>'
     )
     assert strip_text_box_frames(unclosed) == unclosed
+
+
+def test_empty_picture_frame_wrapper_swapped_and_carried():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import (
+        capture_placeholder_images,
+        capture_region_images,
+        carried_image_names,
+    )
+
+    html = (
+        '<div data-lo-style="Standard">\n'
+        "<!--Next 'div' is emulating the top height of a draw:frame.-->\n\n"
+        "<!--Next 'div' is a draw:frame. -->\n"
+        '<div style="width:1in; float:left" class="graphic-fr1" id="Logo"/>'
+        '<div style="clear:both; line-height:0;">\xa0</div>'
+        'Hello <span class="graphic-fr2" id="Pic_1"></span>'
+        '<div id="NotAPic"/></div>'
+    )
+    model = _graphics_doc("Logo", "Pic 1")
+
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [k.name for k in kept] == ["Logo", "Pic 1"]
+    assert 'id="Logo"' not in swapped and 'id="Pic_1"' not in swapped
+    assert "clear:both" not in swapped
+    assert '<div id="NotAPic"/>' in swapped
+    assert carried_image_names(html, model) == frozenset({"Logo", "Pic 1"})
+    assert carried_image_names('<div id="NotAPic"/>', model) == frozenset()
+
+    region_swapped, region_imgs = capture_region_images(model, MagicMock(), html)
+    assert [img.name for img in region_imgs] == ["Logo", "Pic 1"]
+    assert all(img.no_data for img in region_imgs)
+    assert 'id="Logo"' not in region_swapped and '<div id="NotAPic"/>' in region_swapped
+
+    ambiguous_doc = _graphics_doc("Pic 1", "Pic_1")
+    with pytest.raises(ToolExecutionError, match="matches more than one picture"):
+        capture_placeholder_images(ambiguous_doc, '<div class="graphic-fr1" id="Pic_1"/>')
+    assert carried_image_names('<div class="graphic-fr1" id="Pic_1"/>', ambiguous_doc) == frozenset()

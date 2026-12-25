@@ -7,7 +7,9 @@
 
 When get_content leaves image data out (include_images=false), pictures
 come back as frame wrappers (<div ... id="Name"> / <span ... id="Name">) around
-empty <img> tags. Text frames, text-bearing drawing shapes, and floating math
+empty <img> tags, or as empty frame wrappers (<div ... id="Name"/> / <span ... id="Name"/>)
+when a linked picture's target file is missing or no graphic is set. Text frames,
+text-bearing drawing shapes, and floating math
 formulas come back as similar frame wrappers around their exported HTML. These
 helpers swap them for temporary markers before import and keep, restore, or
 clean them up afterwards so block writes neither lose nor duplicate them.
@@ -120,6 +122,14 @@ def _frame_image_re(img: str) -> re.Pattern[str]:
 
 _IMAGE_PLACEHOLDER_RE = _frame_image_re(r'<img\b[^>]*\bsrc=""[^>]*>')
 _FRAME_IMAGE_RE = _frame_image_re(r"(?P<img><img\b[^>]*>)")
+# A linked picture whose file is missing (or a graphic with no image set) exports as an empty
+# draw:frame wrapper without an <img> child (odf2xhtml/export/xhtml/body.xsl:1077-1128).
+_EMPTY_FRAME_TAG_PAT = r'<(div|span)\b[^>]*\bid="([^"]+)"[^>]*?(?:/>|>\s*</\1\s*>)'
+_EMPTY_FRAME_TAG_RE = re.compile(_EMPTY_FRAME_TAG_PAT, re.IGNORECASE)
+_EMPTY_FRAME_RE = re.compile(
+    FRAME_HEAD + _EMPTY_FRAME_TAG_PAT + _FRAME_TAIL,
+    re.IGNORECASE,
+)
 _IMG_SRC_ATTR_RE = re.compile(r"\ssrc\s*=", re.IGNORECASE)
 _EMPTY_IMG_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*(["\'])\s*\1', re.IGNORECASE)
 _LINK_PROPS = ("HyperLinkURL", "HyperLinkName", "HyperLinkTarget")
@@ -351,19 +361,28 @@ def carried_image_names(content: str, model: Any = None) -> frozenset[str]:
 
     When *model* is provided, wrapper ``id`` values are resolved through ``_graphic_id_map``
     so filter-encoded names (such as ``Picture_1`` for ``Picture 1``) match live objects,
-    while ambiguous collisions stay unresolved.
+    while ambiguous collisions stay unresolved. Empty frame wrappers without ``<img>`` also
+    count when *model* is provided and their ``id`` resolves uniquely to a picture.
     """
-    if not content or "<img" not in content.lower():
+    if not content:
         return frozenset()
+    has_img = "<img" in content.lower()
     # StarWriter inserts nothing for an <img> with no src/data (sw/source/filter/html/htmlgrin.cxx:465),
     # so such a wrapper does not carry the picture; \s in _IMG_SRC_ATTR_RE keeps data-src out.
-    raw_ids = [
-        html_mod.unescape(m.group(2))
-        for m in _FRAME_IMAGE_RE.finditer(content)
-        if _IMG_SRC_ATTR_RE.search(m.group("img"))
-    ]
-    if not raw_ids or model is None:
+    raw_ids = (
+        [
+            html_mod.unescape(m.group(2))
+            for m in _FRAME_IMAGE_RE.finditer(content)
+            if _IMG_SRC_ATTR_RE.search(m.group("img"))
+        ]
+        if has_img
+        else []
+    )
+    if model is None:
         return frozenset(raw_ids)
+    empty_ids = [html_mod.unescape(m.group(2)) for m in _EMPTY_FRAME_TAG_RE.finditer(content)]
+    if not raw_ids and not empty_ids:
+        return frozenset()
     id_map = _graphic_id_map(uno_read(lambda: model.getGraphicObjects(), None))
     resolved: set[str] = set()
     for raw_id in raw_ids:
@@ -372,6 +391,10 @@ def carried_image_names(content: str, model: Any = None) -> frozenset[str]:
             resolved.add(matches[0])
         elif not matches:
             resolved.add(raw_id)
+    for raw_id in empty_ids:
+        matches = id_map.get(raw_id, [])
+        if len(matches) == 1:
+            resolved.add(matches[0])
     return frozenset(resolved)
 
 
@@ -1317,6 +1340,7 @@ def capture_placeholder_images(
         not _EMPTY_IMG_RE.search(content)
         and "draw:text-box" not in content
         and "is a draw:frame." not in content
+        and not _EMPTY_FRAME_TAG_RE.search(content)
     ):
         return content, []
     nonce = uuid.uuid4().hex[:8]
@@ -1324,22 +1348,27 @@ def capture_placeholder_images(
         model, content, nonce, ctx=ctx, target_range=target_range, full_document=full_document,
     )
     kept: list[KeptPlaceholder] = list(kept_frames)
-    if not _EMPTY_IMG_RE.search(swapped):
+    has_empty_img = bool(_EMPTY_IMG_RE.search(swapped))
+    has_empty_frame = bool(_EMPTY_FRAME_TAG_RE.search(swapped))
+    if not has_empty_img and not has_empty_frame:
         return swapped, kept
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
     id_map = _graphic_id_map(graphics)
+    if not has_empty_img and not id_map:
+        return swapped, kept
     kept_imgs: list[_KeptImage] = []
     missing: list[str] = []
     ambiguous: dict[str, list[str]] = {}
 
-    def _swap(match: re.Match[str]) -> str:
+    def _swap(match: re.Match[str], *, refuse_missing: bool) -> str:
         raw_id = html_mod.unescape(match.group(2))
         real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
         if amb:
             ambiguous[raw_id] = amb
             return match.group(0)
         if obj is None or real_name is None:
-            missing.append(raw_id)
+            if refuse_missing:
+                missing.append(raw_id)
             return match.group(0)
         marker = "wa%simg%d" % (nonce, len(kept_imgs))
         kept_imgs.append(
@@ -1349,9 +1378,14 @@ def capture_placeholder_images(
         )
         return marker
 
-    swapped = _IMAGE_PLACEHOLDER_RE.sub(_swap, swapped)
+    if has_empty_img:
+        swapped = _IMAGE_PLACEHOLDER_RE.sub(partial(_swap, refuse_missing=True), swapped)
+    if has_empty_frame and id_map:
+        swapped = _EMPTY_FRAME_RE.sub(partial(_swap, refuse_missing=False), swapped)
     if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
         _refuse_lost_images(model, missing, list(ambiguous.items()))
+    if not kept_imgs:
+        return swapped, kept
     linked: set[str] = set()
 
     def _note_link(match: re.Match[str]) -> str:
@@ -1367,18 +1401,38 @@ def capture_placeholder_images(
 def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, list[_RegionImage]]:
     """Unwrap exported image frames in *html* and tag each ``<img>`` with a unique name.
 
-    Runs BEFORE the region is cleared so data-less placeholders (``src=""``) can
-    read their picture from *model* and unknown or colliding data-less images can
-    be refused before anything changes.
+    Runs BEFORE the region is cleared so data-less placeholders (``src=""``) and empty
+    picture frame wrappers can read their picture from *model* and unknown or colliding
+    data-less images can be refused before anything changes.
     """
-    if not html or "<img" not in html.lower():
+    if not html:
+        return html, []
+    has_img = "<img" in html.lower()
+    has_empty_frame = bool(_EMPTY_FRAME_TAG_RE.search(html))
+    if not has_img and not has_empty_frame:
         return html, []
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
     id_map = _graphic_id_map(graphics)
+    if not has_img and not id_map:
+        return html, []
     images: list[_RegionImage] = []
     missing: list[str] = []
     ambiguous: dict[str, list[str]] = {}
     nonce = uuid.uuid4().hex[:8]
+
+    def _record_region_image(resolved_name: str, obj: Any, *, no_data: bool) -> str:
+        marker = "wa%simg%d" % (nonce, len(images))
+        if obj is not None:
+            kept = _read_picture(obj, marker, resolved_name)
+            in_region = (
+                kept.anchor.value != "AT_PAGE"
+                and uno_read(lambda: uno_same(obj.getAnchor().getText(), text_obj), False) is True
+            )
+        else:
+            kept = None
+            in_region = False
+        images.append(_RegionImage(marker, resolved_name, kept, no_data, in_region))
+        return marker
 
     def _swap(match: re.Match[str]) -> str:
         raw_id = html_mod.unescape(match.group(2))
@@ -1392,18 +1446,7 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
             missing.append(raw_id)
             return match.group(0)
         resolved_name = real_name if real_name is not None else raw_id
-        marker = "wa%simg%d" % (nonce, len(images))
-        if obj is not None:
-            pic_obj: Any = obj
-            kept = _read_picture(pic_obj, marker, resolved_name)
-            in_region = (
-                kept.anchor.value != "AT_PAGE"
-                and uno_read(lambda: uno_same(pic_obj.getAnchor().getText(), text_obj), False) is True
-            )
-        else:
-            kept = None
-            in_region = False
-        images.append(_RegionImage(marker, resolved_name, kept, no_data, in_region))
+        marker = _record_region_image(resolved_name, obj, no_data=no_data)
         if no_data:
             # StarWriter creates no graphic for <img src="">, so supply a 1x1 PNG stand-in
             # for the import and swap the original graphic back in restore_region_images.
@@ -1419,7 +1462,20 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         # and border="0" stops a hyperlinked image from gaining 53/100 mm padding.
         return '<img name="%s" border="0"' % marker + img[4:]
 
-    swapped = _FRAME_IMAGE_RE.sub(_swap, html)
+    def _swap_empty_frame(match: re.Match[str]) -> str:
+        raw_id = html_mod.unescape(match.group(2))
+        real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
+        if amb:
+            ambiguous[raw_id] = amb
+            return match.group(0)
+        if obj is None or real_name is None:
+            return match.group(0)
+        marker = _record_region_image(real_name, obj, no_data=True)
+        return '<img name="%s" border="0" src="%s"/>' % (marker, _1PX_PNG_DATA_URI)
+
+    swapped = _FRAME_IMAGE_RE.sub(_swap, html) if has_img else html
+    if has_empty_frame and id_map:
+        swapped = _EMPTY_FRAME_RE.sub(_swap_empty_frame, swapped)
     if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
         _refuse_lost_images(model, missing, list(ambiguous.items()))
     linked: set[str] = set()
