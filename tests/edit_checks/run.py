@@ -135,6 +135,8 @@ class SequenceRecord:
             payload["tags"] = list(self.tags)
         if self.unusable:
             payload["unusable"] = self.unusable
+        # A file name that is not UTF-8 reaches Python with surrogates; default ASCII
+        # escaping keeps them writable to the UTF-8 results file.
         return json.dumps(payload)
 
     @classmethod
@@ -1018,7 +1020,7 @@ def run_files_in_session(
             try:
                 _safe_close_doc(target_doc, close_fn)
             finally:
-                if close_wd.disarm():
+                if close_wd.disarm() or (is_office_dead is not None and is_office_dead()):
                     _recycle_office()
 
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
@@ -1848,6 +1850,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
+    # Importing the plugin sets stdout to errors="replace" (ensure_utf8_stdio), which
+    # would print a non-UTF-8 file name with "?" and break the replay command;
+    # surrogateescape prints the original bytes.
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(errors="surrogateescape")
     parser = build_parser()

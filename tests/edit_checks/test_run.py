@@ -1265,6 +1265,58 @@ def test_run_files_in_session_recycles_when_unusable_open_kills_office(tmp_path:
     assert recs[1].file == str(f_b) and not recs[1].unusable and not recs[1].failures
 
 
+def test_run_files_in_session_recycles_when_close_kills_office(tmp_path: Path) -> None:
+    f_a = tmp_path / "a.docx"
+    f_b = tmp_path / "b.docx"
+    f_a.write_bytes(b"a")
+    f_b.write_bytes(b"b")
+    sample = sample_writer_snapshot()
+    office_dead = [False]
+    restarts: list[int] = []
+
+    def fake_open(_ctx: Any, path: Path) -> tuple[Any | None, str]:
+        if office_dead[0]:
+            raise DisposedException("bridge disposed", None)
+        doc = MagicMock()
+        doc.tag_key = path.read_bytes().decode("ascii")
+        return doc, ""
+
+    def fake_close(doc: Any) -> None:
+        if doc.tag_key == "a":
+            office_dead[0] = True
+
+    def fake_restart() -> Any:
+        office_dead[0] = False
+        restarts.append(1)
+        return MagicMock()
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=lambda _d: sample,
+        save_snapshots=lambda _c, _d: {".odt": sample},
+    )
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+    ):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_a, f_b],
+            [["replace a word"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=fake_restart,
+            is_office_dead=lambda: office_dead[0],
+            open_file=fake_open,
+            close_doc=fake_close,
+        )
+    assert len(restarts) == 1
+    assert recs[0].file == str(f_a) and not recs[0].unusable and not recs[0].failures
+    assert recs[1].file == str(f_b) and recs[1].names == ["replace a word"]
+    assert not recs[1].unusable and not recs[1].failures
+
+
 def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     doc_a = tmp_path / "a.docx"
     doc_b = tmp_path / "b.docx"
