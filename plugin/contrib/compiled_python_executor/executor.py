@@ -180,8 +180,10 @@ def _at_name(node: ast.Attribute) -> ast.expr:
     """
     line, end = node.end_lineno, node.end_col_offset
     assert line is not None and end is not None
-    # A name that Python normalizes (NFKC) can be longer than it is in the source.
-    start = max(0, end - len(node.attr.encode("utf-8")))
+    # A name that Python normalizes (NFKC) can be longer than it is in the source, so the owner's end is the lower bound.
+    owner_end = node.value.end_col_offset if node.value.end_lineno == line else 0
+    assert owner_end is not None
+    start = max(owner_end, end - len(node.attr.encode("utf-8")))
     return ast.Constant(None, lineno=line, col_offset=start, end_lineno=line, end_col_offset=end)
 
 
@@ -281,9 +283,15 @@ class _Rewriter(ast.NodeTransformer):
         """
         out.append(statement)
         shown: ast.expr | None = None
-        if isinstance(statement, (ast.Expr, ast.Assign)) or (isinstance(statement, ast.AnnAssign) and statement.value):
-            assert statement.value is not None
+        if isinstance(statement, ast.Expr):
             statement.value = self._call("last", statement.value, at=statement.value)
+        elif isinstance(statement, ast.Assign) or (isinstance(statement, ast.AnnAssign) and statement.value):
+            assert statement.value is not None
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            # Targets are assigned from left to right, so this last one records the value only when the others succeeded.
+            holder = self._call("keep_item", ast.Dict([], [], **_at(statement)), at=statement)
+            kept = ast.Subscript(holder, self._constant(None, statement), ast.Store(), **_at(statement))
+            out[-1] = ast.Assign([*targets, kept], statement.value, **_at(statement))
         elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
             shown = ast.Name(statement.target.id, ast.Load(), **_at(statement))
         elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, (ast.Subscript, ast.Attribute)):
@@ -622,7 +630,10 @@ def _is_module_level(value: Any) -> bool:
 
 @final
 class _KeptItem:
-    """The owner in ``owner[key] += value``. Reads are checked; *keep* records the stored value when last."""
+    """The owner in ``owner[key] += value``. Reads are checked; *keep* records the stored value when last.
+
+    A last plain assignment also stores into one, over an empty dict, as its final target to record its value.
+    """
 
     __slots__ = ("_check", "_keep", "_owner")
 

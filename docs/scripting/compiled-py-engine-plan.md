@@ -225,7 +225,9 @@ Every guard and the deadline checks, best of five runs on a shared 4-core cloud 
 Call-heavy loops are fast because a verdict is remembered for what it depends on: the owner's type
 and the method name for a built-in method, the function itself otherwise. The same policy checks
 run once per distinct callable instead of once per call. A callable that no module holds is remembered
-through a weak reference, because `df.iloc` is a new object on every read and holds its DataFrame.
+through a weak reference, because `df.iloc` is a new object on every read and holds its DataFrame. If
+its type has no weak references (`operator.itemgetter`), or the check replaced it, it is held until the
+run ends or the table is full.
 
 The cost is the first run of a cell the worker has not seen, about 0.3 ms today and 0.4 ms compiled
 for a six-line cell. Compiled cells are kept in a cache with the same size limit as

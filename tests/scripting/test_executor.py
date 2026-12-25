@@ -222,6 +222,9 @@ def test_same_value_as_cpython(code: str) -> None:
         ("try:\n    6\nexcept ValueError:\n    7\nfinally:\n    8", 6),
         ("try:\n    int('a')\nexcept ValueError:\n    7", 7),
         ("try:\n    6\nexcept ValueError:\n    7\nelse:\n    9", 9),
+        ("try:\n    7\n    a, b = [1]\nexcept ValueError:\n    pass", 7),
+        ("import contextlib\nwith contextlib.suppress(TypeError):\n    7\n    ()[0]: int = 5", 7),
+        ("try:\n    7\n    a, b = c = [1, 2]\nexcept ValueError:\n    pass", [1, 2]),
         ("import math", None),
         ("", None),
     ],
@@ -860,6 +863,12 @@ def test_traceback_names_the_line_of_the_failing_step_of_a_chain(step: str) -> N
     with pytest.raises(InterpreterError) as exc_info:
         _executor()(f"r = (\n    'a'\n    .upper()\n    {step}\n    .lower()\n)")
     assert exc_info.value.user_traceback.splitlines()[1:3] == ['  File "<sandbox>", line 4, in <module>', f"    {step}"]
+
+
+def test_error_names_the_statement_of_an_attribute_that_python_normalizes() -> None:
+    """U+FDF2 is three bytes in the source and eight once normalized."""
+    with pytest.raises(InterpreterError, match="failed at line 'x.\ufdf2'"):
+        _executor()("x = 1; x.\ufdf2")
 
 
 def test_frame_without_a_line_is_shown_at_line_one() -> None:
