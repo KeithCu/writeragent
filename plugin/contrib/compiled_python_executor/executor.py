@@ -1658,7 +1658,9 @@ class _Guards:
 
         def stop() -> NoReturn:
             handled = sys.exc_info()[1]
-            if isinstance(handled, ExecutionTimeoutError):
+            # Not isinstance: for another type it reads ``handled.__class__``, and a ``__getattribute__`` of the script
+            # would run into this deadline check again, without end.
+            if handled is not None and issubclass(type(handled), ExecutionTimeoutError):
                 # A ``finally`` runs. A new error here would chain to this one, and CPython walks the whole chain on every raise.
                 raise handled
             raise ExecutionTimeoutError(run.limit_message)
@@ -1966,7 +1968,8 @@ def evaluate(
         print_stack = _gates._get_print_stack()
         print_stack.append(printed)
         try:
-            if module.body:
+            # The script's own checks come after its first statement, so one that has no time left must not start.
+            if module.body and not runner.expired():
                 # The script, with its guards compiled in.
                 exec(_compile(code, filename, module, guards, state), state)  # nosec B102
             if runner.expired():
@@ -1989,17 +1992,25 @@ def evaluate(
             error.user_traceback = _gates._format_user_frames(InterpreterError(str(refusal)), [entry], code)
             raise error from None
         except Exception as exc:
-            if active_host().passthrough(exc):
+            failure: InterpreterError | None = None
+            # Every attribute of *exc* read or set here can run code of the script's exception class. When that fails
+            # or exits, the error loses its detail, and what the script's code raised does not get out.
+            try:
+                frames = _traceback_frames(exc)
+                # Without frames it comes from _compile: the script has not run, so no statement of it failed.
+                if not (active_host().passthrough(exc) or (isinstance(exc, InterpreterError) and not frames)):
+                    if isinstance(exc, NameError) and frames:
+                        (_function, source, _label), node = frames[0]
+                        exc.args = (_name_error_text(exc, source, node.lineno, state),)
+                    failure = _failure(exc, code, module, _failed_at(exc))
+                    failure.user_traceback = _user_traceback(exc, code)
+            except (Exception, SystemExit):
+                # The name comes from type's own descriptor, because a metaclass of the script can override the lookup.
+                name = type.__dict__["__name__"].__get__(type(exc))
+                failure = InterpreterError(f"Code execution failed due to: {name}: {_safe_str(exc)}")
+            if failure is None:
                 raise
-            frames = _traceback_frames(exc)
-            if isinstance(exc, InterpreterError) and not frames:
-                raise  # from _compile: the script has not run, so no statement of it failed
-            if isinstance(exc, NameError) and frames:
-                (_function, source, _label), node = frames[0]
-                exc.args = (_name_error_text(exc, source, node.lineno, state),)
-            error = _failure(exc, code, module, _failed_at(exc))
-            error.user_traceback = _user_traceback(exc, code)
-            raise error
+            raise failure
         finally:
             print_stack.pop()
             printed.value = truncate_content(str(printed), max_length=max_print_outputs_length)
@@ -2268,13 +2279,19 @@ class Executor:
         """
         opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
         try:
-            with opened, applied(self.policy), self.runner.time_limited(seconds):
-                yield
-                # A call that blocked past the limit and then returned has met no check.
-                if self.runner.expired():
-                    raise ExecutionTimeoutError(self.runner.limit_message)
+            with opened, applied(self.policy):
+                try:
+                    with self.runner.time_limited(seconds):
+                        yield
+                        # A call that blocked past the limit and then returned has met no check.
+                        if self.runner.expired():
+                            raise ExecutionTimeoutError(self.runner.limit_message)
+                except ExecutionTimeoutError as exc:
+                    # Reading the chained exceptions can run script code, so it happens inside the audit window.
+                    exc.user_traceback = _user_traceback(exc, "")
+                    raise
         except ExecutionTimeoutError as exc:
-            raise _code_timeout(exc, _user_traceback(exc, ""), self.runner) from None
+            raise _code_timeout(exc, exc.user_traceback, self.runner) from None
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.

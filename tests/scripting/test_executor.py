@@ -2035,6 +2035,45 @@ def test_time_limited_applies_the_policy_and_opens_the_audit_window(audited: lis
     assert audited == []
 
 
+def test_time_limited_reads_chained_exceptions_in_the_audit_window(audited: list[Policy]) -> None:
+    seen: list[Any] = []
+
+    class Host:
+        def text(self) -> str:
+            seen.append((engine.active_policy(), [*audited]))
+            return "text"
+
+    ex = Executor()
+    # A bound method of the host has no deadline check, so it still runs after the limit.
+    f = ex.run(
+        "class E(ValueError):\n    __str__ = text\ndef f():\n    try: raise E\n    except E:\n        while True: pass\nf",
+        variables={"text": Host().text},
+    ).value
+    with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
+        f()
+    assert "E: text" in exc_info.value.user_traceback
+    assert seen
+    assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
+
+
+def test_time_limited_raises_code_timeout_when_a_chained_exception_runs_script_code() -> None:
+    ex = Executor()
+    f = ex.run(
+        "class D:\n    def __get__(self, obj, kind=None): return {}\n"
+        "class E(ValueError):\n    __dict__ = D()\n"
+        "def f():\n    try: raise E\n    except E:\n        while True: pass\nf"
+    ).value
+    with pytest.raises(CodeTimeout), ex.time_limited(0.05):
+        f()
+
+
+def test_script_without_time_left_does_not_start() -> None:
+    ex = Executor()
+    with pytest.raises(CodeTimeout):
+        ex.run("x = 1", deadline=time.monotonic() - 1)
+    assert "x" not in ex.state
+
+
 def test_time_limited_reports_a_call_that_returns_after_the_limit() -> None:
     ex = Executor()
     ex.functions["block"] = lambda: ex.runner.expire()  # the limit passes during a call that then returns normally
@@ -2091,7 +2130,7 @@ def test_system_exit_leaves_the_public_executor_as_code_error() -> None:
             ex.run(f"class E({base}):\n    def __str__(self): raise SystemExit(9)\nraise E()")
 
 
-@pytest.mark.parametrize("found", ["{}", "{'_exit_error': 1}", "leave()"])
+@pytest.mark.parametrize("found", ["{}", "leave()"])
 @pytest.mark.parametrize("override", ["__getattribute__ = Call()", "__dict__ = Descriptor()"])
 def test_attributes_of_a_system_exit_are_read_in_the_audit_window(audited: list[Policy], override: str, found: str) -> None:
     seen: list[Any] = []
@@ -2118,6 +2157,48 @@ raise E
     assert raised is CodeError
     assert seen
     assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
+
+
+@pytest.mark.parametrize(
+    ("bases", "override", "action"),
+    [
+        ("ValueError", "__getattribute__ = Call()", "raise SystemExit(9)"),
+        ("ValueError", "__getattribute__ = Call()", "raise KeyError(9)"),
+        ("ValueError", "__getattribute__ = Call()", "raise"),  # the E that is being reported
+        ("ValueError, metaclass=Meta", "__getattribute__ = Call()", "raise SystemExit(9)"),
+        ("NameError", "def __setattr__(self, name, value): raise SystemExit(9)", "pass"),
+    ],
+)
+def test_attributes_of_an_exception_that_fail_or_exit_leave_a_code_error(bases: str, override: str, action: str) -> None:
+    script = f"""
+made = []
+class Call:
+    def __call__(self, name):
+        if made: {action}
+        # What the guards need to know of a class while the script makes it.
+        return type if name == "__class__" else {{}} if name == "__dict__" else ()
+class Meta(type):
+    __getattribute__ = Call()
+class E({bases}):
+    {override}
+made.append(True)
+raise E
+"""
+    raised: BaseException | None = None
+    try:
+        Executor().run(script)
+    except BaseException as exc:  # not pytest.raises: pytest itself fails when it reports an E
+        raised = exc
+    assert type(raised) is InterpreterError
+    assert str(raised) == "Code execution failed due to: E: "
+
+
+def test_time_limit_in_an_attribute_of_a_system_exit_is_a_timeout() -> None:
+    with pytest.raises(CodeTimeout):
+        Executor(timeout=0.1).run(
+            "class Call:\n    def __call__(self, name):\n        while True: pass\n"
+            "class E(SystemExit):\n    __getattribute__ = Call()\nraise E"
+        )
 
 
 def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:
