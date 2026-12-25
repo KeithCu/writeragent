@@ -546,6 +546,7 @@ def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
             height_mm=10,
         )
         assert res_cleared["status"] == "error", res_cleared
+        assert res_cleared.get("code") == "ROLLBACK_FAILED", res_cleared
         assert "boom" in res_cleared.get("message", ""), res_cleared
         assert undo_titles(doc) == ()
         assert res_cleared.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res_cleared
