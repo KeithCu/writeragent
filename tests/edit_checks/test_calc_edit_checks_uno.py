@@ -334,6 +334,35 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     stale_saved = copy.deepcopy(xlsx_saved)
     assert calc_save_differences([before, insert_open], xlsx_saved, stale_saved) != []
 
+    # .xlsx reload adds a built-in print-area name that tracks the sheet print area.
+    print_open_0 = copy.deepcopy(before)
+    print_open_0["by_sheet"]["Sales"]["print_areas"] = [("Sales", 0, 0, 3, 3)]
+    print_open_1 = copy.deepcopy(print_open_0)
+    print_open_1["by_sheet"]["Sales"]["print_areas"] = [("Sales", 0, 1, 3, 4)]
+    print_saved_0 = copy.deepcopy(print_open_0)
+    print_saved_0["names"].append({
+        "scope": "Sales",
+        "name": "_xlnm.Print_Area",
+        "content": "$Sales.$A$1:$D$4",
+        "base": ("Sales", 0, 0),
+    })
+    print_saved_1 = copy.deepcopy(print_open_1)
+    print_saved_1["names"].append({
+        "scope": "Sales",
+        "name": "_xlnm.Print_Area",
+        "content": "$Sales.$A$2:$D$5",
+        "base": ("Sales", 0, 0),
+    })
+    assert calc_save_differences([print_open_0, print_open_1], print_saved_0, print_saved_1) == []
+    builtin_saved_0 = copy.deepcopy(print_saved_0)
+    builtin_saved_0["names"][-1]["name"] = "Excel_BuiltIn_Print_Area"
+    builtin_saved_1 = copy.deepcopy(print_saved_1)
+    builtin_saved_1["names"][-1]["name"] = "Excel_BuiltIn_Print_Area"
+    assert calc_save_differences([print_open_0, print_open_1], builtin_saved_0, builtin_saved_1) == []
+    lost_print = copy.deepcopy(print_saved_1)
+    lost_print["by_sheet"]["Sales"]["print_areas"] = [("Sales", 0, 0, 3, 3)]
+    assert calc_save_differences([print_open_0, print_open_1], print_saved_0, lost_print) != []
+
     # Deleting column E shrinks a print area that starts on E and a conditional range that ends on E.
     ranged = copy.deepcopy(before)
     ranged["by_sheet"]["Sales"]["print_areas"] = [("Sales", 4, 0, 6, 3)]

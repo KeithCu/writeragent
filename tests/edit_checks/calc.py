@@ -1117,6 +1117,17 @@ def calc_differences(before: CalcSnap, after: CalcSnap, allowed: Allowed | None 
     return diffs
 
 
+def _xlsx_builtin_name(name: str) -> bool:
+    """True for Excel built-in defined names that exist only after an ``.xlsx`` reload.
+
+    OOXML import stores ``_xlnm.Print_Area``
+    (``sc/source/filter/oox/defnamesbuffer.cxx`` ``DefinedName::createNameObject``).
+    Some reloads report ``Excel_BuiltIn_Print_Area``
+    (``sc/source/filter/excel/xltools.cxx`` ``maDefNamePrefix``).
+    """
+    return name.startswith("_xlnm.") or name.startswith("Excel_BuiltIn_")
+
+
 def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
     """Save *doc* as ``.ods`` and ``.xlsx``, reopen each hidden, and snapshot it."""
     out: dict[str, CalcSnap] = {}
@@ -1125,8 +1136,8 @@ def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
     with reloaded_as(ctx, doc, ".xlsx", "Calc MS Excel 2007 XML") as xlsx_doc:
         snap = calc_snapshot(xlsx_doc, materialize_comments=True)
         # .xlsx reload reports every named-range base on sheet 0, even after a sheet move.
-        # Excel_BuiltIn_Print_Area is an export-only name that tracks the print area.
-        snap["names"] = [item for item in snap["names"] if not str(item["name"]).startswith("Excel_BuiltIn_")]
+        # Built-in print-area names track the print area and exist only in the saved file.
+        snap["names"] = [item for item in snap["names"] if not _xlsx_builtin_name(str(item["name"]))]
         for item in snap["names"]:
             item.pop("base", None)
         out[".xlsx"] = snap
@@ -1134,8 +1145,12 @@ def calc_save_snapshots(ctx: Any, doc: Any) -> dict[str, CalcSnap]:
 
 
 def _strip_name_base(snap: CalcSnap) -> CalcSnap:
+    """Copy *snap* without named-range ``base`` or Excel built-in export names."""
     stripped = copy.deepcopy(snap)
-    for item in stripped.get("names", []):
+    stripped["names"] = [
+        item for item in stripped.get("names", []) if not _xlsx_builtin_name(str(item["name"]))
+    ]
+    for item in stripped["names"]:
         item.pop("base", None)
     return stripped
 
