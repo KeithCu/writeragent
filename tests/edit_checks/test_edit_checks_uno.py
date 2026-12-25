@@ -7,18 +7,26 @@
 from __future__ import annotations
 
 import copy
+import os
 import random
+import unittest
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
+
+from plugin.doc.compound_undo import UndoLock
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory
+from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
+from tests.edit_checks.blind_spots import format_report, probe_examples
 from tests.edit_checks.core import CheckName, Failure, check_edits
-from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
+from tests.edit_checks.faults import PLANTED_FAULTS, SNAPSHOT_PROPERTY_FAULTS, run_with_fault
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,
@@ -28,8 +36,10 @@ from tests.edit_checks.writer import (
     WRITER_ACTIONS,
     WRITER_APP,
     normalise_raw_snapshot,
+    writer_blind_spot_examples,
     writer_differences,
     writer_save_differences,
+    writer_snapshot,
     writer_undo_cleared,
 )
 from tests.writer.doc_builders import (
@@ -39,7 +49,7 @@ from tests.writer.doc_builders import (
     insert_named_table,
     seed_styled_body,
 )
-from tests.writer.roundtrip import differences as roundtrip_differences, visible
+from tests.writer.roundtrip import differences as roundtrip_differences, snapshot as raw_writer_snapshot, visible
 
 # Known product failures keyed by (action, check) -> one-line reason.
 # Any listed entry that starts passing fails the suite until removed.
@@ -276,6 +286,151 @@ def test_planted_faults_uno(ctx: Any) -> None:
     assert not fault_problems, "planted fault check failures:\n" + "\n".join(fault_problems)
 
 
+def _build_snapshot_faults_doc(doc: Any) -> None:
+    """Populate *doc* with one object from every expanded Writer snapshot property group."""
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Snapshot Coverage"),
+            ("Text body", "Alpha target paragraph for replacement checks."),
+            ("Text body", "Section body text."),
+            ("Text body", "Anchor paragraph for objects."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+
+    # Header enabled so FirstIsShared and HeaderBodyDistance are active.
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.getPropertyValue("HeaderText").setString("Header Text")
+
+    # Table with 2 rows.
+    insert_named_table(
+        doc,
+        "RichPropsTable",
+        2,
+        2,
+        {"A1": "Key", "B1": "Val", "A2": "One", "B2": "Two"},
+        at=paras[3].getStart(),
+    )
+
+    # Drawing shape.
+    shp = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shp.setSize(Size(3000, 1200))
+    shp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[3].getEnd(), shp, False)
+    shp.setPosition(Point(1000, 500))
+    shp.setString("Shape label")
+
+    # Embedded chart with title and data.
+    ole = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+    ole.setPropertyValue("CLSID", "12DCAE26-281F-416F-a234-c3086127382e")
+    ole.setSize(Size(6000, 4000))
+    doc.getText().insertTextContent(paras[3].getEnd(), ole, False)
+    chart_doc = ole.getEmbeddedObject()
+    chart_doc.setPropertyValue("HasMainTitle", True)
+    chart_doc.getTitle().String = "Baseline Chart"
+    chart_data = chart_doc.getData()
+    chart_data.setRowDescriptions(("Q1", "Q2"))
+    chart_data.setColumnDescriptions(("Sales", "Costs"))
+    chart_data.setData(((10.0, 5.0), (20.0, 8.0)))
+
+    # Picture.
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    pic.setSize(Size(1000, 1000))
+    doc.getText().insertTextContent(paras[3].getEnd(), pic, False)
+    pic.setPropertyValue("Description", "Baseline picture")
+
+    # Frame.
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    doc.getText().insertTextContent(paras[3].getEnd(), frame, False)
+    frame.getText().setString("Frame content")
+
+    # Section.
+    sec_cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("CoverageSection")
+    doc.getText().insertTextContent(sec_cur, sec, True)
+
+    # Two parent comments + a reply to parent 1.
+    c1 = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    c1.setPropertyValue("Name", "Comment1")
+    c1.setPropertyValue("Author", "Alice")
+    c1.setPropertyValue("Content", "Parent one")
+    doc.getText().insertTextContent(paras[0].getEnd(), c1, False)
+
+    c2 = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    c2.setPropertyValue("Name", "Comment2")
+    c2.setPropertyValue("Author", "Carol")
+    c2.setPropertyValue("Content", "Parent two")
+    doc.getText().insertTextContent(paras[0].getEnd(), c2, False)
+
+    reply = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    reply.setPropertyValue("Name", "Reply1")
+    reply.setPropertyValue("Author", "Bob")
+    reply.setPropertyValue("Content", "Reply note")
+    reply.setPropertyValue("ParentName", "Comment1")
+    doc.getText().insertTextContent(paras[0].getEnd(), reply, False)
+
+    # Unused paragraph style.
+    pfam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    unused = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    pfam.insertByName("UnusedStyle", unused)
+
+    # Document metadata + custom property.
+    dp = doc.getDocumentProperties()
+    dp.Title = "Baseline Title"
+    dp.Subject = "Baseline Subject"
+    dp.Keywords = ("alpha", "beta")
+    dp.getUserDefinedProperties().addProperty("ClientCode", 0, "ACME-001")
+
+    doc.getUndoManager().clear()
+
+
+@native_test(timeout=120)
+def test_planted_snapshot_property_faults_uno(ctx: Any) -> None:
+    """Every expanded Writer snapshot property group catches its planted fault via ``neighbours``."""
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        _build_snapshot_faults_doc(doc)
+        clean = check_edits(ctx, doc, WRITER_APP, [REPLACE_WORD], seed=_SEED, check_save=False)
+        assert clean == [], f"clean edit failed on snapshot-coverage fixture: {clean!r}"
+
+    problems: list[str] = []
+    for fault in SNAPSHOT_PROPERTY_FAULTS:
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            _build_snapshot_faults_doc(doc)
+            failures = run_with_fault(ctx, doc, WRITER_APP, fault, seed=_SEED)
+            caught = {f.check for f in failures}
+            if not (caught & fault.caught_by):
+                problems.append(
+                    f"{fault.name}: expected {sorted(fault.caught_by)}, got {sorted(caught)} ({failures!r})"
+                )
+
+    assert not problems, "snapshot property fault failures:\n" + "\n".join(problems)
+
+
+@native_test(timeout=900)
+def test_blind_spots_report_uno(ctx: Any) -> None:
+    """On-demand blind-spot report for Writer; skipped in CI unless ``WRITERAGENT_BLIND_SPOTS`` is set."""
+    mode = os.environ.get("WRITERAGENT_BLIND_SPOTS")
+    if not mode:
+        raise unittest.SkipTest("set WRITERAGENT_BLIND_SPOTS=writer|raw|1 to run the blind-spot report")
+    snap_fn = raw_writer_snapshot if mode == "raw" else writer_snapshot
+    only = {k.strip() for k in os.environ.get("WRITERAGENT_BLIND_SPOTS_KINDS", "").split(",") if k.strip()}
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        examples = writer_blind_spot_examples(doc)
+        if only:
+            examples = [(kind, obj) for kind, obj in examples if kind in only]
+        with UndoLock(doc):
+            reports = probe_examples(doc, snap_fn, examples)
+    print(format_report(reports), flush=True)
+
+
 @native_test(timeout=60)
 def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
     """Switching a header on clears LibreOffice undo; the tool warns and undo checks resume after it."""
@@ -345,16 +500,26 @@ def _pure_table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
         "TableColumnSeparators": (),
         "BreakType": "NONE",
         "PageDescName": None,
+        "LeftMargin": 0,
+        "RightMargin": 0,
+        "TopMargin": 0,
+        "BottomMargin": 0,
+        "BackColor": -1,
+        "BackTransparent": True,
+        "KeepTogether": False,
+        "Split": True,
+        "row_props": [{"Height": 0, "IsAutoHeight": True, "SizeType": 0, "BackColor": -1, "BackTransparent": True, "IsSplitAllowed": True}],
         "cells": [(cname, {}, [_pure_para(txt)]) for cname, txt in cells],
     }
 
 
 def _pure_snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
     parts: dict[str, Any] = {
-        "header": {"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Hdr")]}},
-        "footer": {"on": {"Standard": False}, "regions": {}},
+        "header": {"on": {"Standard": True}, "props": {"Standard": {}}, "regions": {"Standard/HeaderText": [_pure_para("Hdr")]}},
+        "footer": {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}},
         "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
         "notes": [],
+        "note_settings": {"footnote": {}, "endnote": {}},
         "comments": [],
         "bookmarks": {},
         "sections": [],
@@ -363,6 +528,8 @@ def _pure_snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, A
         "embedded": [],
         "shapes": (),
         "indexes": 0,
+        "styles": {"ParagraphStyles": {}, "CharacterStyles": {}, "FrameStyles": {}, "PageStyles": {}, "NumberingStyles": {}},
+        "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
         "redlines": 0,
     }
     parts.update(part_overrides)
@@ -426,19 +593,33 @@ def _raw_table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
         "TableColumnSeparators": (),
         "BreakType": "NONE",
         "PageDescName": "",
+        "LeftMargin": 0,
+        "RightMargin": 0,
+        "TopMargin": 0,
+        "BottomMargin": 0,
+        "BackColor": -1,
+        "BackTransparent": True,
+        "KeepTogether": False,
+        "Split": True,
+        "row_props": [{"Height": 0, "IsAutoHeight": True, "SizeType": 0, "BackColor": -1, "BackTransparent": True, "IsSplitAllowed": True}],
         "cells": [(cname, txt, dict(cprops), [_raw_para(txt)]) for cname, txt in cells],
     }
+
+
+def _raw_shape(shp_type: str, anchor: str, text: str) -> dict[str, Any]:
+    return {"type": shp_type, "AnchorType": anchor, "text": text}
 
 
 def _raw_doc(
     blocks: list[dict[str, Any]],
     *,
-    shapes: tuple[tuple[str, str, str], ...] = (),
-    frames: list[tuple[str, str, list[dict[str, Any]]]] | None = None,
+    shapes: tuple[dict[str, Any], ...] = (),
+    frames: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
     return {
         "body": blocks,
         "notes": [("Footnotes", "", [])],
+        "note_settings": {"footnote": {}, "endnote": {}},
         "bookmarks": {},
         "sections": {},
         "frames": [] if frames is None else frames,
@@ -463,6 +644,8 @@ def _raw_doc(
             }
         },
         "page_regions": {},
+        "styles": {"ParagraphStyles": {}, "CharacterStyles": {}, "FrameStyles": {}, "PageStyles": {}, "NumberingStyles": {}},
+        "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
         "redlines": 0,
     }
 
@@ -511,8 +694,8 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         label="2.",
         numbering_style="Numbering 123",
     )
-    raw1 = _raw_doc([b1], shapes=(("CustomShape", "AT_PARAGRAPH", "Logo"),))
-    raw2 = _raw_doc([b2_cover, b2_shifted], shapes=(("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
+    raw1 = _raw_doc([b1], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),))
+    raw2 = _raw_doc([b2_cover, b2_shifted], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
     snap1 = normalise_raw_snapshot(raw1, visible(raw1))
     snap2 = normalise_raw_snapshot(raw2, visible(raw2))
     assert writer_differences(snap1, snap2, Allowed(added=1)) == []
@@ -531,7 +714,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         label="2.",
         numbering_style="Numbering 123",
     )
-    raw_bad = _raw_doc([b2_cover, b2_bad_fn], shapes=(("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
+    raw_bad = _raw_doc([b2_cover, b2_bad_fn], shapes=(_raw_shape("CustomShape", "AT_PARAGRAPH", "Logo"),) * 3)
     assert writer_differences(snap1, normalise_raw_snapshot(raw_bad, visible(raw_bad)), Allowed(added=1)) != []
 
     # Fixed DateTime changes are caught while live DateTime changes are ignored.
@@ -555,7 +738,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     ) != []
 
     # AT_PAGE shapes preserve multiplicity; deleting one of two identical AT_PAGE shapes is caught.
-    at_page = ("RectangleShape", "AT_PAGE", "")
+    at_page = _raw_shape("RectangleShape", "AT_PAGE", "")
     sh2 = _raw_doc([], shapes=(at_page, at_page))
     sh1 = _raw_doc([], shapes=(at_page,))
     assert writer_differences(
@@ -577,10 +760,11 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     f_before = _raw_doc(
         [],
         frames=[
-            ("Frame1", "AT_PARAGRAPH", [_raw_para("Zulu")]),
+            ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
             (
                 "Frame2",
                 "AT_PARAGRAPH",
+                {},
                 [_raw_para("Able first"), _raw_para("Able second"), _raw_para("Able third", bottom_margin=0)],
             ),
         ],
@@ -588,10 +772,11 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     f_damaged = _raw_doc(
         [],
         frames=[
-            ("Frame1", "AT_PARAGRAPH", [_raw_para("Zulu")]),
+            ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
             (
                 "Frame2",
                 "AT_PARAGRAPH",
+                {},
                 [_raw_para("Able first"), _raw_para("Able second"), _raw_para("Able third", bottom_margin=900)],
             ),
         ],
@@ -602,8 +787,8 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     f_with_table = _raw_doc(
         [],
         frames=[
-            ("Frame1", "AT_PARAGRAPH", [_raw_para("Zulu")]),
-            ("Frame2", "AT_PARAGRAPH", [_raw_table("TableInFrame", [("A1", "Cell")])]),
+            ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
+            ("Frame2", "AT_PARAGRAPH", {}, [_raw_table("TableInFrame", [("A1", "Cell")])]),
         ],
     )
     norm_ft = normalise_raw_snapshot(f_with_table, visible(f_with_table))
@@ -747,9 +932,9 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     assert writer_save_differences([hdr_open_0, hdr_open_1], hdr_docx_0, hdr_docx_0) != []
 
     # Save (e): .docx drops line break in a multiline comment when another comment is added or the comment is removed.
-    c_old = ("Ann", "para one\npara two", False, "Alpha", True)
-    c_old_docx = ("Ann", "para onepara two", False, "Alpha", True)
-    c_new = ("Bob", "new note", False, "Bravo", True)
+    c_old = ("Ann", "para one\npara two", None, False, "Alpha", True)
+    c_old_docx = ("Ann", "para onepara two", None, False, "Alpha", True)
+    c_new = ("Bob", "new note", None, False, "Bravo", True)
     assert writer_save_differences(
         [_pure_snap([_pure_para("Alpha")], comments=[c_old]), _pure_snap([_pure_para("Alpha")], comments=[c_old, c_new])],
         _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
@@ -774,13 +959,16 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     # Save (other parts): losing a change to any non-body/header/footer/comments/notes part fails save.
     for part_name, new_val in (
         ("page", {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 3000}}}),
+        ("note_settings", {"footnote": {"Prefix": "["}, "endnote": {}}),
         ("bookmarks", {"bm1": (True, "One")}),
-        ("sections", [(True, 2)]),
-        ("frames", [("AT_PARAGRAPH", [_pure_para("InFrame")])]),
-        ("graphics", [("AT_PARAGRAPH", 1000, 1000)]),
-        ("embedded", [("AS_CHARACTER", "clsid")]),
-        ("shapes", (("RectangleShape", "AT_PAGE", ""),)),
+        ("sections", [{"IsVisible": True, "TextColumns": {"count": 2}}]),
+        ("frames", [("AT_PARAGRAPH", {}, [_pure_para("InFrame")])]),
+        ("graphics", [("AT_PARAGRAPH", 1000, 1000, {})]),
+        ("embedded", [("AS_CHARACTER", "clsid", (1000, 1000), None)]),
+        ("shapes", (_raw_shape("RectangleShape", "AT_PAGE", ""),)),
         ("indexes", 1),
+        ("styles", {"ParagraphStyles": {"Unused": {"CharHeight": 14.0}}, "CharacterStyles": {}, "FrameStyles": {}, "PageStyles": {}, "NumberingStyles": {}}),
+        ("document", {"Title": "New", "Subject": "", "Keywords": (), "Description": "", "custom": {}}),
         ("redlines", 1),
     ):
         s_a = _pure_snap([_pure_para("One")])

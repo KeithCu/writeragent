@@ -13,10 +13,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
+
 from plugin.framework.i18n import _
+from plugin.tests.testing_utils import logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
-from tests.writer.doc_builders import reloaded_as, reloaded_as_docx
+from tests.writer.doc_builders import body_paragraphs, insert_named_table, reloaded_as, reloaded_as_docx, seed_styled_body
 from tests.writer.roundtrip import (
     differences as roundtrip_differences,
     snapshot,
@@ -48,7 +53,27 @@ _DYNAMIC_FIELDS = frozenset({
     "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
-_LAYOUT_PAGE_PROPS = ("Width", "Height", "IsLandscape", "LeftMargin", "RightMargin", "TopMargin", "BottomMargin")
+_HEADER_PAGE_PROPS = frozenset({
+    "HeaderIsOn",
+    "HeaderHeight",
+    "HeaderIsDynamicHeight",
+    "HeaderBodyDistance",
+    "HeaderDynamicSpacing",
+    "HeaderLeftMargin",
+    "HeaderRightMargin",
+    "HeaderIsShared",
+})
+_FOOTER_PAGE_PROPS = frozenset({
+    "FooterIsOn",
+    "FooterHeight",
+    "FooterIsDynamicHeight",
+    "FooterBodyDistance",
+    "FooterDynamicSpacing",
+    "FooterLeftMargin",
+    "FooterRightMargin",
+    "FooterIsShared",
+})
+_HEADER_FOOTER_PAGE_PROPS = _HEADER_PAGE_PROPS | _FOOTER_PAGE_PROPS | frozenset({"FirstIsShared"})
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 _SAVE_WORD_RE = re.compile(r"\w+")
@@ -159,6 +184,9 @@ def _norm_elements(
         if "table" in raw_item:
             tbl = dict(vis_item)
             tbl["table_name"] = raw_item["table"]
+            tbl["KeepTogether"] = raw_item["KeepTogether"]
+            tbl["Split"] = raw_item["Split"]
+            tbl["row_props"] = raw_item["row_props"]
             pdesc, _unused = _clean_page_desc(tbl.get("PageDescName"))
             if is_body_root and idx == 0:
                 first_desc = (pdesc, None)
@@ -218,37 +246,64 @@ def normalise_raw_snapshot(raw: dict[str, Any], vis: dict[str, Any]) -> WriterSn
     # Project each frame directly from its own raw elements because visible() sorts frames by content.
     frames = sorted(
         (
-            (anchor, _norm_elements(r_els, visible_elements(r_els))[0])
-            for _name, anchor, r_els in raw["frames"]
+            (anchor, props, _norm_elements(r_els, visible_elements(r_els))[0])
+            for _name, anchor, props, r_els in raw["frames"]
         ),
         key=repr,
     )
     # Header/footer shapes repeat once per page so non-AT_PAGE shapes are deduplicated; AT_PAGE shapes keep multiplicity.
-    at_page_shapes = [s for s in vis["shapes"] if s[1] == "AT_PAGE"]
-    other_shapes = set(s for s in vis["shapes"] if s[1] != "AT_PAGE")
+    at_page_shapes = [s for s in raw["shapes"] if s["AnchorType"] == "AT_PAGE"]
+    other_shapes = list({repr(s): s for s in raw["shapes"] if s["AnchorType"] != "AT_PAGE"}.values())
 
     parts: dict[str, Any] = {
         "header": {
             "on": {s: ps["HeaderIsOn"] for s, ps in page_styles.items()},
+            "props": {
+                s: {
+                    **{p: ps[p] for p in _HEADER_PAGE_PROPS if p in ps and p != "HeaderIsOn"},
+                    "FirstIsShared": ps.get("FirstIsShared") if ps.get("HeaderIsOn") else None,
+                }
+                for s, ps in page_styles.items()
+            },
             "regions": header_regions,
         },
         "footer": {
             "on": {s: ps["FooterIsOn"] for s, ps in page_styles.items()},
+            "props": {
+                s: {
+                    **{p: ps[p] for p in _FOOTER_PAGE_PROPS if p in ps and p != "FooterIsOn"},
+                    "FirstIsShared": ps.get("FirstIsShared") if ps.get("FooterIsOn") else None,
+                }
+                for s, ps in page_styles.items()
+            },
             "regions": footer_regions,
         },
         "page": {
             "first": (first_style, first_offset),
-            "styles": {s: {p: ps[p] for p in _LAYOUT_PAGE_PROPS} for s, ps in page_styles.items()},
+            "styles": {
+                s: {p: v for p, v in ps.items() if p not in _HEADER_FOOTER_PAGE_PROPS}
+                for s, ps in page_styles.items()
+            },
         },
         "notes": notes,
+        "note_settings": raw["note_settings"],
         "comments": raw["comments"],
         "bookmarks": raw["bookmarks"],
-        "sections": vis["sections"],
+        "sections": sorted(raw["sections"].values(), key=repr),
         "frames": frames,
-        "graphics": vis["graphics"],
+        "graphics": sorted((g[1:] for g in raw["graphics"]), key=repr),
         "embedded": vis["embedded"],
         "shapes": tuple(sorted([*at_page_shapes, *other_shapes], key=repr)),
         "indexes": vis["indexes"],
+        "styles": {
+            **raw["styles"],
+            "PageStyles": {
+                name: ps
+                for name, ps in raw["styles"]["PageStyles"].items()
+                if name not in page_styles
+            },
+        },
+        "document": raw["document"],
         "redlines": raw["redlines"],
     }
     return {
@@ -636,7 +691,7 @@ def _field_spans(runs: Sequence[tuple[Any, ...]]) -> list[tuple[int, int]]:
 
 def _unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
     all_texts = _all_searchable_texts(view)
-    comment_anchors = [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
+    comment_anchors = [anc for _auth, _cnt, _par, _res, anc, _rng in view["parts"]["comments"] if anc]
     candidates: list[tuple[int, str]] = []
     for idx, block in enumerate(view["body"]):
         # Skip tables and paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
@@ -826,7 +881,7 @@ def _make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_comments = before["parts"]["comments"]
         after_comments = after["parts"]["comments"]
-        return len(after_comments) == len(before_comments) + 1 and (author, note, False, word, True) in after_comments
+        return len(after_comments) == len(before_comments) + 1 and (author, note, None, False, word, True) in after_comments
 
     return Call(
         args={"search": word, "content": note, "author": author},
@@ -863,3 +918,90 @@ WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (
     ADD_COMMENT,
     REFUSED_CALL,
 )
+
+
+def writer_blind_spot_examples(doc: Any) -> list[tuple[str, Any]]:
+    """Populate *doc* and return 15 named ``(kind, uno_object)`` examples for blind-spot probing."""
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Probe Heading"),
+            ("Text body", "Alpha words inside a styled paragraph."),
+            ("Standard", "Numbered list item"),
+            ("Standard", "Section paragraph body."),
+            ("Standard", "Anchor host paragraph."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    paras[2].setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    portion = paras[1].createEnumeration().nextElement()
+
+    table = insert_named_table(
+        doc,
+        "ProbeTable",
+        2,
+        2,
+        {"A1": "One", "B1": "Two", "A2": "Three", "B2": "Four"},
+        at=paras[4].getStart(),
+    )
+    row = table.getRows().getByIndex(0)
+    cell = table.getCellByName("A1")
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("FooterIsOn", True)
+
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    used_style = para_styles.getByName("Text body")
+    unused_style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    para_styles.insertByName("UnusedProbeStyle", unused_style)
+    unused_style = para_styles.getByName("UnusedProbeStyle")
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(3000, 1000))
+    doc.getText().insertTextContent(paras[4].getEnd(), frame, False)
+    frame.getText().setString("Frame body")
+
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[4].getEnd(), shape, False)
+    shape.setPosition(Point(1000, 500))
+    shape.setString("Shape text")
+
+    picture = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    picture.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    picture.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    picture.setSize(Size(1000, 1000))
+    doc.getText().insertTextContent(paras[4].getEnd(), picture, False)
+
+    sec_cur = doc.getText().createTextCursorByRange(paras[3].getStart())
+    sec_cur.gotoRange(paras[3].getEnd(), True)
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("ProbeSection")
+    doc.getText().insertTextContent(sec_cur, section, True)
+
+    index = doc.createInstance("com.sun.star.text.ContentIndex")
+    doc.getText().insertTextContent(paras[0].getStart(), index, False)
+
+    footnote_settings = doc.getFootnoteSettings()
+
+    return [
+        ("paragraph", paras[1]),
+        ("words", portion),
+        ("list_item", paras[2]),
+        ("table", table),
+        ("row", row),
+        ("cell", cell),
+        ("page_style", page_style),
+        ("used_style", used_style),
+        ("unused_style", unused_style),
+        ("frame", frame),
+        ("shape", shape),
+        ("picture", picture),
+        ("section", section),
+        ("index", index),
+        ("footnote_settings", footnote_settings),
+    ]

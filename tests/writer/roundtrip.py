@@ -29,7 +29,8 @@ Normalisations (and nothing else):
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
 - ``uno.Enum`` and ``uno.Char`` values are compared by ``.value``; UNO structs are flattened to
   tuples; ``NaN`` is normalised so equal ``NaN`` cell values compare equal.
-- Regenerated annotation ``Name``/``ParentName`` ids are omitted in favour of ``bool(ParentName)``.
+- Regenerated annotation ``Name``/``ParentName`` ids are omitted in favour of resolving each reply's
+  parent to its stable ``(Author, Content, parent_key)`` chain.
 - Collection order of draw-page shapes, frames, graphics, embedded objects, comments and fields is
   sorted so object recreation order does not cause spurious diffs.
 - Direct-vs-inherited property state is excluded by default so restatement does not fail the main
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
 import html as html_mod
 import math
 import os
@@ -56,11 +58,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import uno
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.lang import Locale
 from com.sun.star.style import LineSpacing, TabStop
 from com.sun.star.table import BorderLine, BorderLine2
+from com.sun.star.text import GraphicCrop
 from com.sun.star.uno import RuntimeException
+from com.sun.star.util import Date, DateTime, Duration
 
 from plugin.app import get_tools
 from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
@@ -217,7 +222,24 @@ _TABLE_PROPS = (
     "BreakType",
     "PageDescName",
     "WritingMode",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "BackColor",
+    "BackTransparent",
+    "KeepTogether",
+    "Split",
 )
+_ROW_PROPS = (
+    "Height",
+    "IsAutoHeight",
+    "SizeType",
+    "BackColor",
+    "BackTransparent",
+    "IsSplitAllowed",
+)
+_VISIBLE_ROW_PROPS = ("Height", "IsAutoHeight", "SizeType", "BackColor", "BackTransparent")
 _CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
@@ -229,9 +251,286 @@ _PAGE_STYLE_PROPS = (
     "RightMargin",
     "TopMargin",
     "BottomMargin",
+    "GutterMargin",
+    "PageStyleLayout",
+    "BackColor",
+    "BackTransparent",
+    "FillStyle",
+    "FillColor",
+    "FillTransparence",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+    "BorderDistance",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+    "LeftBorderDistance",
+    "RightBorderDistance",
     "HeaderIsOn",
+    "HeaderHeight",
+    "HeaderIsDynamicHeight",
+    "HeaderBodyDistance",
+    "HeaderDynamicSpacing",
+    "HeaderLeftMargin",
+    "HeaderRightMargin",
+    "HeaderIsShared",
     "FooterIsOn",
+    "FooterHeight",
+    "FooterIsDynamicHeight",
+    "FooterBodyDistance",
+    "FooterDynamicSpacing",
+    "FooterLeftMargin",
+    "FooterRightMargin",
+    "FooterIsShared",
+    "FirstIsShared",
+    "NumberingType",
+    "FollowStyle",
+    "WritingMode",
 )
+_TEXT_COLUMNS_PROPS = (
+    "AutomaticDistance",
+    "SeparatorLineIsOn",
+    "SeparatorLineStyle",
+    "SeparatorLineColor",
+    "SeparatorLineWidth",
+    "SeparatorLineRelativeHeight",
+    "SeparatorLineVerticalAlignment",
+)
+_PROTECT_PROPS = frozenset({"PositionProtected", "SizeProtected", "ContentProtected"})
+_FRAME_PROPS = (
+    "HoriOrient",
+    "HoriOrientPosition",
+    "HoriOrientRelation",
+    "VertOrient",
+    "VertOrientPosition",
+    "VertOrientRelation",
+    "Width",
+    "Height",
+    "FrameIsAutomaticHeight",
+    "Surround",
+    "TextWrap",
+    "Opaque",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "IsFollowingTextFlow",
+    "PositionProtected",
+    "SizeProtected",
+    "ContentProtected",
+    "BackColor",
+    "BackTransparent",
+    "FillStyle",
+    "FillColor",
+    "FillTransparence",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+    "Title",
+    "Description",
+)
+_GRAPHIC_PROPS = (
+    "GraphicCrop",
+    "HoriOrient",
+    "HoriOrientPosition",
+    "HoriOrientRelation",
+    "VertOrient",
+    "VertOrientPosition",
+    "VertOrientRelation",
+    "Surround",
+    "TextWrap",
+    "Opaque",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "GraphicRotation",
+    "HoriMirroredOnEvenPages",
+    "HoriMirroredOnOddPages",
+    "VertMirrored",
+    "Title",
+    "Description",
+    "HyperLinkURL",
+    "HyperLinkName",
+    "HyperLinkTarget",
+    "PositionProtected",
+    "SizeProtected",
+    "ContentProtected",
+)
+_SHAPE_PROPS = (
+    "AnchorType",
+    "AnchorPageNo",
+    "HoriOrient",
+    "HoriOrientPosition",
+    "HoriOrientRelation",
+    "VertOrient",
+    "VertOrientPosition",
+    "VertOrientRelation",
+    "RotateAngle",
+    "FillStyle",
+    "FillColor",
+    "FillTransparence",
+    "LineStyle",
+    "LineColor",
+    "LineWidth",
+    "LineTransparence",
+    "ZOrder",
+    "Surround",
+    "TextWrap",
+    "Opaque",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "IsFollowingTextFlow",
+    "Title",
+    "Description",
+    "Hyperlink",
+    "MoveProtect",
+    "SizeProtect",
+)
+_SHAPE_PROTECT_PROPS = frozenset({"MoveProtect", "SizeProtect"})
+# Properties absent on Writer's FrameShape (SwXFrame), which throws UnknownPropertyException for them.
+_DRAW_ONLY_SHAPE_PROPS = frozenset({
+    "RotateAngle",
+    "LineColor",
+    "LineTransparence",
+    "Hyperlink",
+    "MoveProtect",
+    "SizeProtect",
+})
+_FRAME_SHAPE_PROPS = tuple(p for p in _SHAPE_PROPS if p not in _DRAW_ONLY_SHAPE_PROPS)
+_SECTION_PROPS = (
+    "IsVisible",
+    "IsCurrentlyVisible",
+    "IsProtected",
+    "EditInReadonly",
+    "Condition",
+    "SectionLeftMargin",
+    "SectionRightMargin",
+    "DontBalanceTextColumns",
+    "BackColor",
+    "BackTransparent",
+)
+_HIDDEN_SECTION_PROPS = frozenset({"IsProtected", "EditInReadonly", "Condition"})
+_FOOTNOTE_SETTINGS_PROPS = (
+    "NumberingType",
+    "StartAt",
+    "FootnoteCounting",
+    "Prefix",
+    "Suffix",
+    "BeginNotice",
+    "EndNotice",
+    "PositionEndOfDoc",
+    "ParaStyleName",
+    "PageStyleName",
+    "CharStyleName",
+    "AnchorCharStyleName",
+)
+_ENDNOTE_SETTINGS_PROPS = (
+    "NumberingType",
+    "StartAt",
+    "Prefix",
+    "Suffix",
+    "ParaStyleName",
+    "PageStyleName",
+    "CharStyleName",
+    "AnchorCharStyleName",
+)
+_NOTE_STYLE_PROPS = frozenset({"ParaStyleName", "PageStyleName", "CharStyleName", "AnchorCharStyleName"})
+_PARA_STYLE_PROPS = (
+    "CharFontName",
+    "CharHeight",
+    "CharWeight",
+    "CharPosture",
+    "CharColor",
+    "CharUnderline",
+    "CharStrikeout",
+    "CharBackColor",
+    "CharCaseMap",
+    "CharEscapement",
+    "CharEscapementHeight",
+    "CharKerning",
+    "CharHidden",
+    "CharEmphasis",
+    "ParaAdjust",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "ParaFirstLineIndent",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "ParaLineSpacing",
+    "ParaKeepTogether",
+    "ParaSplit",
+    "ParaOrphans",
+    "ParaWidows",
+    "ParaBackColor",
+    "NumberingStyleName",
+    "OutlineLevel",
+    "FollowStyle",
+    "IsAutoUpdate",
+    "WritingMode",
+    "BreakType",
+    "PageDescName",
+)
+_CHAR_STYLE_PROPS = (
+    "CharFontName",
+    "CharHeight",
+    "CharWeight",
+    "CharPosture",
+    "CharColor",
+    "CharUnderline",
+    "CharStrikeout",
+    "CharBackColor",
+    "CharCaseMap",
+    "CharEscapement",
+    "CharEscapementHeight",
+    "CharKerning",
+    "CharHidden",
+    "CharEmphasis",
+)
+_FRAME_STYLE_PROPS = (
+    "AnchorType",
+    "HoriOrient",
+    "HoriOrientPosition",
+    "HoriOrientRelation",
+    "VertOrient",
+    "VertOrientPosition",
+    "VertOrientRelation",
+    "Surround",
+    "TextWrap",
+    "Opaque",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "BackColor",
+    "BackTransparent",
+    "FillStyle",
+    "FillColor",
+    "FillTransparence",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+)
+_NUM_LEVEL_PROPS = (
+    "NumberingType",
+    "Prefix",
+    "Suffix",
+    "BulletChar",
+    "StartWith",
+    "ParentNumbering",
+    "ListFormat",
+    "IndentAt",
+    "FirstLineIndent",
+    "ListtabStopPosition",
+    "Adjust",
+    "CharStyleName",
+)
+_CHART_CLSID = "12DCAE26-281F-416F-A234-C3086127382E"
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
 _REPLACE_GUARDS = frozenset({
     "DOCUMENT_INDEX",
@@ -288,6 +587,36 @@ def _plain(value: Any) -> Any:
         return (value.Mode, value.Height)
     if isinstance(value, BorderLine):
         return _border_line(value)
+    if isinstance(value, GraphicCrop):
+        return (value.Top, value.Bottom, value.Left, value.Right)
+    if isinstance(value, Size):
+        return (value.Width, value.Height)
+    if isinstance(value, Point):
+        return (value.X, value.Y)
+    if isinstance(value, DateTime):
+        return (
+            value.Year,
+            value.Month,
+            value.Day,
+            value.Hours,
+            value.Minutes,
+            value.Seconds,
+            value.NanoSeconds,
+            value.IsUTC,
+        )
+    if isinstance(value, Date):
+        return (value.Year, value.Month, value.Day)
+    if isinstance(value, Duration):
+        return (
+            value.Negative,
+            value.Years,
+            value.Months,
+            value.Days,
+            value.Hours,
+            value.Minutes,
+            value.Seconds,
+            value.NanoSeconds,
+        )
     raise TypeError(f"Unsupported UNO value in snapshot: {type(value).__name__}: {value!r}")
 
 
@@ -308,6 +637,195 @@ def _batch_tolerant(obj: Any, names: tuple[str, ...]) -> list[tuple[Any, bool]]:
         else:
             out.append((None, False))
     return out
+
+
+def _text_columns(obj: Any) -> dict[str, Any] | None:
+    try:
+        cols = obj.getPropertyValue("TextColumns")
+    except UnknownPropertyException:
+        return None
+    if cols is None:
+        return None
+    raw_cols = cols.getColumns() or ()
+    return {
+        "count": cols.getColumnCount(),
+        "columns": tuple((c.Width, c.LeftMargin, c.RightMargin) for c in raw_cols),
+        **{p: _get(cols, p) for p in _TEXT_COLUMNS_PROPS},
+    }
+
+
+def _page_style_snapshot(style: Any) -> dict[str, Any]:
+    vals = style.getPropertyValues(_PAGE_STYLE_PROPS)
+    out = {prop: _plain(val) for prop, val in zip(_PAGE_STYLE_PROPS, vals)}
+    out["TextColumns"] = _text_columns(style)
+    return out
+
+
+def _graphic_identity(graphic_obj: Any) -> tuple[Any, ...] | None:
+    gfx = graphic_obj.getPropertyValue("Graphic")
+    if gfx is None:
+        return None
+    mime = _get(gfx, "MimeType")
+    px = _get(gfx, "SizePixel")
+    dib = gfx.getDIB()
+    digest = hashlib.sha256(bytes(dib.value)).hexdigest()[:16] if dib else None
+    return (mime, px, digest)
+
+
+def _chart_snapshot(embedded_obj: Any) -> dict[str, Any] | None:
+    chart_doc = embedded_obj.getEmbeddedObject()
+    if chart_doc is None:
+        return None
+    diagram = chart_doc.getDiagram()
+    diag_type = diagram.getDiagramType() if diagram is not None else None
+    diag_props = (
+        {p: _get(diagram, p) for p in ("Dim3D", "Stacked", "Percent", "Vertical")}
+        if diagram is not None
+        else {}
+    )
+    data = chart_doc.getData()
+    row_desc = tuple(data.getRowDescriptions()) if data is not None else ()
+    col_desc = tuple(data.getColumnDescriptions()) if data is not None else ()
+    values = tuple(tuple(_plain(v) for v in row) for row in data.getData()) if data is not None else ()
+    main_title = chart_doc.getTitle().String if _get(chart_doc, "HasMainTitle") else None
+    sub_title = chart_doc.getSubTitle().String if _get(chart_doc, "HasSubTitle") else None
+    x_title = diagram.getXAxisTitle().String if diagram is not None and _get(diagram, "HasXAxisTitle") else None
+    y_title = diagram.getYAxisTitle().String if diagram is not None and _get(diagram, "HasYAxisTitle") else None
+    has_legend = bool(_get(chart_doc, "HasLegend"))
+    legend_align = _get(chart_doc.getLegend(), "Alignment") if has_legend else None
+    bg = chart_doc.getPageBackground()
+    bg_style = _get(bg, "FillStyle") if bg is not None else None
+    bg_color = _get(bg, "FillColor") if bg is not None else None
+    series_colors: list[Any] = []
+    first_diag = chart_doc.getFirstDiagram()
+    if first_diag is not None:
+        for coord in first_diag.getCoordinateSystems() or ():
+            for ctype in coord.getChartTypes() or ():
+                for series in ctype.getDataSeries() or ():
+                    series_colors.append(_get(series, "Color"))
+    return {
+        "diagram_type": diag_type,
+        "diagram": diag_props,
+        "rows": row_desc,
+        "columns": col_desc,
+        "values": values,
+        "titles": {
+            "main": main_title,
+            "sub": sub_title,
+            "x": x_title,
+            "y": y_title,
+        },
+        "look": {
+            "has_legend": has_legend,
+            "legend_alignment": legend_align,
+            "bg_fill_style": bg_style,
+            "bg_fill_color": bg_color,
+            "series_colors": tuple(series_colors),
+        },
+    }
+
+
+def _comment_parent_key(
+    fld: Any, by_name: dict[str, Any], seen: frozenset[str] = frozenset()
+) -> Any:
+    pname = _get(fld, "ParentName")
+    if not pname:
+        return None
+    if pname in seen:
+        return "<cycle>"
+    parent = by_name.get(pname)
+    if parent is None:
+        return "<missing>"
+    return (_get(parent, "Author"), _get(parent, "Content"), _comment_parent_key(parent, by_name, seen | {pname}))
+
+
+# Default pool style names returned as "" before lazy materialization
+# (SwXEndnoteProperties::getPropertyValue in sw/source/core/unocore/unosett.cxx:679-706).
+_NOTE_DEFAULT_STYLES: dict[str, dict[str, str]] = {
+    "footnote": {
+        "ParaStyleName": "Footnote",
+        "PageStyleName": "Standard",
+        "CharStyleName": "Footnote Symbol",
+        "AnchorCharStyleName": "Footnote anchor",
+    },
+    "endnote": {
+        "ParaStyleName": "Endnote",
+        "PageStyleName": "Endnote",
+        "CharStyleName": "Endnote Symbol",
+        "AnchorCharStyleName": "Endnote anchor",
+    },
+}
+
+
+def _note_settings(doc: Any) -> dict[str, dict[str, Any]]:
+    fn = doc.getFootnoteSettings()
+    en = doc.getEndnoteSettings()
+    out: dict[str, dict[str, Any]] = {}
+    for kind, obj, props in (
+        ("footnote", fn, _FOOTNOTE_SETTINGS_PROPS),
+        ("endnote", en, _ENDNOTE_SETTINGS_PROPS),
+    ):
+        defaults = _NOTE_DEFAULT_STYLES[kind]
+        cfg = {p: _get(obj, p) for p in props}
+        for sprop, default_name in defaults.items():
+            if cfg.get(sprop) == "":
+                cfg[sprop] = default_name
+        out[kind] = cfg
+    return out
+
+
+def _document_properties(doc: Any) -> dict[str, Any]:
+    dp = doc.getDocumentProperties()
+    ud = dp.getUserDefinedProperties()
+    custom: dict[str, Any] = {}
+    for prop in ud.getPropertySetInfo().getProperties():
+        custom[prop.Name] = _plain(ud.getPropertyValue(prop.Name))
+    return {
+        "Title": dp.Title,
+        "Subject": dp.Subject,
+        "Keywords": tuple(dp.Keywords),
+        "Description": dp.Description,
+        "custom": custom,
+    }
+
+
+def _style_family_props(fam: Any, props: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    """Snapshot every style in *fam* (including unused built-in and custom styles)."""
+    out: dict[str, dict[str, Any]] = {}
+    for name in sorted(fam.getElementNames()):
+        st = fam.getByName(name)
+        vals = st.getPropertyValues(props)
+        entry = {p: _plain(v) for p, v in zip(props, vals)}
+        entry["parent"] = st.getParentStyle()
+        out[name] = entry
+    return out
+
+
+def _numbering_styles_snapshot(fam: Any) -> dict[str, tuple[dict[str, Any], ...]]:
+    out: dict[str, tuple[dict[str, Any], ...]] = {}
+    for name in sorted(fam.getElementNames()):
+        st = fam.getByName(name)
+        rules = st.getPropertyValue("NumberingRules")
+        levels: list[dict[str, Any]] = []
+        if rules is not None:
+            for lvl in range(rules.getCount()):
+                raw = {pv.Name: pv.Value for pv in rules.getByIndex(lvl)}
+                levels.append({p: _plain(raw[p]) for p in _NUM_LEVEL_PROPS if p in raw})
+        out[name] = tuple(levels)
+    return out
+
+
+def _styles_snapshot(doc: Any) -> dict[str, dict[str, Any]]:
+    fams = doc.getStyleFamilies()
+    page_fam = fams.getByName("PageStyles")
+    page_styles = {name: _page_style_snapshot(page_fam.getByName(name)) for name in sorted(page_fam.getElementNames())}
+    return {
+        "ParagraphStyles": _style_family_props(fams.getByName("ParagraphStyles"), _PARA_STYLE_PROPS),
+        "CharacterStyles": _style_family_props(fams.getByName("CharacterStyles"), _CHAR_STYLE_PROPS),
+        "FrameStyles": _style_family_props(fams.getByName("FrameStyles"), _FRAME_STYLE_PROPS),
+        "PageStyles": page_styles,
+        "NumberingStyles": _numbering_styles_snapshot(fams.getByName("NumberingStyles")),
+    }
 
 
 def _table_border(table: Any) -> tuple[Any, ...] | None:
@@ -405,7 +923,13 @@ def _paragraph(
             runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
         elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
-            runs.append(("Annotation", _get(field, "Author"), _get(field, "Content"), bool(_get(field, "ParentName"))))
+            runs.append((
+                "Annotation",
+                _get(field, "Author"),
+                _get(field, "Content"),
+                bool(_get(field, "ParentName")),
+                bool(_get(field, "Resolved")),
+            ))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
         elif portion.getString():
@@ -458,12 +982,15 @@ def _table(
         cprops["ctype"] = cell.getType().value
         cells.append((name, cell.getString(), cprops, _elements(cell, lists, named_lists, include_direct)))
     seps_raw = table.getPropertyValue("TableColumnSeparators") or ()
+    rows = table.getRows()
+    row_props = [{p: _get(rows.getByIndex(i), p) for p in _ROW_PROPS} for i in range(rows.getCount())]
     return {
         "table": table.getName(),
-        "rows": table.getRows().getCount(),
+        "rows": rows.getCount(),
         "cols": table.getColumns().getCount(),
         "cell_names": cell_names,
         **{p: _get(table, p) for p in _TABLE_PROPS},
+        "row_props": row_props,
         "TableColumnSeparators": tuple((s.Position, s.IsVisible) for s in seps_raw),
         "TableBorder2": _table_border(table),
         "cells": cells,
@@ -518,7 +1045,7 @@ def _page_styles_and_regions(
             continue
         seen.add(style_name)
         style = styles.getByName(style_name)
-        page_styles[style_name] = {prop: _get(style, prop) for prop in _PAGE_STYLE_PROPS}
+        page_styles[style_name] = _page_style_snapshot(style)
         follow = _get(style, "FollowStyle")
         if isinstance(follow, str) and follow and follow not in seen:
             queue.append(follow)
@@ -593,69 +1120,100 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         anchor = bm_coll.getByName(name).getAnchor()
         bookmarks[name] = (_is_range_anchor(anchor), anchor.getString())
 
-    sections: dict[str, tuple[Any, Any, int]] = {}
+    sections: dict[str, dict[str, Any]] = {}
     sec_coll = doc.getTextSections()
     for name in sec_coll.getElementNames():
         sec = sec_coll.getByName(name)
-        cols = sec.getPropertyValue("TextColumns")
-        col_count = cols.getColumnCount() if cols is not None else 0
-        sections[name] = (_get(sec, "IsVisible"), _get(sec, "IsProtected"), col_count)
+        svals = sec.getPropertyValues(_SECTION_PROPS)
+        sec_entry = {p: _plain(v) for p, v in zip(_SECTION_PROPS, svals)}
+        sec_entry["TextColumns"] = _text_columns(sec)
+        sections[name] = sec_entry
 
-    frames: list[tuple[str, Any, list[dict[str, Any]]]] = []
+    frames: list[tuple[str, Any, dict[str, Any], list[dict[str, Any]]]] = []
     frame_coll = doc.getTextFrames()
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
-        frames.append((name, _get(frame, "AnchorType"), _elements(frame.getText(), lists, named_lists, include_direct)))
+        fprops = {p: _get(frame, p) for p in _FRAME_PROPS}
+        frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), lists, named_lists, include_direct)))
 
-    graphics: list[tuple[str, Any, int, int]] = []
+    graphics: list[tuple[str, Any, int, int, dict[str, Any]]] = []
     gfx_coll = doc.getGraphicObjects()
     for name in sorted(gfx_coll.getElementNames()):
         g = gfx_coll.getByName(name)
         size = g.getSize()
-        graphics.append((name, _get(g, "AnchorType"), size.Width, size.Height))
+        gprops = {p: _get(g, p) for p in _GRAPHIC_PROPS}
+        gprops["graphic"] = _graphic_identity(g)
+        graphics.append((name, _get(g, "AnchorType"), size.Width, size.Height, gprops))
 
-    embedded: list[tuple[str, Any, Any]] = []
+    embedded: list[tuple[str, Any, Any, tuple[int, int], dict[str, Any] | None]] = []
     emb_coll = doc.getEmbeddedObjects()
     for name in sorted(emb_coll.getElementNames()):
         e = emb_coll.getByName(name)
-        embedded.append((name, _get(e, "AnchorType"), _get(e, "CLSID")))
+        size = e.getSize()
+        clsid = _get(e, "CLSID")
+        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == _CHART_CLSID else None
+        embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), chart))
 
     page = doc.getDrawPage()
-    shapes_list: list[tuple[str, Any, str]] = []
+    shapes_list: list[dict[str, Any]] = []
     frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
         name = shp.getName()
+        shp_type = shp.getShapeType()
         # A picture in a header can be listed once per page.
-        if shp.getShapeType() == "FrameShape":
+        if shp_type == "FrameShape":
             if name in frame_names:
                 continue
             frame_names.add(name)
-        shp_type = shp.getShapeType()
         shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
-        shapes_list.append((shp_type, _get(shp, "AnchorType"), shp_text))
+        size = shp.getSize()
+        # SwXFrame::getPosition (sw/source/core/unocore/unoframe.cxx) raises on FrameShape;
+        # Writer frames expose placement through HoriOrientPosition / VertOrientPosition.
+        if shp_type == "FrameShape":
+            pos = None
+            sprops = {p: _get(shp, p) for p in _FRAME_SHAPE_PROPS}
+            for missing in _DRAW_ONLY_SHAPE_PROPS:
+                sprops[missing] = None
+        else:
+            pos = _plain(shp.getPosition())
+            sprops = {p: _plain(v) for p, v in zip(_SHAPE_PROPS, shp.getPropertyValues(_SHAPE_PROPS))}
+        shapes_list.append({
+            "type": shp_type,
+            "text": shp_text,
+            "size": (size.Width, size.Height),
+            "position": pos,
+            **sprops,
+        })
     shapes = tuple(sorted(shapes_list, key=repr))
 
     idx_coll = doc.getDocumentIndexes()
     indexes = tuple((idx_coll.getByIndex(i).getName(), idx_coll.getByIndex(i).getServiceName()) for i in range(idx_coll.getCount()))
 
     fields: list[tuple[tuple[str, ...], str, tuple[tuple[str, Any], ...]]] = []
-    comments: list[tuple[Any, Any, bool, str, bool]] = []
+    ann_fields: list[Any] = []
     fenum = doc.getTextFields().createEnumeration()
     while enum_has_more(fenum):
         fld = fenum.nextElement()
         services = _field_services(fld)
         if "Annotation" in services:
-            anchor = fld.getAnchor()
-            comments.append((
-                _get(fld, "Author"),
-                _get(fld, "Content"),
-                bool(_get(fld, "ParentName")),
-                anchor.getString(),
-                _is_range_anchor(anchor),
-            ))
+            ann_fields.append(fld)
         else:
             fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
+    ann_by_name: dict[str, Any] = {
+        ann_name: fld for fld in ann_fields if isinstance(ann_name := _get(fld, "Name"), str) and ann_name
+    }
+    comments: list[tuple[Any, Any, Any, bool, str, bool]] = []
+    for fld in ann_fields:
+        anchor = fld.getAnchor()
+        comments.append((
+            _get(fld, "Author"),
+            _get(fld, "Content"),
+            _comment_parent_key(fld, ann_by_name),
+            bool(_get(fld, "Resolved")),
+            anchor.getString(),
+            _is_range_anchor(anchor),
+        ))
 
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
@@ -667,6 +1225,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "direct_pairs": include_direct,
         "body": body,
         "notes": notes,
+        "note_settings": _note_settings(doc),
         "bookmarks": bookmarks,
         "sections": sections,
         "frames": frames,
@@ -679,6 +1238,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "first_page_style": first_page_style,
         "page_styles": page_styles,
         "page_regions": page_regions,
+        "styles": _styles_snapshot(doc),
+        "document": _document_properties(doc),
         "redlines": doc.getRedlines().getCount(),
     }
 
@@ -726,7 +1287,24 @@ _VISIBLE_PARA = (
 )
 # An empty paragraph shows none of these, unless it is a list item with a label.
 _VISIBLE_TEXT_PARA = ("ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent", "WritingMode")
-_VISIBLE_TABLE = ("rows", "cols", "cell_names", "Width", "HoriOrient", "RepeatHeadline", "HeaderRowCount", "TableColumnSeparators", "BreakType", "PageDescName")
+_VISIBLE_TABLE = (
+    "rows",
+    "cols",
+    "cell_names",
+    "Width",
+    "HoriOrient",
+    "RepeatHeadline",
+    "HeaderRowCount",
+    "TableColumnSeparators",
+    "BreakType",
+    "PageDescName",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "BackColor",
+    "BackTransparent",
+)
 # Character looks that show on a blank, such as the underlined tab of a signature line.
 _MARKS_BLANKS = {"CharUnderline", "CharStrikeout", "background"}
 # Portions that mark a place in the text without showing anything.
@@ -778,6 +1356,7 @@ def visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in elements:
         if "table" in item:
             table: dict[str, Any] = {name: item[name] for name in _VISIBLE_TABLE}
+            table["row_props"] = [{p: row[p] for p in _VISIBLE_ROW_PROPS} for row in item["row_props"]]
             table["cells"] = [
                 (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, visible_elements(els))
                 for name, _text, cprops, els in item["cells"]
@@ -821,19 +1400,45 @@ def visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def visible(snap: dict[str, Any]) -> dict[str, Any]:
     """Project a wide :func:`snapshot` down to what a reader of the document can see.
 
-    Left out: style names, outline levels, list ids and styles, proofing languages, bookmarks,
-    section names, object names, line-break rules (keep together, orphans and widows), and the
-    copies of a character property for scripts the text does not use. Link targets, comments,
-    notes and field results stay, because a reader meets them.
+    Left out: style names, unused style definitions, document metadata, outline levels, list ids
+    and styles, proofing languages, bookmarks, section names, protection flags and conditions,
+    object names, line-break rules (keep together, split, orphans and widows), and the copies of a
+    character property for scripts the text does not use. Link targets, alt text, comments, notes,
+    charts, note settings and field results stay, because a reader meets them.
     """
     return {
         "body": visible_elements(snap["body"]),
         "notes": [(kind, label, visible_elements(els)) for kind, label, els in snap["notes"]],
-        "sections": sorted(((shown, cols) for shown, _locked, cols in snap["sections"].values()), key=repr),
-        "frames": sorted(((anchor, visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
-        "graphics": sorted((g[1:] for g in snap["graphics"]), key=repr),
+        "note_settings": {
+            kind: {k: v for k, v in cfg.items() if k not in _NOTE_STYLE_PROPS}
+            for kind, cfg in snap["note_settings"].items()
+        },
+        "sections": sorted(
+            (
+                {k: v for k, v in sec.items() if k not in _HIDDEN_SECTION_PROPS}
+                for sec in snap["sections"].values()
+            ),
+            key=repr,
+        ),
+        "frames": sorted(
+            (
+                (anchor, {k: v for k, v in props.items() if k not in _PROTECT_PROPS}, visible_elements(els))
+                for _name, anchor, props, els in snap["frames"]
+            ),
+            key=repr,
+        ),
+        "graphics": sorted(
+            (
+                (anchor, w, h, {k: v for k, v in props.items() if k not in _PROTECT_PROPS})
+                for _name, anchor, w, h, props in snap["graphics"]
+            ),
+            key=repr,
+        ),
         "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
-        "shapes": snap["shapes"],
+        "shapes": tuple(
+            {k: v for k, v in shp.items() if k not in _SHAPE_PROTECT_PROPS}
+            for shp in snap["shapes"]
+        ),
         "indexes": len(snap["indexes"]),
         "fields": sorted((shown for _services, shown, _props in snap["fields"]), key=repr),
         "comments": snap["comments"],
@@ -1149,12 +1754,12 @@ def _elements_state(elements: list[dict[str, Any]]) -> list[Any]:
 
 
 def outcome_state(snap: dict[str, Any]) -> dict[str, Any]:
-    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs, and each comment's author, text, reply flag and anchored text."""
+    """Text, paragraph style and list label of body, header/footer, note and frame paragraphs, and each comment's author, text, parent reply chain, resolved mark and anchored text."""
     return {
         "body": _elements_state(snap["body"]),
         "page_regions": {k: _elements_state(v) for k, v in snap["page_regions"].items()},
         "notes": [(kind, label, _elements_state(els)) for kind, label, els in snap["notes"]],
-        "frames": [(name, _elements_state(els)) for name, _anchor, els in snap["frames"]],
+        "frames": [(name, _elements_state(els)) for name, _anchor, _props, els in snap["frames"]],
         "comments": snap["comments"],
     }
 
@@ -1555,7 +2160,7 @@ def _run_selection(
             # View selection inside a hidden section reads empty, so skip the drift check.
             hidden = any(
                 before["body"][i]["section"] is not None
-                and before["sections"].get(before["body"][i]["section"], (True,))[0] is False
+                and before["sections"].get(before["body"][i]["section"], {}).get("IsVisible") is False
                 for i in range(first, last + 1)
                 if "table" not in before["body"][i]
             )
