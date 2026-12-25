@@ -419,3 +419,52 @@ def test_linked_insert_while_recording_puts_the_caret_back_uno(ctx, doc):
     ok, msg = resolve_change_at_cursor(doc, ctx, False, token=token)
     assert ok, msg
     assert _graphic_count(doc) == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_images_get_unique_names_and_unnamed_are_usable_uno(ctx, doc):
+    """Inserted slide pictures get unique names; pre-existing unnamed ones remain usable."""
+    from plugin.writer.images.images import ImageDelete, ImageInsert, ImageList, ImageReplace, ImageSetProperties
+
+    logo = logo_32_path()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+
+    ins1 = ImageInsert().execute(tctx, path=logo, width_mm=20, height_mm=20, target="body", style="Standard")
+    ins2 = ImageInsert().execute(tctx, path=logo, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert ins1.get("status") == "ok" and ins1.get("image_name"), ins1
+    assert ins2.get("status") == "ok" and ins2.get("image_name"), ins2
+    name1, name2 = ins1["image_name"], ins2["image_name"]
+    assert name1 != name2
+
+    page = doc.getDrawPages().getByIndex(0)
+    preexisting = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    page.add(preexisting)
+    assert preexisting.getName() == ""
+
+    listed = ImageList().execute(tctx)
+    assert listed.get("status") == "ok", listed
+    names = [img["name"] for img in listed["images"]]
+    assert len(names) == 3
+    assert all(names) and len(set(names)) == 3, names
+    assert name1 in names and name2 in names
+    pre_name = next(n for n in names if n not in (name1, name2))
+    # image_list stays read-only on pre-existing unnamed shapes.
+    assert preexisting.getName() == ""
+
+    set_res = ImageSetProperties().execute(tctx, name=name1, width_mm=30)
+    assert set_res.get("status") == "ok", set_res
+    rep_res = ImageReplace().execute(tctx, name=name2, path=logo, width_mm=25)
+    assert rep_res.get("status") == "ok", rep_res
+    pre_set = ImageSetProperties().execute(tctx, name=pre_name, width_mm=15)
+    assert pre_set.get("status") == "ok", pre_set
+
+    # Delete the unnamed picture before the named ones: its fallback name is
+    # computed read-only from the current listing, whereas name1/name2 persist.
+    del_pre = ImageDelete().execute(tctx, name=pre_name)
+    assert del_pre.get("status") == "ok", del_pre
+    del1 = ImageDelete().execute(tctx, name=name1)
+    assert del1.get("status") == "ok", del1
+    del2 = ImageDelete().execute(tctx, name=name2)
+    assert del2.get("status") == "ok", del2
+    assert ImageList().execute(tctx)["count"] == 0

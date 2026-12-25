@@ -629,16 +629,21 @@ def _calc_insert_cell(model: Any, page_index: int | None) -> tuple[Any, Any]:
     return sheet, cell
 
 
-def _ensure_embedded_calc_shape_name(model: Any, image: Any) -> None:
-    """Assign a ``Picture N`` name to an unnamed embedded Calc shape.
+def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str) -> None:
+    """Assign a document-unique ``Picture N`` name to an unnamed draw-page graphic.
 
-    Linked Calc inserts get ``Picture N`` from LibreOffice's insert dispatch,
-    whereas UNO-created ``GraphicObjectShape`` instances start with ``""``.
+    Draw/Impress leave ``GraphicObjectShape`` names empty for both linked and
+    embedded inserts (``sd/source/ui/func/fuinsert.cxx:FuInsertGraphic::DoExecute``),
+    and UNO-created embedded Calc shapes also start with ``""``. Linked Calc
+    inserts already receive ``Picture N`` from LibreOffice and return early.
     """
     existing_name = visual_helpers.uno_read(lambda: image.getName().strip(), "")
     if existing_name:
         return
-    used = {name for name, _obj in visual_helpers.list_graphic_objects(model, doc_type="calc") if name}
+    # Exclude the target shape itself: list_graphic_objects assigns fallback
+    # names to unnamed Draw/Impress shapes, which would otherwise reserve a slot
+    # for this image before it is named.
+    used = {name for name, obj in visual_helpers.list_graphic_objects(model, doc_type=doc_type) if name and obj != image}
     index = 1
     while f"Picture {index}" in used:
         index += 1
@@ -691,8 +696,7 @@ def _insert_image_to_drawpage(
     _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
     if is_embedded:
         draw_page.add(image)
-        if inside == "calc":
-            _ensure_embedded_calc_shape_name(model, image)
+    _ensure_drawpage_graphic_name(model, image, inside)
     if calc_target is not None:
         sheet, cell = calc_target
         anchor_shape_at_cell(sheet, image, cell)

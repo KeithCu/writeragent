@@ -1020,9 +1020,12 @@ def _noop_shape(_shape: MagicMock) -> None:
     ],
 )
 def test_apply_shape_properties_failed_prop_arms(props, setup_shape, char_patch, expected) -> None:
+    import uno
+
     shape = MagicMock()
     shape.FillStyle = True
     shape.LineStyle = True
+    shape.getPropertyValue.side_effect = lambda name: uno.Enum("com.sun.star.drawing.LineStyle", "NONE") if name == "LineStyle" else MagicMock()
     setup_shape(shape)
 
     char_ctx = char_patch() if char_patch is not None else nullcontext()
@@ -1034,11 +1037,12 @@ def test_apply_shape_properties_failed_prop_arms(props, setup_shape, char_patch,
 
 
 def test_apply_shape_properties_color_forces_solid_style():
-    def _make_shape():
+    def _make_shape(line_style=("LineStyle", "NONE")):
         shape = MagicMock()
         shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
         shape.FillStyle = True
         shape.LineStyle = True
+        shape.getPropertyValue.side_effect = lambda name: line_style if name == "LineStyle" else MagicMock()
         return shape
 
     with patch("plugin.draw.shapes._drawing_enum", side_effect=lambda enum_name, member: (enum_name, member)):
@@ -1060,6 +1064,15 @@ def test_apply_shape_properties_color_forces_solid_style():
         assert _apply_shape_properties(s4, {"line_color": "#0000FF"}) == []
         assert ("LineColor", 0x0000FF) in [c.args for c in s4.setPropertyValue.call_args_list]
         assert ("LineStyle", ("LineStyle", "SOLID")) in [c.args for c in s4.setPropertyValue.call_args_list]
+
+        s4_dash = _make_shape(line_style=("LineStyle", "DASH"))
+        assert _apply_shape_properties(s4_dash, {"line_color": "#FF0000", "line_width": 50}) == []
+        assert ("LineColor", 0xFF0000) in [c.args for c in s4_dash.setPropertyValue.call_args_list]
+        assert not any(c.args[0] == "LineStyle" for c in s4_dash.setPropertyValue.call_args_list)
+
+        s4_dash_explicit = _make_shape(line_style=("LineStyle", "DASH"))
+        assert _apply_shape_properties(s4_dash_explicit, {"line_color": "#FF0000", "line_style": "solid"}) == []
+        assert ("LineStyle", ("LineStyle", "SOLID")) in [c.args for c in s4_dash_explicit.setPropertyValue.call_args_list]
 
         s5 = _make_shape()
         s5.getShapeType.return_value = "com.sun.star.drawing.LineShape"
@@ -1408,6 +1421,7 @@ def test_apply_shape_properties_sets_fill_and_line_style_via_uno_enum() -> None:
     shape.FillStyle = True
     shape.LineStyle = True
     shape.LineWidth = True
+    shape.getPropertyValue.side_effect = lambda name: uno.Enum("com.sun.star.drawing.LineStyle", "NONE") if name == "LineStyle" else MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
 
     failed = _apply_shape_properties(

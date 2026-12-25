@@ -513,6 +513,32 @@ def _graphics_on_page(page: Any) -> Iterator[GraphicEntry]:
             yield GraphicEntry((shape.getName(), shape))
 
 
+def _assign_unnamed_draw_names(graphics: list[GraphicEntry]) -> None:
+    """Give unnamed Draw/Impress graphics document-unique fallback ``Picture N`` names.
+
+    Read-only: avoids calling ``setName`` because ``SdrObject::SetName``
+    (``svx/source/svdraw/svdobj.cxx:753``) pushes an undo entry and marks the
+    document modified. Real names are collected first so a later ``Picture 1``
+    cannot collide with an earlier unnamed picture; callers that delete another
+    picture should re-list before addressing a remaining unnamed one.
+    """
+    used = {name for name, _obj in graphics if name.strip()}
+    next_index = 1
+    for idx, item in enumerate(graphics):
+        name, obj = item
+        if name.strip():
+            continue
+        while f"Picture {next_index}" in used:
+            next_index += 1
+        assigned = f"Picture {next_index}"
+        used.add(assigned)
+        entry = GraphicEntry((assigned, obj))
+        entry.sheet_index = item.sheet_index
+        entry.sheet_name = item.sheet_name
+        entry.shape_index = item.shape_index
+        graphics[idx] = entry
+
+
 def list_graphic_objects(doc: Any, doc_type: str | None = None) -> list[GraphicEntry]:
     """Return ``(name, object)`` entries for document-level graphic objects."""
     inside = doc_type or get_visual_doc_type(doc)
@@ -566,6 +592,7 @@ def list_graphic_objects(doc: Any, doc_type: str | None = None) -> list[GraphicE
             if is_disposal(ex):
                 raise
             log.debug("list_graphic_objects draw/impress failed: %s", ex)
+        _assign_unnamed_draw_names(graphics)
         return graphics
 
     try:

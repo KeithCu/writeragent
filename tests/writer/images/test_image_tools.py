@@ -775,3 +775,21 @@ def test_insert_image_into_header_footer_reports_layout_changed():
         second = image_tools.insert_image_into_header_footer(model, "/tmp/logo.png", "header")
     assert first["layout_changed"] is True
     assert second["layout_changed"] is False
+
+
+def test_ensure_drawpage_graphic_name_excludes_self_and_avoids_existing():
+    other_unnamed = MagicMock()
+    other_unnamed.getName.return_value = ""
+    target = MagicMock()
+    target.getName.return_value = ""
+
+    # list_graphic_objects returns a fallback name for target itself; excluding target
+    # lets it receive Picture 2 instead of skipping its own synthetic slot to Picture 3.
+    listing = [
+        visual_helpers.GraphicEntry(("Picture 1", other_unnamed)),
+        visual_helpers.GraphicEntry(("Picture 2", target)),
+    ]
+    with patch.object(image_tools.visual_helpers, "list_graphic_objects", return_value=listing):
+        image_tools._ensure_drawpage_graphic_name(MagicMock(), target, "impress")
+
+    target.setName.assert_called_once_with("Picture 2")
