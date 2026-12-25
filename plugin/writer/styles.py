@@ -37,10 +37,12 @@ from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
+    ToolExecutionError,
     is_disposal,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
+    resolve_exception_message,
     similar_names,
     suggest_call,
 )
@@ -919,13 +921,24 @@ class StyleClone(ToolWriterStyleBase):
             return self._tool_error("Style '%s' already exists in %s." % (new_name, family), code="INVALID_PARAM")
 
         undo_before = undo_titles(doc) if family == "PageStyles" else None
-        with WriterCompoundUndo(doc, _("WriterAgent: Clone style")):
-            if family == "PageStyles":
-                stats = copy_page_style(doc, style_name, new_name)
-            else:
-                stats = _clone_text_style(
-                    doc, family, style_family.getByName(style_name), new_name, style_family,
-                )
+        try:
+            with WriterCompoundUndo(doc, _("WriterAgent: Clone style")):
+                if family == "PageStyles":
+                    stats = copy_page_style(doc, style_name, new_name)
+                else:
+                    stats = _clone_text_style(
+                        doc, family, style_family.getByName(style_name), new_name, style_family,
+                    )
+        except Exception as e:
+            if family != "PageStyles" or is_disposal(e):
+                raise
+            log.exception("style_clone: failed to clone page style '%s' to '%s'", style_name, new_name)
+            err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
+            err = self._tool_error(
+                f"Error cloning page style '{style_name}' to '{new_name}': {resolve_exception_message(e)}",
+                code=err_code,
+            )
+            return flag_page_style_undo_cleared(err, doc, undo_before)
 
         result = {
             "status": "ok",

@@ -451,7 +451,7 @@ def header_footer_layout(style: Any, region: str) -> tuple[bool, bool | None]:
 
 # Result warning for a tool that had to write a page-style property, which empties the undo stack.
 PAGE_STYLE_UNDO_CLEARED_WARNING = N_(
-    "Turning on the header or footer or its auto height cleared the document's undo history "
+    "Changing the page style cleared the document's undo history "
     "(LibreOffice does that on every page style change), so Ctrl+Z cannot undo this change "
     "or earlier edits. Tell the user."
 )
@@ -622,7 +622,7 @@ def copy_page_style(
         # SwXPageStyle::SetPropertyValues_Impl (sw/source/core/unocore/unostyle.cxx:3014-3078)
         # drops Header*/Footer*/FirstIsShared writes while the region's SvxSetItem does not
         # exist, and turning a region on resets its sharing flags and size defaults.
-        # Because getProperties() visits FirstIsShared and Header*/Footer* attributes before
+        # Because getProperties() visits FirstIsShared and many Header*/Footer* attributes before
         # HeaderIsOn/FooterIsOn, enabling both regions first lets copy_direct_style_properties
         # apply every sharing switch and region attribute before _copy_page_regions copies text.
         for is_on_prop in ("HeaderIsOn", "FooterIsOn"):

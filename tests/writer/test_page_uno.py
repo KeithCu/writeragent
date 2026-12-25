@@ -1924,10 +1924,24 @@ def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
     assert undo_titles(doc) == ()
     assert res_cols.get("warning") == expected_warning, res_cols
 
-    # 3. style_clone(family=PageStyles) with prior edit -> clears undo and warns.
+    # 3. style_clone(family=PageStyles) with header text and prior edit -> clears undo and warns.
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    src = styles.getByName(name)
+    src.setPropertyValue("HeaderIsOn", True)
+    src.getPropertyValue("HeaderText").setString("HDR")
     body.insertString(body.getEnd(), "edit3 ", False)
     assert undo_titles(doc)
     res_clone = StyleClone().execute(tctx, style=name, new_style="UndoClone", family="PageStyles")
     assert res_clone["status"] == "ok", res_clone
     assert undo_titles(doc) == ()
     assert res_clone.get("warning") == expected_warning, res_clone
+
+    # 4. A page-style clone that fails during text copy after clearing undo still warns.
+    body.insertString(body.getEnd(), "edit4 ", False)
+    assert undo_titles(doc)
+    with unittest.mock.patch("plugin.writer.page.copy_flow_into_xtext", side_effect=RuntimeError("boom")):
+        res_fail = StyleClone().execute(tctx, style=name, new_style="UndoCloneFail", family="PageStyles")
+    assert res_fail["status"] == "error", res_fail
+    assert undo_titles(doc) == ()
+    assert res_fail.get("warning") == expected_warning, res_fail
+    assert not styles.hasByName("UndoCloneFail")

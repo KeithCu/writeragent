@@ -64,7 +64,7 @@ from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
-from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
+from plugin.writer.page import flag_page_style_undo_cleared
 from plugin.writer.specialized.textframes import text_content_anchor
 from plugin.writer.target_resolver import request_selection_range
 from .image_tools import (
@@ -1421,8 +1421,7 @@ class ImageInsert(ToolWriterImageBase):
                 }
                 if placed["layout_changed"]:
                     flag_style_unreviewed(result, doc)
-                if placed["undo_cleared"]:
-                    result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
+                flag_page_style_undo_cleared(result, doc, None, cleared=placed["undo_cleared"])
                 if recorded:
                     flag_tracked(result)
                 return result
