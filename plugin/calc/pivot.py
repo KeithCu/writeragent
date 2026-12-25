@@ -259,6 +259,19 @@ def _is_single_cell_range(ra: Any) -> bool:
     return int(ra.StartColumn) == int(ra.EndColumn) and int(ra.StartRow) == int(ra.EndRow)
 
 
+def _sheet_has_content_in_quadrant(sheet: Any, start_col: int, start_row: int) -> tuple[bool, int, int]:
+    """Return ``(may_collide, used_end_col, used_end_row)`` for a pivot anchored at *(start_col, start_row)*."""
+    cursor = sheet.createCursor()
+    cursor.gotoEndOfUsedArea(False)
+    end_addr = cursor.getRangeAddress()
+    end_col, end_row = int(end_addr.EndColumn), int(end_addr.EndRow)
+    if start_col > end_col or start_row > end_row:
+        return False, end_col, end_row
+    if end_col == 0 and end_row == 0 and not sheet.getCellByPosition(0, 0).getFormula():
+        return False, end_col, end_row
+    return True, end_col, end_row
+
+
 def _measure_pivot_size(
     doc: Any,
     dest_sheet: Any,
@@ -266,22 +279,26 @@ def _measure_pivot_size(
     pivot_name: str,
     dest_sheet_idx: int,
     build_desc: Callable[[], Any],
+    *,
+    used_end: tuple[int, int] | None = None,
 ) -> tuple[int, int] | None:
     """Return ``(width, height)`` for *pivot_name* by inserting on empty space and rolling back.
 
-    When destination neighbors hold content, ``ScDataPilotTablesObj::insertNewByName``
-    collapses ``getOutputRange()`` to the single anchor cell. Probing past the sheet's
-    used area inside ``UndoStepOrRollback`` recovers the real output dimensions without
-    leaving a pivot table, cell edits, or a Redo entry behind.
+    Probing past the sheet's used area inside ``UndoStepOrRollback`` recovers the real
+    output dimensions without leaving a pivot table, cell edits, or a Redo entry behind.
     """
-    cursor = dest_sheet.createCursor()
-    cursor.gotoEndOfUsedArea(False)
-    end_addr = cursor.getRangeAddress()
-    probe_row = int(end_addr.EndRow) + 2
+    if used_end is None:
+        cursor = dest_sheet.createCursor()
+        cursor.gotoEndOfUsedArea(False)
+        end_addr = cursor.getRangeAddress()
+        end_col, end_row = int(end_addr.EndColumn), int(end_addr.EndRow)
+    else:
+        end_col, end_row = used_end
+    probe_row = end_row + 2
     probe_col = 0
     if probe_row > MAX_ROW - 1000:
         probe_row = 0
-        probe_col = int(end_addr.EndColumn) + 2
+        probe_col = end_col + 2
         if probe_col > MAX_COL - 100:
             return None
     probe_addr = make_cell_address(dest_sheet_idx, probe_col, probe_row)
@@ -322,19 +339,21 @@ def _refuse_blocked_pivot(
     dest_a1: str,
     build_desc: Callable[[], Any],
     *,
-    dest_occupied: bool,
+    size: tuple[int, int] | None = None,
+    used_end: tuple[int, int] | None = None,
 ) -> NoReturn:
     """Refuse a pivot whose destination area is occupied or overlaps source data."""
     sc, sr = int(ra.StartColumn), int(ra.StartRow)
-    size = _measure_pivot_size(doc, dest_sheet, dp_tables, pivot_name, int(ra.Sheet), build_desc)
+    if size is None:
+        size = _measure_pivot_size(
+            doc, dest_sheet, dp_tables, pivot_name, int(ra.Sheet), build_desc, used_end=used_end
+        )
     if size is not None:
         ec = min(sc + size[0] - 1, MAX_COL)
         er = min(sr + size[1] - 1, MAX_ROW)
         refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
         needed = format_range(sc, sr, ec, er, collapse_single=True)
     else:
-        if dest_occupied:
-            refuse_occupied_cells(dest_sheet, sc, sr, sc, sr)
         needed = dest_a1
     raise CalcError(
         f"Pivot table '{pivot_name}' needs {needed} at {qualify_a1(dest_sheet_actual, dest_a1)}, "
@@ -444,15 +463,33 @@ class CreatePivotTable(ToolCalcPivotBase):
             return d
 
         desc = _build_desc()
-        dest_a1 = format_address(ra.StartColumn, ra.StartRow)
+        sc, sr = int(ra.StartColumn), int(ra.StartRow)
+        dest_a1 = format_address(sc, sr)
         dest_sheet_actual = dest_sheet.getName()
 
-        # Calc overwrites an occupied anchor cell when neighbors are empty, and
-        # leaves an empty 1x1 pivot when neighbors or the source range are in the way.
-        if dest_sheet.getCellByPosition(ra.StartColumn, ra.StartRow).getFormula():
-            _refuse_blocked_pivot(
-                doc, dest_sheet, dp_tables, pivot_name, ra, dest_sheet_actual, dest_a1, _build_desc, dest_occupied=True
+        # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1833) skips
+        # IsBlockEmpty when bApi=true on older LibreOffice (silently overwriting occupied
+        # cells) and collapses getOutputRange() to 1x1 on newer builds. When the destination
+        # quadrant overlaps the sheet's used area, measure on empty space first and refuse
+        # any occupied cell before inserting at dest_addr.
+        may_collide, used_end_col, used_end_row = _sheet_has_content_in_quadrant(dest_sheet, sc, sr)
+        measured_size: tuple[int, int] | None = None
+        if may_collide:
+            measured_size = _measure_pivot_size(
+                doc,
+                dest_sheet,
+                dp_tables,
+                pivot_name,
+                int(ra.Sheet),
+                _build_desc,
+                used_end=(used_end_col, used_end_row),
             )
+            if measured_size is not None:
+                ec = min(sc + measured_size[0] - 1, MAX_COL)
+                er = min(sr + measured_size[1] - 1, MAX_ROW)
+                refuse_occupied_cells(dest_sheet, sc, sr, ec, er)
+            elif dest_sheet.getCellByPosition(sc, sr).getFormula():
+                refuse_occupied_cells(dest_sheet, sc, sr, sc, sr)
 
         # Raising inside the bracket undoes the insert so a failed rename check,
         # blocked output, or refresh leaves no stray pivot table or extra undo entries.
@@ -491,7 +528,16 @@ class CreatePivotTable(ToolCalcPivotBase):
             if not group.rolled_back:
                 _drop_stray_pivot(dp_tables, pivot_name, "remove blocked pivot")
             _refuse_blocked_pivot(
-                doc, dest_sheet, dp_tables, pivot_name, ra, dest_sheet_actual, dest_a1, _build_desc, dest_occupied=False
+                doc,
+                dest_sheet,
+                dp_tables,
+                pivot_name,
+                ra,
+                dest_sheet_actual,
+                dest_a1,
+                _build_desc,
+                size=measured_size,
+                used_end=(used_end_col, used_end_row),
             )
 
         return make_tool_ok(

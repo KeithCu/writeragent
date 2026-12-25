@@ -37,6 +37,9 @@ def _sheet(name: str, pivots: dict | None = None, dp=None):
     sh = MagicMock()
     sh.getName.return_value = name
     sh.getCellByPosition.return_value.getFormula.return_value = ""
+    sh.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=-1, EndRow=-1
+    )
     dp_obj = dp if dp is not None else _dp_tables(pivots if pivots is not None else {})
     sh.queryInterface.return_value.getDataPilotTables.return_value = dp_obj
     return sh
@@ -699,12 +702,9 @@ def test_pivot_create_refuses_when_neighbor_blocks_output():
     fields.getByIndex.return_value = f_sales
     desc.getDataPilotFields.return_value = fields
 
-    # First insert at D1 collapses to 1x1; second (size probe at A6) yields 2x5.
+    # Size probe at A6 (past used end E4) yields 2x5; D1 is never inserted at because E1 is occupied.
     dpt = MagicMock()
-    dpt.getOutputRange.side_effect = [
-        SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=3, EndRow=0),
-        SimpleNamespace(Sheet=0, StartColumn=0, StartRow=5, EndColumn=1, EndRow=9),
-    ]
+    dpt.getOutputRange.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=5, EndColumn=1, EndRow=9)
     tbl = MagicMock()
     tbl.queryInterface.return_value = dpt
     pivots: dict[str, MagicMock] = {}
@@ -714,7 +714,10 @@ def test_pivot_create_refuses_when_neighbor_blocks_output():
     dp_tables.hasByName.side_effect = lambda n: n in pivots
     dp_tables.getByName.side_effect = lambda n: pivots[n]
 
-    def _insert(name, _addr, _d):
+    inserted_addrs: list[tuple[int, int]] = []
+
+    def _insert(name, addr, _d):
+        inserted_addrs.append((int(addr.Column), int(addr.Row)))
         pivots[name] = tbl
 
     dp_tables.insertNewByName.side_effect = _insert
@@ -761,7 +764,8 @@ def test_pivot_create_refuses_when_neighbor_blocks_output():
     assert res["details"]["blocking_cells"] == ["E1"]
     assert res["details"]["blocking_count"] == 1
     assert "BlockedPivot" not in pivots
-    assert fake_undo.undone == 2
+    assert inserted_addrs == [(0, 5)]
+    assert fake_undo.undone == 1
 
 
 def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up():
