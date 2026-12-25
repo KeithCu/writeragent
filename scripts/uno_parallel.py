@@ -370,6 +370,11 @@ def reap_stale_worker_dirs(temp_root: Path | None = None) -> None:
             cleanup_worker_tempdir(entry)
 
 
+def make_worker_tempdir(idx: int) -> Path:
+    """Create a worker temp directory tagged with the current PID so :func:`reap_stale_worker_dirs` can reclaim it."""
+    return Path(tempfile.mkdtemp(prefix=f"{_WORKER_TMP_PREFIX}{os.getpid()}-{idx}-")).resolve()
+
+
 def _make_lo_worker_spec(
     idx: int,
     *,
@@ -380,7 +385,7 @@ def _make_lo_worker_spec(
     files: list[str],
     target_label: str = "",
 ) -> WorkerSpec:
-    worker_tmp = Path(tempfile.mkdtemp(prefix=f"{_WORKER_TMP_PREFIX}{os.getpid()}-{idx}-")).resolve()
+    worker_tmp = make_worker_tempdir(idx)
     cmd = [lo_python, "-u", "-m", "plugin.testing_runner", *runner_args]
     return WorkerSpec(
         index=idx,

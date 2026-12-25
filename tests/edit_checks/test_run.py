@@ -6,11 +6,16 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+import sys
+import tempfile
 from unittest.mock import patch
 
 import pytest
 
+from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.run import (
     SequenceRecord,
@@ -113,6 +118,31 @@ def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
     assert format_record_line(loaded[3]) == "NOT_RUN  delete a row"
 
 
+def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_line(tmp_path: Path) -> None:
+    rec = SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=1)
+    good_line = (rec.to_json_line() + "\n").encode("utf-8")
+
+    # Cut inside JSON text without a trailing newline: returns the earlier complete record.
+    cut_json = tmp_path / "cut_json.jsonl"
+    cut_json.write_bytes(good_line + b'{"names": ["insert a row"], "fail')
+    loaded = load_jsonl(cut_json)
+    assert len(loaded) == 1
+    assert loaded[0].names == ["set a cell"]
+
+    # Cut inside a multi-byte UTF-8 character without a trailing newline: stops cleanly without UnicodeDecodeError.
+    cut_utf8 = tmp_path / "cut_utf8.jsonl"
+    cut_utf8.write_bytes(good_line + '{"names": ["café'.encode("utf-8")[:-1])
+    loaded_utf8 = load_jsonl(cut_utf8)
+    assert len(loaded_utf8) == 1
+    assert loaded_utf8[0].names == ["set a cell"]
+
+    # A malformed line that ends with a newline still raises.
+    bad_line = tmp_path / "bad_line.jsonl"
+    bad_line.write_bytes(good_line + b'{"names": ["broken"\n')
+    with pytest.raises(json.JSONDecodeError):
+        load_jsonl(bad_line)
+
+
 def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
     seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
     buckets = [seqs]
@@ -152,10 +182,12 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
     out_file = tmp_path / "interrupted.jsonl"
 
     def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> object:
-        # Write one completed record to worker 1's --worker-out and run cleanup like real run_workers before interrupting.
+        # Write one completed record plus a truncated trailing line, then run cleanup before interrupting.
         try:
             w_out = Path(specs[0].cmd[specs[0].cmd.index("--worker-out") + 1])
             write_jsonl(w_out, done)
+            with w_out.open("ab") as handle:
+                handle.write(b'{"names": ["insert a row"], "fail')
             raise KeyboardInterrupt
         finally:
             for spec in specs:
@@ -163,6 +195,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
                     spec.cleanup()
 
     with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
         patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
         patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
         pytest.raises(KeyboardInterrupt),
@@ -214,6 +247,7 @@ def test_signal_killed_worker_keeps_log_dir_and_reports_nonzero_rc(tmp_path: Pat
                     spec.cleanup()
 
     with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
         patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
         patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
         patch("tests.edit_checks.run.uno_parallel.report_worker_results") as report_mock,
@@ -227,6 +261,62 @@ def test_signal_killed_worker_keeps_log_dir_and_reports_nonzero_rc(tmp_path: Pat
     assert records[3].names == ["insert a column"]
     assert records[3].failures[0]["check"] == "worker"
     assert "-11" in records[3].failures[0]["details"]
+
+
+def test_run_sequences_reaps_stale_worker_dirs_and_uses_shared_worker_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(lo_kill, "office_pids_under", lambda _path: [])
+
+    stale = tmp_path / "writeragent-uno-worker-99999999-1-abc"
+    stale.mkdir()
+
+    plan_parents: list[Path] = []
+    out_parents: list[Path] = []
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], None]:
+        try:
+            results: list[WorkerResult] = []
+            for spec in specs:
+                plan_path = Path(spec.cmd[spec.cmd.index("--worker-plan") + 1])
+                out_path = Path(spec.cmd[spec.cmd.index("--worker-out") + 1])
+                plan_parents.append(plan_path.parent)
+                out_parents.append(out_path.parent)
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                write_jsonl(
+                    out_path,
+                    [
+                        SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0)
+                        for seq in plan["sequences"]
+                    ],
+                )
+                results.append(WorkerResult(index=spec.index, files=[], returncode=0))
+            return results, None
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    with (
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+    ):
+        records, worker_rc = run_sequences(
+            [["set a cell"], ["insert a row"]],
+            seed=0,
+            workers=2,
+            lo_python="/fake/python",
+        )
+
+    assert worker_rc == 0
+    assert len(records) == 2
+    if sys.platform != "win32":
+        assert not stale.exists()
+    pid_prefix = f"writeragent-uno-worker-{os.getpid()}-"
+    assert len(plan_parents) == 2
+    assert all(parent.name.startswith(pid_prefix) for parent in plan_parents)
+    assert all(parent.name.startswith(f"{pid_prefix}0-") for parent in out_parents)
 
 
 def test_group_failures_picks_shortest_replay_and_summary_cli(

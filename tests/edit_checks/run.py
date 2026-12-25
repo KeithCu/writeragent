@@ -280,11 +280,14 @@ def reconcile_worker_results(
 
 
 def load_jsonl(path: Path) -> list[SequenceRecord]:
-    """Read one :class:`SequenceRecord` per non-empty JSON line from *path*."""
+    """Read complete JSON lines from *path*, stopping before an unterminated trailing line."""
     records: list[SequenceRecord] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            stripped = line.strip()
+    with path.open("rb") as handle:
+        for raw_line in handle:
+            if not raw_line.endswith(b"\n"):
+                # A worker killed mid-write can leave a partial last line (possibly cut mid-UTF-8).
+                break
+            stripped = raw_line.decode("utf-8").strip()
             if stripped:
                 records.append(SequenceRecord.from_json_line(stripped))
     return records
@@ -473,16 +476,18 @@ def run_sequences(
     if not resolved_py:
         raise RuntimeError("LO_PYTHON not found; cannot launch LibreOffice worker")
 
+    uno_parallel.reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(resolved_py)
     buckets = partition_sequences(sequences, workers)
-    results_dir = Path(tempfile.mkdtemp(prefix=f"writeragent-edit-checks-out-{os.getpid()}-")).resolve()
+    # Workers are numbered from 1, so index 0 is free for the coordinator's results directory.
+    results_dir = uno_parallel.make_worker_tempdir(0)
     specs: list[uno_parallel.WorkerSpec] = []
     out_paths: list[Path] = []
     worker_results: list[uno_parallel.WorkerResult] = []
     interrupted = False
     try:
         for idx, bucket in enumerate(buckets, start=1):
-            worker_tmp = Path(tempfile.mkdtemp(prefix=f"writeragent-edit-checks-w-{os.getpid()}-{idx}-")).resolve()
+            worker_tmp = uno_parallel.make_worker_tempdir(idx)
             plan_path = worker_tmp / "plan.json"
             plan_path.write_text(
                 json.dumps({"sequences": bucket, "seed": seed, "timeout": timeout}),

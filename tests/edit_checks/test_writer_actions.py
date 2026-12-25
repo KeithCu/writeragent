@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -51,13 +51,18 @@ def _table(
     rows: int,
     cols: int,
     cells: Sequence[tuple[str, list[dict[str, Any]]]],
+    *,
+    cell_props: Mapping[str, dict[str, Any]] | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
+    props_by_name = cell_props or {}
     return {
         "table_name": name,
         "rows": rows,
         "cols": cols,
         "cell_names": tuple(cname for cname, _els in cells),
-        "cells": [(cname, {}, els) for cname, els in cells],
+        "cells": [(cname, dict(props_by_name.get(cname, {})), els) for cname, els in cells],
+        **extra,
     }
 
 
@@ -372,6 +377,133 @@ def test_table_row_column_landed_rejects_wrong_index_and_blanked_cells() -> None
     assert not del_col.landed(
         doc, _snap([_table("T1", 2, 1, [("A1", [_para(f"R0C{c_idx}")]), ("A2", [_para(f"R1C{c_idx}")])])])
     )
+
+
+@pytest.mark.parametrize("action_name", ["insert a row", "delete a row", "insert a column", "delete a column"])
+def test_table_row_column_landed_checks_cell_look_and_table_settings(action_name: str) -> None:
+    def _cell_look(tag: int) -> dict[str, Any]:
+        return {"BackColor": 0x101010 + tag, "VertOrient": tag % 3, "TopBorder": (0, 0, 10, 0, 0, 10)}
+
+    def _from_styled_grid(
+        grid: list[list[tuple[dict[str, Any], list[dict[str, Any]]]]],
+        *,
+        width: int = 10000,
+        seps: tuple[tuple[int, bool], ...] = ((5000, True),),
+    ) -> dict[str, Any]:
+        cells: list[tuple[str, list[dict[str, Any]]]] = []
+        cell_props: dict[str, dict[str, Any]] = {}
+        for r, row in enumerate(grid, start=1):
+            for c, (props, els) in enumerate(row):
+                cname = f"{chr(ord('A') + c)}{r}"
+                cells.append((cname, els))
+                cell_props[cname] = props
+        return _snap([_table("T1", len(grid), len(grid[0]), cells, cell_props=cell_props, Width=width, TableColumnSeparators=seps)])
+
+    base_grid = [
+        [(_cell_look(0), [_para("R0C0")]), (_cell_look(1), [_para("R0C1")])],
+        [(_cell_look(2), [_para("R1C0")]), (_cell_look(3), [_para("R1C1")])],
+    ]
+    doc = _from_styled_grid(base_grid)
+    call = ACTIONS_BY_NAME[action_name].make(doc, random.Random(0))
+    assert call is not None
+    idx = call.args["index"]
+    blank = ({"BackColor": -1, "VertOrient": 0, "TopBorder": (0, 0, 10, 0, 0, 10)}, [_para("")])
+
+    if action_name == "insert a row":
+        after_grid = copy.deepcopy(base_grid)
+        after_grid.insert(idx, [copy.deepcopy(blank), copy.deepcopy(blank)])
+        retained_r, retained_c = (1 if idx == 0 else 0), 0
+        after_seps: tuple[tuple[int, bool], ...] = ((5000, True),)
+    elif action_name == "delete a row":
+        after_grid = [copy.deepcopy(row) for r, row in enumerate(base_grid) if r != idx]
+        retained_r, retained_c = 0, 0
+        after_seps = ((5000, True),)
+    elif action_name == "insert a column":
+        after_grid = [row[:idx] + [copy.deepcopy(blank)] + row[idx:] for row in copy.deepcopy(base_grid)]
+        retained_r, retained_c = 0, (1 if idx == 0 else 0)
+        after_seps = ((3333, True), (6666, True))
+    else:
+        after_grid = [[copy.deepcopy(cell) for c, cell in enumerate(row) if c != idx] for row in base_grid]
+        retained_r, retained_c = 0, 0
+        after_seps = ()
+
+    ok_after = _from_styled_grid(after_grid, seps=after_seps)
+    assert call.landed(doc, ok_after)
+
+    # Edge cell TopBorder changes on row/col edits still land.
+    border_grid = copy.deepcopy(after_grid)
+    border_grid[retained_r][retained_c][0]["TopBorder"] = (0, 0, 25, 0, 0, 25)
+    assert call.landed(doc, _from_styled_grid(border_grid, seps=after_seps))
+
+    # Changing a retained cell's BackColor does not land.
+    color_grid = copy.deepcopy(after_grid)
+    color_grid[retained_r][retained_c][0]["BackColor"] = 0xFF0000
+    assert not call.landed(doc, _from_styled_grid(color_grid, seps=after_seps))
+
+    # Changing table Width does not land.
+    assert not call.landed(doc, _from_styled_grid(after_grid, width=8500, seps=after_seps))
+
+
+def test_insert_table_in_cell_landed_checks_order_host_cell_and_outer_table() -> None:
+    cell_props = {
+        "A1": {"BackColor": 0xEEEEEE, "VertOrient": 0, "TopBorder": (0, 0, 10, 0, 0, 10)},
+        "B1": {"BackColor": 0xDDDDDD, "VertOrient": 1, "TopBorder": (0, 0, 10, 0, 0, 10)},
+    }
+    doc = _snap([
+        _table(
+            "T1",
+            1,
+            2,
+            [("A1", [_para("Host text")]), ("B1", [_para("Other cell")])],
+            cell_props=cell_props,
+            Width=10000,
+        )
+    ])
+    call = ACTIONS_BY_NAME["insert a table in a cell"].make(doc, random.Random(0))
+    assert call is not None
+    cell_name = call.args["cell"]
+    data = call.args["data"]
+    nested = _table(
+        "Sub",
+        2,
+        2,
+        [
+            ("A1", [_para(data[0][0])]),
+            ("B1", [_para(data[0][1])]),
+            ("A2", [_para(data[1][0])]),
+            ("B2", [_para(data[1][1])]),
+        ],
+    )
+    host_els = next(els for cname, _cprops, els in doc["body"][0]["cells"] if cname == cell_name)
+    host = copy.deepcopy(host_els[0])
+
+    def _after_with(
+        new_els: list[dict[str, Any]],
+        *,
+        host_back_color: int | None = None,
+        width: int = 10000,
+    ) -> dict[str, Any]:
+        snap = copy.deepcopy(doc)
+        tbl = snap["body"][0]
+        tbl["Width"] = width
+        updated_cells = []
+        for cname, cprops, els in tbl["cells"]:
+            if cname == cell_name:
+                new_props = dict(cprops)
+                if host_back_color is not None:
+                    new_props["BackColor"] = host_back_color
+                updated_cells.append((cname, new_props, copy.deepcopy(new_els)))
+            else:
+                updated_cells.append((cname, cprops, els))
+        tbl["cells"] = updated_cells
+        return snap
+
+    assert call.landed(doc, _after_with([host, nested]))
+    assert call.landed(doc, _after_with([host, nested, _para("")]))
+    assert not call.landed(doc, _after_with([nested, host]))
+    assert not call.landed(doc, _after_with([host, _para(""), nested]))
+    assert not call.landed(doc, _after_with([host, nested], host_back_color=0xFF0000))
+    assert not call.landed(doc, _after_with([host, nested], width=9000))
 
 
 def test_format_word_directly_rejects_whole_paragraph_formatting() -> None:

@@ -16,6 +16,9 @@ from tests.edit_checks.core import Action, Call, CheckName
 from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 WriterSnap = dict[str, Any]
+_GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
+
+_BAND_TABLE_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "TableColumnSeparators"})
 
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
@@ -351,21 +354,81 @@ def _cell_row_col(cell_name: str) -> tuple[int, int] | None:
     return int(digits) - 1, col - 1
 
 
-def _table_cell_grid(table_block: dict[str, Any]) -> list[list[list[dict[str, Any]]]] | None:
-    """Project a rectangular table's cells into a ``rows x cols`` grid of comparable cell elements."""
+def _table_cell_grid(table_block: dict[str, Any]) -> list[list[_GridCell]] | None:
+    """Project a rectangular table's cells into a ``rows x cols`` grid of ``(look, comparable elements)``."""
     rows, cols = table_block["rows"], table_block["cols"]
-    grid: list[list[list[dict[str, Any]] | None]] = [[None] * cols for _r in range(rows)]
-    for cname, _cprops, els in table_block["cells"]:
+    grid: list[list[_GridCell | None]] = [[None] * cols for _r in range(rows)]
+    for cname, cprops, els in table_block["cells"]:
         coords = _cell_row_col(cname)
         if coords is None:
             return None
         r, c = coords
         if not (0 <= r < rows and 0 <= c < cols) or grid[r][c] is not None:
             return None
-        grid[r][c] = [comparable_block(e) for e in els]
+        # Leave cell borders out: LibreOffice moves the outer border onto the new edge cells on a
+        # correct edit (inserting or deleting row 0 changes TopBorder on the neighbouring row;
+        # inserting after or deleting the last column changes RightBorder on the column beside it).
+        # BackColor and VertOrient stay the same.
+        look = {k: v for k, v in cprops.items() if not k.endswith("Border")}
+        grid[r][c] = (look, [comparable_block(e) for e in els])
     if any(cell is None for row in grid for cell in row):
         return None
     return [[cell for cell in row if cell is not None] for row in grid]
+
+
+def _band_grids(
+    before: WriterSnap,
+    after: WriterSnap,
+    table_idx: int,
+) -> tuple[list[list[_GridCell]], list[list[_GridCell]]] | None:
+    """Return ``(before_grid, after_grid)`` when the table at *table_idx* kept its settings and rectangular grid."""
+    if (
+        table_idx >= len(before["body"])
+        or table_idx >= len(after["body"])
+        or "cells" not in before["body"][table_idx]
+        or "cells" not in after["body"][table_idx]
+    ):
+        return None
+    before_tbl = before["body"][table_idx]
+    after_tbl = after["body"][table_idx]
+    if not _para_unchanged_except(before_tbl, after_tbl, _BAND_TABLE_IGNORE):
+        return None
+    b_grid = _table_cell_grid(before_tbl)
+    a_grid = _table_cell_grid(after_tbl)
+    if b_grid is None or a_grid is None:
+        return None
+    return b_grid, a_grid
+
+
+def _edited_cell_els(
+    before: WriterSnap,
+    after: WriterSnap,
+    table_idx: int,
+    cell_pos: int,
+) -> list[dict[str, Any]] | None:
+    """Return the edited cell's comparable elements after an edit, or ``None`` if anything else in the table changed."""
+    if (
+        table_idx >= len(before["body"])
+        or table_idx >= len(after["body"])
+        or "cells" not in before["body"][table_idx]
+        or "cells" not in after["body"][table_idx]
+    ):
+        return None
+    before_tbl = comparable_block(before["body"][table_idx])
+    after_tbl = comparable_block(after["body"][table_idx])
+    if not _para_unchanged_except(before_tbl, after_tbl, frozenset({"cells"})):
+        return None
+    b_cells = before_tbl["cells"]
+    a_cells = after_tbl["cells"]
+    if len(b_cells) != len(a_cells) or cell_pos >= len(a_cells):
+        return None
+    for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
+        if idx == cell_pos:
+            if b_cell[:2] != a_cell[:2]:
+                return None
+        elif b_cell != a_cell:
+            return None
+    return a_cells[cell_pos][2]
 
 
 def _is_empty_cell(els: Sequence[dict[str, Any]]) -> bool:
@@ -815,28 +878,10 @@ def make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     new_text = f"CellVal {rng.randrange(100, 999)}"
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        els = _edited_cell_els(before, after, table_idx, cell_pos)
+        if els is None:
             return False
-        before_tbl = comparable_block(before["body"][table_idx])
-        after_tbl = comparable_block(after["body"][table_idx])
-        b_cells = before_tbl["cells"]
-        a_cells = after_tbl["cells"]
-        if len(b_cells) != len(a_cells) or cell_pos >= len(a_cells) or a_cells[cell_pos][0] != cell_name:
-            return False
-        if {k: v for k, v in before_tbl.items() if k != "cells"} != {
-            k: v for k, v in after_tbl.items() if k != "cells"
-        }:
-            return False
-        els = a_cells[cell_pos][2]
-        if not (len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text):
-            return False
-        for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
-            if idx == cell_pos:
-                if b_cell[:2] != a_cell[:2]:
-                    return False
-            elif b_cell != a_cell:
-                return False
-        return True
+        return len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text
 
     return Call(
         args={"name": table_block["table_name"], "cell": cell_name, "text": new_text},
@@ -853,14 +898,14 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     row_idx = rng.randrange(table_block["rows"] + 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        grids = _band_grids(before, after, table_idx)
+        if grids is None:
             return False
-        b_grid = _table_cell_grid(before["body"][table_idx])
-        a_grid = _table_cell_grid(after["body"][table_idx])
-        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid) + 1:
+        b_grid, a_grid = grids
+        if len(a_grid) != len(b_grid) + 1:
             return False
         return (
-            all(_is_empty_cell(cell) for cell in a_grid[row_idx])
+            all(_is_empty_cell(cell[1]) for cell in a_grid[row_idx])
             and a_grid[:row_idx] + a_grid[row_idx + 1 :] == b_grid
         )
 
@@ -895,12 +940,10 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     table_idx, table_block, row_idx = rng.choice(choices)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        grids = _band_grids(before, after, table_idx)
+        if grids is None:
             return False
-        b_grid = _table_cell_grid(before["body"][table_idx])
-        a_grid = _table_cell_grid(after["body"][table_idx])
-        if b_grid is None or a_grid is None:
-            return False
+        b_grid, a_grid = grids
         return a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
 
     return Call(
@@ -918,16 +961,16 @@ def _make_insert_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     col_idx = rng.randrange(table_block["cols"] + 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        grids = _band_grids(before, after, table_idx)
+        if grids is None:
             return False
-        b_grid = _table_cell_grid(before["body"][table_idx])
-        a_grid = _table_cell_grid(after["body"][table_idx])
-        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid):
+        b_grid, a_grid = grids
+        if len(a_grid) != len(b_grid):
             return False
         for b_row, a_row in zip(b_grid, a_grid):
             if len(a_row) != len(b_row) + 1:
                 return False
-            if not _is_empty_cell(a_row[col_idx]) or a_row[:col_idx] + a_row[col_idx + 1 :] != b_row:
+            if not _is_empty_cell(a_row[col_idx][1]) or a_row[:col_idx] + a_row[col_idx + 1 :] != b_row:
                 return False
         return True
 
@@ -948,11 +991,11 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     table_idx, table_block, col_idx = rng.choice(choices)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        grids = _band_grids(before, after, table_idx)
+        if grids is None:
             return False
-        b_grid = _table_cell_grid(before["body"][table_idx])
-        a_grid = _table_cell_grid(after["body"][table_idx])
-        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid):
+        b_grid, a_grid = grids
+        if len(a_grid) != len(b_grid):
             return False
         return all(a_row == b_row[:col_idx] + b_row[col_idx + 1 :] for b_row, a_row in zip(b_grid, a_grid))
 
@@ -978,35 +1021,24 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
     flat = [data[0][0], data[0][1], data[1][0], data[1][1]]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        after_els = _edited_cell_els(before, after, table_idx, cell_pos)
+        if after_els is None:
             return False
-        b_tbl = comparable_block(before["body"][table_idx])
-        a_tbl = comparable_block(after["body"][table_idx])
-        if len(b_tbl["cells"]) != len(a_tbl["cells"]) or a_tbl["cells"][cell_pos][0] != cell_name:
+        before_host = [comparable_block(e) for e in before["body"][table_idx]["cells"][cell_pos][2]]
+        n_host = len(before_host)
+        if len(after_els) <= n_host or after_els[:n_host] != before_host:
             return False
-        for idx, (b_cell, a_cell) in enumerate(zip(b_tbl["cells"], a_tbl["cells"])):
-            if idx != cell_pos and b_cell != a_cell:
-                return False
-        after_els = a_tbl["cells"][cell_pos][2]
-        nested = [el for el in after_els if "cells" in el]
+        nested = after_els[n_host]
         if not (
-            len(nested) == 1
-            and nested[0]["rows"] == 2
-            and nested[0]["cols"] == 2
-            and _plain_cell_texts(nested[0]) == flat
+            "cells" in nested
+            and nested["rows"] == 2
+            and nested["cols"] == 2
+            and _plain_cell_texts(nested) == flat
         ):
             return False
-        # Host cell's original paragraphs must survive before the nested table.
-        before_host = b_tbl["cells"][cell_pos][2]
-        after_host = [el for el in after_els if "cells" not in el]
-        if after_host == before_host:
-            return True
         # Writer appends an empty trailing paragraph when a nested table is inserted at cell end.
-        return (
-            len(after_host) == len(before_host) + 1
-            and after_host[:-1] == before_host
-            and after_host[-1]["text"] == ""
-        )
+        tail = after_els[n_host + 1 :]
+        return not tail or _is_empty_cell(tail)
 
     return Call(
         args={
