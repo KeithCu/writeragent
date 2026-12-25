@@ -62,6 +62,8 @@ def test_insert_html_activates_anchor_sheet():
     bridge.get_sheet.return_value = mock_sheet
 
     with patch("plugin.calc.vision_egress.CalcBridge", return_value=bridge), patch(
+        "plugin.calc.vision_egress.check_editable"
+    ), patch(
         "plugin.calc.vision_egress.insert_cell_html_rich"
     ) as mock_rich, patch(
         "plugin.calc.vision_egress.calc_output_anchor_from_graphic", return_value=("Sheet1", 1, 3)

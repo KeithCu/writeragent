@@ -15,6 +15,13 @@ from plugin.framework.errors import CalcError
 from plugin.tests.testing_utils import FakeUndoManager
 
 
+@pytest.fixture(autouse=True)
+def _editable_destination():
+    """Mock documents read as read-only; test_manipulator_uno.py covers the refusals on a real sheet."""
+    with patch("plugin.calc.tabular_egress.check_editable"):
+        yield
+
+
 def test_truncated_table_shows_total_on_the_sheet():
     grid = format_tabular_helper_for_calc(
         {
@@ -207,7 +214,7 @@ def test_insert_tabular_result_refuses_when_target_occupied(mock_bridge, mock_ma
     with pytest.raises(CalcError, match=r"The result needs A1:B2, but 1 cell\(s\) there are not empty \(first: A1\)\. Nothing was written; clear them or start elsewhere\."):
         insert_tabular_result_into_calc(doc, grid, start_col=0, start_row=0)
 
-    sheet.getCellRangeByPosition.assert_called_once_with(0, 0, 1, 1)
+    sheet.getCellRangeByPosition.assert_called_with(0, 0, 1, 1)
     sheet.getCellByPosition.assert_not_called()
     # Invariant: non-empty target must not be overwritten
     manipulator.write_formula_range.assert_not_called()

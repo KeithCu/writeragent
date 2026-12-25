@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.doc.visual_helpers import AmbiguousGraphicNameError
-from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
+from plugin.framework.errors import CalcError, DocumentDisposedError, ToolExecutionError
 from plugin.vision.vision_runner import (
     _resolve_locale_candidates,
     resolve_vision_image,
@@ -1039,20 +1039,27 @@ def test_run_and_insert_cancelled_after_delete_preserves_deleted_images(outcome,
     assert result[expected_key] == ["Img1"]
 
 
-@pytest.mark.parametrize("fail_at", ["ocr", "insert"])
-def test_run_and_insert_tool_error_on_second_of_three_continues_and_returns_partial(fail_at):
+@pytest.mark.parametrize(
+    ("fail_at", "error"),
+    [
+        ("ocr", ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")),
+        ("insert", ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")),
+        ("insert", CalcError("Sheet 'S' is protected.", code="CELLS_PROTECTED")),
+    ],
+)
+def test_run_and_insert_tool_error_on_second_of_three_continues_and_returns_partial(fail_at, error):
     ctx = MagicMock()
     doc = MagicMock()
     names = ["Img1", "Img2", "Img3"]
 
     def _run(_ctx, _doc, *, helper, params, cancel=None, on_exported=None, graphic=None):
         if fail_at == "ocr" and params["image_name"] == "Img2":
-            raise ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")
+            raise error
         return _fake_run_vision(_ctx, _doc, helper=helper, params=params, cancel=cancel, on_exported=on_exported)
 
     def _insert(_ctx, _doc, res, *, params=None, graphic=None):
         if fail_at == "insert" and (params or {}).get("image_name") == "Img2":
-            raise ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")
+            raise error
         return "inserted", False
 
     with (
@@ -1064,7 +1071,7 @@ def test_run_and_insert_tool_error_on_second_of_three_continues_and_returns_part
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
     assert result["status"] == "error"
-    assert result["code"] == "IMAGE_NOT_FOUND"
+    assert result["code"] == error.code
     assert result["partial"] is True
     assert result["images_processed"] == 2
     assert result["image_names"] == ["Img1", "Img3"]

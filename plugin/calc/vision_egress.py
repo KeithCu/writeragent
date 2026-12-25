@@ -10,6 +10,7 @@ from typing import Any
 
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
+from plugin.calc.manipulator import check_editable
 from plugin.calc.rich_html import insert_cell_html_rich
 from plugin.doc.visual_helpers import find_image
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
@@ -37,9 +38,11 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
 def insert_vision_html_into_calc(doc: Any, uno_ctx: Any, html: str, *, image_name: str | None = None, graphic: Any | None = None) -> None:
     """Paste vision HTML into the cell below the graphic anchor."""
     sheet_name, col, row = calc_output_anchor_from_graphic(doc, image_name=image_name, graphic=graphic)
-    # The graphic's sheet becomes active because paste targets the active sheet selection.
     bridge = CalcBridge(doc)
     sheet = bridge.get_sheet(sheet_name)
+    # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
+    check_editable(doc, cell_range=sheet.getCellByPosition(col, row))
+    # The graphic's sheet becomes active because paste targets the active sheet selection.
     doc.getCurrentController().setActiveSheet(sheet)
     # *row* is already one below the graphic anchor (see calc_output_anchor_from_graphic).
     cell_address = format_address(col, row)

@@ -14,6 +14,7 @@ from plugin.framework.errors import CalcError, UnoObjectError
 from plugin.calc.manipulator import (
     CellManipulator,
     WritePlan,
+    check_editable,
     delimited_text_message,
     parse_json_array_string,
     _ref_named_ranges,
@@ -2232,3 +2233,41 @@ def test_clear_existing_arrays_probes_only_array_cells_once_per_array() -> None:
         manip._clear_existing_arrays(sheet, (0, 0), (1, num_rows - 1), formula_array, changed_cells)
 
     assert mock_block.call_count == 1
+
+
+def test_check_editable_refuses_readonly_and_protected_sheet():
+    doc = MagicMock()
+    doc.isReadonly.return_value = True
+    with pytest.raises(CalcError) as ro_exc:
+        check_editable(doc)
+    assert ro_exc.value.code == "READ_ONLY"
+    assert "Edit Document" in str(ro_exc.value)
+
+    doc.isReadonly.return_value = False
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Summary"
+
+    unlocked_group = MagicMock()
+    unlocked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=False, IsFormulaHidden=True)
+    locked_group = MagicMock()
+    locked_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True, IsHidden=False, IsFormulaHidden=False)
+    hidden_group = MagicMock()
+    hidden_group.getPropertyValue.return_value = SimpleNamespace(IsLocked=False, IsHidden=True, IsFormulaHidden=False)
+
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value = sheet
+    groups = MagicMock()
+    groups.getCount.return_value = 1
+    groups.getByIndex.side_effect = lambda idx: [unlocked_group][idx]
+    cell_range.getUniqueCellFormatRanges.return_value = groups
+    check_editable(doc, cell_range=cell_range)
+
+    for bad_group in (locked_group, hidden_group):
+        groups.getCount.return_value = 2
+        groups.getByIndex.side_effect = lambda idx, g=bad_group: [unlocked_group, g][idx]
+        with pytest.raises(CalcError) as range_exc:
+            check_editable(doc, cell_range=cell_range)
+        assert range_exc.value.code == "CELLS_PROTECTED"
+        assert "Summary" in str(range_exc.value)
+        assert "sheet_protect" in str(range_exc.value)

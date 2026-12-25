@@ -781,6 +781,40 @@ def range_has_locked_cell(cell_range: Any) -> bool:
     return False
 
 
+def check_editable(doc: Any, *, cell_range: Any = None) -> None:
+    """Refuse writes to a read-only workbook or protected cells on a protected sheet.
+
+    Calc's ``setDataArray`` raises an empty ``RuntimeException``, cell-by-cell
+    ``setString``/``setValue`` overwrites locked cells, and ``clearContents``,
+    ``copyRange``, ``replaceAll``, and cell-property sets silently no-op
+    (``sc/source/ui/unoobj/cellsuno.cxx``); column/row sizes are the exception
+    (``ScDocFunc::SetWidthOrHeight``, ``sc/source/ui/docshell/docfunc.cxx:3731``).
+    Unlocked cells on a protected sheet stay writable for range operations.
+
+    Two rarer protection sources are not exposed through UNO and are not
+    reflected here: Excel "Allow Edit Ranges" without a password
+    (``ScTableProtectionImpl::isBlockEditable``,
+    ``sc/source/core/data/tabprotection.cxx:442``), which Calc permits but this
+    check refuses, and conditional formats whose style overrides cell
+    protection (``ScAttrArray::HasAttrib_Impl``,
+    ``sc/source/core/data/attarray.cxx:1303-1331``).
+    """
+    if doc.isReadonly():
+        raise CalcError(
+            "This workbook is open read-only. Ask the user to choose Edit Document first.",
+            code="READ_ONLY",
+        )
+    if cell_range is not None:
+        target_sheet = cell_range.getSpreadsheet()
+        if target_sheet.isProtected() and range_has_locked_cell(cell_range):
+            name = target_sheet.getName()
+            raise CalcError(
+                f"Sheet '{name}' is protected and the target range has locked cells. "
+                "Ask the user before unprotecting it with sheet_protect.",
+                code="CELLS_PROTECTED",
+            )
+
+
 def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]) -> dict[tuple[int, int], int]:
     """Prior NumberFormat key of every cell in the inclusive box, one read per format group.
 

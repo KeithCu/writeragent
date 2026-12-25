@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.doc import visual_helpers
-from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, user_stopped_payload
+from plugin.framework.errors import CalcError, ToolExecutionError, reraise_if_disposed, uno_read, user_stopped_payload
 from plugin.framework.i18n import _, get_lo_locale
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
@@ -573,7 +573,7 @@ def run_and_insert_vision_for_selection(
                     outcome, recorded = main.call(lambda: _insert_one(result, per_params, graphic), bound_scope=None)
             except SendCancelled:
                 raise
-            except ToolExecutionError as exc:
+            except (CalcError, ToolExecutionError) as exc:
                 failure = error_result(exc.code, str(exc), helper=name, details=exc.details)
                 if "worker" in exc.details:
                     if is_cancelled(cancel):

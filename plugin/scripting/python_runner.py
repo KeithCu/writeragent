@@ -44,8 +44,9 @@ from plugin.writer.html_insert import insert_content_at_position
 from plugin.framework.doc_type import is_calc, is_writer, is_draw
 from plugin.doc.text_helpers import get_document_directory
 from plugin.calc.address_utils import format_address
-from plugin.calc.bridge import calc_selection_to_a1
+from plugin.calc.bridge import CalcBridge, calc_selection_to_a1
 from plugin.calc.calc_addin_data import resolve_python_data
+from plugin.calc.manipulator import check_editable
 from plugin.calc.python.formula_edit import parse_data_binding_text
 from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_on_unload
 from plugin.calc.rich_html import insert_cell_html_rich
@@ -281,6 +282,8 @@ def insert_result_into_calc(doc: Any, uno_ctx: Any, result: Any) -> None:
     anchor_addr = format_address(start_col, start_row)
     formatted = format_result_for_writer(result)
     if formatted:
+        # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
+        check_editable(doc, cell_range=CalcBridge(doc).get_cell_by_address(anchor_addr))
         insert_cell_html_rich(doc, uno_ctx, anchor_addr, formatted)
 
 
