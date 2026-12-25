@@ -1004,11 +1004,11 @@ class _CommentProxy:
         return _result(call_host_tool("comment_check_stop"))
 
     def delete(self, *, name: str | None = None, author: str | None = None) -> _Item:
-        """Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
+        """Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
 
         Args:
             name (optional): The 'name' field returned by comment_list.
-            author (optional): Delete ALL comments by this author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
+            author (optional): Delete ALL comments by this author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
         """
         return _result(call_host_tool("comment_delete", name=name, author=author))
 
@@ -1287,7 +1287,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_edit", note=note, index=index, text=text, label=label))
 
     def get_settings(self, note: str) -> _Item:
-        """Gets the current formatting and numbering settings for footnotes or endnotes. These include prefix, suffix, starting number, and styles.
+        """Gets the current formatting and numbering settings for footnotes or endnotes. These include prefix, suffix, starting number (StartAt is the 1-based number shown on the first note), and styles.
 
         Args:
             note (required): Whether to get settings for footnotes or endnotes. One of: footnote, endnote.
@@ -1316,11 +1316,11 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_list", note=note))
 
     def update_settings(self, note: str, properties: dict[str, Any]) -> _Item:
-        """Updates the formatting and numbering settings for footnotes or endnotes. You can specify which properties to change (e.g., Prefix, Suffix, StartAt, NumberingType).
+        """Updates the formatting and numbering settings for footnotes or endnotes. You can specify which properties to change (e.g., Prefix, Suffix, StartAt, NumberingType). StartAt is the 1-based number shown on the first note (1 starts numbering at 1).
 
         Args:
             note (required): Whether to update settings for footnotes or endnotes. One of: footnote, endnote.
-            properties (required): A dictionary of properties to update (e.g., {'Prefix': '[', 'Suffix': ']'}).
+            properties (required): A dictionary of properties to update (e.g., {'Prefix': '[', 'Suffix': ']', 'StartAt': 1}). StartAt is 1-based (the displayed first note number).
         """
         return _result(call_host_tool("footnote_update_settings", note=note, properties=properties))
 
