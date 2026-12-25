@@ -88,9 +88,9 @@ class TablesKeptApart:
         (``DocumentContentOperationsManager::AppendTextNode``,
         sw/source/core/doc/DocumentContentOperationsManager.cxx), so an old table needs care:
 
-        - One that is struck: accepting or rejecting the deletion leaves one of the two tables, in a
-          reopened .docx too, so they stay touching. A paragraph would be left over, and would split
-          a deletion that runs across the old table.
+        - One that is struck: a paragraph would split a deletion that runs across the old table, and
+          would be left over once the deletion is accepted, so the two tables stay touching. If the
+          deletion is rejected and the new table is kept, a .docx file merges them.
         - One that has no pending change: recording would change its last row in ways Undo cannot
           restore (``GetAllValidRanges``, sw/source/core/doc/docredln.cxx), and Reject could delete
           the row. The paragraph goes in unrecorded, then it and *table* are marked as one insertion.
