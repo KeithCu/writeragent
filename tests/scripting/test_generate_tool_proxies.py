@@ -923,6 +923,45 @@ def test_collection_without_get_tool_reads_item_from_list():
     assert calls[-1] == ("sheet_delete", {"sheet": "S1"})
 
 
+def test_collection_with_confirm_delete_emits_method_and_delitem():
+    tools = [
+        _as_tool(MockTool("sheet_list", "List sheets.", {"type": "object", "properties": {}}, specialized_domain="sheets")),
+        _as_tool(
+            MockTool(
+                "sheet_delete",
+                "Delete sheet.",
+                {
+                    "type": "object",
+                    "properties": {
+                        "sheet": {"type": "string"},
+                        "confirm": {"type": "boolean", "default": False},
+                    },
+                    "required": ["sheet"],
+                },
+                specialized_domain="sheets",
+            )
+        ),
+    ]
+
+    def _handler(tool: str, kwargs: dict[str, object]):
+        if tool == "sheet_list":
+            return {"status": "ok", "result": [{"name": "S1"}]}
+        if tool == "sheet_delete":
+            return {"status": "ok", "message": "deleted"}
+        raise AssertionError(tool)
+
+    ns, calls = _exec_generated_proxy(tools, _handler)
+    sheet = ns["sheet"]
+
+    del sheet["S1"]
+    assert calls[-1] == ("sheet_delete", {"sheet": "S1"})
+    sheet.delete("S1", confirm=True)
+    assert calls[-1] == ("sheet_delete", {"sheet": "S1", "confirm": True})
+    doc = type(sheet).__delitem__.__doc__ or ""
+    assert "wa.sheet.delete(sheet, confirm=True)" in doc
+    assert "filter the items" not in doc
+
+
 def test_collection_drops_optional_arguments():
     tools = [
         _as_tool(

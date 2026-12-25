@@ -16,9 +16,10 @@ from plugin.calc.manipulator import (
     WritePlan,
     check_editable,
     delimited_text_message,
-    named_ranges_with_token,
     parse_json_array_string,
+    _ref_named_ranges,
     _tokens_reference_sheet,
+    _tokens_use_named_range,
     _write_report,
     looks_numeric_text,
     parse_then_by,
@@ -1563,7 +1564,7 @@ def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
         getSheets=lambda: sheets,
     )
 
-    assert named_ranges_with_token(doc, "#REF!") == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
+    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
 
 
 def test_merge_cells_refuses_single_cell():
@@ -1581,7 +1582,7 @@ def test_merge_cells_refuses_single_cell():
     cell_range.merge.assert_not_called()
 
 
-def test_tokens_reference_sheet_handles_single_2d_3d_and_deleted():
+def test_tokens_reference_sheet_handles_single_2d_3d_db_area_and_deleted():
     class SingleReference:
         def __init__(self, sheet: int = 0, rel: int = 0, flags: int = 0) -> None:
             self.Sheet = sheet
@@ -1594,32 +1595,48 @@ def test_tokens_reference_sheet_handles_single_2d_3d_and_deleted():
             self.Reference2 = r2
 
     class NameToken:
-        def __init__(self, sheet: int) -> None:
+        def __init__(self, sheet: int, index: int = 1) -> None:
             self.Sheet = sheet
+            self.Index = index
 
-    def _tok(data):
-        return SimpleNamespace(Data=data)
+    def _tok(data, opcode: int = 0):
+        return SimpleNamespace(Data=data, OpCode=opcode)
 
+    oc_name, oc_db = 18, 19
     # Absolute single ref to tab 1
-    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1))], base_tab=0, target_tab=1) is True
+    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is True
     # Relative single ref from tab 2 to tab 1 (RelativeSheet = -1, SHEET_RELATIVE = 16)
-    assert _tokens_reference_sheet([_tok(SingleReference(rel=-1, flags=16))], base_tab=2, target_tab=1) is True
+    assert _tokens_reference_sheet([_tok(SingleReference(rel=-1, flags=16))], 2, 1, oc_name=oc_name, oc_db_area=oc_db) is True
     # Already deleted ref (SHEET_DELETED = 32) is ignored
-    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=32))], base_tab=0, target_tab=1) is False
+    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=32))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
     # 2-D range on tab 1 breaks; 3-D range spanning tab 0..tab 2 shrinks instead of breaking
     assert _tokens_reference_sheet(
         [_tok(ComplexReference(SingleReference(sheet=1), SingleReference(sheet=1)))],
-        base_tab=0,
-        target_tab=1,
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
     ) is True
     assert _tokens_reference_sheet(
         [_tok(ComplexReference(SingleReference(sheet=0), SingleReference(sheet=2)))],
-        base_tab=0,
-        target_tab=1,
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
     ) is False
-    # Sheet-local NameToken on target_tab
-    assert _tokens_reference_sheet([_tok(NameToken(sheet=1))], base_tab=0, target_tab=1) is True
-    assert _tokens_reference_sheet([_tok(NameToken(sheet=-1))], base_tab=0, target_tab=1) is False
+    # Sheet-local NameToken on target_tab matches only with oc_name
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=1), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is True
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=-1), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
+    # Database range token carries Sheet = -1 and matches via oc_db_area + db_tokens
+    assert _tokens_reference_sheet(
+        [_tok(NameToken(sheet=-1, index=3), oc_db)], 0, 1, oc_name=oc_name, oc_db_area=oc_db, db_tokens={3}
+    ) is True
+    assert _tokens_reference_sheet(
+        [_tok(NameToken(sheet=-1, index=3), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db, db_tokens={3}
+    ) is False
+    # Defined-name scan requires oc_name so a DB_AREA with the same Index/Sheet does not match
+    assert _tokens_use_named_range([_tok(NameToken(sheet=-1, index=1), oc_name)], oc_name, 1, -1) is True
+    assert _tokens_use_named_range([_tok(NameToken(sheet=-1, index=1), oc_db)], oc_name, 1, -1) is False
 
 
 def test_check_editable_allow_unlocked_false_refuses_protected_sheet():

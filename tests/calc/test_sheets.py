@@ -297,17 +297,19 @@ def test_delete_sheet_refuses_only_visible_sheet_and_names_hidden():
     ctx = SimpleNamespace(doc=doc)
 
     with patch("plugin.calc.sheets.CalcBridge") as bridge_cls:
-        bridge_cls.return_value.get_sheet.side_effect = lambda n: sheets.getByName(n)
-        res = calc_tool("sheet_delete").execute_safe(ctx, sheet="Visible")
-        assert res["status"] == "error"
-        assert res["code"] == "INVALID_PARAM"
-        assert "only visible sheet" in res["message"]
-        assert "SecretA" in res["message"] and "SecretB" in res["message"]
+        bridge_cls.return_value.get_sheet.side_effect = lambda n: sheets.getByName("Visible" if n.lower() == "visible" else n)
+        for spelling in ("Visible", "visible"):
+            res = calc_tool("sheet_delete").execute_safe(ctx, sheet=spelling)
+            assert res["status"] == "error"
+            assert res["code"] == "INVALID_PARAM"
+            assert "only visible sheet" in res["message"]
+            assert "SecretA" in res["message"] and "SecretB" in res["message"]
         sheets.removeByName.assert_not_called()
 
         # Deleting a hidden sheet while one visible sheet remains is allowed.
         sheets.getByName("SecretA").getRangeAddress.return_value = SimpleNamespace(Sheet=1)
-        res_hidden = calc_tool("sheet_delete").execute_safe(ctx, sheet="SecretA")
+        with patch("plugin.calc.sheets.refs_to_sheet", return_value=([], [])):
+            res_hidden = calc_tool("sheet_delete").execute_safe(ctx, sheet="SecretA")
         assert res_hidden["status"] == "ok"
         sheets.removeByName.assert_called_once_with("SecretA")
 

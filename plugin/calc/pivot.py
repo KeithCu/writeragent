@@ -68,8 +68,8 @@ from plugin.calc.base import ToolCalcPivotBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
 from plugin.calc.calc_utils import query_interface
 from plugin.calc.formula_dialect import make_cell_address
-from plugin.calc.manipulator import clear_top_redo, refuse_occupied_cells
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.calc.manipulator import refuse_occupied_cells
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoLock, UndoStepOrRollback
 from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, is_disposal, make_tool_ok, name_miss_details, reraise_if_disposed
 from plugin.framework.i18n import _
 
@@ -243,6 +243,13 @@ class _PivotRollback(Exception):
     """Internal sentinel that rolls back a blocked or probe pivot creation."""
 
 
+def _drop_stray_pivot(doc: Any, dp_tables: Any, pivot_name: str, context: str) -> None:
+    """Remove a stray pivot off the undo stack after an undo group has exited."""
+    if dp_tables.hasByName(pivot_name):
+        with UndoLock(doc):
+            best_effort(lambda: dp_tables.removeByName(pivot_name), context)
+
+
 def _is_single_cell_range(ra: Any) -> bool:
     """True when *ra* spans only one cell (Calc leaves a 1x1 output when a pivot cannot materialize)."""
     return int(ra.StartColumn) == int(ra.EndColumn) and int(ra.StartRow) == int(ra.EndRow)
@@ -292,12 +299,12 @@ def _measure_pivot_size(
             raise _PivotRollback()
     except _PivotRollback:
         pass
+    except (RollbackFailedError, UndoContextLeakError):
+        raise
     except Exception as exc:
         reraise_if_disposed(exc)
-    if group.rolled_back:
-        clear_top_redo(doc, probe_title)
-    elif dp_tables.hasByName(pivot_name):
-        best_effort(lambda: dp_tables.removeByName(pivot_name), "remove probe pivot")
+    if not group.rolled_back:
+        _drop_stray_pivot(doc, dp_tables, pivot_name, "remove probe pivot")
     return size
 
 
@@ -467,12 +474,18 @@ class CreatePivotTable(ToolCalcPivotBase):
                         raise _PivotRollback()
         except _PivotRollback:
             blocked = True
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            # ScDBDocFunc::CreatePivotTable (sc/source/ui/docshell/dbdocfun.cxx:1798-1817)
+            # inserts the table before checking sheet overflow and returns false without
+            # recording undo, so drop any stray table after the undo group has exited.
+            if not group.rolled_back:
+                _drop_stray_pivot(doc, dp_tables, pivot_name, "remove stray pivot after failed insert")
+            raise
 
         if blocked:
-            if group.rolled_back:
-                clear_top_redo(doc, undo_title)
-            elif dp_tables.hasByName(pivot_name):
-                best_effort(lambda: dp_tables.removeByName(pivot_name), "remove blocked pivot")
+            if not group.rolled_back:
+                _drop_stray_pivot(doc, dp_tables, pivot_name, "remove blocked pivot")
             _refuse_blocked_pivot(
                 doc, dest_sheet, dp_tables, pivot_name, ra, dest_sheet_actual, dest_a1, _build_desc, dest_occupied=False
             )

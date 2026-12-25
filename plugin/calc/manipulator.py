@@ -76,7 +76,7 @@ from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException,
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import enum_has_more, get_ctx, uno_any
+from plugin.framework.uno_context import get_ctx, uno_any
 
 
 log = logging.getLogger("writeragent.calc")
@@ -127,17 +127,57 @@ class _DeleteHeldBack(CalcError):
     code: str = "REFS_WOULD_BREAK"
 
 
-_FORMULA_RESULT_ERROR = 4  # com.sun.star.sheet.FormulaResult.ERROR (offapi/com/sun/star/sheet/FormulaResult.idl)
-_NAME_ERROR_CODE = 525  # FormulaError::NoName (#NAME?), include/formula/errorcodes.hxx
+_MAP_GROUP_SPECIAL = 0  # com.sun.star.sheet.FormulaMapGroup.SPECIAL
+_SPECIAL_OFFSET_NAME = 4  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.NAME
+_SPECIAL_OFFSET_DB_AREA = 10  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.DB_AREA
 _REF_SHEET_RELATIVE = 16  # com.sun.star.sheet.ReferenceFlags.SHEET_RELATIVE
 _REF_SHEET_DELETED = 32  # com.sun.star.sheet.ReferenceFlags.SHEET_DELETED
 
 
-def clear_top_redo(doc: Any, title: str) -> None:
-    """Clear Redo when its top action is *title* so Ctrl+Y cannot replay a rolled-back probe."""
-    um = doc.getUndoManager()
-    if um.getAllRedoActionTitles()[:1] == (title,):
-        best_effort(um.clearRedo, "clearRedo after rolled-back action failed")
+def _special_opcodes(doc: Any) -> tuple[int, int]:
+    """Return ``(oc_name, oc_db_area)`` from *doc*'s ``FormulaOpCodeMapper``."""
+    mapper = doc.createInstance("com.sun.star.sheet.FormulaOpCodeMapper")
+    mappings = mapper.getAvailableMappings(0, _MAP_GROUP_SPECIAL)
+    return int(mappings[_SPECIAL_OFFSET_NAME].Token.OpCode), int(mappings[_SPECIAL_OFFSET_DB_AREA].Token.OpCode)
+
+
+def _iter_matching_formula_cells(
+    doc: Any,
+    needles: Sequence[str],
+    *,
+    skip_sheet_idx: int | None = None,
+    skip_existing_ref: bool = False,
+) -> Any:
+    """Yield ``(sheet_idx, sheet_name, col, row, cell)`` for formula cells matching any needle.
+
+    Reads formula blocks with ``getFormulaArray`` first so cells whose text cannot
+    mention the target never pay a per-cell ``getCellByPosition`` / ``getTokens`` call.
+    """
+    needles_cf = tuple(n.casefold() for n in needles if n)
+    if not needles_cf:
+        return
+    sheets = doc.getSheets()
+    for sheet_idx in range(sheets.getCount()):
+        if sheet_idx == skip_sheet_idx:
+            continue
+        sheet = sheets.getByIndex(sheet_idx)
+        name = str(sheet.getName())
+        if not is_agent_visible_sheet(name):
+            continue
+        formula_ranges = sheet.queryContentCells(CELL_FLAG_FORMULA)
+        for ra in formula_ranges.getRangeAddresses():
+            sc, sr, ec, er = int(ra.StartColumn), int(ra.StartRow), int(ra.EndColumn), int(ra.EndRow)
+            formulas = sheet.getCellRangeByPosition(sc, sr, ec, er).getFormulaArray()
+            for r_off, row in enumerate(formulas):
+                for c_off, text in enumerate(row):
+                    if not isinstance(text, str) or not text:
+                        continue
+                    if skip_existing_ref and "#REF!" in text:
+                        continue
+                    folded = text.casefold()
+                    if any(needle in folded for needle in needles_cf):
+                        col, row_idx = sc + c_off, sr + r_off
+                        yield sheet_idx, name, col, row_idx, sheet.getCellByPosition(col, row_idx)
 
 
 def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
@@ -165,39 +205,18 @@ def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
     return refs
 
 
-def name_error_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
-    """Return ``(sheet_name, col, row)`` for every formula cell on visible sheets showing ``#NAME?``.
-
-    ``queryFormulaCells(RESULT_ERROR)`` calls ``ScFormulaCell::GetErrCode``
-    (``sc/source/ui/unoobj/cellsuno.cxx``), which interprets dirty formulas on demand.
-    """
-    found_cells: set[tuple[str, int, int]] = set()
-    sheets = doc.getSheets()
-    for sheet_idx in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_idx)
-        name = str(sheet.getName())
-        if not is_agent_visible_sheet(name):
-            continue
-        found = sheet.queryFormulaCells(_FORMULA_RESULT_ERROR)
-        enum = found.getCells().createEnumeration()
-        while enum_has_more(enum):
-            cell = enum.nextElement()
-            if int(cell.getError()) == _NAME_ERROR_CODE:
-                addr = cell.getCellAddress()
-                found_cells.add((name, int(addr.Column), int(addr.Row)))
-    return found_cells
-
-
-def named_ranges_with_token(doc: Any, token: str) -> set[tuple[str, str]]:
-    """Return ``(scope, name)`` for every named range whose definition contains *token*.
+def _ref_named_ranges(doc: Any) -> set[tuple[str, str]]:
+    """Return ``(scope, name)`` for every named range whose definition contains ``#REF!``.
 
     *scope* is ``"global"`` for workbook names, or the sheet name for sheet-local names on
     agent-visible sheets. These are the same scope values ``named_range_list`` reports and
     ``named_range_edit`` accepts. A row or column delete that removes every cell a name
-    points at leaves ``$Sheet1.$A$#REF!`` in its definition, and deleting a name used by
-    another name leaves ``#NAME?`` in its definition. ``XNamedRange.getContent`` formats
-    with the English API grammar (``sc/source/ui/unoobj/nameuno.cxx``,
-    ``ScNamedRangeObj::getContent``, ``GRAM_API``), so the check does not depend on the UI language.
+    points at leaves ``$Sheet1.$A$#REF!`` in its definition. Formulas that use the name
+    (``=MYNAME``) then show #REF! even though their own text has no ``#REF!``, so the
+    formula-cell scan alone would let such a delete through silently.
+    ``XNamedRange.getContent`` formats with the English API grammar
+    (``sc/source/ui/unoobj/nameuno.cxx``, ``ScNamedRangeObj::getContent``, ``GRAM_API``),
+    so the check does not depend on the UI language.
     """
     containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
     sheets = doc.getSheets()
@@ -210,7 +229,7 @@ def named_ranges_with_token(doc: Any, token: str) -> set[tuple[str, str]]:
         (scope, str(n))
         for scope, nrs in containers
         for n in nrs.getElementNames()
-        if token in str(nrs.getByName(n).getContent())
+        if "#REF!" in str(nrs.getByName(n).getContent())
     }
 
 
@@ -224,15 +243,24 @@ def _ref_target_tab(ref: Any, base_tab: int) -> int | None:
     return int(ref.Sheet)
 
 
-def _tokens_reference_sheet(tokens: Any, base_tab: int, target_tab: int) -> bool:
+def _tokens_reference_sheet(
+    tokens: Any,
+    base_tab: int,
+    target_tab: int,
+    *,
+    oc_name: int,
+    oc_db_area: int,
+    db_tokens: set[int] | frozenset[int] = frozenset(),
+) -> bool:
     """True when any token in *tokens* would break if sheet *target_tab* were deleted.
 
     Matches ``ScTokenArray::AdjustReferenceOnDeletedTab``
     (``sc/source/core/tool/token.cxx:4315``) and ``lcl_SingleRefToApi``
     (``sc/source/ui/unoobj/tokenuno.cxx:330``): a single ref or a 2-D range on
     *target_tab* turns into ``#REF!``, whereas a multi-sheet 3-D range shrinks.
-    A ``NameToken`` with ``Sheet == target_tab`` references a sheet-local name
-    that disappears with the sheet.
+    A ``NameToken`` with ``oc_name`` and ``Sheet == target_tab`` references a
+    sheet-local name that disappears with the sheet; one with ``oc_db_area`` and
+    ``Index`` in *db_tokens* references a database range on *target_tab*.
     """
     for tok in tokens:
         data = tok.Data
@@ -249,47 +277,144 @@ def _tokens_reference_sheet(tokens: Any, base_tab: int, target_tab: int) -> bool
             if _ref_target_tab(data, base_tab) == target_tab:
                 return True
         elif type_name.endswith("NameToken"):
-            if int(data.Sheet) == target_tab:
+            op = int(tok.OpCode)
+            if op == oc_name and int(data.Sheet) == target_tab:
+                return True
+            if op == oc_db_area and int(data.Index) in db_tokens:
                 return True
     return False
 
 
-def refs_to_sheet(doc: Any, target_idx: int) -> tuple[list[tuple[str, int, int]], list[tuple[str, str]]]:
-    """Return ``(broken_cells, broken_names)`` that would turn into ``#REF!`` if sheet *target_idx* were deleted.
+def _tokens_use_named_range(tokens: Any, oc_name: int, token_index: int, target_tab: int) -> bool:
+    """True when *tokens* contain a defined-name token matching (*token_index*, *target_tab*)."""
+    for tok in tokens:
+        if int(tok.OpCode) != oc_name:
+            continue
+        data = tok.Data
+        if data is not None and type(data).__name__.endswith("NameToken"):
+            if int(data.Index) == token_index and int(data.Sheet) == target_tab:
+                return True
+    return False
+
+
+def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> tuple[list[tuple[str, int, int]], list[tuple[str, str]]]:
+    """Return ``(broken_cells, broken_names)`` that would break if sheet *target_idx* were deleted.
 
     Scans formula cells and named ranges via ``XFormulaTokens`` before deletion
     because ``ScUndoDeleteTab::Undo`` (``sc/source/ui/undo/undotab.cxx:384``)
-    restores the deleted sheet but leaves ``#REF!`` on formulas in other sheets.
+    restores the deleted sheet, but formulas on other sheets keep ``#REF!`` when
+    another sheet follows the deleted one. String-based references such as
+    ``INDIRECT("Sheet.A1")`` are not parsed or detected.
     """
-    broken_cells: list[tuple[str, int, int]] = []
-    broken_names: list[tuple[str, str]] = []
     sheets = doc.getSheets()
+    target_sheet = sheets.getByIndex(target_idx)
+    db_tokens: set[int] = set()
+    db_names: list[str] = []
+    db_ranges = doc.DatabaseRanges
+    for db_name in db_ranges.getElementNames():
+        dbr = db_ranges.getByName(db_name)
+        if int(dbr.getDataArea().Sheet) == target_idx:
+            db_tokens.add(int(dbr.getPropertyValue("TokenIndex")))
+            db_names.append(str(db_name))
+    local_names = [str(n) for n in target_sheet.NamedRanges.getElementNames()]
+    needles = [sheet_name, *([sheet_name.replace("'", "''")] if "'" in sheet_name else []), *db_names, *local_names]
+    needles_cf = tuple(n.casefold() for n in needles if n)
+
+    opcodes: tuple[int, int] | None = None
+
+    def _get_opcodes() -> tuple[int, int]:
+        nonlocal opcodes
+        if opcodes is None:
+            opcodes = _special_opcodes(doc)
+        return opcodes
+
+    broken_cells: list[tuple[str, int, int]] = []
+    for sheet_idx, name, col, row, cell in _iter_matching_formula_cells(
+        doc, needles, skip_sheet_idx=target_idx, skip_existing_ref=True
+    ):
+        oc_name, oc_db_area = _get_opcodes()
+        if _tokens_reference_sheet(
+            cell.getTokens(), sheet_idx, target_idx, oc_name=oc_name, oc_db_area=oc_db_area, db_tokens=db_tokens
+        ):
+            broken_cells.append((name, col, row))
+
     containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
     for sheet_idx in range(sheets.getCount()):
         if sheet_idx == target_idx:
             continue
         sheet = sheets.getByIndex(sheet_idx)
         name = str(sheet.getName())
-        if not is_agent_visible_sheet(name):
-            continue
-        containers.append((name, sheet.NamedRanges))
-        found = sheet.queryContentCells(CELL_FLAG_FORMULA)
-        enum = found.getCells().createEnumeration()
-        while enum_has_more(enum):
-            cell = enum.nextElement()
-            if "#REF!" in str(cell.getFormula()):
-                continue
-            if _tokens_reference_sheet(cell.getTokens(), sheet_idx, target_idx):
-                addr = cell.getCellAddress()
-                broken_cells.append((name, int(addr.Column), int(addr.Row)))
+        if is_agent_visible_sheet(name):
+            containers.append((name, sheet.NamedRanges))
+
+    broken_names: list[tuple[str, str]] = []
     for scope, nrs in containers:
         for nr_name in nrs.getElementNames():
             nr = nrs.getByName(nr_name)
-            if "#REF!" in str(nr.getContent()):
+            content = str(nr.getContent())
+            if "#REF!" in content:
                 continue
+            folded = content.casefold()
+            if not any(needle in folded for needle in needles_cf):
+                continue
+            oc_name, oc_db_area = _get_opcodes()
             base_tab = int(nr.getReferencePosition().Sheet)
-            if _tokens_reference_sheet(nr.getTokens(), base_tab, target_idx):
+            if _tokens_reference_sheet(
+                nr.getTokens(), base_tab, target_idx, oc_name=oc_name, oc_db_area=oc_db_area, db_tokens=db_tokens
+            ):
                 broken_names.append((scope, str(nr_name)))
+    broken_cells.sort(key=lambda t: (t[0], t[2], t[1]))
+    broken_names.sort()
+    return broken_cells, broken_names
+
+
+def refs_to_named_range(
+    doc: Any, nr: Any, target_sheet_idx: int | None, self_scope: str
+) -> tuple[list[tuple[str, int, int]], list[tuple[str, str]]]:
+    """Return ``(broken_cells, broken_names)`` whose formula tokens use *nr*.
+
+    Inspects compiled tokens rather than evaluated error codes, so uses inside
+    ``IFERROR``, ``ISERROR``, or untaken ``IF`` branches, and workbooks with
+    manual calculation enabled, are all detected without modifying the workbook.
+    """
+    nr_name = str(nr.getName())
+    nr_cf = nr_name.casefold()
+    target_tab = -1 if target_sheet_idx is None else target_sheet_idx
+    sheets = doc.getSheets()
+
+    state: tuple[int, int] | None = None
+
+    def _get_target() -> tuple[int, int]:
+        nonlocal state
+        if state is None:
+            oc_name, _oc_db_area = _special_opcodes(doc)
+            state = (oc_name, int(nr.getPropertyValue("TokenIndex")))
+        return state
+
+    broken_cells: list[tuple[str, int, int]] = []
+    for _sheet_idx, name, col, row, cell in _iter_matching_formula_cells(doc, (nr_name,)):
+        oc_name, token_index = _get_target()
+        if _tokens_use_named_range(cell.getTokens(), oc_name, token_index, target_tab):
+            broken_cells.append((name, col, row))
+
+    containers: list[tuple[str, Any]] = [("global", doc.NamedRanges)]
+    for sheet_idx in range(sheets.getCount()):
+        sheet = sheets.getByIndex(sheet_idx)
+        name = str(sheet.getName())
+        if is_agent_visible_sheet(name):
+            containers.append((name, sheet.NamedRanges))
+
+    broken_names: list[tuple[str, str]] = []
+    for scope, nrs in containers:
+        for other_name in nrs.getElementNames():
+            if scope == self_scope and str(other_name) == nr_name:
+                continue
+            other = nrs.getByName(other_name)
+            if nr_cf not in str(other.getContent()).casefold():
+                continue
+            oc_name, token_index = _get_target()
+            if _tokens_use_named_range(other.getTokens(), oc_name, token_index, target_tab):
+                broken_names.append((scope, str(other_name)))
     broken_cells.sort(key=lambda t: (t[0], t[2], t[1]))
     broken_names.sort()
     return broken_cells, broken_names
@@ -312,89 +437,39 @@ def _broken_refs_payload(
     return details, _broken_refs_summary(len(broken), sample, broken_names)
 
 
-def delete_with_ref_guard(
-    doc: Any,
-    *,
-    tool_name: str,
-    action_desc: str,
-    error_token: str,
-    confirm: bool,
-    mutate: Callable[[], dict[str, Any]],
-    undo_title: str = "",
-    find_broken_after: Callable[[], tuple[list[tuple[str, int, int]], list[tuple[str, str]]]] | None = None,
-    find_broken_before: Callable[[], tuple[list[tuple[str, int, int]], list[tuple[str, str]]]] | None = None,
-    extra_details: dict[str, Any] | None = None,
-    undo_note_override: str | None = None,
-) -> dict[str, Any]:
-    """Run *mutate*, refusing with ``REFS_WOULD_BREAK`` when formulas or named ranges would break unless *confirm* is true.
-
-    Callers pass either *find_broken_after* (runs *mutate* inside ``UndoStepOrRollback``
-    and rolls back on refusal, clearing Redo so Ctrl+Y cannot replay the refused delete)
-    or *find_broken_before* (checks before mutating when Calc's undo does not restore
-    references cleanly, as with ``ScUndoDeleteTab``).
-    """
-    refusal_tail = (
+def _refusal_tail(tool_name: str) -> str:
+    return (
         f"Nothing was deleted. Tell the user which formulas or named ranges would break; "
         f"call {tool_name} again with confirm=true only if they still want it."
     )
-    if find_broken_before is not None:
-        broken, broken_names = find_broken_before()
-        details: dict[str, Any] | None = None
-        what = ""
-        if broken or broken_names:
-            details, what = _broken_refs_payload(broken, broken_names, extra_details)
-            if not confirm:
-                raise CalcError(
-                    f"{action_desc} would turn {what} into {error_token}. {refusal_tail}",
-                    code="REFS_WOULD_BREAK",
-                    details=details,
-                )
-        result = mutate()
-        if details is not None:
-            result.update(details)
-            note = undo_note_override or "One Ctrl+Z undoes the deletion."
-            result["warnings"] = [
-                Diagnostic(code="REFS_BROKEN", message=f"{what} now show {error_token}. {note}")
-            ]
-        return result
 
-    assert find_broken_after is not None
-    group = UndoStepOrRollback(doc, undo_title)
-    result = {}
-    details = None
+
+def confirm_or_refuse_delete(
+    *,
+    tool_name: str,
+    confirm: bool,
+    mutate: Callable[[], dict[str, Any]],
+    broken: list[tuple[str, int, int]],
+    broken_names: list[tuple[str, str]],
+    would_break_msg: Callable[[str], str],
+    now_broken_msg: Callable[[str], str],
+    extra_details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Refuse with ``REFS_WOULD_BREAK`` before calling *mutate* when pre-scanned refs would break, unless *confirm* is true."""
+    details: dict[str, Any] | None = None
     what = ""
-    held: _DeleteHeldBack | None = None
-    try:
-        with group:
-            result = mutate()
-            broken, broken_names = find_broken_after()
-            if broken or broken_names:
-                details, what = _broken_refs_payload(broken, broken_names, extra_details)
-                if not confirm:
-                    raise _DeleteHeldBack(
-                        f"{action_desc} would turn {what} into {error_token}.",
-                        details=details,
-                    )
-    except _DeleteHeldBack as exc:
-        held = exc
-
-    if details is not None:
-        if held is not None and group.rolled_back:
-            clear_top_redo(doc, undo_title)
+    if broken or broken_names:
+        details, what = _broken_refs_payload(broken, broken_names, extra_details)
+        if not confirm:
             raise CalcError(
-                f"{held.message} {refusal_tail}",
+                f"{would_break_msg(what)} {_refusal_tail(tool_name)}",
                 code="REFS_WOULD_BREAK",
                 details=details,
             )
+    result = mutate()
+    if details is not None:
         result.update(details)
-        undo_note = (
-            undo_note_override or "One Ctrl+Z undoes the deletion."
-            if group.entered
-            else "Undo was unavailable, so the deletion could not be held for confirmation."
-        )
-        result["warnings"] = [
-            Diagnostic(code="REFS_BROKEN", message=f"{what} now show {error_token}. {undo_note}")
-        ]
+        result["warnings"] = [Diagnostic(code="REFS_BROKEN", message=now_broken_msg(what))]
     return result
 
 
@@ -2951,27 +3026,50 @@ class CellManipulator:
         rows = structure_type == "rows"
         doc = self.bridge.doc
         before = _ref_formula_cells(doc)
-        names_before = named_ranges_with_token(doc, "#REF!")
+        names_before = _ref_named_ranges(doc)
         # UNO has no dry run for row/column removal (sc/source/ui/unoobj/cellsuno.cxx),
         # and predicting breaks across relative refs, names, 3-D refs, and INDIRECT
         # is far more code than deleting inside an undo group and rolling back.
-        return delete_with_ref_guard(
-            doc,
-            tool_name="delete_structure",
-            action_desc=f"Deleting {count} {structure_type} on sheet {name}",
-            error_token="#REF!",
-            undo_title=_("WriterAgent: Delete rows or columns"),
-            confirm=confirm,
-            mutate=lambda: self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index),
-            find_broken_after=lambda: (
-                sorted(
+        group = UndoStepOrRollback(doc, _("WriterAgent: Delete rows or columns"))
+        result: dict[str, Any] = {}
+        details: dict[str, Any] | None = None
+        what = ""
+        held: _DeleteHeldBack | None = None
+        try:
+            with group:
+                result = self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index)
+                broken = sorted(
                     _ref_formula_cells(doc) - _surviving_ref_cells(before, name, rows, index, count),
                     key=lambda t: (t[0], t[2], t[1]),
-                ),
-                sorted(named_ranges_with_token(doc, "#REF!") - names_before),
-            ),
-            extra_details={"sheet": name},
-        )
+                )
+                broken_names = sorted(_ref_named_ranges(doc) - names_before)
+                if broken or broken_names:
+                    details, what = _broken_refs_payload(broken, broken_names, {"sheet": name})
+                    if not confirm:
+                        raise _DeleteHeldBack(
+                            f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",
+                            details=details,
+                        )
+        except _DeleteHeldBack as exc:
+            held = exc
+
+        if details is not None:
+            if held is not None and group.rolled_back:
+                raise CalcError(
+                    f"{held.message} {_refusal_tail('delete_structure')}",
+                    code="REFS_WOULD_BREAK",
+                    details=details,
+                )
+            result.update(details)
+            undo_note = (
+                "One Ctrl+Z undoes the deletion."
+                if group.entered
+                else "Undo was unavailable, so the deletion could not be held for confirmation."
+            )
+            result["warnings"] = [
+                Diagnostic(code="REFS_BROKEN", message=f"{what} now show #REF!. {undo_note}")
+            ]
+        return result
 
     def insert_structure(
         self, structure_type: str, start: Any, count: int = 1, *, sheet: Any | None = None

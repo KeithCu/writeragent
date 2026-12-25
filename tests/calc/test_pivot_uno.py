@@ -270,3 +270,37 @@ def test_pivot_create_refuses_occupied_destination_area_uno(ctx, doc):
     assert not sheet.getDataPilotTables().hasByName("WA_BlockedPivot")
     assert sheet.getCellRangeByName("E1").getString() == "Existing"
     assert sheet.getCellRangeByName("D1").getFormula() == ""
+
+    # Sheet overflow must leave no stray pivot table behind, so retrying with the same name succeeds.
+    res_overflow = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OverflowPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1048575",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_overflow.get("status") == "error", res_overflow
+    assert not sheet.getDataPilotTables().hasByName("WA_OverflowPivot")
+
+    res_retry = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OverflowPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "J1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_retry.get("status") == "ok", res_retry

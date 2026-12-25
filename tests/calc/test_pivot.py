@@ -762,3 +762,64 @@ def test_pivot_create_refuses_when_neighbor_blocks_output():
     assert res["details"]["blocking_count"] == 1
     assert "BlockedPivot" not in pivots
     assert fake_undo.undone == 2
+
+
+def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up():
+    from plugin.calc.pivot import _measure_pivot_size
+    from plugin.doc.compound_undo import RollbackFailedError
+
+    # Finding 5: _measure_pivot_size must let RollbackFailedError propagate.
+    dp_probe = MagicMock()
+    dp_probe.hasByName.return_value = True
+    sheet_probe = _sheet("Sheet1", dp=dp_probe)
+    sheet_probe.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2
+    )
+    doc_probe = _doc(sheet_probe)
+    doc_probe.getUndoManager.return_value = FakeUndoManager(undo_error=RuntimeError("undo failed"))
+    with pytest.raises(RollbackFailedError):
+        _measure_pivot_size(doc_probe, sheet_probe, dp_probe, "P", 0, MagicMock)
+
+    # Finding 6: insertNewByName raising after inserting leaves no stray table behind.
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=1048574, EndColumn=3, EndRow=1048574)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    pivots: dict[str, MagicMock] = {}
+    dp_overflow = _dp_tables(pivots)
+    dp_overflow.createDataPilotDescriptor.return_value = desc
+
+    def _insert_overflow(name, _addr, _d):
+        pivots[name] = MagicMock()
+        raise RuntimeError("Failed to create pivot table")
+
+    dp_overflow.insertNewByName.side_effect = _insert_overflow
+    doc_overflow = _doc(_sheet("Sheet1", dp=dp_overflow))
+    doc_overflow.getUndoManager.return_value = FakeUndoManager(drop_empty=True)
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res = _run(
+            doc_overflow,
+            "pivot_table_create",
+            name="OverflowPivot",
+            source_range="A1:B4",
+            destination_cell="D1048575",
+            data_fields=["Sales"],
+        )
+
+    assert res["status"] == "error"
+    assert "OverflowPivot" not in pivots
+    dp_overflow.removeByName.assert_called_once_with("OverflowPivot")

@@ -591,12 +591,8 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
 
     nr = _nr("TaxRate", "0.1")
     ctx = _workbook("Sheet1", [_sheet("Sheet1", {})], {"TaxRate": nr})
-    fake = ctx.doc.getUndoManager.return_value
 
-    with (
-        patch("plugin.calc.named_ranges.name_error_formula_cells", side_effect=[set(), {("Sheet1", 1, 0)}]),
-        patch("plugin.calc.named_ranges.named_ranges_with_token", return_value=set()),
-    ):
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 1, 0)], [])):
         refused = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate")
     assert refused["status"] == "error"
     assert refused["code"] == "REFS_WOULD_BREAK"
@@ -604,15 +600,26 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
     assert refused["details"]["broken_cells"] == ["Sheet1.B1"]
     assert refused["details"]["name"] == "TaxRate"
     assert refused["details"]["scope"] == "global"
+    assert "#NAME?" in refused["message"]
     assert "confirm=true" in refused["message"]
-    assert fake.undone == 1
+    ctx.doc.NamedRanges.removeByName.assert_not_called()
 
-    with (
-        patch("plugin.calc.named_ranges.name_error_formula_cells", side_effect=[set(), {("Sheet1", 1, 0)}]),
-        patch("plugin.calc.named_ranges.named_ranges_with_token", return_value=set()),
-    ):
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 1, 0)], [])):
         confirmed = calc_tool("named_range_delete").execute_safe(ctx, name="TaxRate", confirm=True)
     assert confirmed["status"] == "ok"
     assert confirmed["refs_broken"] == 1
     assert confirmed["broken_cells"] == ["Sheet1.B1"]
     assert confirmed["warnings"][0]["code"] == "REFS_BROKEN"
+    ctx.doc.NamedRanges.removeByName.assert_called_once_with("TaxRate")
+
+    # Deleting a sheet-local name that shadows a global one rebinds rather than showing #NAME?.
+    local_nr = _nr("MyRate", "0.5")
+    sheet1 = _sheet("Sheet1", {"MyRate": local_nr})
+    sheet1.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    ctx_shadow = _workbook("Sheet1", [sheet1], {"MyRate": _nr("MyRate", "0.1")})
+    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Sheet1", 0, 0)], [])):
+        shadow_refused = calc_tool("named_range_delete").execute_safe(ctx_shadow, name="MyRate", scope="Sheet1")
+    assert shadow_refused["status"] == "error"
+    assert shadow_refused["code"] == "REFS_WOULD_BREAK"
+    assert "rebind" in shadow_refused["message"]
+    assert "#NAME?" not in shadow_refused["message"]

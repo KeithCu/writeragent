@@ -2210,7 +2210,7 @@ class _PivotTableProxy:
         Args:
             name (required): Name of the pivot table to delete.
 
-        Collection form: ``del wa.pivot_table[name]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (sheet); filter the items in Python.
+        Collection form: ``del wa.pivot_table[name]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (sheet).
         """
         name = _require_str_key(name)
         _check_keyed(call_host_tool("pivot_table_delete", name=name), name, lambda: call_host_tool("pivot_table_list"))
@@ -2596,6 +2596,15 @@ class _SheetProxy:
         """
         return _result(call_host_tool("sheet_create", sheet=sheet, position=position))
 
+    def delete(self, sheet: str, *, confirm: bool = False) -> _Item:
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would break unless confirm=true.
+
+        Args:
+            sheet (required): Name of the sheet to delete.
+            confirm (optional): Set true to delete even when formulas or named ranges would break (#REF! or #NAME?). When false, such a delete is refused and nothing changes.
+        """
+        return _result(call_host_tool("sheet_delete", sheet=sheet, confirm=confirm))
+
     def get_filter(self, range_name: list[str]) -> _Item:
         """Return active filter criteria and has_header for a range, or empty if none.
 
@@ -2674,12 +2683,12 @@ class _SheetProxy:
         return item
 
     def __delitem__(self, sheet: str) -> None:
-        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would turn into #REF! unless confirm=true.
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas or named ranges on other sheets would break unless confirm=true.
 
         Args:
             sheet (required): Name of the sheet to delete.
 
-        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (confirm); filter the items in Python.
+        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (confirm); use ``wa.sheet.delete(sheet, confirm=True)`` to pass them.
         """
         sheet = _require_str_key(sheet)
         _check_keyed(call_host_tool("sheet_delete", sheet=sheet), sheet, lambda: call_host_tool("sheet_list"))

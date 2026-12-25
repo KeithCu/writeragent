@@ -60,9 +60,10 @@ def test_delete_only_visible_sheet_refused_uno(ctx, doc):
     assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "HiddenTab"}).get("status") == "ok"
     assert _execute_calc_tool(doc, ctx, "sheet_hide", {"sheet": "HiddenTab", "visible": False}).get("status") == "ok"
 
-    res = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Sheet1"})
-    assert res.get("status") == "error" and res.get("code") == "INVALID_PARAM", res
-    assert "HiddenTab" in res.get("message", ""), res
+    for spelling in ("Sheet1", "sheet1"):
+        res = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": spelling})
+        assert res.get("status") == "error" and res.get("code") == "INVALID_PARAM", res
+        assert "HiddenTab" in res.get("message", ""), res
     assert doc.getSheets().hasByName("Sheet1")
     assert doc.getSheets().getByName("HiddenTab").getPropertyValue("IsVisible") is False
 
@@ -72,21 +73,35 @@ def test_delete_only_visible_sheet_refused_uno(ctx, doc):
 def test_delete_sheet_referenced_by_formula_requires_confirm_uno(ctx, doc):
     assert _execute_calc_tool(doc, ctx, "sheet_create", {"sheet": "Src"}).get("status") == "ok"
     sheets = doc.getSheets()
-    sheets.getByName("Src").getCellRangeByName("A1").setValue(25)
+    src = sheets.getByName("Src")
+    src.getCellRangeByName("A1").setValue(25)
+    src.getCellRangeByName("A2").setValue(10)
+    db_ranges = doc.DatabaseRanges
+    if db_ranges.hasByName("SrcDB"):
+        db_ranges.removeByName("SrcDB")
+    db_ranges.addNewByName("SrcDB", src.getCellRangeByName("A1:A2").getRangeAddress())
     sheet1 = sheets.getByName("Sheet1")
     sheet1.getCellRangeByName("B1").setFormula("=Src.A1*2")
+    sheet1.getCellRangeByName("B2").setFormula("=SUM(SrcDB)")
     doc.calculate()
     assert sheet1.getCellRangeByName("B1").getValue() == 50.0
+    assert sheet1.getCellRangeByName("B2").getValue() == 35.0
 
-    refused = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src"})
-    assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
-    assert "Sheet1.B1" in refused.get("details", {}).get("broken_cells", []), refused
-    assert sheets.hasByName("Src")
-    # Formula on Sheet1 must remain intact (not turned into #REF!).
-    assert "#REF!" not in sheet1.getCellRangeByName("B1").getFormula()
-    assert sheet1.getCellRangeByName("B1").getValue() == 50.0
+    try:
+        refused = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src"})
+        assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
+        broken = refused.get("details", {}).get("broken_cells", [])
+        assert "Sheet1.B1" in broken and "Sheet1.B2" in broken, refused
+        assert sheets.hasByName("Src")
+        # Formulas on Sheet1 must remain intact (not turned into #REF! or #NAME?).
+        assert "#REF!" not in sheet1.getCellRangeByName("B1").getFormula()
+        assert sheet1.getCellRangeByName("B1").getValue() == 50.0
+        assert sheet1.getCellRangeByName("B2").getValue() == 35.0
 
-    confirmed = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src", "confirm": True})
-    assert confirmed.get("status") == "ok", confirmed
-    assert not sheets.hasByName("Src")
-    assert confirmed.get("warnings", [{}])[0].get("code") == "REFS_BROKEN"
+        confirmed = _execute_calc_tool(doc, ctx, "sheet_delete", {"sheet": "Src", "confirm": True})
+        assert confirmed.get("status") == "ok", confirmed
+        assert not sheets.hasByName("Src")
+        assert confirmed.get("warnings", [{}])[0].get("code") == "REFS_BROKEN"
+    finally:
+        if db_ranges.hasByName("SrcDB"):
+            db_ranges.removeByName("SrcDB")

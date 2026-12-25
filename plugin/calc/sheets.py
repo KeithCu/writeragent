@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
-from plugin.calc.manipulator import delete_with_ref_guard, refs_to_sheet
+from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 
 log = logging.getLogger(__name__)
@@ -207,7 +207,7 @@ class DeleteSheet(ToolCalcSheetBase):
     name: str | None = "sheet_delete"
     description: str = (
         "Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, "
-        "or when formulas or named ranges on other sheets would turn into #REF! unless confirm=true."
+        "or when formulas or named ranges on other sheets would break unless confirm=true."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -217,7 +217,7 @@ class DeleteSheet(ToolCalcSheetBase):
                 "type": "boolean",
                 "default": False,
                 "description": (
-                    "Set true to delete even when formulas or named ranges would turn into #REF!. "
+                    "Set true to delete even when formulas or named ranges would break (#REF! or #NAME?). "
                     "When false, such a delete is refused and nothing changes."
                 ),
             },
@@ -232,6 +232,9 @@ class DeleteSheet(ToolCalcSheetBase):
 
         doc = ctx.doc
         sheet = _user_sheet(doc, sheet_name, "delete")
+        # Calc looks sheets up case-insensitively; use the real tab name so the
+        # visibility check below cannot count this sheet as a second visible tab.
+        sheet_name = str(sheet.getName())
         sheets = doc.getSheets()
         agent_names = filter_agent_sheet_names(sheets.getElementNames())
         if len(agent_names) <= 1:
@@ -248,6 +251,7 @@ class DeleteSheet(ToolCalcSheetBase):
                 )
 
         target_idx = int(sheet.getRangeAddress().Sheet)
+        broken, broken_names = refs_to_sheet(doc, target_idx, sheet_name)
 
         def _mutate() -> dict[str, Any]:
             sheets.removeByName(sheet_name)
@@ -255,18 +259,20 @@ class DeleteSheet(ToolCalcSheetBase):
             return {"message": f"Sheet '{sheet_name}' deleted."}
 
         # ScUndoDeleteTab::Undo (sc/source/ui/undo/undotab.cxx:384) restores the
-        # deleted sheet but does not reverse SetTabDeleted on other sheets' formulas,
-        # so scan references via XFormulaTokens before deleting.
-        result = delete_with_ref_guard(
-            doc,
+        # deleted sheet, but formulas on other sheets keep #REF! when another sheet
+        # follows the deleted one, so references are pre-scanned via XFormulaTokens.
+        result = confirm_or_refuse_delete(
             tool_name="sheet_delete",
-            action_desc=f"Deleting sheet '{sheet_name}'",
-            error_token="#REF!",
             confirm=confirm,
             mutate=_mutate,
-            find_broken_before=lambda: refs_to_sheet(doc, target_idx),
+            broken=broken,
+            broken_names=broken_names,
+            would_break_msg=lambda what: f"Deleting sheet '{sheet_name}' would break {what}.",
+            now_broken_msg=lambda what: (
+                f"{what} are now broken. Ctrl+Z restores the deleted sheet, "
+                "but formulas on other sheets may keep #REF!."
+            ),
             extra_details={"sheet": sheet_name},
-            undo_note_override="Ctrl+Z restores the deleted sheet, but formulas on other sheets keep #REF!.",
         )
         return make_tool_ok(**result)
 
