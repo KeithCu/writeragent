@@ -529,3 +529,27 @@ def test_comment_workflow_create_multiline_survives_docx_roundtrip_uno(ctx, doc)
     with reloaded_as_docx(ctx, doc) as reloaded:
         reloaded_ctx = TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native")
         assert CommentCheckStop().execute(reloaded_ctx)["should_stop"] is True
+
+
+@native_test
+@with_native_doc("writer")
+def test_comment_delete_by_author_cascades_replies_and_counts_uno(ctx, doc):
+    """Deleting by author removes other authors' replies to those comments and reports both counts."""
+    set_body_text(doc, "First clause. Second clause.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    ann = AddComment().execute(tool_ctx, content="Ann root", search="First clause", author="Ann", occurrence=0)
+    assert ann["status"] == "ok", ann
+    bob = AddComment().execute(tool_ctx, content="Bob reply", parent_name=ann["name"], author="Bob")
+    assert bob["status"] == "ok", bob
+    carol = AddComment().execute(tool_ctx, content="Carol standalone", search="Second clause", author="Carol", occurrence=0)
+    assert carol["status"] == "ok", carol
+
+    deleted = CommentDelete().execute(tool_ctx, author="Ann")
+    assert deleted["status"] == "ok", deleted
+    assert deleted["deleted"] == 2, deleted
+    assert deleted["replies_deleted"] == 1, deleted
+    assert "1 comment and 1 reply by someone else" in deleted["message"], deleted
+
+    remaining = CommentList().execute(tool_ctx, start_index=0, max_comments=50)["comments"]
+    assert [c["author"] for c in remaining] == ["Carol"], remaining

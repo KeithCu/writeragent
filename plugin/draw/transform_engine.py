@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
 from plugin.draw.layouts import layout_id
 from plugin.draw.transform_schema import (
     EDIT_TEXT_RE,
@@ -379,7 +379,7 @@ class SlideCommandEngine:
     def __init__(self, tctx: ToolContext) -> None:
         self.tctx = tctx
         self.doc = tctx.doc
-        self.bridge = DrawBridge(self.doc)
+        self.bridge = DrawBridge(self.doc, ctx=self.tctx.ctx)
         self.pages = self.bridge.get_pages()
         raw_current = (
             tctx.active_page_index
@@ -601,13 +601,16 @@ class SlideCommandEngine:
         return None
 
     def _move_slide(self, from_idx: int, to_idx: int) -> str | None:
-        if self.bridge.move_slide(from_idx, to_idx):
+        try:
+            moved = self.bridge.move_slide(from_idx, to_idx)
+        except SlideMoveUnsupportedError as exc:
+            return self._fail(str(exc))
+        if moved:
             self.pages = self.bridge.get_pages()
             self.current_slide = _current_after_move(self.current_slide, from_idx, to_idx)
             self.applied.append("MoveSlide:%d->%d" % (from_idx, to_idx))
             return None
-        else:
-            return self._fail("MoveSlide failed %d -> %d" % (from_idx, to_idx))
+        return self._fail("MoveSlide failed %d -> %d" % (from_idx, to_idx))
 
     def _set_layout(self, layout_id: int | None, key: str) -> str | None:
         # Unknown/invalid layout ids are rejected by validate_slide_commands before this runs.

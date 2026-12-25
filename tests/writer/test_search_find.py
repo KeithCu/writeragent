@@ -14,6 +14,7 @@ from plugin.writer.search_normalize import (
     normalize_search_string_for_find,
     prepare_old_content,
 )
+from plugin.writer import search_find
 from plugin.writer.search_find import (
     _compare_normalize_with_spans,
     _paragraph_matches_part,
@@ -521,3 +522,96 @@ def test_paragraph_matches_part_multi_line_part_ignores_spaces_beside_breaks():
     assert _paragraph_matches_part("bar\n foo\nB", " foo\nB", exact, tail=True) == (True, 4)
     assert _paragraph_matches_part("one\ntwo \n rest", "one\ntwo", exact, head=True) == (True, 7)
     assert _paragraph_matches_part("one\ntwo\n rest", "one\ntwo ", exact, head=True)[0] is False
+
+
+def test_occurrence_and_first_range_skip_index_hits_and_error_when_only_in_index():
+    from plugin.writer.search_find import (
+        MatchOnlyInIndex,
+        find_first_range,
+        occurrence_range_or_error,
+    )
+
+    toc_hit = MagicMock(name="toc_hit")
+    body_hit = MagicMock(name="body_hit")
+    second_body_hit = MagicMock(name="second_body_hit")
+    toc_hit.getString.return_value = "Budget plan"
+    body_hit.getString.return_value = "Budget plan"
+    second_body_hit.getString.return_value = "Budget plan"
+
+    doc = MagicMock()
+    doc.getDocumentIndexes.return_value.hasElements.return_value = True
+    index_hits = {toc_hit}
+
+    def fake_enclosing_index(rng):
+        return MagicMock() if rng in index_hits else None
+
+    with patch("plugin.writer.edit_locks.enclosing_index", side_effect=fake_enclosing_index), \
+         patch("plugin.writer.search_find.uno_same", return_value=False):
+        # 1. TOC hit before body hits: occurrence=0 gets first body hit, occurrence=1 gets second.
+        doc.findFirst.return_value = toc_hit
+        doc.findNext.side_effect = [body_hit, second_body_hit, None]
+        found0, err0, mode0 = occurrence_range_or_error(doc, "Budget plan", 0, subject="search")
+        assert found0 is body_hit and err0 is None
+        assert mode0.skipped_index_matches == 1
+        payload: dict[str, object] = {"status": "ok", "message": "Comment added."}
+        mode0.apply_result_fields(payload)
+        assert payload["skipped_index_matches"] == 1
+        assert "Skipped 1 match in a table of contents / index." in str(payload["message"])
+
+        doc.findNext.side_effect = [body_hit, second_body_hit, None]
+        found1, err1, mode1 = occurrence_range_or_error(doc, "Budget plan", 1, subject="search")
+        assert found1 is second_body_hit and err1 is None and mode1.skipped_index_matches == 1
+
+        # Out of range notes skipped index match(es).
+        doc.findNext.side_effect = [body_hit, None]
+        found_oor, err_oor, _mode_oor = occurrence_range_or_error(doc, "Budget plan", 1, subject="search")
+        assert found_oor is None and err_oor is not None
+        assert err_oor["code"] == "OCCURRENCE_OUT_OF_RANGE"
+        assert "skipped 1 match in a table of contents / index" in err_oor["message"]
+
+        # find_first_range returns the body hit instead of the TOC hit.
+        doc.findNext.side_effect = [body_hit, None]
+        assert find_first_range(doc, "Budget plan") is body_hit
+
+        # 2. Every match is inside an index: error says so with DOCUMENT_INDEX,
+        # mode keeps the deduplicated skip count, and allow_index_fallback selects it.
+        toc_text = MagicMock()
+        toc_text.compareRegionStarts.return_value = 0
+        toc_hit.getText.return_value = toc_text
+        doc.findFirst.return_value = toc_hit
+        doc.findNext.side_effect = None
+        doc.findNext.return_value = None
+        with patch("plugin.writer.search_find.uno_same", return_value=True):
+            found_idx, err_idx, mode_idx = occurrence_range_or_error(doc, "Table of Contents", 0, subject="search")
+            assert found_idx is None and err_idx is not None
+            assert err_idx["code"] == "DOCUMENT_INDEX"
+            assert "table of contents / index" in err_idx["message"]
+            assert "manual line break" in err_idx["message"]
+            assert mode_idx.skipped_index_matches == 1
+
+            found_fb, err_fb, mode_fb = occurrence_range_or_error(
+                doc, "Table of Contents", 0, subject="search_text", allow_index_fallback=True
+            )
+            assert found_fb is toc_hit and err_fb is None
+            assert mode_fb.skipped_index_matches == 0
+
+            with pytest.raises(MatchOnlyInIndex) as exc_info:
+                find_first_range(doc, "Table of Contents")
+            assert exc_info.value.mode.skipped_index_matches == 1
+
+
+def test_skipped_index_hits_are_not_compared_pairwise():
+    toc_hits = [MagicMock(name=f"toc{i}") for i in range(6)]
+    body_hit = MagicMock(name="body")
+    for hit in (*toc_hits, body_hit):
+        hit.getString.return_value = "Budget plan"
+    doc = MagicMock()
+    doc.getDocumentIndexes.return_value.hasElements.return_value = True
+    doc.findFirst.return_value = toc_hits[0]
+    doc.findNext.side_effect = [*toc_hits[1:], body_hit]
+    with patch("plugin.writer.edit_locks.enclosing_index", side_effect=lambda r: MagicMock() if r in toc_hits else None), \
+         patch.object(search_find, "uno_same", return_value=False), \
+         patch.object(search_find, "same_range", wraps=search_find.same_range) as spy:
+        found, mode = search_find.find_occurrence_range(doc, "Budget plan")
+    assert found is body_hit and mode.skipped_index_matches == 6
+    assert spy.call_count < len(toc_hits)

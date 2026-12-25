@@ -23,9 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import TrackedDeletions, iter_elements, with_view_cursor_left_body_locked
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
-from plugin.framework.errors import reraise_if_disposed, uno_read
+from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
-from plugin.framework.uno_context import uno_same
 from plugin.writer import edit_locks
 from plugin.writer.match_location import LocationLabeler, enclosing_paragraph_text
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -33,6 +32,7 @@ from plugin.writer.search_find import (
     find_replaceable_ranges,
     find_text_ranges,
     iter_descriptor_hits_with_text,
+    same_range,
     search_descriptor,
 )
 from plugin.writer.search_miss import TRACKED_DELETION_HINT
@@ -67,25 +67,10 @@ _EDIT_VIA_INDEX = "index row: edit the heading, then update the index"
 _EDIT_VIA_UNADDRESSABLE = "apply_content with wider old_content"
 
 
-def _same_range(left: Any, right: Any) -> bool:
-    """True when *left* and *right* span the same start and end in the same XText."""
-    left_text = uno_read(lambda: left.getText(), None)
-    right_text = uno_read(lambda: right.getText(), None)
-    if left_text is None or right_text is None:
-        return False
-    if not uno_read(lambda: uno_same(left_text, right_text), False):
-        return False
-    return uno_read(
-        lambda: left_text.compareRegionStarts(left.getStart(), right.getStart()) == 0
-        and left_text.compareRegionStarts(left.getEnd(), right.getEnd()) == 0,
-        False,
-    )
-
-
 def _match_occurrence(found: Any, replaceable_ranges: list[Any]) -> int | None:
     """0-based index of *found* in apply_content's replaceable match list, or None."""
     for idx, cand in enumerate(replaceable_ranges):
-        if _same_range(found, cand):
+        if same_range(found, cand):
             return idx
     return None
 
