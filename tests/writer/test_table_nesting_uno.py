@@ -11,7 +11,17 @@ from plugin.tests.testing_utils import native_writer_tool_context, with_native_d
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.page import REGION_PROPS, PageSetHeaderFooterText
 from plugin.writer.specialized.tables import TableInsert
-from tests.writer.doc_builders import body_structure, insert_named_table, reject_all_changes, reloaded_as_docx
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_structure,
+    insert_named_table,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    reloaded_as_docx,
+    review_mode,
+)
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 _TWO_APART = ["TextTable", "Paragraph:", "TextTable", "Paragraph:"]
 
@@ -82,6 +92,137 @@ def test_table_insert_after_table_stays_apart_in_docx_uno(ctx: Any, doc: Any) ->
         res = TableInsert().execute(tctx, rows=1, columns=1, parent="Host", cell="A1")
         assert res["status"] == "ok", res
     assert body_structure(host.getCellByName("A1")) == ["Paragraph:a", *_TWO_APART]
+
+
+def _rows(table: Any) -> list[tuple[str, bool]]:
+    """Text and ``HasTextChangesOnly`` (False for a row that is itself a tracked change) of each one-cell row."""
+    rows = table.getRows()
+    return [
+        (table.getCellByPosition(0, idx).getString(), rows.getByIndex(idx).getPropertyValue("HasTextChangesOnly"))
+        for idx in range(rows.getCount())
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_insert_after_older_table_undoes_and_rejects_cleanly_uno(ctx: Any, doc: Any) -> None:
+    """The older table's empty last row, another author's change, and the body all stay as they were."""
+    text = doc.getText()
+    text.setString("Intro")
+    # The first author in the document is not the one recording the table.
+    with recording_as(doc, ctx, "Alice"):
+        text.insertString(text.getEnd(), " edit", False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    host = insert_named_table(doc, "Host", 2, 1, {"A1": "a"})
+    text.insertString(text.getEnd(), "Tail", False)
+    cell = host.getCellByName("A1")
+    nested = doc.createInstance("com.sun.star.text.TextTable")
+    nested.initialize(2, 1)
+    cell.insertTextContent(cell.getEnd(), nested, False)
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def state() -> Any:
+        return body_structure(text), body_structure(cell), _rows(host), _rows(nested), list_redlines(doc)
+
+    before = state()
+    assert before[0] == ["Paragraph:Intro edit", "TextTable", "Paragraph:Tail"]
+    assert [row[1] for row in before[2] + before[3]] == [True] * 4
+
+    def insert_in_body() -> None:
+        caret = text.createTextCursor()
+        caret.gotoEnd(False)
+        caret.gotoStartOfParagraph(False)
+        doc.getCurrentController().getViewCursor().gotoRange(caret, False)
+        assert TableInsert().execute(tctx, rows=1, columns=1, data=[["b"]])["status"] == "ok"
+
+    def insert_in_cell() -> None:
+        assert TableInsert().execute(tctx, rows=1, columns=1, parent="Host", cell="A1")["status"] == "ok"
+
+    def apply_before(content: str) -> None:
+        res = ApplyDocumentContent().execute(
+            tctx, content=[content], target="search", old_content="Tail", position="before"
+        )
+        assert res.get("status") == "ok", res
+
+    head, tail = before[0][:2], before[0][2:]
+    added = ["Paragraph:", "TextTable"]
+    writes = [
+        ("table_insert", insert_in_body, added),
+        ("table_insert nested", insert_in_cell, None),
+        ("one table", lambda: apply_before(_table("b")), added),
+        ("two tables", lambda: apply_before(_table("b") + _table("c")), added * 2),
+        ("table and text", lambda: apply_before(_table("b") + "<p>c</p>"), [*added, "Paragraph:c"]),
+    ]
+    for mode in ("off", "record"):
+        for name, write, inserted in writes:
+            with review_mode(mode):
+                doc.setPropertyValue("RecordChanges", mode == "off")
+                write()
+                doc.setPropertyValue("RecordChanges", False)
+            if inserted is None:
+                assert body_structure(cell) == ["Paragraph:a", *_TWO_APART], (mode, name)
+            else:
+                assert body_structure(text) == [*head, *inserted, *tail], (mode, name)
+            new = list_redlines(doc)[len(before[4]):]
+            assert new and all(rl["type"] == "Insert" and rl["RedlineAuthor"] != "Alice" for rl in new), (mode, name, new)
+            assert (_rows(host)[1:], _rows(nested)) == (before[2][1:], before[3]), (mode, name)
+            doc.getUndoManager().undo()
+            assert state() == before, (mode, name)
+
+    accept_all_changes(doc, ctx)
+    before = state()
+    for mode in ("off", "record"):
+        for name, write, _inserted in writes:
+            with review_mode(mode):
+                doc.setPropertyValue("RecordChanges", mode == "off")
+                write()
+                write()
+                doc.setPropertyValue("RecordChanges", False)
+            reject_all_changes(doc, ctx)
+            assert state() == before, (mode, name)
+
+    # Reject must not take the row whose only text is itself a pending insertion.
+    doc.setPropertyValue("RecordChanges", True)
+    last = host.getCellByName("A2")
+    last.insertString(last.createTextCursor(), "typed", False)
+    insert_in_body()
+    doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    assert body_structure(text) == before[0]
+    assert [row[0] for row in _rows(host)] == [row[0] for row in before[2]]
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_after_another_authors_pending_table_keeps_their_insertion_whole_uno(ctx: Any, doc: Any) -> None:
+    text = doc.getText()
+    text.setString("Tail")
+
+    def to_tail() -> None:
+        caret = text.createTextCursor()
+        caret.gotoEnd(False)
+        caret.gotoStartOfParagraph(False)
+        doc.getCurrentController().getViewCursor().gotoRange(caret, False)
+
+    for recording in (True, False):
+        with recording_as(doc, ctx, "Alice"):
+            theirs = doc.createInstance("com.sun.star.text.TextTable")
+            theirs.initialize(2, 1)
+            text.insertTextContent(text.getStart(), theirs, False)
+            theirs.getCellByName("A1").setString("q")
+        before = body_structure(text), _rows(theirs), list_redlines(doc)
+        assert before[0] == ["TextTable", "Paragraph:Tail"]
+        to_tail()
+        doc.setPropertyValue("RecordChanges", recording)
+        res = TableInsert().execute(native_writer_tool_context(doc, ctx), rows=1, columns=1, data=[["b"]])
+        doc.setPropertyValue("RecordChanges", False)
+        assert res["status"] == "ok", res
+        assert _rows(theirs) == before[1], recording
+        assert [rl for rl in list_redlines(doc) if rl["RedlineAuthor"] == "Alice"] == before[2], recording
+        doc.getUndoManager().undo()
+        assert (body_structure(text), _rows(theirs), list_redlines(doc)) == before, recording
+        reject_all_changes(doc, ctx)
+        assert body_structure(text) == ["Paragraph:Tail"], recording
 
 
 @native_test

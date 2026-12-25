@@ -17,12 +17,15 @@ from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
     get_string_without_tracked_deletions,
+    held_redlines,
     is_text_table,
     iter_elements,
     iter_portions,
+    redline_endpoints,
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import create_property_value, supports_service
+from . import record_changes
 
 
 def table_parent_text(table: Any) -> Any:
@@ -64,17 +67,60 @@ class TablesKeptApart:
             return
         # Compare the objects: a replace can give a new table the name of the one it replaced.
         added = [table for name, table in self._tables().items() if table != self._before.get(name)]
+        recording = record_changes.is_recording_changes(self._model)
         seen: list[Any] = []
         for table in added:
             if table in seen:
                 continue
             text = table_parent_text(table)
             elements = list(iter_elements(text.createEnumeration()))
-            for prev, el in zip(elements, elements[1:]):
+            # Last pair first, so the element after *el* is a paragraph when a pair is separated.
+            for prev, el in reversed(list(zip(elements, elements[1:]))):
                 if is_text_table(prev) and is_text_table(el) and (prev in added or el in added):
-                    # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
-                    text.insertTextContentBefore(self._model.createInstance("com.sun.star.text.Paragraph"), el)
+                    self._separate(text, el, recording=recording, after_old=prev not in added)
             seen.extend(el for el in elements if is_text_table(el))
+
+    def _separate(self, text: Any, table: Any, *, recording: bool, after_old: bool) -> None:
+        """Insert an empty paragraph before *table*; *after_old* means the table before it is not a new one.
+
+        LibreOffice records or splits the change here from the last cell of the table before
+        (``DocumentContentOperationsManager::AppendTextNode``,
+        sw/source/core/doc/DocumentContentOperationsManager.cxx), so an old table needs care:
+
+        - One that is no pending insertion: recording would change its last row in ways Undo cannot
+          restore (``GetAllValidRanges``, sw/source/core/doc/docredln.cxx), and Reject could delete
+          the row. The paragraph goes in unrecorded, then it and *table* are marked as one insertion.
+        - One that the same author has pending: a recorded paragraph folds into that insertion.
+        - One that is pending otherwise: any paragraph would split that insertion, and Reject would
+          leave part of the table behind, so the two tables stay touching.
+        """
+        mark: str | None = None
+        if after_old:
+            before = own = None
+            for rl in held_redlines(self._model.getRedlines()):
+                if rl.getPropertyValue("RedlineType") == "Insert":
+                    start, end = redline_endpoints(rl)
+                    if end == table:
+                        before = rl.getPropertyValue("RedlineAuthor")
+                    elif start == table:
+                        own = rl.getPropertyValue("RedlineAuthor")
+            if before is not None and not (recording and own == before):
+                return
+            if before is None:
+                # None when nothing was recorded, or when an earlier insertion runs across the table.
+                mark = own
+        with record_changes.record_changes(self._model, recording and mark is None):
+            # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
+            text.insertTextContentBefore(self._model.createInstance("com.sun.star.text.Paragraph"), table)
+        if mark is None:
+            return
+        elements = list(iter_elements(text.createEnumeration()))
+        at = elements.index(table)
+        cursor = text.createTextCursorByRange(elements[at - 1].getStart())
+        cursor.gotoRange(elements[at + 1].getStart(), True)
+        # Without an author, makeRedline credits the first author in the document
+        # (SwUnoCursorHelper::makeRedline, sw/source/core/unocore/unocrsrhelper.cxx).
+        cursor.makeRedline("Insert", (create_property_value("RedlineAuthor", mark),))
 
 
 def _container_xtext(obj: Any) -> Any | None:
