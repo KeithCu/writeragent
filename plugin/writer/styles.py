@@ -32,7 +32,7 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action
+from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
@@ -47,7 +47,7 @@ from plugin.framework.errors import (
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.uno_context import create_property_value, get_toolkit
 from plugin.writer.recorded_edit import flag_style_unreviewed
-from .page import copy_page_style, get_page_style_properties
+from .page import copy_page_style, flag_page_style_undo_cleared, get_page_style_properties
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
 from .style_copy import copy_direct_style_properties
 from .style_values import (
@@ -918,6 +918,7 @@ class StyleClone(ToolWriterStyleBase):
         if style_family.hasByName(new_name):
             return self._tool_error("Style '%s' already exists in %s." % (new_name, family), code="INVALID_PARAM")
 
+        undo_before = undo_titles(doc) if family == "PageStyles" else None
         with WriterCompoundUndo(doc, _("WriterAgent: Clone style")):
             if family == "PageStyles":
                 stats = copy_page_style(doc, style_name, new_name)
@@ -934,6 +935,8 @@ class StyleClone(ToolWriterStyleBase):
             **stats,
         }
         flag_style_unreviewed(result, doc)
+        if family == "PageStyles":
+            flag_page_style_undo_cleared(result, doc, undo_before)
         return result
 
 

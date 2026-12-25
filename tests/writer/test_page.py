@@ -3,10 +3,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.i18n import _ as tr
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import write_report
 
 from plugin.writer.page import (
+    PAGE_STYLE_UNDO_CLEARED_WARNING,
     PageGetHeaderFooterText,
     PageGetStyleProperties,
     PageReplaceHeaderFooterText,
@@ -16,6 +18,7 @@ from plugin.writer.page import (
     _disable_blocked_by_content,
     _region_graphics_report,
     _region_holds_content,
+    flag_page_style_undo_cleared,
     mirrored_region_message,
     region_mirrors_shared,
     _scan_region_content,
@@ -1691,3 +1694,109 @@ def test_page_set_columns_noop_when_spacing_omitted_and_count_matches() -> None:
     }
     text_columns.setColumnCount.assert_not_called()
     style.setPropertyValue.assert_not_called()
+
+
+def test_copy_page_style_enables_header_and_footer_before_copying_direct_props() -> None:
+    events: list[tuple[str, object]] = []
+    src_text = MagicMock()
+    src_text.getString.return_value = ""
+    src_text.createEnumeration.return_value = _enum_of([])
+
+    source = MagicMock()
+    source.getParentStyle.return_value = ""
+
+    def _src_prop(name: str):
+        if name in ("HeaderIsOn", "FooterIsOn"):
+            return True
+        if name in ("FirstIsShared", "HeaderIsShared", "FooterIsShared"):
+            return False
+        if name in ("HeaderText", "FooterText", "HeaderTextFirst", "FooterTextFirst", "HeaderTextLeft", "FooterTextLeft"):
+            return src_text
+        return 0
+
+    source.getPropertyValue.side_effect = _src_prop
+
+    clone = MagicMock()
+    clone.setPropertyValue.side_effect = lambda name, val: events.append(("set", (name, val)))
+    clone.getPropertyValue.return_value = MagicMock()
+
+    family = MagicMock()
+    family.hasByName.side_effect = lambda name: name == "Src"
+    family.getByName.return_value = source
+
+    doc = MagicMock()
+    doc.getStyleFamilies.return_value.getByName.return_value = family
+    doc.createInstance.return_value = clone
+    doc.getDrawPage.return_value.getCount.return_value = 0
+
+    def _fake_copy_direct(src, dst):
+        events.append(("copy_direct", None))
+        return [], []
+
+    with patch("plugin.writer.page.copy_direct_style_properties", side_effect=_fake_copy_direct):
+        copy_page_style(doc, "Src", "Dst")
+
+    assert events[:3] == [
+        ("set", ("HeaderIsOn", True)),
+        ("set", ("FooterIsOn", True)),
+        ("copy_direct", None),
+    ]
+
+
+def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
+    expected = tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    # Cleared: prior steps -> empty stack.
+    doc_cleared = MagicMock()
+    doc_cleared.getUndoManager().getAllUndoActionTitles.return_value = ()
+    res: dict[str, object] = {"status": "ok"}
+    flag_page_style_undo_cleared(res, doc_cleared, ("Typing",))
+    assert res["warning"] == expected
+
+    # Empty before -> no warning.
+    res_empty_before: dict[str, object] = {"status": "ok"}
+    flag_page_style_undo_cleared(res_empty_before, doc_cleared, ())
+    assert "warning" not in res_empty_before
+
+    # Unreadable after -> no warning.
+    doc_unreadable = MagicMock()
+    doc_unreadable.getUndoManager().getAllUndoActionTitles.side_effect = RuntimeError("fail")
+    res_unreadable: dict[str, object] = {"status": "ok"}
+    flag_page_style_undo_cleared(res_unreadable, doc_unreadable, ("Typing",))
+    assert "warning" not in res_unreadable
+
+    # Still has steps after -> no warning unless cleared=True.
+    doc_kept = MagicMock()
+    doc_kept.getUndoManager().getAllUndoActionTitles.return_value = ("Typing",)
+    res_kept: dict[str, object] = {"status": "ok"}
+    flag_page_style_undo_cleared(res_kept, doc_kept, ("Typing",))
+    assert "warning" not in res_kept
+    flag_page_style_undo_cleared(res_kept, doc_kept, (), cleared=True)
+    assert res_kept["warning"] == expected
+
+    # PageSetStyleProperties warns when undo is emptied, silent on no-op.
+    style = MagicMock()
+    doc = MagicMock()
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    ctx = SimpleNamespace(doc=doc)
+    res_props = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=20)
+    assert res_props["status"] == "ok"
+    assert res_props["warning"] == expected
+
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ("Typing",)]
+    res_noop = PageSetStyleProperties().execute(ctx, style="Standard")
+    assert res_noop["status"] == "ok"
+    assert "warning" not in res_noop
+
+    # PageSetColumns warns when undo is emptied.
+    text_columns = MagicMock()
+    text_columns.getColumnCount.return_value = 1
+    col1 = MagicMock(RightMargin=0, LeftMargin=0)
+    col2 = MagicMock(RightMargin=0, LeftMargin=0)
+    text_columns.getColumns.return_value = (col1, col2)
+    style.getPropertyValue.return_value = text_columns
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_cols = PageSetColumns().execute(ctx, style="Standard", column_count=2, spacing_mm=5)
+    assert res_cols["status"] == "ok"
+    assert res_cols["warning"] == expected

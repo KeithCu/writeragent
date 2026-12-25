@@ -20,6 +20,7 @@ import uno
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
+from plugin.framework.i18n import _ as tr
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -38,14 +39,17 @@ from plugin.writer.images.image_tools import (
     insert_image_into_header_footer,
 )
 from plugin.writer.page import (
+    PAGE_STYLE_UNDO_CLEARED_WARNING,
     PageGetHeaderFooterText,
     PageReplaceHeaderFooterText,
+    PageSetColumns,
     PageSetHeaderFooterText,
     PageSetStyleProperties,
     _scan_region_content,
     copy_page_style,
     resolve_page_style,
 )
+from plugin.writer.styles import StyleClone
 from com.sun.star.drawing.FillStyle import NONE as FILL_NONE, SOLID
 from com.sun.star.style.BreakType import NONE, PAGE_BEFORE
 from com.sun.star.text import GraphicCrop
@@ -1843,3 +1847,87 @@ def test_page_insert_break_with_style_and_restart_is_one_undo_step_uno(ctx, doc)
     assert para_cur.getPropertyValue("BreakType") == NONE
     assert not para_cur.getPropertyValue("PageDescName")
     assert (para_cur.getPropertyValue("PageNumberOffset") or 0) == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_clone_page_style_keeps_first_and_left_headers_uno(ctx, doc):
+    """Cloning a page style keeps FirstIsShared/HeaderIsShared/FooterIsShared and distinct region texts."""
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    name = _style_name(doc)
+    src = styles.getByName(name)
+    src.setPropertyValue("HeaderIsOn", True)
+    src.setPropertyValue("FooterIsOn", True)
+    src.setPropertyValue("FirstIsShared", False)
+    src.setPropertyValue("HeaderIsShared", False)
+    src.setPropertyValue("FooterIsShared", False)
+    src.getPropertyValue("HeaderText").setString("SHARED")
+    src.getPropertyValue("HeaderTextFirst").setString("FIRST")
+    src.getPropertyValue("HeaderTextLeft").setString("LEFT_HDR")
+    src.getPropertyValue("FooterText").setString("FOOT")
+    src.getPropertyValue("FooterTextFirst").setString("FIRST_FOOT")
+    src.getPropertyValue("FooterTextLeft").setString("LEFT_FOOT")
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = StyleClone().execute(tctx, style=name, new_style="Copy", family="PageStyles")
+    assert res["status"] == "ok", res
+
+    clone = styles.getByName("Copy")
+    assert clone.getPropertyValue("HeaderIsOn") is True
+    assert clone.getPropertyValue("FooterIsOn") is True
+    assert clone.getPropertyValue("FirstIsShared") is False
+    assert clone.getPropertyValue("HeaderIsShared") is False
+    assert clone.getPropertyValue("FooterIsShared") is False
+    assert clone.getPropertyValue("HeaderText").getString() == "SHARED"
+    assert clone.getPropertyValue("HeaderTextFirst").getString() == "FIRST"
+    assert clone.getPropertyValue("HeaderTextLeft").getString() == "LEFT_HDR"
+    assert clone.getPropertyValue("FooterText").getString() == "FOOT"
+    assert clone.getPropertyValue("FooterTextFirst").getString() == "FIRST_FOOT"
+    assert clone.getPropertyValue("FooterTextLeft").getString() == "LEFT_FOOT"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
+    """page_set_style_properties, page_set_columns, and page style_clone warn when they clear prior undo steps."""
+    expected_warning = tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    name = _style_name(doc)
+    body = doc.getText()
+
+    # Empty undo stack before: no warning.
+    doc.getUndoManager().clear()
+    res_empty = PageSetStyleProperties().execute(tctx, style=name, left_margin_mm=22)
+    assert res_empty["status"] == "ok", res_empty
+    assert "warning" not in res_empty, res_empty
+
+    # 1. page_set_style_properties with prior edit -> clears undo and warns.
+    body.insertString(body.getEnd(), "edit1 ", False)
+    assert undo_titles(doc)
+    res_props = PageSetStyleProperties().execute(tctx, style=name, left_margin_mm=25)
+    assert res_props["status"] == "ok", res_props
+    assert undo_titles(doc) == ()
+    assert res_props.get("warning") == expected_warning, res_props
+
+    # No-op page_set_style_properties preserves undo and does not warn.
+    body.insertString(body.getEnd(), "edit_noop ", False)
+    before_noop = undo_titles(doc)
+    assert before_noop
+    res_noop = PageSetStyleProperties().execute(tctx, style=name)
+    assert res_noop["status"] == "ok", res_noop
+    assert undo_titles(doc) == before_noop
+    assert "warning" not in res_noop, res_noop
+
+    # 2. page_set_columns with prior edit -> clears undo and warns.
+    res_cols = PageSetColumns().execute(tctx, style=name, column_count=2, spacing_mm=5)
+    assert res_cols["status"] == "ok", res_cols
+    assert undo_titles(doc) == ()
+    assert res_cols.get("warning") == expected_warning, res_cols
+
+    # 3. style_clone(family=PageStyles) with prior edit -> clears undo and warns.
+    body.insertString(body.getEnd(), "edit3 ", False)
+    assert undo_titles(doc)
+    res_clone = StyleClone().execute(tctx, style=name, new_style="UndoClone", family="PageStyles")
+    assert res_clone["status"] == "ok", res_clone
+    assert undo_titles(doc) == ()
+    assert res_clone.get("warning") == expected_warning, res_clone
