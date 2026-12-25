@@ -13,6 +13,7 @@ import threading
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from time import sleep
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -154,6 +155,20 @@ def test_timed_out_cell_that_ends_late_leaves_the_prior_result(monkeypatch: pyte
     late = sandbox_run("import time\nresult = time.sleep(1.5)", session_id=sid, timeout_sec=1)
     assert late["code"] == "EXECUTION_TIMEOUT"
     assert sandbox_run("result", session_id=sid)["result"] == 7
+
+
+def test_figure_a_timed_out_cell_opens_late_is_not_the_next_cells_value(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
+    """pyplot is shared by every session, so a figure left open would be what another workbook's cell returns."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    refuse_sigalrm(monkeypatch)
+
+    def slow_plot() -> None:
+        sleep(1.5)
+        plt.figure().add_subplot()
+
+    late = sandbox_run("slow_plot()", bindings={"slow_plot": slow_plot}, session_id="calc:late-figure", timeout_sec=1)
+    assert late["code"] == "EXECUTION_TIMEOUT"
+    assert sandbox_run("x = 5", session_id="calc:other-book")["result"] == 5
 
 
 def test_run_sandboxed_code_injects_bindings():

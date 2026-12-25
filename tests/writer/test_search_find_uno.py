@@ -8,13 +8,23 @@ from __future__ import annotations
 
 from typing import Any
 
+from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import iter_annotations, iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from plugin.writer.search_find import find_anchor_span, find_first_range
-from tests.writer.doc_builders import body_elements
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
+from plugin.writer.edit_locks import enclosing_index
+from plugin.writer.page import PageInsertBreak
+from plugin.writer.search import SearchInDocument
+from plugin.writer.search_find import find_anchor_span, find_first_range, find_occurrence_range
+from plugin.writer.specialized.comments import AddComment
+from plugin.writer.specialized.embedded import EmbeddedInsert
+from plugin.writer.specialized.fields import FieldsInsert
+from plugin.writer.specialized.footnotes import FootnotesInsert
+from plugin.writer.specialized.indexes import IndexesCreate, IndexesUpdateAll
+from plugin.writer.specialized.textframes import FrameInsert
+from tests.writer.doc_builders import body_elements, body_paragraphs, reset_body
 
 
 def _insert_author_field(doc: Any, text: Any, cur: Any, content: str = "Ann Lee") -> None:
@@ -175,3 +185,132 @@ def test_end_anchor_whole_paragraph_advances_mode_past_start_span_uno(ctx: Any, 
     cursor, miss_kind, _mode = find_anchor_span(doc, "Name: Ann Lee.", "Name: Ann Lee.")
     assert miss_kind is None and cursor is not None
     assert normalize_linebreaks(cursor.getString()) == "Name: Ann Lee.\nname: Ann Lee."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_tools_skip_table_of_contents_and_error_when_only_in_index_uno(ctx: Any, doc: Any) -> None:
+    """Comments, footnotes, page breaks, frames, fields and embeds skip TOC entries and error when only in an index."""
+    reset_body(doc, ctx, "Budget plan", "Budget plan details.", "Schedule", "Appendix")
+    paras = body_paragraphs(doc.getText())
+    for idx in (0, 2, 3):
+        paras[idx].setPropertyValue("ParaStyleName", "Heading 1")
+    heading_budget, body_detail = paras[0], paras[1]
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    # Search occurrence numbering matches comment_add occurrence numbering (index rows are skipped).
+    searched = SearchInDocument().execute(tctx, pattern="Budget plan", max_results=20, regex=False, return_offsets=False)
+    assert searched["status"] == "ok", searched
+    editable_occs = [m["edit_args"]["occurrence"] for m in searched["matches"] if m["edit_args"] is not None]
+    assert editable_occs == [0, 1], searched
+
+    # Comment on occurrence=0 lands on the heading (survives index_update_all) and reports skipped TOC match.
+    c0 = AddComment().execute(tctx, content="Heading note", search="Budget plan", occurrence=0, author="WriterAgent")
+    assert c0["status"] == "ok" and c0.get("skipped_index_matches") == 1, c0
+    assert "table of contents / index" in c0["message"], c0
+
+    # Comment on occurrence=1 lands on the second body match ("Budget plan details.").
+    c1 = AddComment().execute(tctx, content="Detail note", search="Budget plan", occurrence=1, author="WriterAgent")
+    assert c1["status"] == "ok" and c1.get("skipped_index_matches") == 1, c1
+
+    # Footnote and page break land on the heading, outside the TOC.
+    fn = FootnotesInsert().execute(tctx, note="footnote", text="Note text", insert_after="Budget plan", occurrence=0)
+    assert fn["status"] == "ok" and fn.get("skipped_index_matches") == 1, fn
+    assert enclosing_index(doc.getFootnotes().getByIndex(0).getAnchor()) is None
+
+    brk = PageInsertBreak().execute(tctx, before_text="Budget plan", occurrence=0)
+    assert brk["status"] == "ok" and brk.get("skipped_index_matches") == 1, brk
+    assert heading_budget.getPropertyValue("BreakType") == PAGE_BEFORE
+    toc_paras = [p for p in body_paragraphs(doc.getText()) if enclosing_index(p) is not None]
+    assert all(p.getPropertyValue("BreakType") != PAGE_BEFORE for p in toc_paras)
+
+    # Refreshing the TOC keeps both comments and the footnote intact.
+    assert IndexesUpdateAll().execute(tctx)["status"] == "ok"
+    annotations = list(iter_annotations(doc))
+    assert len(annotations) == 2
+    assert all(enclosing_index(a.getAnchor()) is None for a in annotations)
+    assert body_detail.getString().startswith("Budget plan details.")
+    assert doc.getFootnotes().getCount() == 1
+
+    # Text existing only in the TOC errors with DOCUMENT_INDEX instead of landing in the TOC.
+    c_toc = AddComment().execute(tctx, content="Bad", search="Table of Contents", occurrence=0, author="WriterAgent")
+    assert c_toc["status"] == "error" and c_toc.get("code") == "DOCUMENT_INDEX", c_toc
+    assert len(list(iter_annotations(doc))) == 2
+
+    # target='search' insert tools skip the TOC match instead of failing with PROTECTED_SECTION.
+    fr = FrameInsert().execute(
+        tctx, target="search", old_content="Budget plan", text="Box", width_mm=80.0, height_mm=30.0, anchor_type=0
+    )
+    assert fr["status"] == "ok", fr
+    fld = FieldsInsert().execute(tctx, field="PageNumber", target="search", old_content="Schedule")
+    assert fld["status"] == "ok", fld
+    emb = EmbeddedInsert().execute(tctx, object_type="spreadsheet", data=[], target="search", old_content="Appendix")
+    assert emb["status"] == "ok", emb
+
+    fr_toc = FrameInsert().execute(
+        tctx, target="search", old_content="Table of Contents", text="No", width_mm=80.0, height_mm=30.0, anchor_type=0
+    )
+    assert fr_toc["status"] == "error" and fr_toc.get("code") == "DOCUMENT_INDEX", fr_toc
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_comment_on_field_heading_counts_skipped_toc_row_once_uno(ctx: Any, doc: Any) -> None:
+    """A heading with a field resolved by the whole-paragraph pass counts its skipped TOC row once."""
+    reset_body(doc, ctx, "Budget plan ", "Body text.")
+    heading = body_paragraphs(doc.getText())[0]
+    heading.setPropertyValue("ParaStyleName", "Heading 1")
+    _insert_author_field(doc, doc.getText(), heading.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    added = AddComment().execute(tctx, content="Check", search="Budget plan Ann Lee", occurrence=0, author="WA")
+    assert added["status"] == "ok", added
+    assert added.get("skipped_index_matches") == 1, added
+    assert "Skipped 1 match in a table of contents / index." in added["message"], added
+    annotations = list(iter_annotations(doc))
+    assert len(annotations) == 1 and enclosing_index(annotations[0].getAnchor()) is None
+
+    oor = AddComment().execute(tctx, content="Nope", search="Budget plan Ann Lee", occurrence=5, author="WA")
+    assert oor["status"] == "error" and oor.get("code") == "OCCURRENCE_OUT_OF_RANGE", oor
+    assert "skipped 1 match in a table of contents / index" in oor["message"], oor
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_skipped_index_count_uses_first_pass_only_uno(ctx: Any, doc: Any) -> None:
+    """Skipped index matches count only the first pass's rows, not extra rows from looser passes."""
+    reset_body(doc, ctx, "Budget plan ", "BUDGET plan ", "Budget plan ", "Body text.")
+    paras = body_paragraphs(doc.getText())
+    for para in paras[:3]:
+        para.setPropertyValue("ParaStyleName", "Heading 1")
+        _insert_author_field(doc, doc.getText(), para.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    hit, mode = find_occurrence_range(doc, "Budget plan Ann Lee")
+    assert hit is not None
+    assert enclosing_index(hit) is None
+    assert mode.skipped_index_matches == 2, mode
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_skipped_index_count_stops_on_single_hit_first_pass_uno(ctx: Any, doc: Any) -> None:
+    """When only one index row matches the first pass, repeating that row stops before looser-pass rows."""
+    reset_body(doc, ctx, "Budget plan ", "BUDGET plan ", "Body text.")
+    paras = body_paragraphs(doc.getText())
+    for para in paras[:2]:
+        para.setPropertyValue("ParaStyleName", "Heading 1")
+        _insert_author_field(doc, doc.getText(), para.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    hit, mode = find_occurrence_range(doc, "Budget plan Ann Lee")
+    assert hit is not None
+    assert enclosing_index(hit) is None
+    assert mode.skipped_index_matches == 1, mode

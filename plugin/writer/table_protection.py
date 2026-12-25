@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.framework.errors import ToolExecutionError
 from plugin.writer.edit_locks import EditLock, in_header_footer, section_lock
-from plugin.writer.table_grid import get_table, nesting_for, table_parent_text, writer_named_cells
+from plugin.writer.table_grid import get_table, nesting_for, writer_named_cells
+from plugin.writer.table_nesting import table_parent_text
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -512,7 +512,8 @@ def test_full_document_leading_tables_off_keeps_page_desc_and_undoes_uno(ctx, do
     prev = get_config(flag)
     save({flag: "off"})
     try:
-        for count in (1, 2):
+        # One table last: @roundtrip writes the final document back, which would put a paragraph between two.
+        for count in (2, 1):
             _setup_leading_tables(doc, count=count, page_desc="First Page")
             before = _body_structure(doc)
             res = ApplyDocumentContent().execute(tctx, target="full_document", content="<p>NEW</p>")
@@ -3075,6 +3076,31 @@ def test_dry_run_selected_match_past_preview_refuses_foreign_format_change_uno(c
     assert len(dry["replaceable"]) == 20, dry
     assert all("edit_refused" not in row for row in dry["replaceable"]), dry["replaceable"]
     assert dry["selected_match"].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry["selected_match"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_dry_run_reports_the_lock_the_edit_refuses_with_uno(ctx, doc):
+    """A protected match that also holds another author's Format change previews the code the edit returns."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    text = doc.getText()
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+    cur.gotoEndOfParagraph(True)
+    text.insertTextContent(cur, section, True)
+    section.setPropertyValue("IsProtected", True)
+    args = {"target": "search", "old_content": "two plain text", "content": "two simple text"}
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        for recording in (False, True):
+            doc.setPropertyValue("RecordChanges", recording)
+            res = ApplyDocumentContent().execute(tctx, **args)
+            dry = ApplyDocumentContent().execute(tctx, dry_run=True, **args)
+            assert res.get("code") == "PROTECTED_SECTION", (recording, res)
+            assert dry["replaceable"][0].get("edit_refused") == res["code"], (recording, dry)
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -7511,3 +7537,22 @@ def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
         assert html_sel.get("status") == "ok", html_sel
         assert html_sel["deleted_notes"] == ["footnote 1"], html_sel
         assert "NOTES_DELETED" in _warn_codes(html_sel), html_sel
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_adjacent_tables_before_kept_list_report_no_numbering_loss_uno(ctx, doc):
+    """The paragraph that keeps two tables apart does not shift which paragraphs are compared."""
+    tctx = native_writer_tool_context(doc, ctx)
+    table = "<table><tr><td>x</td></tr></table>"
+    items = "<ol><li>one</li><li>two</li><li>three</li></ol>"
+    for recording in (False, True):
+        for between in ("", "<p></p>", "<p>&nbsp;</p>"):
+            reset_body(doc, ctx, "one", "two", "three")
+            for para in body_paragraphs(doc.getText()):
+                para.setPropertyValue("NumberingStyleName", "Numbering 123")
+            doc.setPropertyValue("RecordChanges", recording)
+            res = ApplyDocumentContent().execute(tctx, target="full_document", content=[table + between + table + items])
+            assert res.get("status") == "ok", res
+            assert not any(w.get("code") == "NUMBERING_LOST" for w in res.get("warnings") or []), (recording, between, res)
+    doc.setPropertyValue("RecordChanges", False)
