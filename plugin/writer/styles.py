@@ -318,12 +318,14 @@ def _validate_conditional_rules(rules: Any, style_family: Any) -> str | None:
 # (SwStyleNameMapper::FillUIName). Writing it to CharStyleName clears the character style
 # and is recorded; an empty string makes SwUnoCursorHelper::SetCharStyle throw.
 ROOT_CHAR_STYLE = "Standard"
+# Display token style_list and apply_style use for ROOT_CHAR_STYLE.
+NO_CHAR_STYLE_NAME = "No Character Style"
 
 
 def _no_character_style_token_error(family: str, style_name: str) -> dict[str, Any] | None:
     # 'No Character Style' is the apply_style token that clears the character style by writing
     # the root style ('Standard'). Resolving or updating it as a style object would modify that root style.
-    if family == "CharacterStyles" and style_name.strip() == "No Character Style":
+    if family == "CharacterStyles" and style_name.strip() == NO_CHAR_STYLE_NAME:
         return make_tool_error(
             "No Character Style is the apply_style token that clears the character style. "
             "It is not a style you can inspect, update, or clone. "
@@ -548,7 +550,7 @@ class StyleList(ToolWriterStyleBase):
             # Present the root character style as "No Character Style" — the
             # clearer name that matches what the LLM should pass to apply_style.
             if family == "CharacterStyles" and name == ROOT_CHAR_STYLE:
-                entry["name"] = "No Character Style"
+                entry["name"] = NO_CHAR_STYLE_NAME
             entry["parent_style"] = style.getParentStyle()
             styles.append(entry)
 

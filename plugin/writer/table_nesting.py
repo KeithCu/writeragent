@@ -13,6 +13,8 @@ portions. Callers run on the UI thread: the read helper is @main_thread_only.
 """
 from typing import Any, Iterator, final
 
+from com.sun.star.style.BreakType import NONE as BREAK_NONE
+
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -133,6 +135,56 @@ class TablesKeptApart:
         # Without an author, makeRedline credits the first author in the document
         # (SwUnoCursorHelper::makeRedline, sw/source/core/unocore/unocrsrhelper.cxx).
         cursor.makeRedline("Insert", (create_property_value("RedlineAuthor", mark),))
+
+
+def ensure_beginning_paragraph(doc: Any) -> bool:
+    """Insert an empty paragraph before a leading body table; True when one was inserted.
+
+    ``SwXTextCursor::gotoStart`` (``sw/source/core/unocore/unoobj.cxx``) steps past leading
+    tables, so inserting at ``gotoStart`` lands after them. When the body starts with a
+    ``TextTable`` and changes are not being recorded, ``SwXText::insertTextContentBefore``
+    (``sw/source/core/unocore/unotext.cxx``) opens an empty paragraph before it (or before its
+    outermost leading ``TextSection``, so a leading protected section is never entered) and moves
+    any ``PageDescName``, ``PageNumberOffset`` and ``BreakType`` from the table onto that
+    paragraph (matching ``SplitNode`` when pressing Enter before a leading table, so the table is
+    not pushed to a later page). While recording, ``AppendTextNode`` on the body start node is
+    unrecorded and Reject All would leave an extra empty paragraph behind, so recorded inserts
+    stay after the table. Call inside an undo step so rollback and Ctrl+Z remove the paragraph
+    and restore the table's page properties.
+    """
+    if record_changes.is_recording_changes(doc):
+        return False
+    text = doc.getText()
+    first = next(iter_elements(text.createEnumeration()), None)
+    if first is None or not is_text_table(first):
+        return False
+    page_style = uno_read(lambda: first.getPropertyValue("PageDescName"), None)
+    page_number = uno_read(lambda: first.getPropertyValue("PageNumberOffset"), None)
+    break_type = uno_read(lambda: first.getPropertyValue("BreakType"), BREAK_NONE)
+    anchor = first
+    sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
+    while sec is not None:
+        anchor = sec
+        sec = uno_read(lambda: anchor.getParentSection(), None)
+    has_break = break_type is not None and break_type != BREAK_NONE
+    # Clear the table before inserting: undo runs in reverse, and LibreOffice keeps the wrong
+    # page layout if the table gets its page style back while the new paragraph is still in front of it.
+    if page_style:
+        first.setPropertyValue("PageDescName", "")
+    if has_break:
+        first.setPropertyValue("BreakType", BREAK_NONE)
+    # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
+    text.insertTextContentBefore(doc.createInstance("com.sun.star.text.Paragraph"), anchor)
+    if page_style or has_break:
+        cursor = text.createTextCursor()
+        cursor.gotoStart(False)
+        if has_break:
+            cursor.setPropertyValue("BreakType", break_type)
+        if page_style:
+            cursor.setPropertyValue("PageDescName", page_style)
+            if page_number is not None:
+                cursor.setPropertyValue("PageNumberOffset", page_number)
+    return True
 
 
 def _container_xtext(obj: Any) -> Any | None:

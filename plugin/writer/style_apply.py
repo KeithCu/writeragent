@@ -75,6 +75,7 @@ from plugin.writer.table_protection import edit_lock
 from plugin.writer.specialized_base import INSERT_TARGETS, ToolWriterStyleBase, enum_param
 from .style_values import convert_direct_properties, schema_prop_value, set_cursor_properties
 from .styles import (
+    NO_CHAR_STYLE_NAME,
     ROOT_CHAR_STYLE,
     TEXT_STYLE_FAMILIES,
     close_style_names,
@@ -231,7 +232,6 @@ def target_cursors(
     kwargs: dict[str, Any],
     *,
     check_crossing: bool = True,
-    leading_tables: bool = False,
 ) -> tuple[list[Any], dict[str, Any] | None, search_normalize.MatchMode | None, int, list[EditLock]]:
     """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing, locks)."""
     target = kwargs.get("target", "selection")
@@ -256,9 +256,8 @@ def target_cursors(
                 return [], _crosses_deletion_error(None), None, 0, []
             cursors = [cursor]
             if target == "full_document":
-                if leading_tables:
-                    # The last one spans the body, which cursors[0] already does.
-                    cursors += list(covering_cursors(ctx.doc.getText()))[:-1]
+                # The last one spans the body, which cursors[0] already does.
+                cursors += list(covering_cursors(ctx.doc.getText()))[:-1]
                 if check_crossing and edit_is_recorded(ctx.doc):
                     # A recorded character format over a foreign Delete stacks on it
                     # (PreAppendFormatRedline -> PreAppendForeignRedline, DocumentRedlineManager.cxx),
@@ -584,7 +583,7 @@ class ApplyStyle(ToolBase):
         target = kwargs.get("target", "selection")
 
         # The clear token writes the root style; see ROOT_CHAR_STYLE.
-        uno_value = ROOT_CHAR_STYLE if (family == "CharacterStyles" and style_name == "No Character Style") else style_name
+        uno_value = ROOT_CHAR_STYLE if (family == "CharacterStyles" and style_name == NO_CHAR_STYLE_NAME) else style_name
 
         miss = self._style_not_found(ctx, style_name, family, uno_value, kwargs)
         if miss is not None:
@@ -720,7 +719,7 @@ class StyleFormatText(ToolWriterStyleBase):
             return self._tool_error(str(exc), code="INVALID_PARAM")
 
         target = kwargs["target"]
-        cursors, err, search_mode, skipped, locks = target_cursors(ctx, kwargs, leading_tables=True)
+        cursors, err, search_mode, skipped, locks = target_cursors(ctx, kwargs)
         if err is not None:
             return err
         if target == "selection" and cursors[0].isCollapsed():
