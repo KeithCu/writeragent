@@ -51,7 +51,7 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, final
 from . import _gates
 from ._gates import CodeTimeout, ExecutionTimeoutError, InterpreterError, truncate_content
 from ._modules import BASE_BUILTIN_MODULES
-from ._validate import _MAX_CACHED_SOURCE_CHARS, get_hot_entry, rejection_lineno
+from ._validate import _MAX_CACHED_SOURCE_CHARS, TOO_DEEPLY_NESTED, get_hot_entry, rejection_lineno
 from .policy import Policy, SandboxPolicy, active_host, active_policy, applied
 
 if TYPE_CHECKING:
@@ -173,6 +173,20 @@ def _at(node: Any) -> dict[str, Any]:
     }
 
 
+def _at_name(node: ast.Attribute) -> ast.expr:
+    """A stand-in for the place of the attribute's name in *node*, which itself starts where its whole chain starts.
+
+    CPython reports a failing step of a multi-line chain there too (Python/codegen.c, update_start_location_to_match_attr).
+    """
+    line, end = node.end_lineno, node.end_col_offset
+    assert line is not None and end is not None
+    # A name that Python normalizes (NFKC) can be longer than it is in the source, so the owner's end is the lower bound.
+    owner_end = node.value.end_col_offset if node.value.end_lineno == line else 0
+    assert owner_end is not None
+    start = max(owner_end, end - len(node.attr.encode("utf-8")))
+    return ast.Constant(None, lineno=line, col_offset=start, end_lineno=line, end_col_offset=end)
+
+
 def _shape(target: ast.expr | None) -> tuple[Any, ...]:
     """Nesting of an unpacking target, for the ``unpack`` guard.
 
@@ -264,13 +278,20 @@ class _Rewriter(ast.NodeTransformer):
     def _keep_value(self, statement: ast.stmt, out: list[ast.stmt]) -> None:
         """Record the value of a cell's last statement.
 
-        A loop or an ``if`` has the value of the last inner statement whose value is not None.
+        An ``if``, ``for``, ``with`` or ``try`` has the value of the last inner statement whose value is not
+        None. A ``finally`` block does not count, and a ``while`` loop has no value.
         """
         out.append(statement)
         shown: ast.expr | None = None
-        if isinstance(statement, (ast.Expr, ast.Assign)) or (isinstance(statement, ast.AnnAssign) and statement.value):
-            assert statement.value is not None
+        if isinstance(statement, ast.Expr):
             statement.value = self._call("last", statement.value, at=statement.value)
+        elif isinstance(statement, ast.Assign) or (isinstance(statement, ast.AnnAssign) and statement.value):
+            assert statement.value is not None
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            # Targets are assigned from left to right, so this last one records the value only when the others succeeded.
+            holder = self._call("keep_item", ast.Dict([], [], **_at(statement)), at=statement)
+            kept = ast.Subscript(holder, self._constant(None, statement), ast.Store(), **_at(statement))
+            out[-1] = ast.Assign([*targets, kept], statement.value, **_at(statement))
         elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
             shown = ast.Name(statement.target.id, ast.Load(), **_at(statement))
         elif isinstance(statement, ast.AugAssign) and isinstance(statement.target, (ast.Subscript, ast.Attribute)):
@@ -278,12 +299,14 @@ class _Rewriter(ast.NodeTransformer):
             statement.target.value = self._call(guard, statement.target.value, at=statement.target)
         elif isinstance(statement, (ast.FunctionDef, ast.ClassDef)):
             shown = ast.Name(statement.name, ast.Load(), **_at(statement))
-        elif isinstance(statement, (ast.If, ast.For)):
-            for field in ("body", "orelse"):
-                inner: list[ast.stmt] = []
-                for child in getattr(statement, field):
-                    self._keep_value(child, inner)
-                setattr(statement, field, inner)
+        elif isinstance(statement, (ast.If, ast.For, ast.With, ast.Try)):
+            for block in (statement, *(statement.handlers if isinstance(statement, ast.Try) else ())):
+                for field, children in ast.iter_fields(block):
+                    if field in ("body", "orelse"):
+                        inner: list[ast.stmt] = []
+                        for child in children:
+                            self._keep_value(child, inner)
+                        setattr(block, field, inner)
         if shown is not None:
             out.append(ast.Expr(self._call("last", shown, at=statement), **_at(statement)))
 
@@ -316,7 +339,7 @@ class _Rewriter(ast.NodeTransformer):
     def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
         node.value = self.visit(node.value)
         if isinstance(node.ctx, ast.Load):
-            return self._call("attribute", node.value, self._attribute_name(node), at=node)
+            return self._call("attribute", node.value, self._attribute_name(node), at=_at_name(node))
         node.value = self._call("writable" if isinstance(node.ctx, ast.Store) else "deletable", node.value, at=node.value)
         return node
 
@@ -366,9 +389,10 @@ class _Rewriter(ast.NodeTransformer):
         if isinstance(func, ast.Name) and func.id in self._direct:
             return node
         if isinstance(func, ast.Attribute):
-            node.func = self._call("method", self.visit(func.value), self._attribute_name(func), at=func)
-        else:
-            node.func = self._call("callee", self.visit(func), at=func)
+            name = _at_name(func)
+            method = self._call("method", self.visit(func.value), self._attribute_name(func), at=name)
+            return self._call("check", ast.Call(method, node.args, node.keywords, **_at(name)), at=name)
+        node.func = self._call("callee", self.visit(func), at=func)
         return self._call("check", node, at=node)
 
     # -- iteration
@@ -606,7 +630,10 @@ def _is_module_level(value: Any) -> bool:
 
 @final
 class _KeptItem:
-    """The owner in ``owner[key] += value``. Reads are checked; *keep* records the stored value when last."""
+    """The owner in ``owner[key] += value``. Reads are checked; *keep* records the stored value when last.
+
+    A last plain assignment also stores into one, over an empty dict, as its final target to record its value.
+    """
 
     __slots__ = ("_check", "_keep", "_owner")
 
@@ -1003,6 +1030,10 @@ class _Guards:
         # id -> (object, what the script gets for it). Holding the object keeps the id from being reused.
         entered: dict[int, tuple[Any, Any]] = {}
         called: dict[int, tuple[Any, Any]] = {}
+        # The same for a callable the script gets as it is, held weakly: ``df.iloc`` is a new object on every read
+        # and holds its frame.
+        entered_live: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+        called_live: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
         adapted = self._adapted
         unchecked_tools = self._unchecked_tools
         function_type, method_type, builtin_method = types.FunctionType, types.MethodType, _BuiltinMethod
@@ -1017,6 +1048,17 @@ class _Guards:
                 run.note_verdict(functools.partial(verdicts.pop, id(value), None))
             verdicts[id(value)] = (value, result)
 
+        def remember_callable(
+            verdicts: dict[int, tuple[Any, Any]], live: weakref.WeakValueDictionary[int, Any], value: Any, result: Any
+        ) -> None:
+            if result is value and not _is_module_level(value):
+                try:
+                    live[id(value)] = value
+                    return
+                except TypeError:
+                    pass  # its type has no weak references
+            remember(verdicts, value, result)
+
         def hashes_normally(kind: type) -> bool:
             # A set of types runs the ``__hash__`` and ``__eq__`` of their metaclass, which can be the script's.
             meta: Any = type(kind)
@@ -1024,6 +1066,20 @@ class _Guards:
 
         def is_script_function(func: types.FunctionType) -> bool:
             return is_script_code(func.__code__)
+
+        def calls_script(value: Any) -> bool:
+            """Whether *value* is an instance whose call only runs a function of a script, so it needs no check as a callable.
+
+            That check reads ``__name__`` and more from the instance, where a script's ``__getattr__`` would answer
+            and have its own ``self`` checked again, without end. What ``check_safer_result`` refuses for its
+            type, such as a module or a loader, is still checked.
+            """
+            call = getattr(type(value), "__call__", None)
+            return (
+                type(call) is function_type
+                and is_script_function(call)
+                and not isinstance(value, (type, types.ModuleType, dict, importlib.machinery.ModuleSpec, importlib.abc.Loader))
+            )
 
         def check(value: Any) -> Any:
             """The value the script may hold for *value*; raises InterpreterError when there is none."""
@@ -1053,6 +1109,8 @@ class _Guards:
             verdict = entered.get(id(value))
             if verdict is not None and verdict[0] is value:
                 return verdict[1]
+            if entered_live.get(id(value)) is value:
+                return value
             if kind is _gates._DelegatingSafeModule:
                 # ``_gates.evaluate_import`` returns ``_gates``'s wrappers of ``operator`` and ``string``; hand out
                 # this engine's.
@@ -1067,6 +1125,11 @@ class _Guards:
                 if func is value.func and args is value.args and all(keywords[name] is value.keywords[name] for name in keywords):
                     return value
                 return functools.partial(func, *args, **keywords)
+            if calls_script(value):
+                # Not ``remember_callable``: it reads the instance's ``__name__`` too.
+                with contextlib.suppress(TypeError):  # its type has no weak references
+                    entered_live[id(value)] = value
+                return value
             under_policy(_gates.check_safer_result, value, imports)
             if isinstance(value, types.ModuleType):
                 remember(entered, value, value)
@@ -1074,7 +1137,7 @@ class _Guards:
             if callable(value):
                 result = adapt(value)
                 if kind is not builtin_method and kind is not method_type:
-                    remember(entered, value, result)
+                    remember_callable(entered, entered_live, value, result)
                 return result
             if hashes_normally(kind) and not isinstance(value, (dict, importlib.machinery.ModuleSpec, importlib.abc.Loader)):
                 if len(safe_types) >= _MAX_VERDICTS:
@@ -1169,6 +1232,8 @@ class _Guards:
             verdict = called.get(id(func))
             if verdict is not None and verdict[0] is func:
                 return verdict[1]
+            if called_live.get(id(func)) is func:
+                return func
             return callee_new(func)
 
         def callee_new(func: Any) -> Any:
@@ -1179,6 +1244,12 @@ class _Guards:
                 tool = callee(unchecked_tools[id(func)])
                 remember(called, func, tool)
                 return tool
+            if calls_script(func):
+                result = check(func)
+                # ``check`` does not remember a ``functools.partial``, whose ``keywords`` can change.
+                if entered_live.get(id(func)) is func:
+                    called_live[id(func)] = func
+                return result
             kind: Any = type(func)
             name = getattr(func, "__name__", None)
             if (
@@ -1216,7 +1287,7 @@ class _Guards:
                     if type(inner) is function_type:
                         remember(called, inner, inner)
             else:
-                remember(called, func, result)
+                remember_callable(called, called_live, func, result)
             return result
 
         def method(owner: Any, name: str) -> Any:
@@ -1291,11 +1362,27 @@ class _Guards:
                     value = named_attribute(value, key) if is_attribute else check(value[key])
                 return value, first
 
+        class TextFormatter(Formatter):
+            """``str.format``, which also numbers ``{.name}`` and ``{[0]}``. Before Python 3.14 ``string.Formatter`` numbers only ``{}``.
+
+            One object formats one text. ``'{} {0}'`` works here, where CPython refuses to mix the two kinds.
+            """
+
+            def __init__(self) -> None:
+                self._numbers: Iterator[int] = itertools.count()
+
+            def parse(self, format_string: Any) -> Iterator[tuple[Any, ...]]:
+                # A nested format spec is parsed while its field waits here, so the numbers come in CPython's order.
+                for literal, field, spec, conversion in super().parse(format_string):
+                    if field is not None and field[:1] in ("", ".", "["):
+                        field = f"{next(self._numbers)}{field}"
+                    yield literal, field, spec, conversion
+
         def format_text(template: str, /, *args: Any, **kwargs: Any) -> str:
-            return Formatter().vformat(template, args, kwargs)
+            return TextFormatter().vformat(template, args, kwargs)
 
         def format_map_text(template: str, mapping: Any, /) -> str:
-            return Formatter().vformat(template, (), mapping)
+            return TextFormatter().vformat(template, (), mapping)
 
         def update_wrapper(
             wrapper: Any,
@@ -1450,11 +1537,12 @@ class _Guards:
             return tuple(unpack(value, shape) if shape else value for shape in shapes)
 
         def items(iterable: Any, shape: tuple[Any, ...]) -> Iterable[Any]:
-            if shape:
-                return unpacked_items(iterable, shape)
-            if type(iterable) in (range, str, bytes):
+            if not shape and type(iterable) in (range, str, bytes):
                 return iterable
-            return checked_items(iterable)
+            # ``islice`` calls ``iter`` here, so an object that is not iterable fails now and not at the first item.
+            # ``iter`` itself can return an iterator without ``__iter__``, which the loops below could not take.
+            iterator = itertools.islice(iterable, None)
+            return unpacked_items(iterator, shape) if shape else checked_items(iterator)
 
         def checked_items(iterable: Iterable[Any]) -> Iterator[Any]:
             for item in iterable:
@@ -1473,6 +1561,9 @@ class _Guards:
                     yield unpack(item, shape)
 
         def managed(manager: Any, shape: tuple[Any, ...]) -> _Managed:
+            # ``with`` looks for both methods on the type, not on its metaclass, before it runs anything.
+            if not all(any(name in vars(base) for base in type(manager).__mro__) for name in ("__enter__", "__exit__")):
+                raise TypeError(f"'{type(manager).__name__}' object does not support the context manager protocol")
             return _Managed(manager, (lambda value: unpack(check(value), shape)) if shape else check)
 
         def catchable(kind: Any) -> Any:
@@ -1599,11 +1690,14 @@ def _compile(code: str, label: str, module: ast.Module, guards: _Guards, state: 
         return compiled
     # *module* is the cached parse, shared with later runs, so the rewrite works on a parse of its own.
     direct = guards.direct - rebound - _bound_names(module.body)
-    tree = _Rewriter(guards.tool_names, direct).rewrite(ast.parse(code))
-    with warnings.catch_warnings():
-        # A placeholder is a string constant in call position, which CPython warns about.
-        warnings.simplefilter("ignore", SyntaxWarning)
-        plain = compile(tree, label, "exec", dont_inherit=True)
+    try:
+        tree = _Rewriter(guards.tool_names, direct).rewrite(ast.parse(code))
+        with warnings.catch_warnings():
+            # A placeholder is a string constant in call position, which CPython warns about.
+            warnings.simplefilter("ignore", SyntaxWarning)
+            plain = compile(tree, label, "exec", dont_inherit=True)
+    except RecursionError:
+        raise InterpreterError(TOO_DEEPLY_NESTED) from None
     compiled = _bind(plain, guards.table, _Source(label, code, active_policy()))
     if len(code) <= _MAX_CACHED_SOURCE_CHARS:
         guards.codes[key] = compiled
@@ -1616,9 +1710,12 @@ _Frames = list[tuple[tuple[str, str, str], ast.Pass]]
 
 
 def _script_frame(code: types.CodeType, line: int) -> _Frames:
-    """The ``_gates`` traceback entry for a frame of *code* at *line*; empty when it is not a script's frame."""
+    """The ``_gates`` traceback entry for a frame of *code* at *line*; empty when it is not a script's frame.
+
+    A frame that the alarm stops at its very first instruction has no line yet, and gets line 1.
+    """
     source = _source_of(code)
-    return [] if source is None else [((code.co_name, source.code, source.label), source.line_node(line))]
+    return [] if source is None else [((code.co_name, source.code, source.label), source.line_node(line or 1))]
 
 
 def _traceback_frames(exc: BaseException) -> _Frames:
@@ -1700,7 +1797,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
             return f"{text}. Add `global {name}` at the top of the function to change the {name} outside it."
         return text
     name = exc.name
-    if not name or text != f"name '{name}' is not defined":
+    if type(name) is not str or text != f"name '{name}' is not defined":
         return text
     hint = active_host().name_hints.get(name)
     if any(
@@ -1846,6 +1943,8 @@ def evaluate(
             if active_host().passthrough(exc):
                 raise
             frames = _traceback_frames(exc)
+            if isinstance(exc, InterpreterError) and not frames:
+                raise  # from _compile: the script has not run, so no statement of it failed
             if isinstance(exc, NameError) and frames:
                 (_function, source, _label), node = frames[0]
                 exc.args = (_name_error_text(exc, source, node.lineno, state),)

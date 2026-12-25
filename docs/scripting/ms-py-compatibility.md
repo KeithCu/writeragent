@@ -287,7 +287,7 @@ Excel shows busy/connect errors while the cloud kernel runs. LibreOffice already
 Excel: last expression wins (notebook style). WriterAgent / LibrePy already do the same when `result` is not assigned:
 
 1. If the sandbox namespace was assigned `result` during that run, that value is the cell egress (and `result` is popped so it does not linger in shared-kernel state).
-2. Otherwise, the **last expression** from the executed code (`code_output.output` from `CompiledPythonExecutor`) is used.
+2. Otherwise, the **last expression** from the executed code (`code_output.output` from `CompiledPythonExecutor`) is used. When the code ends in an `if`, `for`, `with` or `try`, that is the last inner statement whose value is not `None` (a `finally` block does not count).
 
 So `=PY("np.sum(data)"; A1:A10)` works without `result =`. Explicit `result = …` remains useful for multi-statement scripts where the useful value is not the final expression. `print()` still does not become the cell value (stdout is separate; diagnostics pane is backlog).
 

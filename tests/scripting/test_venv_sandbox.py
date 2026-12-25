@@ -511,6 +511,14 @@ def test_unpickleable_init_result_closes_open_figures(fresh_sandbox_sessions) ->
         plt.close("all")
 
 
+@pytest.mark.parametrize("tail", ["rows = Rows([1])", "import contextlib\nwith contextlib.nullcontext():\n    rows = Rows([1])"])
+def test_init_value_is_not_converted(fresh_sandbox_sessions, tail: str) -> None:
+    """Converting the value would run the script's ``__iter__`` on the first cell's time."""
+    init_script = f"seen = []\nclass Rows(list):\n    def __iter__(self):\n        seen.append(1)\n        return iter([1])\n{tail}"
+    res = sandbox_run("len(seen)", session_id="calc:init-value", init_script=init_script, init_session_id="calc:init-value:init")
+    assert (res["status"], res["result"]) == ("ok", 0)
+
+
 def test_init_executor_omits_cell_bindings(fresh_sandbox_sessions) -> None:
     res = sandbox_run(
         "result = 1",

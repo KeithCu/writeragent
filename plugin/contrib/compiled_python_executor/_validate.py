@@ -96,6 +96,9 @@ class HotEntry:
     error: str | None
 
 
+# Also raised by ``executor._compile``, whose rewritten tree is deeper than the one checked here.
+TOO_DEEPLY_NESTED = "Code parsing failed: expression is too deeply nested"
+
 _lock = threading.Lock()
 _cache: OrderedDict[tuple[str, Policy | None], HotEntry] = OrderedDict()
 
@@ -200,7 +203,7 @@ def _build_entry(
     except SyntaxError as exc:
         return HotEntry(module=None, error=_format_syntax_error(exc))
     except RecursionError:
-        return HotEntry(module=None, error="Code parsing failed: expression is too deeply nested")
+        return HotEntry(module=None, error=TOO_DEEPLY_NESTED)
 
 
 def get_hot_entry(

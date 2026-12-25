@@ -723,7 +723,6 @@ def serialize_result(
     obj: Any,
     *,
     force: ForceBinary = "auto",
-    log_failure: bool = True,
     image_formats: tuple[str, ...] | None = None,
 ) -> Any:
     """Convert numpy/pandas and containers to JSON-safe values (split_grid for large numeric/mixed arrays).
@@ -739,11 +738,10 @@ def serialize_result(
         # The caller shows an open figure instead, or the cell error names the type; neither is a host fault to log.
         raise
     except Exception:
-        if log_failure:
-            log.exception(
-                "venv_sandbox serialize_result failed for value %s",
-                describe_wire_value(obj),
-            )
+        log.exception(
+            "venv_sandbox serialize_result failed for value %s",
+            describe_wire_value(obj),
+        )
         raise
 
 
@@ -1054,7 +1052,7 @@ def _is_non_value_result(obj: Any) -> bool:
 
     A ``def`` or ``class`` statement evaluates to the object it created.
     Those objects cannot cross the LibreOffice pickle boundary. Nulling
-    them keeps a helper-only script (and an init session) successful.
+    them keeps a helper-only script successful.
     Instances stay values: a cell that ends on an instance errors when no pyplot
     figure is open. Import statements already return None, so a module
     expression also errors when no pyplot figure is open.
@@ -1163,13 +1161,12 @@ def _serialize_cell_result(
     result: Any,
     *,
     force: ForceBinary = "auto",
-    log_failure: bool = True,
     one_figure: bool = False,
     image_formats: tuple[str, ...] | None = None,
 ) -> tuple[Any, str]:
     """Serialize *result*, swapping in matplotlib figures when that is the output.
 
-    A helper-only init script evaluates to a function or class; those non-values are
+    A cell that ends in a ``def`` or ``class`` evaluates to that object; those non-values are
     nulled so they can cross the pickle boundary. With *one_figure* (an ``=PY()`` cell)
     one figure, chosen by ``_cell_figure``, is shown; when it picks none, the value is
     serialized as is, so a value that holds figures still shows each of them. Otherwise a
@@ -1198,7 +1195,7 @@ def _serialize_cell_result(
         serialized = (
             plot_image_payload(fig, formats=image_formats)
             if fig is not None
-            else serialize_result(result, force=force, log_failure=log_failure, image_formats=image_formats)
+            else serialize_result(result, force=force, image_formats=image_formats)
         )
         _close_open_figures()
         return serialized, ""
@@ -1211,7 +1208,7 @@ def _serialize_cell_result(
     elif _is_mpl_artist_result(result):
         captured, note = _capture_open_figures_payload()
         if captured is None:
-            serialized = serialize_result(result, force=force, log_failure=log_failure)
+            serialized = serialize_result(result, force=force)
         else:
             serialized = captured
             extra_stdout = note
@@ -1219,7 +1216,7 @@ def _serialize_cell_result(
         serialized = None
         unsupported: UnsupportedResultTypeError | None = None
         try:
-            serialized = serialize_result(result, force=force, log_failure=log_failure)
+            serialized = serialize_result(result, force=force)
         except UnsupportedResultTypeError as e:
             unsupported = e
         if not find_image_payloads(serialized):
@@ -1398,35 +1395,23 @@ def _run_on_executor(
         else:
             result = code_output.output
 
-        try:
+        if result_optional:
+            # The caller discards the init script's value, so it is not converted. Figures left open would be what the next cell returns.
+            try:
+                with executor.time_limited(_time_left(deadline)):
+                    _close_open_figures()
+            except BaseException:
+                log.debug("venv_sandbox _close_open_figures failed for init script", exc_info=True)
+            serialized, extra_stdout = None, ""
+        else:
             # A value of a script's own class runs its methods here.
             with executor.time_limited(_time_left(deadline)):
                 serialized, extra_stdout = _serialize_cell_result(
                     result,
                     force=force,
-                    log_failure=not result_optional,
                     one_figure=one_figure,
                     image_formats=image_formats,
                 )
-        except Exception:
-            if not result_optional:
-                raise
-            # The init result is discarded; the executor has already stored the
-            # script's names. Failing here would make _ensure_init_executed abort the
-            # init session, and the first cell would lose helpers the script bound.
-            log.debug(
-                "dropping unpickleable init result %s.%s",
-                type(result).__module__,
-                type(result).__name__,
-                exc_info=True,
-            )
-            # Unpickleable init results still close pyplot figures here so implicit capture on the next cell does not return a leftover plot.
-            try:
-                with executor.time_limited(_time_left(deadline)):
-                    _close_open_figures()
-            except BaseException:
-                log.debug("venv_sandbox _close_open_figures failed for init result", exc_info=True)
-            serialized, extra_stdout = None, ""
 
         if is_split_grid(serialized):
             log.debug("venv_sandbox worker result %s", describe_wire_value(serialized))

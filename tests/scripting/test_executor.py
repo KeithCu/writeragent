@@ -170,10 +170,23 @@ def test_library_loaders_refused(code: str) -> None:
         "r = []\ntry:\n    1 / 0\nexcept ZeroDivisionError as e:\n    r.append(str(e))\nelse:\n    r.append('else')\nfinally:\n    r.append('end')\nr",
         "try:\n    {}['k']\nexcept (ValueError, KeyError) as e:\n    out = repr(e)\nout",
         "class C:\n    def __enter__(self): return 1, 2\n    def __exit__(self, *exc): return True\nwith C() as (a, b): raise ValueError\n[a, b]",
+        "try:\n    from collections import missing\nexcept ImportError as e:\n    r = e.name\nr",
+        "class P:\n    def __getattr__(self, name): raise AttributeError(name)\n    def __call__(self): return 1\nP()()",
+        "r = []\ntry:\n    with None: r.append('body')\nexcept TypeError: r.append('refused')\nr",
+        "class C:\n    def __enter__(self): r.append('enter')\nr = []\ntry:\n    with C(): r.append('body')\n"
+        "except TypeError: r.append('refused')\nr",
+        "class M(type):\n    def __enter__(self): return 1\n    def __exit__(self, *exc): pass\nclass C(metaclass=M): pass\n"
+        "try:\n    with C(): r = 'body'\nexcept TypeError as e: r = str(e)\nr",
+        "try:\n    (x for x in None)\n    r = 'made'\nexcept TypeError as e: r = str(e)\nr",
+        "try:\n    (x for x, y in None)\n    r = 'made'\nexcept TypeError as e: r = str(e)\nr",
+        # an iterator needs no ``__iter__`` of its own
+        "class N:\n    n = 0\n    def __next__(self):\n        self.n += 1\n        if self.n > 2: raise StopIteration\n        return self.n\n"
+        "class I:\n    def __iter__(self): return N()\nr = []\nfor x in I(): r.append(x)\nr",
         "x = 1\ndel x\ntry: x\nexcept NameError as e: r = str(e)[:16]\nr",
         "f'{3.14159:.2f} {\"a\"!r} {5:>{4}}'",
         "'{0:>4}|{x[1]}|{}'.replace('{}', '') .format(1, x=[2, 3])",
         "str.format('{0.real}', 3)",
+        "'{.real}|{[0]}|{:>{}}|{}'.format(3, 'xy', 'a', 4, 5)",
         "import math\nfrom math import sqrt as s\ns(16) + math.floor(2.5)",
         "import operator\n[operator.attrgetter('real', 'imag')(3), operator.methodcaller('upper')('a'), operator.itemgetter(1)([1, 2])]",
         "import json\njson.loads(json.dumps({'a': [1, 2]}))['a'][1]",
@@ -205,6 +218,13 @@ def test_same_value_as_cpython(code: str) -> None:
         ("class P: n = 1\np = P()\np.n += 2", 3),
         ("for i in range(3):\n    if i == 1: i * 10", 10),
         ("while False: 1", None),
+        ("import contextlib\nwith contextlib.nullcontext(4) as x:\n    x + 1", 5),
+        ("try:\n    6\nexcept ValueError:\n    7\nfinally:\n    8", 6),
+        ("try:\n    int('a')\nexcept ValueError:\n    7", 7),
+        ("try:\n    6\nexcept ValueError:\n    7\nelse:\n    9", 9),
+        ("try:\n    7\n    a, b = [1]\nexcept ValueError:\n    pass", 7),
+        ("import contextlib\nwith contextlib.suppress(TypeError):\n    7\n    ()[0]: int = 5", 7),
+        ("try:\n    7\n    a, b = c = [1, 2]\nexcept ValueError:\n    pass", [1, 2]),
         ("import math", None),
         ("", None),
     ],
@@ -348,6 +368,11 @@ def test_helpers_that_reach_attributes_by_name_are_this_engines(module: str, nam
     executor = _executor()
     found = executor(f"import {module}\nfrom {module} import {name} as one\n[one, {module}.{name}, getattr({module}, '{name}')]").output
     assert {helper.__module__ for helper in found} == {engine.__name__}
+
+
+def test_callable_subclass_of_a_module_is_still_checked() -> None:
+    with pytest.raises(InterpreterError, match="Forbidden access to module: os"):
+        _executor()("import types\nclass M(types.ModuleType):\n    def __call__(self): return 1\nM('os')")
 
 
 def test_verdict_is_not_shared_by_name_between_objects() -> None:
@@ -833,6 +858,38 @@ def test_traceback_has_the_scripts_lines_and_no_host_path() -> None:
     ]
 
 
+@pytest.mark.parametrize("step", [".missing", ".replace(1)", ".index('z')"])
+def test_traceback_names_the_line_of_the_failing_step_of_a_chain(step: str) -> None:
+    with pytest.raises(InterpreterError) as exc_info:
+        _executor()(f"r = (\n    'a'\n    .upper()\n    {step}\n    .lower()\n)")
+    assert exc_info.value.user_traceback.splitlines()[1:3] == ['  File "<sandbox>", line 4, in <module>', f"    {step}"]
+
+
+def test_error_names_the_statement_of_an_attribute_that_python_normalizes() -> None:
+    """U+FDF2 is three bytes in the source and eight once normalized."""
+    with pytest.raises(InterpreterError, match="failed at line 'x.\ufdf2'"):
+        _executor()("x = 1; x.\ufdf2")
+
+
+def test_frame_without_a_line_is_shown_at_line_one() -> None:
+    """The alarm can stop a script at its very first instruction."""
+    source = engine._Source("<t>", "x = 1")
+    ((_entry, node),) = engine._script_frame(compile("x = 1", "<t>", "exec").replace(co_consts=(source,)), 0)
+    assert node.lineno == 1
+
+
+def test_expression_too_deep_for_the_rewrite_is_refused_without_its_text() -> None:
+    with pytest.raises(InterpreterError) as exc_info:
+        _executor()("+".join(["1"] * 900))
+    assert str(exc_info.value) == "Code parsing failed: expression is too deeply nested"
+
+
+@pytest.mark.parametrize("name", ["[1]", "S('zz')"])
+def test_name_error_with_a_name_that_is_no_plain_string(name: str) -> None:
+    with pytest.raises(InterpreterError, match="is not defined"):
+        _executor()(f"class S(str):\n    def __hash__(self): raise ValueError('boom')\nname = {name}\nraise NameError(f\"name '{{name}}' is not defined\", name=name)")
+
+
 def test_name_hint_does_not_suggest_the_missing_name() -> None:
     executor = _executor()
     assert isinstance(executor, CompiledPythonExecutor)
@@ -905,6 +962,39 @@ def test_session_is_released_when_its_executor_goes() -> None:
     del executor
     gc.collect()
     assert big() is None
+
+
+class _Indexer:
+    """Like ``df.iloc``: a callable that is new on every read and holds its frame."""
+
+    def __init__(self, frame: Any) -> None:
+        self.frame = frame
+
+    def __call__(self) -> int:
+        return 0
+
+    def __getitem__(self, key: Any) -> int:
+        return 0
+
+
+class _Frame:
+    @property
+    def iloc(self) -> _Indexer:
+        return _Indexer(self)
+
+
+@pytest.mark.parametrize("use", ["iloc[0]", "iloc()"])
+def test_indexer_does_not_keep_its_frame_until_the_run_ends(use: str) -> None:
+    executor = _executor()
+    frames: weakref.WeakSet[_Frame] = weakref.WeakSet()
+
+    def frame() -> _Frame:
+        made = _Frame()
+        frames.add(made)
+        return made
+
+    executor.send_tools({"frame": frame, "alive": lambda: len(frames)})
+    assert executor(f"for _i in range(5): frame().{use}\nalive()").output == 0
 
 
 def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
