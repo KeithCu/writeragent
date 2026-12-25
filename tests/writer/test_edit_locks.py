@@ -403,7 +403,7 @@ def test_inventory_and_recorded_replace_lock_find_notes_in_content_control_and_m
         ("footnote", "footnote or endnote (Footnote)"),
         ("metadata", "metadata field (InContentMetadata)"),
         ("footnote", "endnote (Footnote)"),
-        ("field", "field (TextField)"),
+        ("metadata", "metadata field (MetadataField)"),
         ("footnote", "footnote or endnote (Footnote)"),
     ]
 

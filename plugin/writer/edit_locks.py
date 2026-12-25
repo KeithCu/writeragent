@@ -23,6 +23,7 @@ import re
 from typing import Any, Iterator, NamedTuple, Sequence
 
 from plugin.doc.text_helpers import (
+    METADATA_FIELD_SERVICE,
     enumerable_range,
     go_right,
     held_redlines,
@@ -462,6 +463,8 @@ def classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False)
         return [RangeObject("footnote", label, note_label(fn) if fn is not None else "", "OBJECT_IN_REPLACE_RANGE")]
     if kind == "TextField":
         tf = uno_read(lambda: portion.getPropertyValue("TextField"), None)
+        if tf is not None and supports_service(tf, METADATA_FIELD_SERVICE):
+            return [RangeObject("metadata", "metadata field (MetadataField)", "", "OBJECT_IN_REPLACE_RANGE")]
         title = field_restore.restorable_field_title(tf)
         label = f"field {title!r} (TextField)" if title else "field (TextField)"
         return [RangeObject("field", label, title, "OBJECT_IN_REPLACE_RANGE")]

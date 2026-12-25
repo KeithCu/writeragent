@@ -742,9 +742,9 @@ def replace_xtext_with_html(
     recording = record_changes.is_recording_changes(model)
     clearing = not html.strip()
     uncarried = _uncarried_shapes(model, text_obj)
-    # LibreOffice 26.8 crashes or hangs when a content control or in-content metadata field is
-    # cleared around a kept shape while anything still holds its UNO object, which Python can do
-    # until its next garbage collection. So refuse before anything is touched. The refusal can go
+    # LibreOffice 26.8 crashes or hangs when a content control, in-content metadata or a metadata
+    # field is cleared around a kept shape while anything still holds its UNO object, which Python
+    # can do until its next garbage collection. So refuse before anything is touched. The refusal can go
     # once test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno, which holds those
     # objects, survives the write without it.
     if uncarried and not clearing and any(

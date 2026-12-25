@@ -1049,7 +1049,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
 
         is_on_prop, text_prop = REGION_PROPS[region]
         before = header_footer_layout(style, region)
-        was_on, old_auto_height = before
+        was_on = before[0]
 
         auto_height = kwargs.get("auto_height")
 
@@ -1068,9 +1068,6 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             undo_cleared = not was_on
             if undo_cleared:
                 style.setPropertyValue(is_on_prop, True)
-            if auto_height is not None and set_header_footer_auto_height(style, region, auto_height):
-                undo_cleared = True
-            after = header_footer_layout(style, region)
 
             text_obj = style.getPropertyValue(text_prop)
             if not text_obj:
@@ -1097,6 +1094,11 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                 return replace_xtext_with_html(text_obj, content, model=ctx.doc)
 
             report, recording = record_write(ctx.doc, ctx.ctx, write)
+            # auto_height is written last: a page-style write empties the undo stack, and the
+            # content write above can still refuse.
+            if auto_height is not None and set_header_footer_auto_height(style, region, auto_height):
+                undo_cleared = True
+            after = header_footer_layout(style, region)
             result: dict[str, Any] = {
                 "status": "ok",
                 "style_name": style_name,
@@ -1150,17 +1152,11 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         except Exception as e:
             if is_disposal(e):
                 raise
-            # Failed HTML import rolls is_on and auto_height back to their pre-call values
-            # so the page style is not left half-enabled after an error.
+            # A failed write turns a region that was off back off.
             if not was_on:
                 best_effort(
                     lambda: style.setPropertyValue(is_on_prop, False),
                     "page_set_header_footer_text: rollback %s failed" % is_on_prop,
-                )
-            elif auto_height is not None and old_auto_height is not None:
-                best_effort(
-                    lambda: set_header_footer_auto_height(style, region, old_auto_height),
-                    "page_set_header_footer_text: rollback auto_height failed",
                 )
             err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
             return self._tool_error(

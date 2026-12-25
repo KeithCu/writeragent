@@ -2851,7 +2851,7 @@ def test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno(ctx, doc)
     assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
     header = _region_text(doc, "header")
     _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
-    for service in ("ContentControl", "InContentMetadata"):
+    for service in ("ContentControl", "InContentMetadata", "textfield.MetadataField"):
         middle = header.createTextCursorByRange(header.getStart())
         middle.goRight(3, False)
         middle.goRight(4, True)
@@ -2868,6 +2868,36 @@ def test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno(ctx, doc)
         del held
         assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
         _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_refused_header_write_keeps_undo_and_auto_height_uno(ctx, doc):
+    """auto_height reaches the page style only after the content write succeeds."""
+    assert _set(doc, ctx, "header", "<p>Old</p>")["status"] == "ok"
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsDynamicHeight", True)
+    style.setPropertyValue("HeaderDynamicSpacing", False)
+    header = _region_text(doc, "header")
+    frame = _add_frame(doc, header, header.getEnd(), "Inline", AS_CHARACTER)
+    body = doc.getText()
+    body.insertString(body.getEnd(), "body edit", False)
+    before = undo_titles(doc)
+    assert before
+
+    res = _set(doc, ctx, "header", "<p>New</p>", auto_height=False)
+    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+    assert undo_titles(doc) == before
+    assert style.getPropertyValue("HeaderIsDynamicHeight") is True
+    assert style.getPropertyValue("HeaderDynamicSpacing") is False
+
+    frame.dispose()
+    res = _set(doc, ctx, "header", "<p>New</p>", auto_height=False)
+    assert res["status"] == "ok", res
+    assert header.getString() == "New"
+    assert style.getPropertyValue("HeaderIsDynamicHeight") is False
+    assert style.getPropertyValue("HeaderDynamicSpacing") is False
+    assert res.get("warning") == i18n._(PAGE_STYLE_UNDO_CLEARED_WARNING), res
 
 
 @native_test
