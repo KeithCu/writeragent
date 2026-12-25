@@ -638,14 +638,14 @@ def _ensure_drawpage_graphic_name(model: Any, image: Any, doc_type: str, *, lock
     and UNO-created embedded Calc shapes also start with ``""``. Linked Calc
     inserts already receive ``Picture N`` from LibreOffice and return early.
     """
-    existing_name = visual_helpers.uno_read(lambda: image.getName().strip(), "")
+    existing_name = visual_helpers.real_graphic_name(image)
     if existing_name:
         return
     # Read real names so the newly inserted unnamed shape does not reserve a fallback slot for itself.
     used = {
         real_name
         for _name, obj in visual_helpers.list_graphic_objects(model, doc_type=doc_type)
-        if (real_name := visual_helpers.uno_read(lambda o=obj: o.getName().strip(), ""))
+        if (real_name := visual_helpers.real_graphic_name(obj))
     }
     name, _idx = visual_helpers.next_picture_name(used)
     # SvxDrawPage::add records no undo step, while SdrObject::SetName does

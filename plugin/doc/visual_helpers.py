@@ -541,6 +541,11 @@ def _assign_unnamed_draw_names(graphics: list[GraphicEntry]) -> None:
         graphics[idx] = GraphicEntry((assigned, obj))
 
 
+def real_graphic_name(obj: Any) -> str:
+    """Return *obj*'s stripped stored name, or ``""`` when unreadable or empty."""
+    return uno_read(lambda: obj.getName().strip(), "")
+
+
 def persist_draw_graphic_names(doc: Any, doc_type: str | None = None) -> None:
     """Store fallback ``Picture N`` names on unnamed Draw/Impress graphics under ``UndoLock``.
 
@@ -554,7 +559,7 @@ def persist_draw_graphic_names(doc: Any, doc_type: str | None = None) -> None:
         return
     with UndoLock(doc):
         for name, obj in list_graphic_objects(doc, doc_type=inside):
-            if not uno_read(lambda o=obj: o.getName().strip(), ""):
+            if not real_graphic_name(obj):
                 if not safe_try_method(obj, "setName", name):
                     safe_set_property(obj, "Name", name)
 
