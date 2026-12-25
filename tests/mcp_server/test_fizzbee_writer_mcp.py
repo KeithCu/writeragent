@@ -382,3 +382,20 @@ def test_fizzbee_randomized_mcp_fuzz(writer_mcp_setup):
     assert result["unique_tools_invoked"] >= 40, (
         f"Expected wide distribution of tools, got {result['unique_tools_invoked']} unique tools"
     )
+
+
+def test_fuzz_counts_result_is_error(writer_mcp_setup):
+    from tests.mcp_server.writer_full_layout import run_randomized_mcp_fuzz
+
+    class _ErrorHandler:
+        def _process_jsonrpc(self, req):
+            return 200, {"jsonrpc": "2.0", "id": req["id"], "result": {"isError": True}}
+
+    one_tool = writer_mcp_setup["tools"].get_tools(doc_type="writer", exclude_tiers=frozenset())[:1]
+    result = run_randomized_mcp_fuzz(
+        handler=_ErrorHandler(),
+        all_tools=one_tool,
+        steps=10,
+        seed=1,
+    )
+    assert result["errors_handled"] == 10
