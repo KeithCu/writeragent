@@ -1137,7 +1137,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                         }
                     ],
                 )
-            others = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
+            others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
             if others:
                 res["note"] = (
                     f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
