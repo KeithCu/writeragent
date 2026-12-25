@@ -2,20 +2,19 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""First 26 Writer edit actions for :mod:`tests.edit_checks` (pure Python, no UNO imports)."""
+"""Writer edit actions for :mod:`tests.edit_checks` (pure Python, no UNO imports)."""
 
 from __future__ import annotations
 
 import random
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from tests.edit_checks.core import Action, Call, CheckName
+from tests.edit_checks.writer_types import Allowed, WriterSnap
 from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
-WriterSnap = dict[str, Any]
 _GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
 
 _ROW_BAND_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
@@ -25,23 +24,29 @@ _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
 _MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 
-
-@dataclass(frozen=True)
-class Allowed:
-    """How many Writer body blocks may change, and which non-body parts may change."""
-
-    replaced: int = 0
-    added: int = 0
-    removed: int = 0
-    parts: frozenset[str] = frozenset()
-
-
-NO_CHANGE = Allowed()
-
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("add a comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
+    ("replace a selection across a table", "landed"): "apply_content refuses a selection that spans BudgetTable (OBJECT_IN_REPLACE_RANGE)",
+    ("replace the full document starting with a paragraph", "landed"): "apply_content refuses full_document while basic_document still has Alice's comment",
+    ("search in a frame", "save"): ".docx save does not persist the frame text change",
+    ("change a heading link target", "landed"): "hyperlink_url requires an |outline heading link, and basic_document's heading link is a plain # URL",
+    ("insert a heading link", "save"): ".docx save of an |outline heading link creates bookmark _toc36",
+    ("apply a paragraph style to the whole document", "undo"): "undo of full_document apply_style drops NumberingLevel on a numbered list paragraph",
+    ("update a parent style", "undo"): "style_update of parent_style leaves an empty undo list",
+    ("create a paragraph style", "undo"): "style_create records two undo steps (create, then change)",
+    ("create a paragraph style", "save"): ".docx save after style_create drops the numbered-phase paragraphs",
+    ("create a character style", "undo"): "style_create records two undo steps (create, then change)",
+    ("create a conditional paragraph style", "undo"): "style_create of a conditional style records three undo steps",
+    ("clone a paragraph style", "undo"): "undo of style_clone leaves Heading 3 ParentStyle as Heading 2",
+    ("clone a page style with its headers", "undo"): "style_clone of a page style leaves an empty undo list",
+    ("import styles and overwrite", "save"): ".docx save after overwrite import changes footnote ParaTabStops",
+    ("import styles and overwrite", "undo"): "undo of overwrite import leaves Heading 1 CharColor changed",
+    ("import only missing styles", "save"): ".docx save after missing-style import drops the numbered-phase paragraphs",
+    ("import page styles", "undo"): "style_import of page styles leaves an empty undo list",
+    ("import frame styles", "undo"): "undo of frame-style import changes the heading-link run look",
+    ("import list styles", "undo"): "undo of list-style import changes the heading-link run look",
 }
 
 
@@ -1429,6 +1434,26 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("add a comment", "comment_add", "notes", make_add_comment),
     Action("insert a page break", "page_insert_break", "notes", _make_insert_page_break),
 ]
+
+# Bottom imports break the cycle: text/tables/styles reuse helpers defined above.
+from tests.edit_checks.styles import LEFT_OUT as STYLE_LEFT_OUT
+from tests.edit_checks.styles import STYLE_ACTIONS
+from tests.edit_checks.tables import LEFT_OUT as TABLE_LEFT_OUT
+from tests.edit_checks.tables import TABLE_ACTIONS
+from tests.edit_checks.text import LEFT_OUT as TEXT_LEFT_OUT
+from tests.edit_checks.text import TEXT_ACTIONS
+
+ACTIONS.extend(TEXT_ACTIONS)
+ACTIONS.extend(TABLE_ACTIONS)
+ACTIONS.extend(STYLE_ACTIONS)
+
+LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
+
+# Remaining text, table, and style edits stay on the standalone runner so the CI native test stays under two minutes.
+RUNNER_ONLY: frozenset[str] = frozenset(
+    action.name for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
+)
+CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [action for action in ACTIONS if action.name not in RUNNER_ONLY]
 
 ACTIONS_BY_NAME: dict[str, Action[WriterSnap, Allowed]] = {action.name: action for action in ACTIONS}
 AREAS: tuple[str, ...] = tuple(dict.fromkeys(action.area for action in ACTIONS))

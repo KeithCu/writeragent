@@ -90,7 +90,7 @@ def test_actions_registry_names_and_areas_are_unique() -> None:
     names = [act.name for act in ACTIONS]
     assert len(names) == len(set(names))
     assert len(ACTIONS_BY_NAME) == len(ACTIONS)
-    assert set(AREAS) == {"text", "tables", "look", "header_footer", "notes"}
+    assert set(AREAS) == {"text", "tables", "look", "header_footer", "notes", "styles"}
 
 
 def test_targetless_actions_return_none() -> None:

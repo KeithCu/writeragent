@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CI native UNO test: run every Writer edit action once on basic_document under all checks."""
+"""CI native UNO test: run CI Writer edit actions once on basic_document under all checks."""
 
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.core import Failure, check_edits, classify_known_failures
 from tests.edit_checks.writer import WRITER_APP, basic_document
-from tests.edit_checks.writer_actions import ACTIONS, KNOWN_FAILURES
+from tests.edit_checks.writer_actions import CI_ACTIONS, KNOWN_FAILURES
 
 _SEED = 7
 
 
-# All 26 actions on basic_document normally finish in about a minute; 300 s leaves headroom on busy machines.
+# The first 26 actions stay on CI; 300 s leaves headroom on busy machines, as in the first job.
 @native_test(timeout=300)
 def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
-    """Every Writer action runs once on basic_document and passes all checks (modulo KNOWN_FAILURES)."""
+    """Every CI Writer action runs once on basic_document and passes all checks (modulo KNOWN_FAILURES)."""
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     skipped_actions: list[str] = []
@@ -30,7 +30,7 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
         base_open = WRITER_APP.snapshot(doc)
         base_saved = WRITER_APP.save_snapshots(ctx, doc)
 
-        for idx, action in enumerate(ACTIONS):
+        for idx, action in enumerate(CI_ACTIONS):
             if idx > 0:
                 basic_document(doc)
             step_skipped: list[str] = []

@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -15,8 +17,9 @@ from typing import Any
 
 import uno
 from com.sun.star.awt import Size
-from com.sun.star.beans import UnknownPropertyException
-from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
+from com.sun.star.beans import PropertyValue, UnknownPropertyException
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
@@ -25,12 +28,10 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.writer_actions import (
     ACTIONS_BY_NAME,
-    Allowed,
-    NO_CHANGE,
-    WriterSnap,
     all_searchable_texts,
     comparable_block,
 )
+from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
     add_comment,
@@ -556,20 +557,183 @@ def normalise_raw_snapshot(
     }
 
 
+_STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "PageStyles", "FrameStyles", "NumberingStyles")
+_STYLE_LOOK_PROPS = {
+    "ParagraphStyles": ("CharColor", "CharWeight", "CharPosture", "ParaAdjust"),
+    "CharacterStyles": ("CharColor", "CharWeight", "CharPosture"),
+}
+_WATCHED_STYLES = {
+    "ParagraphStyles": frozenset({"Standard", "Heading 1", "Heading 2", "Heading 3", "Text body", "AgentImported"}),
+    "CharacterStyles": frozenset({"Emphasis", "AgentCharImported"}),
+}
+
+
+def _style_catalog(doc: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    """Record style names, plus look properties for watched or user-defined styles."""
+    catalog: dict[str, dict[str, dict[str, Any]]] = {}
+    families = doc.getStyleFamilies()
+    for family_name in _STYLE_FAMILIES:
+        family = families.getByName(family_name)
+        entries: dict[str, dict[str, Any]] = {}
+        watched = _WATCHED_STYLES.get(family_name, frozenset())
+        for name in family.getElementNames():
+            if name.startswith("ListLabel") or name.startswith("WWNum"):
+                continue
+            style = family.getByName(name)
+            entry: dict[str, Any] = {}
+            if name in watched or style.isUserDefined():
+                if family_name in ("ParagraphStyles", "CharacterStyles"):
+                    entry["ParentStyle"] = style.getParentStyle()
+                for prop in _STYLE_LOOK_PROPS.get(family_name, ()):
+                    entry[prop] = style.getPropertyValue(prop)
+            entries[name] = entry
+        catalog[family_name] = entries
+    return catalog
+
+
 def writer_snapshot(doc: Any) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
     raw = snapshot(doc)
-    return normalise_raw_snapshot(
+    snap = normalise_raw_snapshot(
         raw,
         visible(raw),
         _split_doc_objects(doc, raw),
         anchor_blocks=_collect_anchor_blocks(doc, raw),
         region_heights=_collect_region_heights(doc, raw),
     )
+    snap["parts"]["styles"] = _style_catalog(doc)
+    snap["parts"]["char_styles"] = _collect_char_styles(doc)
+    return snap
+
+
+# .docx reload maps Hyperlink / FollowedHyperlink onto these pool styles
+# (sw/source/writerfilter/dmapper/StyleSheetTable.cxx:1779-1780); the live fixture leaves CharStyleName empty.
+_AUTO_CHAR_STYLES = frozenset({"Internet link", "Visited Internet Link"})
+
+
+def _collect_char_styles(doc: Any) -> tuple[tuple[str, str, str], ...]:
+    """Record applied character style names on body text portions, keyed by paragraph and run text."""
+    found: list[tuple[str, str, str]] = []
+    for element in body_elements(doc.getText()):
+        if not element.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        para_text = element.getString()
+        portions = element.createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") != "Text":
+                continue
+            style = portion.getPropertyValue("CharStyleName")
+            if style and style not in _AUTO_CHAR_STYLES:
+                found.append((para_text, portion.getString(), style))
+    return tuple(found)
+
+
+_STYLE_IMPORT_PATH: list[str] = []
+
+
+def _find_phrase(doc: Any, phrase: str) -> Any:
+    sd = doc.createSearchDescriptor()
+    sd.SearchString = phrase
+    sd.SearchCaseSensitive = True
+    return doc.findFirst(sd)
+
+
+def _select_view_phrase(doc: Any, phrase: str, *, caret: bool = False, after: bool = False) -> bool:
+    """Select *phrase* in the view, or place a caret at its start (or end when *after*)."""
+    found = _find_phrase(doc, phrase)
+    if found is None:
+        return False
+    view_cursor = doc.getCurrentController().getViewCursor()
+    if caret:
+        view_cursor.gotoRange(found.getEnd() if after else found.getStart(), False)
+        return True
+    view_cursor.gotoRange(found.getStart(), False)
+    view_cursor.gotoRange(found.getEnd(), True)
+    return True
+
+
+def _select_span(doc: Any, start_phrase: str, end_phrase: str) -> bool:
+    """Select from the middle of *start_phrase* through the middle of *end_phrase*."""
+    start = _find_phrase(doc, start_phrase)
+    end = _find_phrase(doc, end_phrase)
+    if start is None or end is None:
+        return False
+    view_cursor = doc.getCurrentController().getViewCursor()
+    start_mid = start.getText().createTextCursorByRange(start.getStart())
+    start_mid.goRight(max(1, len(start_phrase) // 2), False)
+    end_mid = end.getText().createTextCursorByRange(end.getStart())
+    end_mid.goRight(max(1, len(end_phrase) // 2), False)
+    view_cursor.gotoRange(start_mid.getStart(), False)
+    view_cursor.gotoRange(end_mid.getStart(), True)
+    return True
+
+
+def _select_empty_paragraph(doc: Any) -> bool:
+    """Place the caret in the last empty body paragraph."""
+    paras = body_paragraphs(doc.getText())
+    for para in reversed(paras):
+        if not para.getString():
+            doc.getCurrentController().getViewCursor().gotoRange(para.getStart(), False)
+            return True
+    return False
+
+
+def _select_graphic(doc: Any, name: str, *, after: bool = True) -> bool:
+    graphics = doc.getGraphicObjects()
+    if not graphics.hasByName(name):
+        return False
+    anchor = graphics.getByName(name).getAnchor()
+    view_cursor = doc.getCurrentController().getViewCursor()
+    view_cursor.gotoRange(anchor.getEnd() if after else anchor.getStart(), False)
+    if not after:
+        view_cursor.gotoRange(anchor.getEnd(), True)
+    return True
+
+
+def _ensure_style_import_source(ctx: Any) -> str:
+    """Write a reusable .odt whose styles the import actions can load."""
+    if _STYLE_IMPORT_PATH and os.path.isfile(_STYLE_IMPORT_PATH[0]):
+        return _STYLE_IMPORT_PATH[0]
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    hidden = PropertyValue()
+    hidden.Name = "Hidden"
+    hidden.Value = True
+    src = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, (hidden,))
+    try:
+        para = src.getStyleFamilies().getByName("ParagraphStyles")
+        imported = src.createInstance("com.sun.star.style.ParagraphStyle")
+        para.insertByName("AgentImported", imported)
+        imported.setPropertyValue("CharWeight", 150.0)
+        para.getByName("Heading 1").setPropertyValue("CharColor", 0x00AA00)
+        chars = src.getStyleFamilies().getByName("CharacterStyles")
+        if not chars.hasByName("AgentCharImported"):
+            ch = src.createInstance("com.sun.star.style.CharacterStyle")
+            chars.insertByName("AgentCharImported", ch)
+            ch.setPropertyValue("CharWeight", 150.0)
+        pages = src.getStyleFamilies().getByName("PageStyles")
+        if not pages.hasByName("AgentPageImported"):
+            pg = src.createInstance("com.sun.star.style.PageStyle")
+            pages.insertByName("AgentPageImported", pg)
+        frames = src.getStyleFamilies().getByName("FrameStyles")
+        if not frames.hasByName("AgentFrameImported"):
+            fr = src.createInstance("com.sun.star.style.FrameStyle")
+            frames.insertByName("AgentFrameImported", fr)
+        nums = src.getStyleFamilies().getByName("NumberingStyles")
+        if not nums.hasByName("AgentListImported"):
+            nm = src.createInstance("com.sun.star.style.NumberingStyle")
+            nums.insertByName("AgentListImported", nm)
+        fd, path = tempfile.mkstemp(suffix=".odt")
+        os.close(fd)
+        src.storeToURL(uno.systemPathToFileUrl(path), ())
+    finally:
+        TestingFactory.close_doc(src)
+    _STYLE_IMPORT_PATH[:] = [path]
+    return path
 
 
 def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
-    """Attach a lazy ``get_content`` reader to a shallow copy of *snap* for action makers."""
+    """Attach lazy readers and view helpers to a shallow copy of *snap* for action makers."""
     cache: list[dict[str, Any]] = []
 
     def _get_content() -> dict[str, Any]:
@@ -579,6 +743,14 @@ def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
 
     view = dict(snap)
     view["get_content"] = _get_content
+    view["select_phrase"] = lambda phrase, caret=False, after=False: _select_view_phrase(
+        doc, phrase, caret=caret, after=after
+    )
+    view["select_span"] = lambda start, end: _select_span(doc, start, end)
+    view["select_graphic"] = lambda name, after=True: _select_graphic(doc, name, after=after)
+    view["select_empty"] = lambda: _select_empty_paragraph(doc)
+    view["style_import_path"] = lambda: _ensure_style_import_source(ctx)
+    view["logo_url"] = uno.systemPathToFileUrl(logo_32_path())
     return view
 
 
@@ -1201,8 +1373,22 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 # --- Basic Writer document fixture ------------------------------------------
 
 
+def _reset_builtin_styles(doc: Any) -> None:
+    """Drop user-defined styles and restore look properties that style_update / style_import may have changed."""
+    families = doc.getStyleFamilies()
+    for family_name in _STYLE_FAMILIES:
+        family = families.getByName(family_name)
+        for name in list(family.getElementNames()):
+            style = family.getByName(name)
+            if style.isUserDefined():
+                family.removeByName(name)
+                continue
+            for prop in _STYLE_LOOK_PROPS.get(family_name, ()):
+                style.setPropertyToDefault(prop)
+
+
 def wipe_writer_doc(doc: Any) -> None:
-    """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections, shapes, and embedded objects are not cleared)."""
+    """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, draw shapes, embedded objects, user styles, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections are not cleared)."""
     annotations: list[Any] = []
     fenum = doc.getTextFields().createEnumeration()
     while enum_has_more(fenum):
@@ -1218,9 +1404,19 @@ def wipe_writer_doc(doc: Any) -> None:
 
     clear_bookmarks(doc)
 
-    for collection in (doc.getGraphicObjects(), doc.getTextFrames(), doc.getTextTables()):
+    for collection in (doc.getGraphicObjects(), doc.getTextFrames(), doc.getTextTables(), doc.getEmbeddedObjects()):
         while collection.getCount() > 0:
             collection.getByIndex(0).dispose()
+
+    page = doc.getDrawPage()
+    while page.getCount() > 0:
+        shape = page.getByIndex(0)
+        if shape is not None:
+            page.remove(shape)
+        else:
+            break
+
+    _reset_builtin_styles(doc)
 
     page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     for flag, region_prop in (("HeaderIsOn", "HeaderText"), ("FooterIsOn", "FooterText")):
@@ -1351,6 +1547,39 @@ def basic_document(doc: Any) -> None:
     footer_text.setString("Charter Footer Notice — Page ")
     page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
     footer_text.insertTextContent(footer_text.getEnd(), page_num, False)
+
+    # Extra tables and objects the remaining actions need. Keep them after the job-1 body
+    # so first-job targets stay put; a trailing non-empty paragraph keeps end-inserts adding a block.
+    host = insert_named_table(doc, "NestHost", 1, 1, {"A1": "HostWord"})
+    insert_named_table(doc, "NestedBudget", 1, 1, {"A1": "NestWord"}, at=host.getCellByName("A1").getEnd())
+
+    calc = insert_named_table(doc, "CalcTable", 2, 2, {"A1": "Qty", "B1": "Rate", "A2": "Hours"})
+    calc.getCellByName("B2").setValue(4242)
+    calc.getCellByName("A2").setFormula("=7000+777")
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(4500, 1200))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getEnd(), frame, False)
+    frame.setName("CaptionFrame")
+    frame.getText().setString("Frame caption sits here.")
+
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Inline logo sits here.", False)
+    inline = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    inline.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    inline.setPropertyValue("AnchorType", AS_CHARACTER)
+    inline.setSize(Size(800, 800))
+    found_inline = _find_phrase(doc, "Inline logo sits here.")
+    text.insertTextContent(found_inline.getEnd(), inline, False)
+    inline.setName("InlineLogo")
+
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "See milestones heading link.", False)
+    _find_phrase(doc, "milestones heading").setPropertyValue(
+        "HyperLinkURL", "#Milestones and Schedules"
+    )
 
     doc.getUndoManager().clear()
 

@@ -44,7 +44,7 @@ def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
     assert each_all[0] == [ACTIONS[0].name]
 
     table_actions = select_actions("tables")
-    assert len(table_actions) == 7
+    assert len(table_actions) == 16
     each_tables = plan_sequences(each=True, area="tables")
     assert each_tables == [[a.name] for a in table_actions]
 
