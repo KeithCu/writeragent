@@ -519,11 +519,15 @@ def _fake_table(
     formatted: bool,
     cell_type: str = "TEXT",
     nested_table: bool = False,
+    table_back_color: int | None = None,
+    row_back_color: int = -1,
     cell_back_color: int = -1,
     cell_border_width: int = 0,
     is_width_relative: bool = False,
     relative_width: int = 0,
     hori_orient: int = 3,
+    vert_orient: int = 2,
+    header_row_count: int = 0,
 ) -> MagicMock:
     tbl = MagicMock()
     tbl.getName.return_value = name
@@ -532,8 +536,8 @@ def _fake_table(
     tbl.getColumns.return_value.getCount.return_value = cols
     tbl.getCellNames.return_value = cell_names
     row_props = {
-        "BackColor": -1,
-        "BackTransparent": True,
+        "BackColor": row_back_color,
+        "BackTransparent": row_back_color == -1,
         "SizeType": 0,
         "Height": 0,
         "IsSplitAllowed": True,
@@ -559,7 +563,7 @@ def _fake_table(
         "BottomBorderDistance": 0,
         "LeftBorderDistance": 0,
         "RightBorderDistance": 0,
-        "VertOrient": 0,
+        "VertOrient": vert_orient,
         "WritingMode": 4,
         "IsProtected": False,
     }
@@ -571,6 +575,7 @@ def _fake_table(
     cell_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([nested_el] if nested_table else [])
     cell_obj.getPropertyValue.side_effect = lambda prop: cell_props[prop]
     tbl.getCellByName.return_value = cell_obj
+    tbl_bg = (0xFFEECC if formatted else -1) if table_back_color is None else table_back_color
     props = {
         "TableTemplateName": "",
         "TableBorder2": MagicMock() if formatted else None,
@@ -578,8 +583,8 @@ def _fake_table(
         "TableColumnSeparators": (),
         "IsWidthRelative": is_width_relative,
         "RelativeWidth": relative_width,
-        "BackColor": 0xFFEECC if formatted else -1,
-        "BackTransparent": not formatted,
+        "BackColor": tbl_bg,
+        "BackTransparent": tbl_bg == -1,
         "HoriOrient": hori_orient,
         "TopMargin": 0,
         "BottomMargin": 0,
@@ -590,7 +595,7 @@ def _fake_table(
         "ShadowFormat": None,
         "KeepTogether": False,
         "Split": True,
-        "HeaderRowCount": 0,
+        "HeaderRowCount": header_row_count,
         "RepeatHeadline": False,
     }
     tbl.getPropertyValue.side_effect = lambda prop: props.get(prop, 0)
@@ -685,8 +690,9 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     assert set_calls["BackColor"] == 0xFFEECC
     good_tbl.setName.assert_called_with("T1")
 
-    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested visible
-    # border skips TableBorder2; requested cell BackColor skips cell BackColor/BackTransparent.
+    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested
+    # TableBorder2 is restored first and imported cell borders are overlaid last; requested
+    # table/cell BackColor, HoriOrient=CENTER, VertOrient!=2, and HeaderRowCount>0 stay.
     override_tbl = _fake_table(
         "Table1",
         1,
@@ -697,21 +703,36 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
         cell_border_width=9,
         is_width_relative=True,
         relative_width=50,
+        hori_orient=2,
+        vert_orient=3,
+        header_row_count=1,
     )
     _run_with_imported(
-        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, hori_orient=6),
+        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, hori_orient=6, vert_orient=0),
         [override_tbl],
     )
     tbl_props_written = {call.args[0] for call in override_tbl.setPropertyValue.call_args_list}
     assert "Width" not in tbl_props_written
     assert "HoriOrient" not in tbl_props_written
-    assert "TableBorder2" not in tbl_props_written
+    assert "HeaderRowCount" not in tbl_props_written
+    assert "TableBorder2" in tbl_props_written
     assert "BackColor" in tbl_props_written  # table BackColor was -1, so old table bg restored
-    cell_props_written = {
-        call.args[0] for call in override_tbl.getCellByName("A1").setPropertyValue.call_args_list
-    }
+    cell_calls = override_tbl.getCellByName("A1").setPropertyValue.call_args_list
+    cell_props_written = {call.args[0] for call in cell_calls}
     assert "BackColor" not in cell_props_written
     assert "BackTransparent" not in cell_props_written
-    assert "BottomBorder" not in cell_props_written
+    assert "VertOrient" not in cell_props_written
     assert "WritingMode" in cell_props_written
     assert "IsProtected" in cell_props_written
+    last_bottom = [call.args[1] for call in cell_calls if call.args[0] == "BottomBorder"][-1]
+    assert last_bottom.OuterLineWidth == 9
+
+    # Requested table BackColor suppresses restoring old row and cell fills.
+    green_tbl = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False, table_back_color=0x00FF00)
+    _run_with_imported(
+        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, cell_back_color=0x0000FF, row_back_color=0x0000FF),
+        [green_tbl],
+    )
+    assert "BackColor" not in {c.args[0] for c in green_tbl.setPropertyValue.call_args_list}
+    assert "BackColor" not in {c.args[0] for c in green_tbl.getRows().getByIndex(0).setPropertyValue.call_args_list}
+    assert "BackColor" not in {c.args[0] for c in green_tbl.getCellByName("A1").setPropertyValue.call_args_list}

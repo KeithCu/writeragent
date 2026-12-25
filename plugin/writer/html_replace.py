@@ -67,7 +67,7 @@ from .edit_locks import (
 from .math.html_math_segment import html_fragment_contains_mixed_math
 from .math.math_mml_export import read_starmath
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
-from .range_copy import is_graphic, region_shapes, shape_name
+from .range_copy import is_graphic, region_shapes, shape_name, writer_cell_position
 from .record_changes import deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import raise_if_range_hosts_nested_table
 
@@ -750,15 +750,8 @@ _TABLE_LOOK_PROPS = (
 _ROW_LOOK_PROPS = ("BackColor", "BackTransparent", "SizeType", "Height", "IsSplitAllowed")
 _BG_PROPS = frozenset(("BackColor", "BackTransparent"))
 _BORDER_LINE_PROPS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
-_CELL_BORDER_PROPS = frozenset(
-    (
-        *_BORDER_LINE_PROPS,
-        "TopBorderDistance",
-        "BottomBorderDistance",
-        "LeftBorderDistance",
-        "RightBorderDistance",
-    )
-)
+_HORI_CENTER = 2  # text::HoriOrientation::CENTER (StarWriter HTML import default is LEFT=3)
+_CELL_VERT_IMPORT_DEFAULT = 2  # text::VertOrientation::CENTER (StarWriter HTML import default)
 _CELL_LOOK_PROPS = (
     "BackColor",
     "BackTransparent",
@@ -846,7 +839,7 @@ def _snapshot_table_look(tbl: Any) -> _TableLook:
         rows=row_count,
         cols=col_count,
         cell_names=cell_names,
-        formatted=table_has_formatting(tbl),
+        formatted=table_has_formatting(tbl) or _table_has_visible_border(tbl, cell_names),
         has_nested_table=has_nested_table,
         has_value_or_formula=has_value_or_formula,
         template_name=str(tbl.getPropertyValue("TableTemplateName") or ""),
@@ -861,13 +854,17 @@ def _snapshot_table_look(tbl: Any) -> _TableLook:
     )
 
 
+def _line_is_visible(line: Any) -> bool:
+    """Return True when a UNO ``BorderLine2`` struct has a visible stroke."""
+    return line is not None and (int(line.OuterLineWidth) > 0 or int(line.InnerLineWidth) > 0)
+
+
 def _table_has_visible_border(tbl: Any, cell_names: Sequence[str]) -> bool:
     """Return True when any cell of *tbl* has a visible border line."""
     for cell_name in cell_names:
         cell = tbl.getCellByName(cell_name)
         for prop in _BORDER_LINE_PROPS:
-            line = cell.getPropertyValue(prop)
-            if line is not None and (int(line.OuterLineWidth) > 0 or int(line.InnerLineWidth) > 0):
+            if _line_is_visible(cell.getPropertyValue(prop)):
                 return True
     return False
 
@@ -923,41 +920,61 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
     """Restore *look* onto a newly imported table with matching rows, columns, and cell names.
 
     Decides per property group so explicit HTML requests win over the old look:
-    - table, row, and cell backgrounds stay when the new ``BackColor`` is not ``-1``;
-    - borders stay when the new table has any visible cell border line;
+    - table, row, and cell backgrounds stay when the new ``BackColor`` is not ``-1`` (a table
+      colour also suppresses old row/cell fills; a row colour suppresses old fills in that row);
+    - borders are restored with the old look first, then saved imported borders are overlaid last
+      (all four sides of every cell when every cell imported a visible line such as ``border='1'``,
+      otherwise only the visible sides so untouched cells keep their old borders);
     - width stays when the new table has ``IsWidthRelative`` true (skipping ``Width``,
       ``RelativeWidth``, and ``HoriOrient=FULL`` so a relative width is not forced full-width);
-    - cell ``ParaAdjust`` stays when the new paragraph is neither left (0) nor start (5).
+    - ``HoriOrient`` stays when ``2`` (CENTER), ``HeaderRowCount`` stays when ``> 0`` (``<thead>``),
+      cell ``VertOrient`` stays when not ``2`` (HTML import default), and cell ``ParaAdjust`` stays
+      when the new paragraph is neither left (0) nor start (5).
     """
     keep_new_table_bg = int(tbl.getPropertyValue("BackColor")) != -1
-    keep_new_borders = _table_has_visible_border(tbl, look.cell_names)
     keep_new_width = bool(tbl.getPropertyValue("IsWidthRelative"))
+    keep_new_hori_orient = int(tbl.getPropertyValue("HoriOrient")) == _HORI_CENTER
+    keep_new_header_rows = int(tbl.getPropertyValue("HeaderRowCount") or 0) > 0
     rows_obj = tbl.getRows()
     new_row_bgs = [
         int(rows_obj.getByIndex(idx).getPropertyValue("BackColor"))
         for idx in range(len(look.row_looks))
     ]
-    new_cell_bgs = {
-        cell_name: int(tbl.getCellByName(cell_name).getPropertyValue("BackColor"))
-        for cell_name in look.cell_names
-    }
-    apply_template = bool(look.template_name and not keep_new_borders)
+    colored_rows = {idx for idx, bg in enumerate(new_row_bgs) if bg != -1}
+    new_cell_bgs: dict[str, int] = {}
+    new_cell_vert_orients: dict[str, int] = {}
+    new_cell_borders: dict[str, dict[str, Any]] = {}
+    for cell_name in look.cell_names:
+        cell = tbl.getCellByName(cell_name)
+        new_cell_bgs[cell_name] = int(cell.getPropertyValue("BackColor"))
+        new_cell_vert_orients[cell_name] = int(cell.getPropertyValue("VertOrient"))
+        new_cell_borders[cell_name] = {
+            prop: cell.getPropertyValue(prop) for prop in _BORDER_LINE_PROPS
+        }
+    all_cells_bordered = bool(look.cell_names) and all(
+        any(_line_is_visible(line) for line in sides.values())
+        for sides in new_cell_borders.values()
+    )
+    apply_template = bool(look.template_name)
     if apply_template:
         tbl.setPropertyValue("TableTemplateName", look.template_name)
     # Apply TableBorder2 before width and column separators: SwDoc::SetTabBorders runs
     # SwHTMLTableLayout::BordersChanged (sw/source/core/docnode/ndtbl1.cxx), which recomputes
     # and overwrites Width and TableColumnSeparators on an HTML-imported table.
-    if not keep_new_borders:
-        if look.table_border2 is not None:
-            tbl.setPropertyValue("TableBorder2", look.table_border2)
-        if look.table_border_distances is not None:
-            tbl.setPropertyValue("TableBorderDistances", look.table_border_distances)
+    if look.table_border2 is not None:
+        tbl.setPropertyValue("TableBorder2", look.table_border2)
+    if look.table_border_distances is not None:
+        tbl.setPropertyValue("TableBorderDistances", look.table_border_distances)
     for prop, val in look.props.items():
         if keep_new_table_bg and prop in _BG_PROPS:
             continue
-        # HoriOrientation::FULL spans the full page width in SwTabFrame::Format
-        # (sw/source/core/layout/tabfrm.cxx:3836), overriding a requested relative width.
-        if keep_new_width and (prop == "Width" or (prop == "HoriOrient" and val == HORI_FULL)):
+        if keep_new_header_rows and prop == "HeaderRowCount":
+            continue
+        if prop == "HoriOrient" and (keep_new_hori_orient or (keep_new_width and val == HORI_FULL)):
+            # HoriOrientation::FULL spans the full page width in SwTabFrame::Format
+            # (sw/source/core/layout/tabfrm.cxx:3836), overriding a requested relative width.
+            continue
+        if keep_new_width and prop == "Width":
             continue
         tbl.setPropertyValue(prop, val)
     # lcl_SetSpecialProperty (sw/source/core/unocore/unotbl.cxx) resets WidthPercent to 0 on
@@ -972,26 +989,40 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
                 _set_table_column_separators(rows_obj.getByIndex(idx), row_look.separators)
     for idx, row_look in enumerate(look.row_looks):
         row = rows_obj.getByIndex(idx)
-        keep_new_row_bg = new_row_bgs[idx] != -1
+        skip_row_bg = keep_new_table_bg or idx in colored_rows
         for prop, val in row_look.props.items():
-            if keep_new_row_bg and prop in _BG_PROPS:
+            if skip_row_bg and prop in _BG_PROPS:
                 continue
             row.setPropertyValue(prop, val)
     for cell_name, cell_look in look.cell_looks.items():
         cell = tbl.getCellByName(cell_name)
         new_cell_bg = new_cell_bgs[cell_name]
         keep_new_cell_bg = new_cell_bg != -1
+        pos = writer_cell_position(cell_name)
+        in_colored_row = pos is not None and pos[1] in colored_rows
+        skip_cell_bg = keep_new_table_bg or in_colored_row or keep_new_cell_bg
+        new_vert = new_cell_vert_orients[cell_name]
+        keep_new_vert = new_vert != _CELL_VERT_IMPORT_DEFAULT
         for prop, val in cell_look.props.items():
             if prop == "IsProtected":
                 continue
-            if keep_new_cell_bg and prop in _BG_PROPS:
+            if skip_cell_bg and prop in _BG_PROPS:
                 continue
-            if keep_new_borders and prop in _CELL_BORDER_PROPS:
+            if keep_new_vert and prop == "VertOrient":
                 continue
             cell.setPropertyValue(prop, val)
-        if keep_new_cell_bg and apply_template and int(cell.getPropertyValue("BackColor")) != new_cell_bg:
-            cell.setPropertyValue("BackColor", new_cell_bg)
-            cell.setPropertyValue("BackTransparent", False)
+        if apply_template:
+            if keep_new_cell_bg and int(cell.getPropertyValue("BackColor")) != new_cell_bg:
+                cell.setPropertyValue("BackColor", new_cell_bg)
+                cell.setPropertyValue("BackTransparent", False)
+            elif (keep_new_table_bg or in_colored_row) and not keep_new_cell_bg and int(cell.getPropertyValue("BackColor")) != -1:
+                cell.setPropertyValue("BackColor", -1)
+                cell.setPropertyValue("BackTransparent", True)
+            if keep_new_vert and int(cell.getPropertyValue("VertOrient")) != new_vert:
+                cell.setPropertyValue("VertOrient", new_vert)
+        for bprop, line in new_cell_borders[cell_name].items():
+            if all_cells_bordered or _line_is_visible(line):
+                cell.setPropertyValue(bprop, line)
         new_paras = cell_paragraphs(cell)
         if len(new_paras) == len(cell_look.para_styles):
             for para, style, old_adjust in zip(new_paras, cell_look.para_styles, cell_look.para_adjusts):
@@ -1096,9 +1127,10 @@ def replace_xtext_with_html(
 
     With Track Changes off, each table whose row/column shape matches the old table at the same
     position keeps its old look per property group while honouring new HTML requests for
-    backgrounds, visible borders, relative ``%`` widths, and non-left/start cell alignment.
-    Tables with a nested table or value/formula cells are refused before clearing, and changing
-    a formatted table's count or shape (except on blank *html*) is undone and raises
+    backgrounds, visible borders, relative ``%`` widths, table centring, non-left cell alignment,
+    top/bottom cell ``valign``, and repeating ``<thead>`` headers. Tables with a nested table or
+    value/formula cells are refused before clearing, and changing the count or shape of a
+    formatted or visibly bordered table (except on blank *html*) is undone and raises
     ``OBJECT_IN_REPLACE_RANGE``.
 
     The clear and import are protected by a document undo context: any

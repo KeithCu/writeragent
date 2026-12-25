@@ -822,6 +822,20 @@ def _header_structure(header):
     return ["T" if style == "TABLE" else "P:" + text for style, text in body_shape(header)]
 
 
+def _insert_borderless_1x1_table(doc, header, anchor, text="c"):
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(anchor, tbl, False)
+    no_line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    no_line.LineStyle = 0x7FFF
+    no_line.LineWidth = 0
+    cell = tbl.getCellByName("A1")
+    for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+        cell.setPropertyValue(bprop, no_line)
+    cell.setString(text)
+    return tbl
+
+
 @native_test
 @with_native_doc("writer")
 def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
@@ -831,10 +845,7 @@ def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
 
     # [T, b]
     header.setString("")
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(1, 1)
-    header.insertTextContent(header.getStart(), tbl, False)
-    tbl.getCellByName("A1").setString("c")
+    _insert_borderless_1x1_table(doc, header, header.getStart())
     cur = header.createTextCursor()
     cur.gotoEnd(False)
     header.insertString(cur, "b", False)
@@ -844,10 +855,7 @@ def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
 
     # [a, T] without tail paragraph
     header.setString("a")
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(1, 1)
-    header.insertTextContent(header.getEnd(), tbl, False)
-    tbl.getCellByName("A1").setString("c")
+    _insert_borderless_1x1_table(doc, header, header.getEnd())
     elems = list(iter_elements(header.createEnumeration()))
     elems[-1].dispose()
     assert _header_structure(header) == ["P:a", "T"]
@@ -857,10 +865,7 @@ def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
 
     # [T] only
     header.setString("")
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(1, 1)
-    header.insertTextContent(header.getStart(), tbl, False)
-    tbl.getCellByName("A1").setString("c")
+    _insert_borderless_1x1_table(doc, header, header.getStart())
     elems = list(iter_elements(header.createEnumeration()))
     elems[-1].dispose()
     assert _header_structure(header) == ["T"]
@@ -3188,6 +3193,111 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     assert int(cell_paragraphs(new_t5.getCellByName("A1"))[0].getPropertyValue("ParaAdjust")) == 1
     assert int(cell_paragraphs(new_t5.getCellByName("B1"))[0].getPropertyValue("ParaAdjust")) == 6
 
+    # 6. Boxing one cell keeps the letterhead line under the last row.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl6 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl6.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl6, False)
+    for cname in tbl6.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl6.getCellByName(cname).setPropertyValue(bprop, _border_line(0))
+    for cname in ("A2", "B2"):
+        tbl6.getCellByName(cname).setPropertyValue("BottomBorder", _border_line(53))
+    r6 = _set(
+        doc,
+        ctx,
+        "header",
+        "<table><tr><td style='border:1px solid #ff0000'>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    )
+    assert r6["status"] == "ok", r6
+    new_t6 = _header_tables(doc)[0]
+    for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+        assert int(new_t6.getCellByName("A1").getPropertyValue(bprop).OuterLineWidth) > 0
+    for cname in ("A2", "B2"):
+        assert int(new_t6.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) == 53
+
+    # 7. border='1' over a thick 53-wide grid replaces all old grid lines (no surviving 53 inner tops)
+    #    and preserves TableTemplateName.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl7 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl7.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl7, False)
+    tbl7.setPropertyValue("TableTemplateName", "Academic")
+    for cname in tbl7.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl7.getCellByName(cname).setPropertyValue(bprop, _border_line(53))
+    r7 = _set(
+        doc,
+        ctx,
+        "header",
+        "<table border='1'><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    )
+    assert r7["status"] == "ok", r7
+    new_t7 = _header_tables(doc)[0]
+    assert new_t7.getPropertyValue("TableTemplateName") == "Academic"
+    for cname in new_t7.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            assert int(new_t7.getCellByName(cname).getPropertyValue(bprop).OuterLineWidth) < 53
+    assert int(new_t7.getCellByName("A1").getPropertyValue("TopBorder").OuterLineWidth) > 0
+
+    # 8. Table centring, cell valign, and repeating <thead> are applied while keeping the rest of the look.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl8 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl8.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl8, False)
+    tbl8.setPropertyValue("HoriOrient", 3)
+    tbl8.setPropertyValue("Width", 8000)
+    before_w8 = int(tbl8.getPropertyValue("Width"))
+    tbl8.getCellByName("B1").setPropertyValue("BottomBorder", _border_line(53))
+    r8 = _set(
+        doc,
+        ctx,
+        "header",
+        "<table align='center'><thead><tr><td valign='bottom'>a</td><td>b</td></tr></thead>"
+        "<tbody><tr><td>c</td><td>d</td></tr></tbody></table>",
+    )
+    assert r8["status"] == "ok", r8
+    new_t8 = _header_tables(doc)[0]
+    assert int(new_t8.getPropertyValue("HoriOrient")) == 2
+    assert int(new_t8.getPropertyValue("Width")) == before_w8
+    assert int(new_t8.getPropertyValue("HeaderRowCount")) == 1
+    assert int(new_t8.getCellByName("A1").getPropertyValue("VertOrient")) == 3
+    assert int(new_t8.getCellByName("B1").getPropertyValue("BottomBorder").OuterLineWidth) == 53
+
+    # 9. Table bgcolor clears old cell fills beneath it; row bgcolor clears only that row's old cell fills.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl9 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl9.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl9, False)
+    for cname in tbl9.getCellNames():
+        tbl9.getCellByName(cname).setPropertyValue("BackColor", 0x0000FF)
+        tbl9.getCellByName(cname).setPropertyValue("BackTransparent", False)
+    r9_row = _set(
+        doc,
+        ctx,
+        "header",
+        "<table><tr bgcolor='#00ff00'><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    )
+    assert r9_row["status"] == "ok", r9_row
+    new_t9 = _header_tables(doc)[0]
+    assert int(new_t9.getRows().getByIndex(0).getPropertyValue("BackColor")) == 0x00FF00
+    assert int(new_t9.getCellByName("A1").getPropertyValue("BackColor")) == -1
+    assert int(new_t9.getCellByName("B1").getPropertyValue("BackColor")) == -1
+    assert int(new_t9.getCellByName("A2").getPropertyValue("BackColor")) == 0x0000FF
+    assert int(new_t9.getCellByName("B2").getPropertyValue("BackColor")) == 0x0000FF
+
+    r9_tbl = _set(
+        doc,
+        ctx,
+        "header",
+        "<table bgcolor='#00ff00'><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    )
+    assert r9_tbl["status"] == "ok", r9_tbl
+    new_t9b = _header_tables(doc)[0]
+    assert int(new_t9b.getPropertyValue("BackColor")) == 0x00FF00
+    for cname in ("A1", "B1", "A2", "B2"):
+        assert int(new_t9b.getCellByName(cname).getPropertyValue("BackColor")) == -1
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -3253,5 +3363,30 @@ def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
     assert res_formula["status"] == "error" and res_formula["code"] == "OBJECT_IN_REPLACE_RANGE", res_formula
     assert "CalcTbl" in res_formula["message"] and "value or formula" in res_formula["message"], res_formula
     assert _header_tables(doc)[0].getCellByName("B1").getFormula() == "<A1>*2"
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    assert _header_tables(doc) == []
+
+    # Native 0.5 pt (18/100 mm) grid counts as bordered/formatted so adding a row refuses instead of wiping lines.
+    thin_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    thin_tbl.initialize(1, 2)
+    header.insertTextContent(header.getStart(), thin_tbl, False)
+    thin_tbl.setPropertyValue("HoriOrient", 3)
+    thin_tbl.setPropertyValue("Width", 8000)
+    thin_line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    thin_line.OuterLineWidth = 18
+    thin_line.LineWidth = 18
+    thin_line.LineStyle = 0
+    for cname in ("A1", "B1"):
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            thin_tbl.getCellByName(cname).setPropertyValue(bprop, thin_line)
+    res_thin = _set(
+        doc,
+        ctx,
+        "header",
+        "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    )
+    assert res_thin["status"] == "error" and res_thin["code"] == "OBJECT_IN_REPLACE_RANGE", res_thin
+    assert len(_header_tables(doc)[0].getCellNames()) == 2
+    assert int(_header_tables(doc)[0].getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) == 18
     assert _set(doc, ctx, "header", "")["status"] == "ok"
     assert _header_tables(doc) == []
