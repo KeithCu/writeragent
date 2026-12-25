@@ -5,6 +5,7 @@
 """Unit tests for Calc cell manipulator helpers (no soffice)."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -23,6 +24,7 @@ from plugin.calc.manipulator import (
     _write_report,
     looks_numeric_text,
     parse_then_by,
+    refs_to_sheet,
 )
 from plugin.tests.testing_utils import DisposedException
 
@@ -2372,3 +2374,76 @@ def test_check_editable_refuses_readonly_and_protected_sheet():
         assert range_exc.value.code == "CELLS_PROTECTED"
         assert "Summary" in str(range_exc.value)
         assert "sheet_protect" in str(range_exc.value)
+
+
+def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
+    def _named_coll(items: dict[str, Any]) -> MagicMock:
+        coll = MagicMock()
+        coll.getElementNames.return_value = tuple(items.keys())
+        coll.getByName.side_effect = lambda name: items[name]
+        return coll
+
+    # Chart 1: matched via getRanges()
+    ch_direct = MagicMock()
+    ch_direct.getRanges.return_value = (SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2),)
+    ch_direct.getEmbeddedObject.return_value = None
+
+    # Chart 2: empty getRanges(), matched via getUsedRangeRepresentations() with quoted/semicolon sheet name
+    ch_sep = MagicMock()
+    ch_sep.getRanges.return_value = ()
+    emb_sep = MagicMock()
+    emb_sep.hasInternalDataProvider.return_value = False
+    emb_sep.getUsedRangeRepresentations.return_value = ("$Sheet1.$A$1:$A$3;$'O''Brien;1'.$B$1:$B$3",)
+    ch_sep.getEmbeddedObject.return_value = emb_sep
+
+    # Chart 3: internal data provider must not match
+    ch_internal = MagicMock()
+    ch_internal.getRanges.return_value = ()
+    emb_internal = MagicMock()
+    emb_internal.hasInternalDataProvider.return_value = True
+    emb_internal.getUsedRangeRepresentations.return_value = ("$'O''Brien;1'.$A$1",)
+    ch_internal.getEmbeddedObject.return_value = emb_internal
+
+    # Pivot 1: sheet source on target sheet
+    dp_target = MagicMock()
+    dp_target.getSourceRange.return_value = SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2)
+
+    # Pivot 2: external service (returns zero CellRangeAddress on Sheet 0) must not match Sheet 0
+    dp_external = MagicMock()
+    dp_external.getSourceRange.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    dp_external.getPropertyValue.side_effect = lambda k: "com.example.DP" if k == "SourceServiceName" else ()
+
+    sheet0 = MagicMock()
+    sheet0.getName.return_value = "Sheet1"
+    sheet0.NamedRanges = _named_coll({})
+    sheet0.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    sheet0.getCharts.return_value = _named_coll(
+        {"DirectChart": ch_direct, "SeparateSeries": ch_sep, "InternalChart": ch_internal}
+    )
+    sheet0.getDataPilotTables.return_value = _named_coll({"SrcPivot": dp_target, "ExtPivot": dp_external})
+
+    sheet1 = MagicMock()
+    sheet1.getName.return_value = "O'Brien;1"
+    sheet1.NamedRanges = _named_coll({})
+    sheet1.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    sheet1.getCharts.return_value = _named_coll({})
+    sheet1.getDataPilotTables.return_value = _named_coll({"ExtPivot": dp_external})
+
+    sheets = MagicMock()
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = lambda idx: [sheet0, sheet1][idx]
+
+    doc = MagicMock()
+    doc.getSheets.return_value = sheets
+    doc.DatabaseRanges = _named_coll({})
+    doc.NamedRanges = _named_coll({})
+
+    refs = refs_to_sheet(doc, 1, "O'Brien;1")
+    assert refs.cells == []
+    assert refs.names == []
+    assert refs.charts == [("Sheet1", "DirectChart"), ("Sheet1", "SeparateSeries")]
+    assert refs.pivots == [("Sheet1", "SrcPivot")]
+
+    # Deleting Sheet 0 must not flag the external-service pivot table on Sheet 1.
+    refs0 = refs_to_sheet(doc, 0, "Sheet1")
+    assert refs0.pivots == []

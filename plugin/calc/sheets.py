@@ -207,7 +207,7 @@ class DeleteSheet(ToolCalcSheetBase):
     name: str | None = "sheet_delete"
     description: str = (
         "Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, "
-        "or when formulas or named ranges on other sheets would break unless confirm=true."
+        "or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -217,7 +217,8 @@ class DeleteSheet(ToolCalcSheetBase):
                 "type": "boolean",
                 "default": False,
                 "description": (
-                    "Set true to delete even when formulas or named ranges would break (#REF! or #NAME?). "
+                    "Set true to delete even when formulas, named ranges, charts, or pivot tables would break "
+                    "(#REF!, #NAME?, or ranges silently retargeted to another sheet). "
                     "When false, such a delete is refused and nothing changes."
                 ),
             },
@@ -251,27 +252,59 @@ class DeleteSheet(ToolCalcSheetBase):
                 )
 
         target_idx = int(sheet.getRangeAddress().Sheet)
-        broken, broken_names = refs_to_sheet(doc, target_idx, sheet_name)
+        broken, broken_names, broken_charts, broken_pivots = refs_to_sheet(doc, target_idx, sheet_name)
 
         def _mutate() -> dict[str, Any]:
             sheets.removeByName(sheet_name)
             log.info("Sheet deleted: %s", sheet_name)
             return {"message": f"Sheet '{sheet_name}' deleted."}
 
+        retargeted = " and ".join(
+            noun
+            for items, noun in ((broken_charts, "charts"), (broken_pivots, "pivot tables"))
+            if items
+        )
+        has_formula_refs = bool(broken or broken_names)
+
+        def _would_break(what: str) -> str:
+            if retargeted and not has_formula_refs:
+                return (
+                    f"Deleting sheet '{sheet_name}' would affect {what}: "
+                    f"LibreOffice moves those {retargeted} to another sheet's cells."
+                )
+            if retargeted:
+                return (
+                    f"Deleting sheet '{sheet_name}' would break {what} "
+                    f"(LibreOffice moves those {retargeted} to another sheet's cells)."
+                )
+            return f"Deleting sheet '{sheet_name}' would break {what}."
+
+        def _now_broken(what: str) -> str:
+            if retargeted and not has_formula_refs:
+                return f"{what}: these {retargeted} now show other cells because LibreOffice moved their ranges to another sheet."
+            if retargeted:
+                return (
+                    f"{what}: formulas/named ranges are now broken, and these {retargeted} now show other cells. "
+                    "Ctrl+Z restores the deleted sheet, but formulas on other sheets may keep #REF!."
+                )
+            return (
+                f"{what} are now broken. Ctrl+Z restores the deleted sheet, "
+                "but formulas on other sheets may keep #REF!."
+            )
+
         # ScUndoDeleteTab::Undo (sc/source/ui/undo/undotab.cxx:384) restores the
         # deleted sheet, but formulas on other sheets keep #REF! when another sheet
-        # follows the deleted one, so references are pre-scanned via XFormulaTokens.
+        # follows the deleted one, so references are pre-scanned before deletion.
         result = confirm_or_refuse_delete(
             tool_name="sheet_delete",
             confirm=confirm,
             mutate=_mutate,
             broken=broken,
             broken_names=broken_names,
-            would_break_msg=lambda what: f"Deleting sheet '{sheet_name}' would break {what}.",
-            now_broken_msg=lambda what: (
-                f"{what} are now broken. Ctrl+Z restores the deleted sheet, "
-                "but formulas on other sheets may keep #REF!."
-            ),
+            broken_charts=broken_charts,
+            broken_pivots=broken_pivots,
+            would_break_msg=_would_break,
+            now_broken_msg=_now_broken,
             extra_details={"sheet": sheet_name},
         )
         return make_tool_ok(**result)

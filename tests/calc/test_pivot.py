@@ -37,6 +37,8 @@ def _sheet(name: str, pivots: dict | None = None, dp=None):
     sh = MagicMock()
     sh.getName.return_value = name
     sh.getCellByPosition.return_value.getFormula.return_value = ""
+    sh.getCellByPosition.return_value.getError.return_value = 0
+    sh.getCellRangeByPosition.return_value.queryFormulaCells.return_value.getRangeAddresses.return_value = ()
     sh.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
         Sheet=0, StartColumn=0, StartRow=0, EndColumn=-1, EndRow=-1
     )
@@ -324,6 +326,7 @@ def test_pivot_table_create_undoes_insert_on_rename_or_refresh_failure():
 
     # Refresh failure undoes the insert instead of calling removeByName
     dpt = MagicMock()
+    dpt.getOutputRange.return_value = SimpleNamespace(Sheet=0, StartColumn=5, StartRow=0, EndColumn=6, EndRow=4)
     dpt.refresh.side_effect = RuntimeError("refresh boom")
     tbl = MagicMock()
     tbl.queryInterface.return_value = dpt
@@ -332,6 +335,9 @@ def test_pivot_table_create_undoes_insert_on_rename_or_refresh_failure():
     dp_refresh.getByName.return_value = tbl
     dp_refresh.createDataPilotDescriptor.return_value = desc
     dest_sheet2 = _sheet("Sheet1", dp=dp_refresh)
+    dest_sheet2.getCellRangeByPosition.return_value.queryFormulaCells.return_value.getRangeAddresses.return_value = (
+        SimpleNamespace(Sheet=0, StartColumn=5, StartRow=0, EndColumn=5, EndRow=0),
+    )
     doc2 = _doc(dest_sheet2)
     doc2.getSheets().getElementNames.side_effect = lambda: ()
     fake_undo2 = FakeUndoManager()
@@ -880,3 +886,91 @@ def test_pivot_create_keeps_pivot_on_undo_context_leak():
     assert res["code"] == "UNDO_CONTEXT_LEAK"
     assert "LeakPivot" in pivots
     dp_tables.removeByName.assert_not_called()
+
+
+def test_pivot_create_skips_clean_refresh_and_retries_first_cell_error():
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=5, StartRow=0, EndColumn=5, EndRow=0)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    ora = SimpleNamespace(Sheet=0, StartColumn=5, StartRow=0, EndColumn=6, EndRow=4)
+    dpt_clean = MagicMock()
+    dpt_clean.getOutputRange.return_value = ora
+    tbl_clean = MagicMock()
+    tbl_clean.queryInterface.return_value = dpt_clean
+
+    pivots: dict[str, MagicMock] = {}
+    dp_tables = _dp_tables(pivots)
+    dp_tables.createDataPilotDescriptor.return_value = desc
+    dp_tables.insertNewByName.side_effect = lambda name, _addr, _d: pivots.__setitem__(name, tbl_clean)
+
+    sheet = _sheet("Sheet1", dp=dp_tables)
+    doc = _doc(sheet)
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res_clean = _run(
+            doc,
+            "pivot_table_create",
+            name="CleanPivot",
+            source_range="A1:B4",
+            destination_cell="F1",
+            data_fields=["Sales"],
+        )
+
+    assert res_clean["status"] == "ok"
+    dpt_clean.refresh.assert_not_called()
+
+    # When the initial output contains an error cell, create refreshes and retries until first-cell error clears.
+    dpt_err = MagicMock()
+    dpt_err.getOutputRange.return_value = ora
+    tbl_err = MagicMock()
+    tbl_err.queryInterface.return_value = dpt_err
+    pivots.clear()
+    dp_tables.insertNewByName.side_effect = lambda name, _addr, _d: pivots.__setitem__(name, tbl_err)
+    sheet.getCellRangeByPosition.return_value.queryFormulaCells.return_value.getRangeAddresses.return_value = (
+        SimpleNamespace(Sheet=0, StartColumn=6, StartRow=2, EndColumn=6, EndRow=2),
+    )
+    sheet.getCellByPosition.return_value.getError.side_effect = [541, 0]
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res_err = _run(
+            doc,
+            "pivot_table_create",
+            name="ErrPivot",
+            source_range="A1:B4",
+            destination_cell="F1",
+            data_fields=["Sales"],
+        )
+
+    assert res_err["status"] == "ok"
+    assert dpt_err.refresh.call_count == 2
+
+    # pivot_table_refresh also retries when the first cell shows an error, capped at 1 + _MAX_PIVOT_REFRESH_RETRIES.
+    dpt_err.refresh.reset_mock()
+    sheet.getCellByPosition.return_value.getError.side_effect = [541, 0]
+    res_ref = _run(doc, "pivot_table_refresh", name="ErrPivot", sheet="Sheet1")
+    assert res_ref["status"] == "ok"
+    assert dpt_err.refresh.call_count == 2
+
+    dpt_err.refresh.reset_mock()
+    sheet.getCellByPosition.return_value.getError.side_effect = None
+    sheet.getCellByPosition.return_value.getError.return_value = 541
+    res_cap = _run(doc, "pivot_table_refresh", name="ErrPivot", sheet="Sheet1")
+    assert res_cap["status"] == "ok"
+    assert dpt_err.refresh.call_count == 4
