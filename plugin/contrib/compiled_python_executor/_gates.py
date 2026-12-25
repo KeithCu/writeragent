@@ -114,6 +114,13 @@ _PRINT_OUTPUTS_KEY = object()
 # first: a list of ((function name, source, filename), node). Written through __dict__ so
 # an exception class that refuses setattr (a frozen dataclass) still records.
 _USER_FRAMES_ATTR = "_script_user_frames"
+# A script's exception class can define these names itself, and what it gives need not have an end. The slots of
+# BaseException hold the real chain. CPython keeps a traceback free of loops, and an exception chain made with
+# ``raise a from b`` can only come back to an exception already seen.
+_real_traceback = BaseException.__dict__["__traceback__"].__get__
+_real_cause = BaseException.__dict__["__cause__"].__get__
+_real_context = BaseException.__dict__["__context__"].__get__
+_real_suppress_context = BaseException.__dict__["__suppress_context__"].__get__
 USER_CODE_FILE = "<sandbox>"
 _EARLIER_CELL_FILE = "<earlier cell>"
 # WriterAgent local patch (2026-11): CPython's chained-exception connector lines.
@@ -182,11 +189,12 @@ def _format_user_traceback(exc: BaseException, code: str) -> str:
             separator = _CAUSE_SEPARATOR
         elif not blocks:
             return ""
-        if link.__cause__ is not None:
-            link = link.__cause__
+        cause = _real_cause(link)
+        if cause is not None:
+            link = cause
         else:
             separator = _CONTEXT_SEPARATOR
-            link = None if link.__suppress_context__ else link.__context__
+            link = None if _real_suppress_context(link) else _real_context(link)
     return "".join(reversed(blocks))
 
 
@@ -1306,7 +1314,10 @@ def timeout(timeout_seconds: Any, on_thread: Callable[[Callable[[], Any], int], 
                 # WriterAgent local patch (2026-11): the engine's deadline check (executor.py) can raise
                 # this timeout first. Raising again while that error is being handled would replace it and lose
                 # its user_traceback, so the alarm is dropped instead.
-                if isinstance(sys.exc_info()[1], ExecutionTimeoutError):
+                # Not isinstance: for another type it reads ``handled.__class__``, and an error from a
+                # ``__getattribute__`` of the script would replace the timeout.
+                handled = sys.exc_info()[1]
+                if handled is not None and issubclass(type(handled), ExecutionTimeoutError):
                     return
                 raise ExecutionTimeoutError(
                     f"Code execution exceeded the maximum execution time of {timeout_seconds} seconds"

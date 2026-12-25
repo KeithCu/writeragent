@@ -1745,7 +1745,7 @@ def _script_frame(code: types.CodeType, line: int) -> _Frames:
 def _traceback_frames(exc: BaseException) -> _Frames:
     """The script's frames in the traceback of *exc*, innermost first."""
     frames: _Frames = []
-    trace = exc.__traceback__
+    trace = _gates._real_traceback(exc)
     while trace is not None:
         frames += _script_frame(trace.tb_frame.f_code, trace.tb_lineno)
         trace = trace.tb_next
@@ -1776,13 +1776,14 @@ def _user_traceback(exc: BaseException, code: str) -> str:
             frames = _traceback_frames(link)
             if frames:
                 link.__dict__[_gates._USER_FRAMES_ATTR] = frames
-            if link.__cause__ is not None:
-                link = link.__cause__
-                if link.__traceback__ is None:
+            cause = _gates._real_cause(link)
+            if cause is not None:
+                link = cause
+                if _gates._real_traceback(cause) is None:
                     # A cause that was never raised: the empty list makes it print its one line.
-                    link.__dict__.setdefault(_gates._USER_FRAMES_ATTR, [])
+                    cause.__dict__.setdefault(_gates._USER_FRAMES_ATTR, [])
             else:
-                link = None if link.__suppress_context__ else link.__context__
+                link = None if _gates._real_suppress_context(link) else _gates._real_context(link)
         return _gates._format_user_traceback(exc, code)
     except (Exception, SystemExit):
         return ""
@@ -1803,7 +1804,9 @@ _UNBOUND_LOCAL_RE = re.compile(r"local variable '(\w+)'")
 
 def _safe_str(exc: BaseException) -> str:
     try:
-        return str(exc)
+        # A __str__ of the script can return its own subclass of str, whose __format__ would run in the caller's
+        # f-string. str.__str__ makes a plain str of it.
+        return str.__str__(str(exc))
     except ExecutionTimeoutError:
         raise
     except BaseException:
@@ -1843,7 +1846,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
 
 def _failed_at(exc: Exception) -> tuple[int, int]:
     """The line and column of the cell's own statements where *exc* came up."""
-    trace = exc.__traceback__
+    trace = _gates._real_traceback(exc)
     while trace is not None:
         script = trace.tb_frame.f_code
         if _source_of(script) is not None:
@@ -1967,6 +1970,7 @@ def evaluate(
         state["__builtins__"] = script_builtins
         print_stack = _gates._get_print_stack()
         print_stack.append(printed)
+        failure: CodeError | None = None
         try:
             # The script's own checks come after its first statement, so one that has no time left must not start.
             if module.body and not runner.expired():
@@ -1983,16 +1987,14 @@ def evaluate(
                 raise
             # Reading *exc* can run the script's own code, such as its __str__ or __getattribute__. Here the policy,
             # the audit window and the time limit still hold for that code.
-            error = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
-            error.user_traceback = _user_traceback(exc, code)
-            raise error from None
+            failure = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
+            failure.user_traceback = _user_traceback(exc, code)
         except _Refusal as refusal:
             error = _failure(refusal, code, module, (refusal.node.lineno, refusal.node.col_offset))
             entry = (("<module>", code, filename), refusal.node)
             error.user_traceback = _gates._format_user_frames(InterpreterError(str(refusal)), [entry], code)
             raise error from None
         except Exception as exc:
-            failure: InterpreterError | None = None
             # Every attribute of *exc* read or set here can run code of the script's exception class. When that fails
             # or exits, the error loses its detail, and what the script's code raised does not get out.
             try:
@@ -2010,7 +2012,6 @@ def evaluate(
                 failure = InterpreterError(f"Code execution failed due to: {name}: {_safe_str(exc)}")
             if failure is None:
                 raise
-            raise failure
         finally:
             print_stack.pop()
             printed.value = truncate_content(str(printed), max_length=max_print_outputs_length)
@@ -2020,6 +2021,9 @@ def evaluate(
                 runner.value, runner.state = outer
             else:
                 runner.end()
+        # Raised here and not where the script's exception is handled, which would become its __context__: a host that
+        # logs the error would then run that exception's __str__ outside the audit window.
+        raise failure
 
     if in_a_cell:
         return run()

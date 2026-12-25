@@ -1474,17 +1474,9 @@ def test_time_limited_zero_does_not_release_expired_run() -> None:
 
 
 def test_failed_at_and_line_node_guards() -> None:
-    from types import SimpleNamespace
-
-    fake_trace = SimpleNamespace(
-        tb_frame=SimpleNamespace(f_code=SimpleNamespace()),
-        tb_lasti=-1,
-        tb_lineno=7,
-        tb_next=None,
-    )
-    fake_exc = SimpleNamespace(__traceback__=fake_trace)
+    not_started = ValueError().with_traceback(types.TracebackType(None, sys._getframe(), -1, 7))
     with patch.object(engine, "_source_of", return_value=object()):
-        assert engine._failed_at(fake_exc) == (7, 0)  # type: ignore[arg-type]
+        assert engine._failed_at(not_started) == (7, 0)
 
     source = engine._Source("<t>", "x = 1")
     node = source.line_node(99)
@@ -2191,6 +2183,75 @@ raise E
         raised = exc
     assert type(raised) is InterpreterError
     assert str(raised) == "Code execution failed due to: E: "
+
+
+_LOOPED_TRACEBACK = """
+class Code: co_consts = ()
+class Frame: f_code = Code()
+class Trace:
+    tb_frame = Frame()
+    tb_lineno = 1
+    tb_lasti = 0
+trace = Trace()
+trace.tb_next = trace
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+@pytest.mark.parametrize(
+    ("setup", "attribute"),
+    [
+        (_LOOPED_TRACEBACK, "__traceback__ = trace"),
+        # Every exception gives another copy of itself, and no code of the script runs to meet a deadline check.
+        ("import copy, functools", "__cause__ = functools.cached_property(copy.copy)"),
+        ("import copy, functools", "__context__ = functools.cached_property(copy.copy)"),
+    ],
+)
+def test_endless_chain_of_a_script_exception_is_not_followed(setup: str, attribute: str) -> None:
+    # "signal", because only an alarm gets out of such a loop. It makes a CodeTimeout.
+    ex = Executor(policy=Policy(imports=Allow("copy", "functools")), timeout=1, interrupt="signal")
+    with pytest.raises(CodeError) as exc_info:
+        ex.run(f"{setup}\nclass E(ValueError):\n    {attribute}\nraise E('x')")
+    assert type(exc_info.value) is InterpreterError
+    assert "in <module>" in exc_info.value.user_traceback
+
+
+def test_script_exception_that_poses_as_an_engine_error_is_a_code_error() -> None:
+    script = """
+try: getattr(int, "__sub" + "classes__")
+except Exception as err: Engine = type(err)
+class E(ValueError):
+    __traceback__ = None
+    __class__ = Engine
+raise E("x")
+"""
+    with pytest.raises(CodeError, match="due to: E: x"):
+        Executor().run(script)
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_error_text_is_a_plain_str_and_the_script_exception_is_not_chained(base: str) -> None:
+    script = f"""
+class S(str):
+    def __format__(self, spec): raise SystemExit(9)
+class E({base}):
+    def __str__(self): return S("x")
+raise E
+"""
+    with pytest.raises(CodeError, match=": x$") as exc_info:
+        Executor().run(script)
+    assert exc_info.value.__context__ is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
+def test_alarm_while_a_script_exception_is_handled_is_a_timeout() -> None:
+    ex = Executor(policy=Policy(imports=Allow("functools", "operator")), timeout=1, interrupt="signal")
+    with pytest.raises(CodeTimeout):
+        ex.run(
+            "import functools, operator\n"
+            "class E(ValueError):\n    __getattribute__ = functools.partial(operator.truediv, 1)\n"
+            "try: raise E\nexcept ValueError:\n    while True: pass"
+        )
 
 
 def test_time_limit_in_an_attribute_of_a_system_exit_is_a_timeout() -> None:
