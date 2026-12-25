@@ -413,3 +413,12 @@ def test_check_edits_skipped_prepare_view_initial_snapshot_and_make_error() -> N
     assert seen_tags == ["view-marker"]
     # Only after-edit and after-undo snapshots ran (initial_snapshot skipped the pre-edit snapshot).
     assert snap_calls == 2
+
+
+def test_classify_known_failures() -> None:
+    known: dict[tuple[str, Any], str] = {("add a comment", "undo"): "two undo steps"}
+    assert classify_known_failures(["add a comment"], [Failure("undo", "add a comment", "got 2")], known) == []
+    xpass = classify_known_failures(["add a comment"], [], known)
+    assert len(xpass) == 1 and "XPASS" in xpass[0] and "two undo steps" in xpass[0]
+    unexpected = classify_known_failures(["set a cell"], [Failure("save", "set a cell", "lost")], known)
+    assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]

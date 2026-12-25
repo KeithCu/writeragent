@@ -116,14 +116,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     },
     ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
     ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_move_later", "landed"): "slide_move leaves comments and header/footer behind on the old slot",
-    ("slide_move_later", "neighbours"): "slide_move leaves comments and header/footer behind and resets table/image/chart geometry",
-    ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
-    ("slide_move_later", "save"): "slide_move collapses table/image/chart geometry to (100, 100) open while saved .odp reloads another size",
-    ("slide_move_earlier", "landed"): "slide_move drops slide Visible=False when moving a hidden slide",
-    ("slide_move_earlier", "neighbours"): "slide_move drops Visible=False and resets table/image/chart geometry",
-    ("slide_move_earlier", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
-    ("slide_move_earlier", "save"): "slide_move collapses table/image/chart geometry to (100, 100) open while saved .odp reloads another size",
     ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
     ("slide_set_layout_fewer", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
     ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
@@ -171,12 +163,23 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
             "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that"
         )
     else:
-        # svx/source/svdraw/svdpage.cxx:SdrPage::MakeNameUnique calls svx/source/svdraw/svdobj.cxx:
-        # SdrObject::MakeNameUnique on slide-delete undo. Before LO 26.8 (commit 9cab0b1bc03e), the first
-        # object's call inserts every object name across all pages (including the restored slide) into the
-        # shared name set, so shapes after the first collide with themselves and get renamed ("BoxB 1").
+        # svx/source/svdraw/svdmodel.cxx:SdrModel::InsertPage (called by SdrModel::MovePage and
+        # slide-delete undo) calls svx/source/svdraw/svdpage.cxx:SdrPage::MakePageObjectsNamesUnique,
+        # which calls svx/source/svdraw/svdobj.cxx:SdrObject::MakeNameUnique. Before LO 26.8
+        # (commit 9cab0b1bc03e), the first object's call inserts every object name across all pages
+        # (including the moved/restored slide) into the shared name set, so shapes after the first
+        # collide with themselves and get renamed ("BoxB 1").
         known[("slide_delete", "undo")] = (
             "SdrObject::MakeNameUnique on slide-delete undo renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "landed")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "neighbours")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage renames shapes after the first on LO < 26.8"
+        )
+        known[("slide_move_earlier", "undo")] = (
+            "SdrObject::MakeNameUnique on SdrModel::MovePage leaves shapes renamed after undo on LO < 26.8"
         )
     return known
 
@@ -867,8 +870,14 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     # Version-dependent known failures match LibreOffice 26.2 vs 26.8 behaviour.
     kf_262 = impress_known_failures_for_version((26, 2))
     kf_268 = impress_known_failures_for_version((26, 8))
-    assert ("slide_delete", "undo") in kf_262 and ("shape_fill", "save") not in kf_262
-    assert ("shape_fill", "save") in kf_268 and ("slide_delete", "undo") not in kf_268
+    for key in (
+        ("slide_delete", "undo"),
+        ("slide_move_earlier", "landed"),
+        ("slide_move_earlier", "neighbours"),
+        ("slide_move_earlier", "undo"),
+    ):
+        assert key in kf_262 and key not in kf_268
+    assert ("shape_fill", "save") in kf_268 and ("shape_fill", "save") not in kf_262
 
     # Master allowances: assign, design, and edit_hf permit only their intended fields, and page=0 inherits slide 0's master.
     m_snap = _pure_snap([_pure_slide("One", master=0, shapes=[_pure_shape("RectangleShape", "B", text="Keep")]), _pure_slide("Two", master=1)])

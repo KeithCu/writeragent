@@ -168,8 +168,8 @@ def check_edits(
     Pass ``initial_snapshot`` only when it matches *doc*'s current state, because the final
     ``undo`` check compares the undone document against it. When ``skipped`` is passed,
     action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
-    only when a harness (such as planted non-save fault tests, or actions a suite chooses not
-    to save-check) explicitly opts out of export/reload checks.
+    when a harness opts out of export/reload checks (for example non-save planted faults, or
+    actions a suite chooses not to save-check).
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
