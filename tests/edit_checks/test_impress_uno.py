@@ -13,6 +13,7 @@ from typing import Any
 
 from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import libreoffice_version
 from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
@@ -100,7 +101,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_fill", "save"): "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
@@ -109,6 +109,27 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
     ("table_delete_col", "save"): "after column delete the open TableShape keeps its old width while saved .odp reloads narrower",
 }
+
+
+def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
+    """Return IMPRESS_KNOWN_FAILURES adjusted for LibreOffice version differences."""
+    known = dict(IMPRESS_KNOWN_FAILURES)
+    if lo_ver >= (26, 8):
+        # sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates (LO 26.8, commit 6b3ba34d3ae7)
+        # puts a theme FillComplexColor on the default drawing style; oox/source/export/drawingml.cxx:
+        # DrawingML::WriteSolidFill exports that theme colour instead of the updated FillColor.
+        known[("shape_fill", "save")] = (
+            "setting FillColor keeps the default theme colour in FillComplexColor, and .pptx export writes that"
+        )
+    else:
+        # svx/source/svdraw/svdpage.cxx:SdrPage::MakeNameUnique calls svx/source/svdraw/svdobj.cxx:
+        # SdrObject::MakeNameUnique on slide-delete undo. Before LO 26.8 (commit 9cab0b1bc03e), the first
+        # object's call inserts every object name across all pages (including the restored slide) into the
+        # shared name set, so shapes after the first collide with themselves and get renamed ("BoxB 1").
+        known[("slide_delete", "undo")] = (
+            "SdrObject::MakeNameUnique on slide-delete undo renames shapes after the first on LO < 26.8"
+        )
+    return known
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
@@ -230,7 +251,8 @@ def test_impress_actions_uno(ctx: Any) -> None:
         baseline = _run_impress_baseline(ctx, doc)
 
     _assert_basic_impress_snapshot(baseline.base_open)
-    problems = classify_known_failures(baseline.ran_names, baseline.all_failures, IMPRESS_KNOWN_FAILURES)
+    known = impress_known_failures_for_version(libreoffice_version(ctx))
+    problems = classify_known_failures(baseline.ran_names, baseline.all_failures, known)
     assert not problems, "Impress edit-check failures:\n" + "\n\n".join(problems)
 
 
@@ -249,10 +271,11 @@ def test_impress_planted_faults_uno(ctx: Any) -> None:
             build_basic_impress(ctx, doc)
             needs_rebuild = False
 
+        known = impress_known_failures_for_version(libreoffice_version(ctx))
         fault_problems: list[str] = []
         for fault in IMPRESS_PLANTED_FAULTS:
             base_fails = failures_by_action[fault.action.name]
-            base_unexpected = classify_known_failures([fault.action.name], base_fails, IMPRESS_KNOWN_FAILURES)
+            base_unexpected = classify_known_failures([fault.action.name], base_fails, known)
             if base_unexpected:
                 fault_problems.append(
                     f"{fault.name} base action had unexpected failures:\n" + "\n".join(base_unexpected)
@@ -663,3 +686,9 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
             assert call is not None, f"{action.name} should work on a single blank Draw page"
         else:
             assert call is None, f"{action.name} should return None on a single blank Draw page"
+
+    # Version-dependent known failures match LibreOffice 26.2 vs 26.8 behaviour.
+    kf_262 = impress_known_failures_for_version((26, 2))
+    kf_268 = impress_known_failures_for_version((26, 8))
+    assert ("slide_delete", "undo") in kf_262 and ("shape_fill", "save") not in kf_262
+    assert ("shape_fill", "save") in kf_268 and ("slide_delete", "undo") not in kf_268
