@@ -5259,7 +5259,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "反重力"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "代理程式權限提示"

@@ -1916,7 +1916,7 @@ msgstr "사실을 영구 메모리에 저장"
 
 #: plugin/chatbot/slash_commands.py
 msgid "compact"
-msgstr "요약"
+msgstr "압축"
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compact older chat history now"
@@ -5330,7 +5330,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "반중력"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "에이전트 권한 요청"

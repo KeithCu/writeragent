@@ -5630,7 +5630,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitație"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Solicită permisiuni pentru agent"

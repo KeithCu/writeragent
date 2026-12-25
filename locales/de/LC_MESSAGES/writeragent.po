@@ -3434,7 +3434,7 @@ msgid ""
 "Built-in helpers are read-only. Use Save As to copy one into My Scripts."
 msgstr ""
 "Integrierte Hilfsprogramme sind schreibgeschützt. Verwenden Sie „Speichern "
-"unter“, um eine Kopie in „Meine Makros“ zu erstellen."
+"unter“, um eine Kopie in „Meine Skripte“ zu erstellen."
 
 #: plugin/scripting/document_scripts.py plugin/scripting/editor_ui_strings.py
 msgid ""
@@ -5692,7 +5692,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitation"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Berechtigungen für Agenten abfragen"

@@ -5627,7 +5627,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Антигравитация"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Запрос разрешений агента"
@@ -6054,7 +6054,7 @@ msgid "Local (langdetect)"
 msgstr "Локально (langdetect)"
 
 msgid "Agent edit review"
-msgstr "Редактирование агентом"
+msgstr "Проверка правок агента"
 
 msgid ""
 "Off = direct edits. Record = tracked changes you accept/reject yourself. "

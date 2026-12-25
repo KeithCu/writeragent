@@ -2378,7 +2378,7 @@ msgstr "Kunne ikke fortryde den sidste agent-redigering."
 #: plugin/doc/agent_undo.py
 #, python-brace-format
 msgid "Undid the last agent edit ({0} steps)"
-msgstr "Fortød den sidste agent-redigering ({0} trin)"
+msgstr "Fortrød den sidste agent-redigering ({0} trin)"
 
 #: plugin/doc/compound_undo.py
 msgid ""
@@ -4901,7 +4901,7 @@ msgstr "WriterAgent: Generer formular"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Edit form control"
-msgstr "WriterAgent: Rediger formulkontrol"
+msgstr "WriterAgent: Rediger kontrolelement"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Delete form control"
@@ -5561,7 +5561,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitation"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Anmod om agenttilladelser"

@@ -5585,7 +5585,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitācija"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Pieprasīt aģenta atļaujas"

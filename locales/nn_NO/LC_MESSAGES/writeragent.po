@@ -379,7 +379,7 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Omskrivinga gjekk tom for teikn før ho produserte tekst. Prøv på nytt eller "
+"Omskrivinga gjekk tom for token før ho produserte tekst. Prøv på nytt eller "
 "kort ned utvalet."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
@@ -2277,9 +2277,9 @@ msgid ""
 "so the answer may be incomplete. Use a model or setting with at least {1} "
 "tokens for better results.\n"
 msgstr ""
-"Åtvaring: kontekstvindauget til modellen ({0} teikn) er lite for nettsøk, så"
+"Åtvaring: kontekstvindauget til modellen ({0} token) er lite for nettsøk, så"
 " svaret kan vera ufullstendig. Bruk ein modell eller innstilling med minst "
-"{1} teikn for betre resultat.\n"
+"{1} token for betre resultat.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
@@ -5268,7 +5268,7 @@ msgstr "Rediger konfigurasjon (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Rediger ekstra teikn:"
+msgstr "Rediger ekstra token:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -5301,12 +5301,12 @@ msgstr "Einingar"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Utvid maks. teikn:"
+msgstr "Utvid maks. token:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Ekstra teikn utover opphavleg tekstlengd. 0 = same lengd som opphavleg."
+"Ekstra token utover opphavleg tekstlengd. 0 = same lengd som opphavleg."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -5354,7 +5354,7 @@ msgstr "Nøkkeluttrykk"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maks. teikn:"
+msgstr "Maks. token:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5565,7 +5565,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitasjon"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Be om agentløyve"
@@ -6087,7 +6087,7 @@ msgstr ""
 "sin MCP-tenar eller skript."
 
 msgid "Trust its read-only tools (no prompt)"
-msgstr "Stol på skriveverktøya (ingen førespurnad)"
+msgstr "Stol på leseverktøya (ingen førespurnad)"
 
 msgid ""
 "Tools the server marks readOnlyHint run without Accept / Change / Reject; "

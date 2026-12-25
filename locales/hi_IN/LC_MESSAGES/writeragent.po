@@ -5592,7 +5592,7 @@ msgid "Built-in"
 msgstr "इन-बिल्ट"
 
 msgid "Hermes"
-msgstr "हर्मेस"
+msgstr "Hermes"
 
 msgid "Claude Code"
 msgstr "Claude Code"

@@ -3475,7 +3475,7 @@ msgstr "Pomocníci pro vizualizaci"
 
 #: plugin/scripting/domain_registry.py
 msgid "Quant Helpers"
-msgstr "Pomocníci pro kvantifikaci"
+msgstr "Pomocníci pro kvantitativní finance"
 
 #: plugin/scripting/domain_registry.py
 msgid "Optimize Helpers"
@@ -5566,7 +5566,7 @@ msgid "OpenCode"
 msgstr "OpenCode"
 
 msgid "Antigravity"
-msgstr "Antigravitace"
+msgstr "Antigravity"
 
 msgid "Prompt for Agent Permissions"
 msgstr "Dotaz na oprávnění agenta"
