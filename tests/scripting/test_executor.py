@@ -1958,24 +1958,53 @@ def test_forked_child_resets_watchdog_lock_held_across_fork() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_run_after_the_watchdog_died_has_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_after_the_watchdog_died_before_its_first_look_has_a_time_limit() -> None:
     ex = Executor(timeout=60)
-    died: list[threading.Thread] = []
-    waiting = threading.Event()
 
-    def out_of_memory(_timeout: float | None = None) -> None:
-        died.append(threading.current_thread())
-        waiting.set()
+    def failing_hook(*_args: Any) -> None:
         raise MemoryError
 
-    with monkeypatch.context() as patched:
-        patched.setattr(ex.runner._changed, "wait", out_of_memory)
+    old_hook = threading.gettrace()
+    threading.settrace(failing_hook)
+    try:
         ex.run("1")
-        assert waiting.wait(5)
-        died[0].join(5)
+        watchdog = ex.runner._watchdog
+        assert watchdog is not None
+        watchdog.join(5)
+    finally:
+        threading.settrace(old_hook)
     ex.timeout = 0.1
     with pytest.raises(CodeTimeout):
         ex.run(_SPIN)
+
+
+def test_run_after_the_watchdog_wait_failed_has_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex = Executor(timeout=60)
+    failed, release = threading.Event(), threading.Event()
+    threads: list[threading.Thread] = []
+
+    def out_of_memory(_timeout: float | None = None) -> None:
+        raise MemoryError
+
+    def hold(args: Any) -> None:
+        # Keeps the failed watchdog alive, as a slow excepthook of the host does.
+        threads.append(args.thread)
+        failed.set()
+        release.wait(30)
+
+    monkeypatch.setattr(threading, "excepthook", hold)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(ex.runner._changed, "wait", out_of_memory)
+            ex.run("1")
+            assert failed.wait(5)
+        ex.timeout = 0.1
+        with pytest.raises(CodeTimeout):
+            ex.run(_SPIN)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
 
 
 def test_drain_keeps_a_script_that_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:

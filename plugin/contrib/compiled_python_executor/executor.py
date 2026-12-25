@@ -181,7 +181,8 @@ class Runner:
         if it would look too late.
         """
         self._deadline = deadline
-        if self._watchdog is None:
+        # A thread can die before it enters _watch, such as from a trace hook of the host, and is then still in the slot.
+        if self._watchdog is None or not self._watchdog.is_alive():
             # The thread only waits and marks the run's time as up, so it touches no object of the host.
             watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             watchdog.start()
@@ -203,7 +204,7 @@ class Runner:
                     # A longer wait, such as for an infinite limit, is an OverflowError.
                     self._changed.wait(min(self._deadline - now, threading.TIMEOUT_MAX))
             finally:
-                # Also when the wait raises, such as a MemoryError: a dead thread left in the slot would leave every later run unwatched.
+                # Also when the wait raises, such as a MemoryError: the thread stays alive while threading.excepthook runs, and a run that begins then would notify a thread that no longer waits.
                 self._next_look = None
                 self._watchdog = None
 
