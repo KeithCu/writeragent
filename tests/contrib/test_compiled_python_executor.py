@@ -38,9 +38,9 @@ def test_package_imports_only_itself_and_the_standard_library() -> None:
 _STANDALONE_SCRIPT = """
 import sys
 from compiled_python_executor._gates import InterpreterError
-from compiled_python_executor.executor import CompiledPythonExecutor
+from compiled_python_executor.executor import SandboxExecutor
 
-executor = CompiledPythonExecutor([])
+executor = SandboxExecutor([])
 executor.send_tools({})
 run = executor("import math\\ntotal = sum(n * n for n in range(10))\\nprint('printed')\\nmath.sqrt(total)")
 assert run.output == 285 ** 0.5, run.output

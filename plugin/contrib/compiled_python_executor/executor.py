@@ -5,7 +5,7 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Compiled ``=PY()`` engine: the sandbox policy as guards inside compiled code.
+"""The compiled engine: the sandbox policy as guards inside compiled code.
 
 This engine rewrites a script's syntax tree once, so that each place where a value enters the
 script calls a guard, then compiles the tree and lets CPython run it. ``_rewrite`` holds the
@@ -166,7 +166,7 @@ class Runner:
         self._deadline = deadline
         # A forked child inherits the slot but not the thread.
         if self._watchdog is None or not self._watchdog.is_alive():
-            # Scripts run outside the LibreOffice process, so there is no UNO object this thread could touch.
+            # The thread only waits and marks the run's time as up, so it touches no object of the host.
             watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             watchdog.start()
             # Set after the start, which can fail: a slot holding a thread that never ran would leave every later run unwatched.
@@ -656,8 +656,8 @@ def evaluate(
 
 
 @final
-class CompiledPythonExecutor:
-    """WriterAgent's engine executor: blocklist ``SandboxPolicy``, process-wide ``Host`` import rule, and engine exceptions.
+class SandboxExecutor:
+    """The engine's executor for an embedding host: blocklist ``SandboxPolicy``, process-wide ``Host`` import rule, and engine exceptions.
 
     The package's public ``CompiledPythonExecutor`` (the smolagents adapter, allowlist-by-default) lives in
     ``smolagents.py`` and is what the package root exports.
@@ -668,7 +668,7 @@ class CompiledPythonExecutor:
     *policy* is in force while a script runs and inside ``time_limited``; None means the strict one.
     *runner* holds the deadline. Executors whose functions call each other should share one; None makes a private one.
 
-    The ``final_answer`` tool of smolagents' agents is not supported here; ``=PY()`` scripts have none.
+    The ``final_answer`` tool of smolagents' agents is not supported here.
     """
 
     def __init__(
@@ -895,4 +895,4 @@ class Executor:
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.
-_ENGINE_TYPES: tuple[type, ...] = (CompiledPythonExecutor, Executor, Runner)
+_ENGINE_TYPES: tuple[type, ...] = (SandboxExecutor, Executor, Runner)

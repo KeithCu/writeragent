@@ -94,11 +94,11 @@ def test_alias_importer_resolves_allowlisted_module_via_mock():
 
 def test_executor_refuses_aliased_config_and_llm_client():
     from plugin.contrib.compiled_python_executor._gates import InterpreterError
-    from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+    from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
     from plugin.scripting.sandbox_imports import PUBLIC_PLUGIN_IMPORTS
 
     # Explicit "writeragent" keeps matches_prefix's exact-only root case covered.
-    executor = CompiledPythonExecutor(additional_authorized_imports=[*sorted(PUBLIC_PLUGIN_IMPORTS), "writeragent"])
+    executor = SandboxExecutor(additional_authorized_imports=[*sorted(PUBLIC_PLUGIN_IMPORTS), "writeragent"])
     executor.send_tools({})
     for code in (
         "import writeragent.framework.config",

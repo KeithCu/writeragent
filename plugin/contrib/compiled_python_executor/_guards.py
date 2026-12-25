@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, final
 
 from . import _gates
 from ._gates import ExecutionTimeoutError, InterpreterError
-from ._rewrite import is_script_code
+from ._rewrite import _UNBINDABLE_NAMES, _Source
 from .policy import Policy, active_policy, applied
 
 if TYPE_CHECKING:
@@ -318,7 +318,9 @@ class _Guards:
             return meta.__hash__ is type.__hash__ and meta.__eq__ is type.__eq__
 
         def is_script_function(func: types.FunctionType) -> bool:
-            return is_script_code(func.__code__)
+            # The test of ``_rewrite._source_of``, written out because every call of a script's function comes through here.
+            consts = func.__code__.co_consts
+            return bool(consts) and type(consts[-1]) is _Source
 
         def calls_script(value: Any) -> bool:
             """Whether *value* is an instance whose call only runs a function of a script, so it needs no check as a callable.
@@ -374,7 +376,7 @@ class _Guards:
                 _refuse("Forbidden access to the script engine")
             if isinstance(value, functools.partial):
                 # Not remembered: a script can change ``keywords`` later.
-                func, args, keywords = check(value.func), check_all(value.args), check_values(value.keywords)
+                func, args, keywords = check(value.func), check_all(value.args), check_values(dict(value.keywords))
                 if func is value.func and args is value.args and all(keywords[name] is value.keywords[name] for name in keywords):
                     return value
                 return functools.partial(func, *args, **keywords)
@@ -724,6 +726,11 @@ class _Guards:
 
         def check_all(values: Any) -> Any:
             """*values*, a tuple or a list, with each item checked; a copy where an item had to change."""
+            for value in values:
+                if type(value) not in safe_types:
+                    break
+            else:
+                return values
             changed: list[Any] | None = None
             for index, value in enumerate(values):
                 if type(value) not in safe_types:
@@ -734,7 +741,10 @@ class _Guards:
             return values if changed is None else type(values)(changed)
 
         def check_values(mapping: dict[str, Any]) -> dict[str, Any]:
-            return dict(zip(mapping, check_all(list(mapping.values()))))
+            """*mapping* with each value checked; a copy where a value had to change."""
+            values = list(mapping.values())
+            checked = check_all(values)
+            return mapping if checked is values else dict(zip(mapping, checked))
 
         def check_mapping(mapping: Any) -> Any:
             """What ``**mapping`` passes on. ``dict(**mapping)`` refuses repeated keys as a call does. Without ``keys`` the call itself raises CPython's TypeError."""
@@ -749,6 +759,8 @@ class _Guards:
                 _refuse("Forbidden lambda argument: library code passed an unchecked function or module. Use def instead of lambda")
 
         def unpack(value: Any, shape: tuple[Any, ...]) -> Any:
+            if type(value) in (tuple, list) and not any(shape):
+                return check_all(value)
             starred = shape[0] is Ellipsis
             if type(value) in (tuple, list):
                 parts = value
@@ -859,11 +871,11 @@ class _Guards:
             if module in ("operator", "string"):
                 proxy = import_(module, None, module)
                 for name in names:
-                    if name not in ("__builtins__", "super"):
+                    if name not in _UNBINDABLE_NAMES:
                         run.state[name] = named_attribute(proxy, name)
                 return
             for name, value in names.items():
-                if name in ("__builtins__", "super"):
+                if name in _UNBINDABLE_NAMES:
                     continue
                 run.state[name] = check(value)
 
