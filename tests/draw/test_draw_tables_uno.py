@@ -375,6 +375,18 @@ def test_impress_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any)
     assert appended.get("status") == "ok", appended
     right = tbl.getPosition().X + tbl.getSize().Width
     assert right <= page.Width, (right, page.Width)
+    appended_row = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_manage_structure",
+            {"action": "insert", "axis": "row", "index": 3, "name": default_tbl["name"]},
+            doc_type="impress",
+        )
+    )
+    assert appended_row.get("status") == "ok", appended_row
+    bottom = tbl.getPosition().Y + tbl.getSize().Height
+    assert bottom <= page.Height, (bottom, page.Height)
 
 
 @native_test

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.draw.bridge import DrawBridge, page_size
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
@@ -302,16 +302,10 @@ def manage_draw_structure(
             minimum = max(0, _table_extent(shape, axis_arg) - before)
             ref_idx = idx - 1 if idx > 0 else 1
             ref_size = band.getByIndex(ref_idx).getPropertyValue("Size")
-            dims = page_size(doc.getDrawPages().getByIndex(entry["page"]))
-            if dims is not None:
-                pos = shape.getPosition()
-                page_extent, position = (dims[1], pos.Y) if axis_arg == "row" else (dims[0], pos.X)
-                room = page_extent - position - before
-                target_size = max(minimum, min(ref_size, room))
-            else:
-                target_size = max(minimum, ref_size)
-            if target_size > 0:
-                band.getByIndex(idx).setPropertyValue("Size", target_size)
+            page = doc.getDrawPages().getByIndex(entry["page"])
+            pos = shape.getPosition()
+            edge = page.Height - pos.Y if axis_arg == "row" else page.Width - pos.X
+            band.getByIndex(idx).setPropertyValue("Size", max(minimum, min(ref_size, edge - before)))
             _sync_table_shape_geometry(shape)
     else:
         edit_table_band(band, action, idx, axis_arg)
