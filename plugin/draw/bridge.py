@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
+from plugin.draw.layouts import layout_id
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
@@ -31,6 +32,7 @@ from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import (
+    create_property_value,
     enum_has_more,
     execute_dispatch,
     get_ctx,
@@ -56,6 +58,51 @@ class SlideMoveUnsupportedError(ToolExecutionError):
 
 _SLIDE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoSlideView"
 _OUTLINE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoOutlineView"
+
+_BLANK_LAYOUT_ID = layout_id("blank")
+assert _BLANK_LAYOUT_ID is not None
+
+# Fresh Impress slide defaults. SdDrawDocument::CreatePage (sd/source/core/drawdoc2.cxx)
+# copies header/footer, transition, advance, and notes header/footer settings from the
+# preceding slide, whereas SdXImpressDocument::InsertSdPage leaves defaults. Speed and
+# Duration follow from these properties and are not written directly.
+_FRESH_SLIDE_PROPS: tuple[tuple[str, Any], ...] = (
+    ("IsFooterVisible", True),
+    ("FooterText", ""),
+    ("IsPageNumberVisible", False),
+    ("IsDateTimeVisible", True),
+    ("IsDateTimeFixed", True),
+    ("DateTimeText", ""),
+    ("DateTimeFormat", 4),
+    ("TransitionType", 0),
+    ("TransitionSubtype", 0),
+    ("TransitionDirection", True),
+    ("TransitionFadeColor", 0),
+    ("TransitionDuration", 2.0),
+    ("Change", 0),
+    ("HighResDuration", 1.0),
+)
+_FRESH_NOTES_PROPS: tuple[tuple[str, Any], ...] = (
+    ("IsHeaderVisible", True),
+    ("HeaderText", ""),
+    ("IsFooterVisible", True),
+    ("FooterText", ""),
+    ("IsPageNumberVisible", False),
+    ("IsDateTimeVisible", True),
+    ("IsDateTimeFixed", True),
+    ("DateTimeText", ""),
+    ("DateTimeFormat", 4),
+)
+
+
+def _reset_inserted_slide_props(page: Any) -> None:
+    """Clear slide and notes properties that ``SdDrawDocument::CreatePage`` copied from the template slide."""
+    for name, value in _FRESH_SLIDE_PROPS:
+        page.setPropertyValue(name, value)
+    notes_page = uno_read(lambda: page.getNotesPage(), None)
+    if notes_page is not None:
+        for name, value in _FRESH_NOTES_PROPS:
+            notes_page.setPropertyValue(name, value)
 
 
 def page_supports_annotations(page: Any) -> bool:
@@ -183,6 +230,13 @@ def _is_slide_sorter(controller: Any) -> bool:
     return _sub_controller_impl(controller) == _SLIDE_VIEW_IMPL
 
 
+def _draw_view_mode_name(controller: Any) -> str:
+    mode = uno_read(lambda: controller.getPropertyValue("DrawViewMode"), None)
+    if mode is None:
+        return "DRAW"
+    return mode if isinstance(mode, str) else str(mode.value)
+
+
 def _impress_view_command(controller: Any) -> str | None:
     """Return the ``.uno:`` command that restores *controller*'s current Impress view."""
     impl = _sub_controller_impl(controller)
@@ -190,8 +244,7 @@ def _impress_view_command(controller: Any) -> str | None:
         return None
     if impl == _OUTLINE_VIEW_IMPL:
         return ".uno:OutlineMode"
-    mode = uno_read(lambda: controller.getPropertyValue("DrawViewMode"), None)
-    mode_name = str(getattr(mode, "value", mode)) if mode is not None else "DRAW"
+    mode_name = _draw_view_mode_name(controller)
     is_master = bool(uno_read(lambda: controller.getPropertyValue("IsMasterPageMode"), False))
     if mode_name == "HANDOUT":
         return ".uno:HandoutMode"
@@ -200,7 +253,52 @@ def _impress_view_command(controller: Any) -> str | None:
     return ".uno:SlideMasterPage" if is_master else ".uno:NormalMultiPaneGUI"
 
 
-def _select_slide_for_move(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
+def _shows_slides(controller: Any) -> bool:
+    """True when *controller* shows normal slides (not Notes or Handout).
+
+    ``DrawViewShell::FuTemporary`` (``sd/source/ui/view/drviews2.cxx``) passes its
+    own ``mePageKind`` to ``SID_INSERTPAGE`` and ``SID_ASSIGN_LAYOUT``, so dispatching
+    in Notes or Handout view edits or ignores the wrong page kind.
+    """
+    return _draw_view_mode_name(controller) not in ("NOTES", "HANDOUT")
+
+
+def show_first_slide_in_sorter(doc: Any) -> Any | None:
+    """Make slide 0 current in Slide Sorter before UNO undo removes the last slide.
+
+    UI undo installs ``KeepSlideSorterInSyncWithPageChanges``
+    (``sd/source/ui/view/viewshel.cxx:ViewShell::ImpSidUndo``); ``XUndoManager.undo``
+    does not, so removing the sorter's current last slide aborts LibreOffice.
+    Returns the previous current slide so callers can restore it if it remains in
+    the deck after undo, or None when not in Slide Sorter.
+    """
+    controller = uno_read(lambda: doc.getCurrentController(), None)
+    if controller is None or not _is_slide_sorter(controller):
+        return None
+    pages = uno_read(lambda: doc.getDrawPages(), None)
+    if pages is None or int(uno_read(lambda: pages.getCount(), 0)) < 1:
+        return None
+    prev = uno_read(lambda: controller.getCurrentPage(), None)
+    controller.setCurrentPage(pages.getByIndex(0))
+    return prev
+
+
+def restore_slide_in_sorter(doc: Any, page: Any | None) -> None:
+    """Restore *page* as the current slide in Slide Sorter when it is still in *doc*."""
+    if page is None:
+        return
+    controller = uno_read(lambda: doc.getCurrentController(), None)
+    if controller is None or not _is_slide_sorter(controller):
+        return
+    pages = uno_read(lambda: doc.getDrawPages(), None)
+    if pages is None:
+        return
+    count = int(uno_read(lambda: pages.getCount(), 0))
+    if any(uno_same(pages.getByIndex(i), page) for i in range(count)):
+        controller.setCurrentPage(page)
+
+
+def _select_only_slide(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
     if not in_sorter:
         # Hop through another slide and back to page twice. When the pane's
         # remembered index already matches other, CurrentSlideManager::NotifyCurrentSlideChange
@@ -209,7 +307,10 @@ def _select_slide_for_move(controller: Any, page: Any, pages: Any, *, in_sorter:
         # (sd/source/ui/slidesorter/controller/SlsPageSelector.cxx:138-159, 288-315) makes
         # the first selected slide current (often page), so selecting page once does not clear
         # it either. Repeating the pair makes the second round clear the selection and leave
-        # only page selected. A move always has at least two slides.
+        # only page selected. A one-slide deck has no other slide, so it only sets page current.
+        if int(pages.getCount()) < 2:
+            controller.setCurrentPage(page)
+            return
         other = pages.getByIndex(1 if uno_same(pages.getByIndex(0), page) else 0)
         for _idx in range(2):
             controller.setCurrentPage(other)
@@ -603,16 +704,121 @@ class DrawBridge:
             return False
         return True
 
-    def _try_native_move(self, from_index: int, to_index: int) -> bool:
-        """Try moving *from_index* to *to_index* via ``.uno:MovePage*`` and verify the result."""
+    def _dispatch_target(self) -> tuple[Any, Any] | None:
         uno_ctx = self._uno_ctx()
         if uno_ctx is None:
-            return False
+            return None
         controller = uno_read(lambda: self.doc.getCurrentController(), None)
         if controller is None or not hasattr(controller, "setCurrentPage"):
-            return False
+            return None
         if uno_read(lambda: controller.getFrame(), None) is None:
+            return None
+        return uno_ctx, controller
+
+    def _dispatch_new_page(self, anchor_index: int, command: str, args: tuple[Any, ...] = ()) -> Any | None:
+        """Dispatch a slide-creating command after *anchor_index* and verify where the new page landed."""
+        target = self._dispatch_target()
+        if target is None:
+            return None
+        uno_ctx, controller = target
+        if not _shows_slides(controller):
+            return None
+
+        pages = self.get_pages()
+        count = int(pages.getCount())
+        before = [pages.getByIndex(i) for i in range(count)]
+        prev_page = self._controller_page()
+        in_sorter = _is_slide_sorter(controller)
+        prev_selection = None if in_sorter else uno_read(lambda: controller.getSelection(), None)
+        try:
+            _select_only_slide(controller, before[anchor_index], pages, in_sorter=in_sorter)
+            execute_dispatch(uno_ctx, controller, command, args)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("%s dispatch failed: %s", command, exc)
+        finally:
+            self._restore_controller_page(controller, prev_page)
+            self._restore_selection(controller, prev_selection)
+
+        after_count = int(pages.getCount())
+        if after_count == count:
+            return None
+        landed = anchor_index + 1
+        if after_count == count + 1:
+            new_page = pages.getByIndex(landed)
+            expected = [*before[:landed], new_page, *before[landed:]]
+            if _order_matches(pages, expected):
+                return new_page
+        raise ToolExecutionError(
+            f"{command} changed the slide count from {count} to {after_count} in an unexpected position."
+        )
+
+    def insert_slide_with_undo(self, index: int | None, layout: int | None) -> tuple[Any, int] | None:
+        """Insert a slide at *index* via ``.uno:InsertPage`` so LibreOffice records one undo step.
+
+        ``ViewShell::CreateOrDuplicatePage`` (``sd/source/ui/view/viewshe3.cxx``) records
+        ``STR_INSERTPAGE`` / ``STR_INSERT_PAGE_DRAW`` and calls ``SdDrawDocument::CreatePage``
+        (``sd/source/core/drawdoc2.cxx``), which copies master, background visibility,
+        header/footer, transition, advance, and notes header/footer from the preceding slide.
+        On Impress, those copied slide and notes settings are reset to fresh-slide defaults so
+        the result matches ``InsertSdPage``. Because ``SID_INSERTPAGE`` inserts after the
+        current slide (``sd/source/ui/view/drviews2.cxx:DrawViewShell::FuTemporary``),
+        index 0 returns None so callers fall back to ``create_slide``.
+        """
+        count = int(self.get_pages().getCount())
+        landed = count if index is None else max(0, min(int(index), count))
+        if landed == 0:
+            return None
+        args = (create_property_value("WhatLayout", _BLANK_LAYOUT_ID if layout is None else int(layout)),)
+        new_page = self._dispatch_new_page(landed - 1, ".uno:InsertPage", args)
+        if new_page is None:
+            return None
+        if is_impress(self.doc):
+            _reset_inserted_slide_props(new_page)
+        return new_page, landed
+
+    def duplicate_slide_with_undo(self, index: int) -> Any | None:
+        """Duplicate slide *index* via ``.uno:DuplicatePage`` so LibreOffice records one undo step."""
+        return self._dispatch_new_page(index, ".uno:DuplicatePage")
+
+    def assign_layout_with_undo(self, page: Any, index: int, layout: int) -> bool:
+        """Apply *layout* via ``.uno:AssignLayout`` so LibreOffice records a ``Slide layout`` undo step.
+
+        ``ViewShell::Implementation::AssignLayout``
+        (``sd/source/ui/view/ViewShellImplementation.cxx``) forwards ``WhatPage`` and
+        ``WhatLayout`` to ``ProcessModifyPageSlot``. Returns False when the dispatch is
+        unavailable, the view does not show slides, or *page* did not take *layout*.
+        """
+        target = self._dispatch_target()
+        if target is None:
             return False
+        uno_ctx, controller = target
+        if not _shows_slides(controller):
+            return False
+        in_sorter = _is_slide_sorter(controller)
+        prev_selection = None if in_sorter else uno_read(lambda: controller.getSelection(), None)
+        args = (
+            create_property_value("WhatPage", int(index)),
+            create_property_value("WhatLayout", int(layout)),
+        )
+        try:
+            execute_dispatch(uno_ctx, controller, ".uno:AssignLayout", args)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug(".uno:AssignLayout dispatch failed: %s", exc)
+            return False
+        finally:
+            self._restore_selection(controller, prev_selection)
+        return bool(page.Layout == layout)
+
+    def _try_native_move(self, from_index: int, to_index: int) -> bool:
+        """Try moving *from_index* to *to_index* via ``.uno:MovePage*`` and verify the result."""
+        target = self._dispatch_target()
+        if target is None:
+            return False
+        uno_ctx, controller = target
 
         pages = self.get_pages()
         source = pages.getByIndex(from_index)
@@ -682,7 +888,7 @@ class DrawBridge:
         # step per command). warn=False keeps _insert_blank_page's UndoLock quiet.
         undo = WriterCompoundUndo(self.doc, _("Move slide"), warn=False)
         try:
-            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
+            _select_only_slide(controller, source, pages, in_sorter=in_sorter)
             for cmd in _move_commands(from_index, to_index, count):
                 nxt = _step_target(cur, cmd, count)
                 next_order = list(expected)
@@ -759,7 +965,7 @@ class DrawBridge:
         if actual < 0 or actual == target_index:
             return
         try:
-            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
+            _select_only_slide(controller, source, pages, in_sorter=in_sorter)
             for cmd in _move_commands(actual, target_index, count):
                 execute_dispatch(uno_ctx, controller, cmd)
         except Exception as exc:
@@ -775,7 +981,17 @@ class DrawBridge:
         except Exception as exc:
             if is_disposal(exc):
                 raise
-            log.debug("move_slide restore controller page failed: %s", exc)
+            log.debug("restore controller page failed: %s", exc)
+
+    def _restore_selection(self, controller: Any, selection: Any | None) -> None:
+        if selection is None:
+            return
+        try:
+            controller.select(selection)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("restore controller selection failed: %s", exc)
 
     def _check_fallback_movable(self, pages: Any, first_index: int, last_index: int) -> None:
         lo, hi = (first_index, last_index) if first_index <= last_index else (last_index, first_index)

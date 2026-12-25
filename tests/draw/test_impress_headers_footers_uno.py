@@ -71,3 +71,39 @@ def test_headers_footers(ctx, doc):
     result = json.loads(result_str)
     props = result.get("properties", {})
     assert props.get("FooterText") == "Master Footer"
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_slide_footer_undo_redo_uno(ctx, doc):
+    """slide_set_header_footer on a slide records one undo step and round-trips through undo/redo."""
+    page = doc.getDrawPages().getByIndex(0)
+    page.setPropertyValue("IsFooterVisible", False)
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "slide_set_header_footer",
+            {"page": 0, "footer": "Deck Footer", "page_number_visible": True},
+        )
+    )
+    assert res.get("status") == "ok", res
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+    assert "Header and footer" in titles[0]
+    assert page.getPropertyValue("FooterText") == "Deck Footer"
+    assert page.getPropertyValue("IsFooterVisible") is True
+    assert page.getPropertyValue("IsPageNumberVisible") is True
+
+    um.undo()
+    assert page.getPropertyValue("FooterText") == ""
+    assert page.getPropertyValue("IsFooterVisible") is False
+    assert page.getPropertyValue("IsPageNumberVisible") is False
+
+    um.redo()
+    assert page.getPropertyValue("FooterText") == "Deck Footer"
+    assert page.getPropertyValue("IsFooterVisible") is True
+    assert page.getPropertyValue("IsPageNumberVisible") is True

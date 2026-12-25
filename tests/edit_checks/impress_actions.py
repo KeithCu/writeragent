@@ -462,17 +462,7 @@ ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_start", "undo"): "slide_add page=0 leaves 8 separate undo steps instead of one compound step",
-    **{
-        (a.name, "undo"): "slide_add uses insertNewByIndex without recording an undo step"
-        for a in SLIDE_ADD_LAYOUT_ACTIONS
-    },
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
-    ("slide_set_layout", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
-    ("slide_set_layout_fewer", "undo"): "slide_set_layout assigns page.Layout without recording an undo step",
+    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
     ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
     ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
     ("design_apply", "save"): "design_apply updates master placeholder geometry that only takes effect after .odp reload",
@@ -482,23 +472,14 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("placeholder_set_by_index", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_transition", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_transition_speed", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_transition_duration", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_transition_auto", "undo"): "slide_set_transition sets transition properties without recording an undo step",
-    ("slide_set_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
-    ("slide_hide_footer", "undo"): "slide_set_header_footer sets slide footer properties without recording an undo step",
-    ("slide_set_date_time", "undo"): "slide_set_header_footer sets slide date/time properties without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
     ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
     ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
     ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
@@ -531,12 +512,8 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_end", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
-    ("slide_add_middle", "undo"): "slide_add uses insertNewByIndex without recording an undo step",
     ("slide_add_start", "neighbours"): "slide_add page=0 drops page 0 comments and collapses page 0 shape geometry",
-    ("slide_add_start", "undo"): "slide_add page=0 leaves multiple undo steps instead of one compound step",
-    ("slide_duplicate", "undo"): "slide_duplicate leaves 7 undo steps instead of one compound step",
-    ("slide_rename", "undo"): "slide_rename sets page.Name without recording an undo step",
+    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
     ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
     ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
     ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
@@ -545,11 +522,9 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
     ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
     ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
-    ("shape_create", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving the shape behind on undo",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_insert", "undo"): "SvxDrawPage::add records no undo step in LibreOffice, leaving a 1x1 TableShape behind on undo",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",

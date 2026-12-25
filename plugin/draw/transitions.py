@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 import uno
 
+from plugin.doc.compound_undo import edit_with_property_undo
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideLayoutBase, ToolDrawSlideTransitionsBase
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.layouts import (
@@ -20,6 +21,7 @@ from plugin.draw.layouts import (
     unknown_layout_error,
 )
 from plugin.framework.errors import available_miss_details, is_disposal, uno_read
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -40,6 +42,19 @@ _FADE_EFFECTS = frozenset({
 _ADVANCE_MODES: dict[int, str] = {0: "on_click", 1: "auto", 2: "semi_auto"}
 _ADVANCE_CHANGES: dict[str, int] = {name: change for change, name in _ADVANCE_MODES.items()}
 _SPEED_ENUM: tuple[str, ...] = ("slow", "medium", "fast")
+
+# Underlying transition properties snapshotted for undo. Effect is a view of Transition*
+# (sd/source/core/EffectMigration.cxx:SetFadeEffect), Speed is a rounded view of
+# TransitionDuration (sd/source/ui/unoidl/unopage.cxx), and Duration rounds HighResDuration.
+_TRANSITION_UNDO_PROPS: tuple[str, ...] = (
+    "TransitionType",
+    "TransitionSubtype",
+    "TransitionDirection",
+    "TransitionFadeColor",
+    "TransitionDuration",
+    "HighResDuration",
+    "Change",
+)
 
 
 def _pres_enum(type_name: str, member: str) -> Any:
@@ -145,7 +160,8 @@ class SetSlideTransition(ToolDrawSlideTransitionsBase):
             ops.append(("advance", "Change", _ADVANCE_CHANGES[advance]))
 
         updated: list[str] = []
-        try:
+
+        def write() -> None:
             for label, prop, val in ops:
                 if prop == "Effect":
                     val = _pres_enum("FadeEffect", val)
@@ -153,6 +169,9 @@ class SetSlideTransition(ToolDrawSlideTransitionsBase):
                     val = _pres_enum("AnimationSpeed", val)
                 page.setPropertyValue(prop, val)
                 updated.append(label)
+
+        try:
+            edit_with_property_undo(ctx.doc, _("Slide transition"), page, _TRANSITION_UNDO_PROPS, write)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -190,6 +209,8 @@ class SetSlideLayout(ToolDrawSlideLayoutBase):
         lid = layout_id(wanted)
         if lid is None:
             return unknown_layout_error(wanted)
-        page, page_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        applied = apply_slide_layout(page, lid)
-        return {"status": "ok", "page": page_idx, "layout": applied}
+        bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
+        page, page_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        if not bridge.assign_layout_with_undo(page, page_idx, lid):
+            apply_slide_layout(page, lid)
+        return {"status": "ok", "page": page_idx, "layout": layout_name(lid)}

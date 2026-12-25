@@ -74,3 +74,41 @@ def test_slide_layout_set_get_placeholders_match_autolayout(ctx, doc):
     labeled = exec_tool(doc, ctx, "slide_get_layout", {"page": page_idx})
     assert labeled.get("layout_name") == "blank", labeled
     assert labeled.get("layout_id") == 20, labeled
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_set_transition_undo_redo_uno(ctx, doc):
+    """slide_set_transition records one undo step that restores transition properties."""
+    page = doc.getDrawPages().getByIndex(0)
+    orig_duration = page.getPropertyValue("Duration")
+    assert orig_duration != 5
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = exec_tool(
+        doc,
+        ctx,
+        "slide_set_transition",
+        {"page": 0, "effect": "dissolve", "speed": "fast", "duration": 5, "advance": "auto"},
+    )
+    assert res.get("status") == "ok", res
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+    assert "Slide transition" in titles[0]
+    assert page.getPropertyValue("Effect").value == "DISSOLVE"
+    assert page.getPropertyValue("Speed").value == "FAST"
+    assert page.getPropertyValue("Change") == 1
+    assert page.getPropertyValue("Duration") == 5
+
+    um.undo()
+    assert page.getPropertyValue("Effect").value == "NONE"
+    assert page.getPropertyValue("Speed").value == "MEDIUM"
+    assert page.getPropertyValue("Change") == 0
+    assert page.getPropertyValue("Duration") == orig_duration
+
+    um.redo()
+    assert page.getPropertyValue("Effect").value == "DISSOLVE"
+    assert page.getPropertyValue("Speed").value == "FAST"
+    assert page.getPropertyValue("Change") == 1
+    assert page.getPropertyValue("Duration") == 5

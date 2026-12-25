@@ -16,9 +16,11 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Page/slide management tools for Draw/Impress documents."""
 
+from functools import partial
 import logging
 from typing import Any, Literal
 
+from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.framework.doc_type import is_impress
 from plugin.draw.bridge import (
     DrawBridge,
@@ -29,12 +31,13 @@ from plugin.draw.bridge import (
     shape_text,
 )
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY, DRAW_REQUIRED_PAGE_PROPERTY
-from plugin.draw.layouts import apply_slide_layout, layout_id, unknown_layout_error
+from plugin.draw.layouts import apply_slide_layout, layout_id, layout_name, unknown_layout_error
 from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
 from plugin.draw.tree import is_group, iter_shape_addresses
-from plugin.framework.errors import is_disposal
+from plugin.framework.errors import is_disposal, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -116,48 +119,61 @@ class AddSlide(ToolBase):
         lid: int | None = None
         if is_impress(ctx.doc):
             raw = kwargs.get("layout")
-            layout_name = _DEFAULT_IMPRESS_LAYOUT if raw is None or (isinstance(raw, str) and not raw.strip()) else str(raw).strip().lower()
+            requested_layout = _DEFAULT_IMPRESS_LAYOUT if raw is None or (isinstance(raw, str) and not raw.strip()) else str(raw).strip().lower()
             # Validate before insert so a bad name does not leave a stray page.
-            lid = layout_id(layout_name)
+            lid = layout_id(requested_layout)
             if lid is None:
-                return unknown_layout_error(layout_name)
-
-        # Master and layout run before switching the view; create_slide uses switch=False like
-        # insert_slide_from_master. Report the landed index, not get_active_page_index after switch.
-        try:
-            new_page, landed = bridge.create_slide(page_idx, switch=False)
-        except SlideMoveUnsupportedError as exc:
-            return self._tool_error(str(exc))
+                return unknown_layout_error(requested_layout)
 
         result: dict[str, Any] = {"status": "ok", "message": "Slide added"}
+        applied_layout: str | None = None
 
-        try:
-            # insertNewByIndex can attach factory Default even when the deck already
-            # has a designed master. Copy the neighbor slide's MasterPage.
-            # inherit_master_from_neighbor needs the landed index, not the requested insert index.
+        inserted = bridge.insert_slide_with_undo(page_idx, lid)
+        if inserted is not None:
+            new_page, landed = inserted
             if lid is not None:
-                inherited = inherit_master_from_neighbor(bridge.get_pages(), new_page, landed)
-                if inherited:
-                    result["master"] = inherited
-                result["placeholders_hint"] = "call placeholder_list on this page"
-                # blank/none are AUTOLAYOUT_NONE (20), the id insertNewByIndex already leaves; assigning it keeps the page empty.
-                result["layout"] = apply_slide_layout(new_page, lid)
-        except Exception as exc:
-            # Only disposal escapes; a live-document RuntimeException removes the new page and reports the error.
-            if is_disposal(exc):
-                raise
-            cleanup_failed = False
+                master_name = uno_read(lambda: str(new_page.MasterPage.Name or ""), "")
+                if master_name:
+                    result["master"] = master_name
+                applied_layout = layout_name(lid)
+        else:
+            # Master and layout run before switching the view; create_slide uses switch=False like
+            # insert_slide_from_master. Report the landed index, not get_active_page_index after switch.
             try:
-                bridge.get_pages().remove(new_page)
-            except Exception as rm_exc:
-                if is_disposal(rm_exc):
+                new_page, landed = bridge.create_slide(page_idx, switch=False)
+            except SlideMoveUnsupportedError as exc:
+                return self._tool_error(str(exc))
+
+            try:
+                # insertNewByIndex can attach factory Default even when the deck already
+                # has a designed master. Copy the neighbor slide's MasterPage.
+                # inherit_master_from_neighbor needs the landed index, not the requested insert index.
+                if lid is not None:
+                    inherited = inherit_master_from_neighbor(bridge.get_pages(), new_page, landed)
+                    if inherited:
+                        result["master"] = inherited
+                    # blank/none are AUTOLAYOUT_NONE (20), the id insertNewByIndex already leaves; assigning it keeps the page empty.
+                    applied_layout = apply_slide_layout(new_page, lid)
+            except Exception as exc:
+                # Only disposal escapes; a live-document RuntimeException removes the new page and reports the error.
+                if is_disposal(exc):
                     raise
-                cleanup_failed = True
-                log.debug("slide_add cleanup remove failed", exc_info=True)
-            return self._tool_error(
-                f"Failed to set layout or master on new slide: {exc}",
-                cleanup_failed=cleanup_failed,
-            )
+                cleanup_failed = False
+                try:
+                    bridge.get_pages().remove(new_page)
+                except Exception as rm_exc:
+                    if is_disposal(rm_exc):
+                        raise
+                    cleanup_failed = True
+                    log.debug("slide_add cleanup remove failed", exc_info=True)
+                return self._tool_error(
+                    f"Failed to set layout or master on new slide: {exc}",
+                    cleanup_failed=cleanup_failed,
+                )
+
+        if lid is not None:
+            result["placeholders_hint"] = "call placeholder_list on this page"
+            result["layout"] = applied_layout
 
         # A failed view switch is reported as view_switch_failed; active_page_index then comes from the controller.
         switched = bridge.set_current_page_index(landed) if switch_view else False
@@ -435,10 +451,17 @@ class DuplicateSlide(_SlideMutationTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page_idx = kwargs["page"]
-        bridge = DrawBridge(ctx.doc)
+        bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         bridge.resolve_page(page_idx)  # range check only
         switch_view = kwargs["activate"]
-        bridge.duplicate_slide(page_idx, switch=switch_view)
+        if bridge.duplicate_slide_with_undo(page_idx) is not None:
+            if switch_view:
+                bridge.set_current_page_index(page_idx + 1)
+        else:
+            # XDrawPageDuplicator.duplicate does not record the page creation itself, so
+            # lock undo to avoid leaving stray annotation-rename steps behind.
+            with UndoLock(ctx.doc):
+                bridge.duplicate_slide(page_idx, switch=switch_view)
         # The copy sits right after the source, so with switch the active index is page_idx + 1; without it, read the controller.
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
         return {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
@@ -519,5 +542,12 @@ class RenameSlide(_SlideMutationTool):
                 "LibreOffice did not store the name %r (it stores %r instead; names starting with its default slide label such as 'Slide 3', or a slide's own default 'pageN', are not kept). The slide keeps the name %r."
                 % (wanted, stored, kept),
                 code="INVALID_PARAM",
+            )
+        if previous != wanted:
+            add_undo_action(
+                ctx.doc.getUndoManager(),
+                _("Rename slide"),
+                partial(setattr, page, "Name", previous),
+                partial(setattr, page, "Name", wanted),
             )
         return {"status": "ok", "message": "Slide renamed", "page": page_idx, "name": wanted, "active_page_index": bridge.get_active_page_index()}

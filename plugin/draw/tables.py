@@ -11,7 +11,7 @@ import re
 from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
@@ -344,11 +344,13 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
 
     added = False
     shape: Any = None
+    shape_name = ""
     written = 0
     stage = "create table"
+    result: dict[str, Any] | None = None
 
-    try:
-        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Insert table")):
+    with UndoLock(ctx.doc):
+        try:
             shape = ctx.doc.createInstance("com.sun.star.drawing.TableShape")
             page.add(shape)
             added = True
@@ -368,7 +370,7 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
 
             if table is None:
                 if data:
-                    return {
+                    result = {
                         "status": "ok",
                         "message": "Table inserted but cell model was unavailable; data not filled",
                         "page": actual_idx,
@@ -379,19 +381,27 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             elif data:
                 stage = "fill table cells"
                 written = fill_table_cells(table, data)
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        if added:
-            # page.add leaves a half-built table on failure; remove the shape before returning the error.
-            # Disposal re-raises unchanged.
-            try:
-                page.remove(shape)
-            except Exception as remove_exc:
-                if is_disposal(remove_exc):
-                    raise
-                log.debug("Failed to remove half-built table shape: %s", remove_exc)
-        raise ToolExecutionError(f"Failed to {stage}: {exc}") from exc
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            if added:
+                # page.add leaves a half-built table on failure; remove the shape before returning the error.
+                # Disposal re-raises unchanged.
+                try:
+                    page.remove(shape)
+                except Exception as remove_exc:
+                    if is_disposal(remove_exc):
+                        raise
+                    log.debug("Failed to remove half-built table shape: %s", remove_exc)
+            raise ToolExecutionError(f"Failed to {stage}: {exc}") from exc
+
+    # SvxDrawPage::add records no undo step (svx/source/unodraw/unopage.cxx), and wrapping
+    # LibreOffice's internal table-sizing steps collapses the table width on redo; build under
+    # UndoLock and add one remove/add action after unlocking.
+    add_shape_insert_undo(ctx.doc.getUndoManager(), _("WriterAgent: Insert table"), shape)
+
+    if result is not None:
+        return result
 
     return {
         "status": "ok",
