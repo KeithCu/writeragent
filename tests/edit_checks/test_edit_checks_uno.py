@@ -1675,6 +1675,8 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
         body_paragraphs(t1)[-1].dispose()
         doc1p.reformat()
         assert ctrl1.PageCount == 1
+        # Snapshot before saving so built-in styles materialized by writer_snapshot are present in both saves.
+        base_open_1p = WRITER_APP.snapshot(doc1p)
         base_saved_1p = WRITER_APP.save_snapshots(ctx, doc1p)
         doc1p.getUndoManager().clear()
 
@@ -1693,12 +1695,26 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
                 landed=lambda _b, a: a["body"][1]["text"] == "Inserted paragraph 1234.",
             ),
         )
-        grow_failures = check_edits(ctx, doc1p, WRITER_APP, [push_page2], seed=DEFAULT_SEED, initial_saved=base_saved_1p)
+        grow_failures = check_edits(
+            ctx,
+            doc1p,
+            WRITER_APP,
+            [push_page2],
+            seed=DEFAULT_SEED,
+            initial_snapshot=base_open_1p,
+            initial_saved=base_saved_1p,
+        )
         assert grow_failures == [], grow_failures
 
         doc1p.getUndoManager().clear()
         one_page_failures = check_edits(
-            ctx, doc1p, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED, initial_saved=base_saved_1p
+            ctx,
+            doc1p,
+            WRITER_APP,
+            [SET_HEADER_TEXT],
+            seed=DEFAULT_SEED,
+            initial_snapshot=base_open_1p,
+            initial_saved=base_saved_1p,
         )
         assert one_page_failures == [], one_page_failures
 
@@ -1738,10 +1754,17 @@ def test_header_objects_move_to_header_part_uno(ctx: Any) -> None:
                 ctext.insertString(cp2.getEnd(), "Section two body.", False)
 
             cdoc.reformat()
+            c_base_open = WRITER_APP.snapshot(cdoc)
             c_base_saved = WRITER_APP.save_snapshots(ctx, cdoc)
             cdoc.getUndoManager().clear()
             chart_failures = check_edits(
-                ctx, cdoc, WRITER_APP, [SET_HEADER_TEXT], seed=DEFAULT_SEED, initial_saved=c_base_saved
+                ctx,
+                cdoc,
+                WRITER_APP,
+                [SET_HEADER_TEXT],
+                seed=DEFAULT_SEED,
+                initial_snapshot=c_base_open,
+                initial_saved=c_base_saved,
             )
             assert chart_failures == [], (with_sec2_logo, chart_failures)
 
