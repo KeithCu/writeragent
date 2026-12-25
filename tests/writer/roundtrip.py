@@ -482,10 +482,23 @@ def _elements(
     return body
 
 
-def _is_range_anchor(anchor: Any) -> bool:
+def is_range_anchor(anchor: Any) -> bool:
+    """True when *anchor* spans at least one character or non-collapsed range."""
     if anchor.getString():
         return True
     return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
+
+
+def comment_tuple(field: Any) -> tuple[Any, Any, bool, str, bool]:
+    """Snapshot tuple ``(author, content, is_reply, marked_text, is_range)`` for an annotation field."""
+    anchor = field.getAnchor()
+    return (
+        _get(field, "Author"),
+        _get(field, "Content"),
+        bool(_get(field, "ParentName")),
+        anchor.getString(),
+        is_range_anchor(anchor),
+    )
 
 
 def _page_styles_and_regions(
@@ -588,7 +601,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     bm_coll = doc.getBookmarks()
     for name in bm_coll.getElementNames():
         anchor = bm_coll.getByName(name).getAnchor()
-        bookmarks[name] = (_is_range_anchor(anchor), anchor.getString())
+        bookmarks[name] = (is_range_anchor(anchor), anchor.getString())
 
     sections: dict[str, tuple[Any, Any, int]] = {}
     sec_coll = doc.getTextSections()
@@ -622,6 +635,9 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
+        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
+        if shp is None:
+            continue
         name = shp.getName()
         # A picture in a header can be listed once per page.
         if shp.getShapeType() == "FrameShape":
@@ -643,14 +659,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         fld = fenum.nextElement()
         services = _field_services(fld)
         if "Annotation" in services:
-            anchor = fld.getAnchor()
-            comments.append((
-                _get(fld, "Author"),
-                _get(fld, "Content"),
-                bool(_get(fld, "ParentName")),
-                anchor.getString(),
-                _is_range_anchor(anchor),
-            ))
+            comments.append(comment_tuple(fld))
         else:
             fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
 

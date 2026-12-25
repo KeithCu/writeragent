@@ -77,13 +77,38 @@ def all_searchable_texts(view: WriterSnap) -> list[str]:
     return texts
 
 
-def field_spans(runs: Sequence[tuple[Any, ...]]) -> list[tuple[int, int]]:
-    """Character ``(start, end)`` spans of ``TextField`` runs within a paragraph's text."""
+def field_spans(
+    runs: Sequence[tuple[Any, ...]],
+    *,
+    include_form_fields: bool = False,
+    initial_form_depth: int = 0,
+) -> tuple[list[tuple[int, int]], int]:
+    """Character ``(start, end)`` spans of ``TextField`` runs (and optionally form fields) within a paragraph's text."""
     spans: list[tuple[int, int]] = []
     pos = 0
+    form_depth = initial_form_depth
+    form_start = 0
     for run in runs:
         kind = run[0]
-        if kind == "text":
+        if kind == "TextFieldStart":
+            if form_depth == 0:
+                form_start = pos
+            form_depth += 1
+            if len(run) > 1 and isinstance(run[1], str):
+                pos += len(run[1])
+        elif kind == "TextFieldEnd":
+            if len(run) > 1 and isinstance(run[1], str):
+                pos += len(run[1])
+            if form_depth > 0:
+                form_depth -= 1
+                if form_depth == 0 and include_form_fields and pos > form_start:
+                    spans.append((form_start, pos))
+        elif kind == "TextFieldStartEnd":
+            shown = run[1] if len(run) > 1 and isinstance(run[1], str) else ""
+            if include_form_fields and shown:
+                spans.append((pos, pos + len(shown)))
+            pos += len(shown)
+        elif kind == "text":
             pos += len(run[2])
         elif kind == "TextField":
             shown = run[2]
@@ -92,7 +117,9 @@ def field_spans(runs: Sequence[tuple[Any, ...]]) -> list[tuple[int, int]]:
                 pos += len(shown)
         elif kind not in ("Ruby", "object") and len(run) > 1 and isinstance(run[1], str):
             pos += len(run[1])
-    return spans
+    if include_form_fields and form_depth > 0 and pos > form_start:
+        spans.append((form_start, pos))
+    return spans, form_depth
 
 
 def _marker_spans(text: str) -> list[tuple[int, int]]:
@@ -133,21 +160,30 @@ def _ranges_overlap(start: int, end: int, spans: Sequence[tuple[int, int]]) -> b
     return any(start < s_end and s_start < end for s_start, s_end in spans)
 
 
-def unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
+def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) -> list[tuple[int, str]]:
     """Return ``(body_idx, word)`` pairs for unique 4+ letter words in plain body paragraphs."""
     all_texts = all_searchable_texts(view)
     protected = [*_comment_anchors(view), *_bookmark_texts(view)]
     candidates: list[tuple[int, str]] = []
+    form_depth = 0
     for idx, block in enumerate(view["body"]):
-        # Skip tables and paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
-        if "cells" in block or "\x00" in block["text"]:
+        if "cells" in block:
+            form_depth = 0
             continue
-        blocked = [*field_spans(block["runs"]), *_protected_char_spans(block["text"], protected)]
+        f_spans, form_depth = field_spans(
+            block["runs"],
+            include_form_fields=skip_form_fields,
+            initial_form_depth=form_depth,
+        )
+        # Skip paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
+        if "\x00" in block["text"]:
+            continue
+        blocked = [*f_spans, *_protected_char_spans(block["text"], protected)]
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
             if sum(text.count(word) for text in all_texts) != 1:
                 continue
-            # Avoid TextField runs, comment anchors, and range bookmarks by character span.
+            # Avoid TextField runs, form fields (when requested), comment anchors, and range bookmarks by character span.
             if _ranges_overlap(match.start(), match.end(), blocked):
                 continue
             candidates.append((idx, word))
@@ -452,7 +488,7 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
             continue
         text = block["text"]
         has_special = "\x00" in text
-        blocked = [*field_spans(block["runs"]), *_protected_char_spans(text, protected)]
+        blocked = [*field_spans(block["runs"])[0], *_protected_char_spans(text, protected)]
         for match in _WORD_RE.finditer(text):
             word = match.group(0)
             if has_special or _ranges_overlap(match.start(), match.end(), blocked):
@@ -1121,8 +1157,12 @@ def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSna
         }:
             return False
         prefix = f"{style}/"
-        return {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} == {
+        if {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} != {
             k: v for k, v in after_hdr["regions"].items() if not k.startswith(prefix)
+        }:
+            return False
+        return {k: v for k, v in before_hdr["objects"].items() if not k.startswith(prefix)} == {
+            k: v for k, v in after_hdr["objects"].items() if not k.startswith(prefix)
         }
 
     return Call(
@@ -1152,8 +1192,12 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
         }:
             return False
         prefix = f"{style}/"
-        return {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} == {
+        if {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} != {
             k: v for k, v in after_hdr["regions"].items() if not k.startswith(prefix)
+        }:
+            return False
+        return {k: v for k, v in before_hdr["objects"].items() if not k.startswith(prefix)} == {
+            k: v for k, v in after_hdr["objects"].items() if not k.startswith(prefix)
         }
 
     return Call(
@@ -1180,7 +1224,7 @@ def _make_change_word_in_footer(view: WriterSnap, rng: random.Random) -> Call[Wr
         if "cells" in block:
             continue
         # Skip both fixed TextField spans and dynamic \x00field:...\x00 / \x00fn\x00 marker spans.
-        blocked = [*field_spans(block["runs"]), *_marker_spans(block["text"])]
+        blocked = [*field_spans(block["runs"])[0], *_marker_spans(block["text"])]
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
             if _ranges_overlap(match.start(), match.end(), blocked):
@@ -1252,7 +1296,7 @@ def _make_add_footnote(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 
 def make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     """Build a ``comment_add`` call anchoring a comment to a unique plain body word."""
-    candidates = unique_word_candidates(view)
+    candidates = unique_word_candidates(view, skip_form_fields=True)
     if not candidates:
         return None
     _idx, word = rng.choice(candidates)

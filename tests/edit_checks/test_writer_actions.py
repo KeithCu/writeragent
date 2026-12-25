@@ -63,8 +63,8 @@ def _table(
 
 def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
     parts: dict[str, Any] = {
-        "header": {"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_para("Header Text")]}},
-        "footer": {"on": {"Standard": True}, "regions": {"Standard/FooterText": [_para("Footer Notice")]}},
+        "header": {"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_para("Header Text")]}, "objects": {}},
+        "footer": {"on": {"Standard": True}, "regions": {"Standard/FooterText": [_para("Footer Notice")]}, "objects": {}},
         "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
         "notes": [],
         "comments": [],
