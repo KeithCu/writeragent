@@ -727,7 +727,8 @@ def _only_in_index_message(subject: str) -> str:
 def _first_pass_count(body: Any, hits: list[Any]) -> int:
     """Number of distinct ranges in *hits* that the first search pass found.
 
-    Each pass lists its hits in document order, so a hit that starts before the previous one
+    Each pass lists its hits in document order, and a later pass begins at or before the
+    first hit. A hit that repeats the only range counted, or starts before the previous one,
     belongs to a later, looser pass over the same text.
     """
     count = 0
@@ -735,6 +736,8 @@ def _first_pass_count(body: Any, hits: list[Any]) -> int:
     for hit in hits:
         if prev is not None:
             if same_range(hit, prev):
+                if count == 1:
+                    break
                 continue
             if _starts_before(body, hit, prev):
                 break

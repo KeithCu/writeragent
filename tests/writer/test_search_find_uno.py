@@ -295,3 +295,22 @@ def test_skipped_index_count_uses_first_pass_only_uno(ctx: Any, doc: Any) -> Non
     assert hit is not None
     assert enclosing_index(hit) is None
     assert mode.skipped_index_matches == 2, mode
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_skipped_index_count_stops_on_single_hit_first_pass_uno(ctx: Any, doc: Any) -> None:
+    """When only one index row matches the first pass, repeating that row stops before looser-pass rows."""
+    reset_body(doc, ctx, "Budget plan ", "BUDGET plan ", "Body text.")
+    paras = body_paragraphs(doc.getText())
+    for para in paras[:2]:
+        para.setPropertyValue("ParaStyleName", "Heading 1")
+        _insert_author_field(doc, doc.getText(), para.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    hit, mode = find_occurrence_range(doc, "Budget plan Ann Lee")
+    assert hit is not None
+    assert enclosing_index(hit) is None
+    assert mode.skipped_index_matches == 1, mode
