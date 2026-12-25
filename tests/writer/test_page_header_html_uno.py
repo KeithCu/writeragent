@@ -3278,6 +3278,68 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
         assert int(new_t6b.getCellByName(cname).getPropertyValue("TopBorder").OuterLineWidth) == 53
         assert int(new_t6b.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) > 0
 
+    # 6c. border-bottom on every cell of a 53-wide 2x2 grid clears row 2's opposing top
+    #     so the new inner line is not hidden, while row 1's top and outer left stay 53.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl6c = doc.createInstance("com.sun.star.text.TextTable")
+    tbl6c.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl6c, False)
+    for cname in tbl6c.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl6c.getCellByName(cname).setPropertyValue(bprop, _border_line(53))
+    r6c = _set(
+        doc,
+        ctx,
+        "header",
+        "<table>"
+        "<tr><td style='border-bottom:1px solid #ff0000'>a</td><td style='border-bottom:1px solid #ff0000'>b</td></tr>"
+        "<tr><td style='border-bottom:1px solid #ff0000'>c</td><td style='border-bottom:1px solid #ff0000'>d</td></tr>"
+        "</table>",
+    )
+    assert r6c["status"] == "ok", r6c
+    new_t6c = _header_tables(doc)[0]
+    for cname in ("A2", "B2"):
+        assert int(new_t6c.getCellByName(cname).getPropertyValue("TopBorder").OuterLineWidth) < 53
+    for cname in ("A1", "B1"):
+        assert int(new_t6c.getCellByName(cname).getPropertyValue("TopBorder").OuterLineWidth) == 53
+        assert int(new_t6c.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) > 0
+        assert int(new_t6c.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) < 53
+    for cname in ("A1", "A2"):
+        assert int(new_t6c.getCellByName(cname).getPropertyValue("LeftBorder").OuterLineWidth) == 53
+
+    # 6d. A single-sided full red grid over a 53-wide 2x2 grid clears opposing inner edges so no 53 survives.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl6d = doc.createInstance("com.sun.star.text.TextTable")
+    tbl6d.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl6d, False)
+    for cname in tbl6d.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl6d.getCellByName(cname).setPropertyValue(bprop, _border_line(53))
+    r6d = _set(
+        doc,
+        ctx,
+        "header",
+        "<table>"
+        "<tr>"
+        "<td style='border-left:1px solid #ff0000;border-top:1px solid #ff0000'>a</td>"
+        "<td style='border-left:1px solid #ff0000;border-top:1px solid #ff0000;border-right:1px solid #ff0000'>b</td>"
+        "</tr>"
+        "<tr>"
+        "<td style='border-left:1px solid #ff0000;border-top:1px solid #ff0000;border-bottom:1px solid #ff0000'>c</td>"
+        "<td style='border-left:1px solid #ff0000;border-top:1px solid #ff0000;border-right:1px solid #ff0000;border-bottom:1px solid #ff0000'>d</td>"
+        "</tr>"
+        "</table>",
+    )
+    assert r6d["status"] == "ok", r6d
+    new_t6d = _header_tables(doc)[0]
+    for cname in new_t6d.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            assert int(new_t6d.getCellByName(cname).getPropertyValue(bprop).OuterLineWidth) < 53
+    for cname in ("A2", "B2"):
+        assert int(new_t6d.getCellByName(cname).getPropertyValue("TopBorder").OuterLineWidth) > 0
+    for cname in ("B1", "B2"):
+        assert int(new_t6d.getCellByName(cname).getPropertyValue("LeftBorder").OuterLineWidth) > 0
+
     # 7. border='1' over a thick 53-wide grid replaces all old grid lines (no surviving 53 inner tops)
     #    and preserves TableTemplateName.
     assert _set(doc, ctx, "header", "")["status"] == "ok"
