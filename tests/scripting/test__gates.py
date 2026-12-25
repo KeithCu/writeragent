@@ -3026,11 +3026,11 @@ def test_timeout_traceback_keeps_frames_when_alarm_lands_during_deadline_unwind(
     real_traceback = engine._user_traceback
     fired: list[bool] = []
 
-    def alarm_then_traceback(exc: BaseException, code: str) -> str:
+    def alarm_then_traceback(exc: BaseException, code: str, handled: BaseException | None) -> str:
         if not fired:
             fired.append(True)
             signal.raise_signal(signal.SIGALRM)
-        return real_traceback(exc, code)
+        return real_traceback(exc, code, handled)
 
     monkeypatch.setattr(engine, "_user_traceback", alarm_then_traceback)
     _assert_spin_timeout_traceback()

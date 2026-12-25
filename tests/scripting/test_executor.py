@@ -2048,6 +2048,41 @@ def test_time_limited_reads_chained_exceptions_in_the_audit_window(audited: list
     assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
 
 
+@pytest.mark.parametrize("shared_runner", [True, False])
+@pytest.mark.parametrize("call", ["fails", "times out", "time_limited"])
+def test_exception_of_an_outer_script_is_not_read_under_an_inner_policy(call: str, shared_runner: bool) -> None:
+    seen: list[Any] = []
+
+    class Host:
+        def text(self) -> str:
+            seen.append(engine.active_policy())
+            return "text"
+
+    def nested() -> None:
+        if call == "time_limited":
+            with inner.time_limited(0.1):
+                (outer.state["spin"] if shared_runner else spin)()
+        else:
+            inner.run("1/0" if call == "fails" else "while True: pass")
+
+    runner = Runner()
+    inner = Executor(policy=Policy(files=True), timeout=0.1, runner=runner if shared_runner else None)
+    spin = inner.run("def spin():\n    while True: pass\nspin").value
+    outer = Executor(timeout=0.3, functions={"nested": nested}, runner=runner)
+    with pytest.raises(CodeError) as exc_info:
+        outer.run(
+            "class E(ValueError):\n    __str__ = text\n"
+            "def spin():\n    try: raise E\n    except E:\n        while True: pass\n"
+            "try: raise E\nexcept E: nested()",
+            variables={"text": Host().text},
+        )
+    # A CodeTimeout, which only an inner script with a deadline of its own raises here, hides what came before it.
+    if shared_runner or call == "fails":
+        assert "E: text" in exc_info.value.user_traceback
+        assert seen
+    assert all(policy == outer.policy for policy in seen)
+
+
 def test_time_limited_raises_code_timeout_when_a_chained_exception_has_a_script_str() -> None:
     ex = Executor()
     f = ex.run(
@@ -2097,8 +2132,9 @@ def test_host_gets_the_public_timeout_while_a_script_is_left_on_another_thread()
     try:
         with pytest.raises(CodeTimeout):
             ex.run("def spin():\n    while True: pass\nblock()")
-        with pytest.raises(CodeTimeout), ex.time_limited(60):
+        with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(60):
             ex.state["spin"]()
+        assert "in spin" in exc_info.value.user_traceback
     finally:
         release.set()
         assert ex.runner.drain() is False
@@ -2157,6 +2193,8 @@ class E({bases}):
 made.append(True)
 raise E
 """
+    # Most of these attributes are read by the ``is_disposal`` of WriterAgent's host, which ``sandbox_support`` installs:
+    # its isinstance looks up ``__class__``.
     raised: BaseException | None = None
     try:
         Executor().run(script)
@@ -2302,6 +2340,13 @@ def test_timeout_inside_a_running_script_shows_the_exception_it_was_handling(cal
     with pytest.raises(CodeTimeout) as exc_info:
         outer.run(f"def spin():\n    while True: pass\ntry: raise ValueError('first')\nexcept ValueError: {call}")
     assert "ValueError: first" in exc_info.value.user_traceback
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_timeout_in_the_text_of_an_exception_shows_where(base: str) -> None:
+    with pytest.raises(CodeTimeout) as exc_info:
+        Executor(timeout=0.1).run(f"class E({base}):\n    def __str__(self):\n        while True: pass\nraise E")
+    assert "line 3, in __str__" in exc_info.value.user_traceback
 
 
 def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:
