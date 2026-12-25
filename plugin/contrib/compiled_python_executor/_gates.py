@@ -38,7 +38,7 @@ import typing
 import functools
 import weakref
 from collections import ChainMap
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import Field as _DataclassField
 from dataclasses import dataclass
 from functools import wraps
@@ -110,10 +110,6 @@ ALLOWED_DUNDER_ATTRIBUTES = frozenset({
 
 _PRINT_OUTPUTS_KEY = object()
 
-# WriterAgent local patch (2026-11): exception __dict__ key for the user frames, innermost
-# first: a list of ((function name, source, filename), node). Written through __dict__ so
-# an exception class that refuses setattr (a frozen dataclass) still records.
-_USER_FRAMES_ATTR = "_script_user_frames"
 # A script's exception class can define these names itself, and what it gives need not have an end. The slots of
 # BaseException hold the real chain. CPython keeps a traceback free of loops, and an exception chain made with
 # ``raise a from b`` can only come back to an exception already seen.
@@ -134,13 +130,22 @@ _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another except
 PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
+def _type_name(exc: BaseException) -> str:
+    """The name of the class of *exc*, as a plain ``str`` and without running code of the script.
+
+    A metaclass can override the lookup, and ``type(name, bases, namespace)`` keeps a *name* of the script's own
+    subclass of ``str``, whose ``__format__`` would run in an f-string.
+    """
+    return str.__str__(type.__dict__["__name__"].__get__(type(exc)))
+
+
+# The script's frames of one exception, innermost first: ((function name, source, filename), node).
+_UserFrames = Sequence[tuple[tuple[str, str, str], "ast.stmt | ast.expr | ast.excepthandler"]]
+
+
 # WriterAgent local patch (2026-11): format one exception's user frames and walk chained exceptions.
-def _format_user_frames(
-    exc: BaseException,
-    frames: list[tuple[tuple[str, str, str], ast.stmt | ast.expr | ast.excepthandler]],
-    code: str,
-) -> str:
-    """CPython-style traceback of the user frames recorded on *exc*, outermost first.
+def _format_user_frames(exc: BaseException, frames: _UserFrames, code: str) -> str:
+    """CPython-style traceback of *exc* with its user *frames*, outermost first.
 
     Consecutive entries at one line of one function (recursion) print three times,
     then "[Previous line repeated N more times]", as CPython prints them. An
@@ -159,18 +164,23 @@ def _format_user_frames(
         if count > 3:
             lines.append(f"  [Previous line repeated {count - 3} more times]")
     try:
-        message = str(exc)
+        # str.__str__ makes a plain str, also when the script's __str__ returns its own subclass (see _type_name).
+        message = str.__str__(str(exc))
     except (*_TRACED_ERRORS, SystemExit):
         # A user-defined __str__ can raise, hit the engine's expired deadline (ExecutionTimeoutError is a BaseException,
         # not Exception) or exit, which would end the embedding program. CPython prints this text (traceback.py, _safe_string).
         message = "<exception str() failed>"
-    lines.append(f"{type(exc).__name__}: {message}" if message else type(exc).__name__)
+    name = _type_name(exc)
+    lines.append(f"{name}: {message}" if message else name)
     return "\n".join(lines)
 
 
 # WriterAgent local patch (2026-11): walk chained exceptions oldest-first without leaking host frames.
-def _format_user_traceback(exc: BaseException, code: str) -> str:
+def _format_user_traceback(exc: BaseException, code: str, frames_of: Mapping[int, _UserFrames]) -> str:
     """CPython-style traceback of *exc* and the exceptions it chains from, oldest first.
+
+    *frames_of* has the user frames by the ``id`` of the exception. They are not kept on the exception, where the
+    script could put its own.
 
     Exceptions without user frames (raised and caught inside the executor or a
     library) are walked through but not printed, so no host path can appear. An
@@ -183,7 +193,7 @@ def _format_user_traceback(exc: BaseException, code: str) -> str:
     separator = ""
     while link is not None and id(link) not in seen:
         seen.add(id(link))
-        frames = link.__dict__.get(_USER_FRAMES_ATTR)
+        frames = frames_of.get(id(link))
         if frames or (blocks and frames is not None):
             blocks.append(_format_user_frames(link, frames, code) + separator)
             separator = _CAUSE_SEPARATOR

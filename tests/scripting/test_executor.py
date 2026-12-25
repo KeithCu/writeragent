@@ -2048,15 +2048,16 @@ def test_time_limited_reads_chained_exceptions_in_the_audit_window(audited: list
     assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
 
 
-def test_time_limited_raises_code_timeout_when_a_chained_exception_runs_script_code() -> None:
+def test_time_limited_raises_code_timeout_when_a_chained_exception_has_a_script_str() -> None:
     ex = Executor()
     f = ex.run(
-        "class D:\n    def __get__(self, obj, kind=None): return {}\n"
-        "class E(ValueError):\n    __dict__ = D()\n"
+        "class E(ValueError):\n    def __str__(self): return 'x'\n"
         "def f():\n    try: raise E\n    except E:\n        while True: pass\nf"
     ).value
-    with pytest.raises(CodeTimeout), ex.time_limited(0.05):
+    with pytest.raises(CodeTimeout) as exc_info, ex.time_limited(0.05):
         f()
+    # The time is up for the script's __str__ too.
+    assert "E: <exception str() failed>" in exc_info.value.user_traceback
 
 
 def test_script_without_time_left_does_not_start() -> None:
@@ -2122,31 +2123,11 @@ def test_system_exit_leaves_the_public_executor_as_code_error() -> None:
             ex.run(f"class E({base}):\n    def __str__(self): raise SystemExit(9)\nraise E()")
 
 
-@pytest.mark.parametrize("found", ["{}", "leave()"])
-@pytest.mark.parametrize("override", ["__getattribute__ = Call()", "__dict__ = Descriptor()"])
-def test_attributes_of_a_system_exit_are_read_in_the_audit_window(audited: list[Policy], override: str, found: str) -> None:
+def test_text_of_a_system_exit_is_read_in_the_audit_window(audited: list[Policy]) -> None:
     seen: list[Any] = []
     ex = Executor(functions={"note": lambda: seen.append((engine.active_policy(), [*audited]))})
-    # An object and not a function: the guards check a function's ``self``, which looks up the attribute again without end.
-    script = f"""
-def leave(): raise SystemExit(9)
-def look():
-    note()
-    return {found}
-class Call:
-    def __call__(self, name): return look()
-class Descriptor:
-    def __get__(self, obj, kind=None): return look()
-class E(SystemExit):
-    {override}
-raise E
-"""
-    raised: type[BaseException] | None = None
-    try:
-        ex.run(script)
-    except BaseException as exc:  # not pytest.raises: pytest itself fails when it reports an E
-        raised = type(exc)
-    assert raised is CodeError
+    with pytest.raises(CodeError, match="SystemExit: x"):
+        ex.run("class E(SystemExit):\n    def __str__(self):\n        note()\n        return 'x'\nraise E")
     assert seen
     assert all(entry == (ex.policy, [ex.policy]) for entry in seen)
 
@@ -2241,6 +2222,7 @@ raise E
     with pytest.raises(CodeError, match=": x$") as exc_info:
         Executor().run(script)
     assert exc_info.value.__context__ is None
+    assert exc_info.value.user_traceback.endswith("\nE: x")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
@@ -2254,12 +2236,72 @@ def test_alarm_while_a_script_exception_is_handled_is_a_timeout() -> None:
         )
 
 
-def test_time_limit_in_an_attribute_of_a_system_exit_is_a_timeout() -> None:
-    with pytest.raises(CodeTimeout):
-        Executor(timeout=0.1).run(
-            "class Call:\n    def __call__(self, name):\n        while True: pass\n"
-            "class E(SystemExit):\n    __getattribute__ = Call()\nraise E"
-        )
+def test_class_name_of_a_script_exception_is_a_plain_str() -> None:
+    script = """
+class S(str):
+    def __format__(self, spec): raise SystemExit(9)
+raise type(S("Evil"), (ValueError,), {})("x")
+"""
+    with pytest.raises(InterpreterError, match="due to: Evil: x$") as exc_info:
+        Executor().run(script)
+    assert exc_info.value.user_traceback.endswith("\nEvil: x")
+
+
+def test_script_cannot_put_its_own_frames_in_the_traceback() -> None:
+    script = """
+class Node:
+    lineno = 42
+    end_lineno = None
+    col_offset = end_col_offset = 0
+cause = ValueError("c")
+cause._script_user_frames = [(("f", "x=1", "/forged.py"), Node())]
+raise ValueError("x") from cause
+"""
+    with pytest.raises(InterpreterError) as exc_info:
+        Executor().run(script)
+    assert exc_info.value.user_traceback.startswith("ValueError: c\n")
+    assert "forged" not in exc_info.value.user_traceback
+
+
+@pytest.mark.parametrize("base", ["SystemExit", "ValueError"])
+def test_ctrl_c_while_the_text_of_an_exception_is_read_comes_out(base: str) -> None:
+    calls: list[int] = []
+
+    def press() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return "x"
+
+    with pytest.raises(KeyboardInterrupt):
+        Executor(functions={"press": press}).run(f"class E({base}):\n    def __str__(self): return press()\nraise E")
+
+
+def test_script_exception_that_poses_as_a_name_error_keeps_its_line_and_label() -> None:
+    script = """
+class E(ValueError):
+    __class__ = NameError
+    name = "foo"
+raise E("name 'foo' is not defined")
+"""
+    with pytest.raises(InterpreterError, match="at line 5, .* due to: E: name 'foo' is not defined$") as exc_info:
+        Executor().run(script)
+    assert "line 5, in <module>" in exc_info.value.user_traceback
+
+
+@pytest.mark.parametrize("call", ["nested()", "joined()"])
+def test_timeout_inside_a_running_script_shows_the_exception_it_was_handling(call: str) -> None:
+    runner = Runner()
+    inner = Executor(runner=runner)
+
+    def joined() -> None:
+        with inner.time_limited(60):
+            outer.state["spin"]()
+
+    outer = Executor(functions={"joined": joined, "nested": lambda: inner.run(_SPIN)}, timeout=0.1, runner=runner)
+    with pytest.raises(CodeTimeout) as exc_info:
+        outer.run(f"def spin():\n    while True: pass\ntry: raise ValueError('first')\nexcept ValueError: {call}")
+    assert "ValueError: first" in exc_info.value.user_traceback
 
 
 def test_text_of_a_system_exit_is_read_under_the_time_limit() -> None:
