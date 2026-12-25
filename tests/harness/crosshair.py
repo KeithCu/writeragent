@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.crosshair_stream import NO_CHECKABLE_FUNCTIONS
 from tests.harness.strip_bundle import skip_if_release_build
 
 CROSSHAIR_ERROR_RE = re.compile(r": error:")
@@ -21,7 +22,7 @@ CROSSHAIR_ERROR_RE = re.compile(r": error:")
 # The second is per contract: no generated input passed its ``@deal.pre``, so that contract was
 # never evaluated, even if others in the target were.
 _VACUOUS_MESSAGES = (
-    "Targets found, but contain no checkable functions",
+    NO_CHECKABLE_FUNCTIONS,
     "Unable to meet precondition",
 )
 
