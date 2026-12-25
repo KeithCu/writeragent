@@ -246,6 +246,8 @@ def test_footnotes_settings_get():
     settings = MagicMock()
 
     def get_property_value(name):
+        if name == "StartAt":
+            return 0
         return f"value_for_{name}"
 
     settings.getPropertyValue.side_effect = get_property_value
@@ -259,6 +261,7 @@ def test_footnotes_settings_get():
     assert res["status"] == "ok"
     assert res["settings"]["Prefix"] == "value_for_Prefix"
     assert res["settings"]["BeginNotice"] == "value_for_BeginNotice"
+    assert res["settings"]["StartAt"] == 1
 
 def test_footnotes_settings_update():
     doc = MagicMock()
@@ -270,13 +273,13 @@ def test_footnotes_settings_update():
     tool = FootnotesSettingsUpdate()
     ctx = FakeCtx(doc)
 
-    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Suffix": "]"})
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Suffix": "]", "StartAt": 1})
 
     assert res["status"] == "ok"
-    assert "Prefix" in res["updated_properties"]
-    assert "Suffix" in res["updated_properties"]
+    assert res["updated_properties"] == ["Prefix", "Suffix", "StartAt"]
     settings.setPropertyValue.assert_any_call("Prefix", "[")
     settings.setPropertyValue.assert_any_call("Suffix", "]")
+    settings.setPropertyValue.assert_any_call("StartAt", 0)
 
 
 def test_footnotes_disposal_is_document_disposed():
@@ -289,15 +292,47 @@ def test_footnotes_disposal_is_document_disposed():
     assert res["code"] == "DOCUMENT_DISPOSED"
 
 
-def test_footnotes_settings_update_partial_failure():
+def test_footnotes_settings_update_rejects_unknown_name_before_setting():
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+
+    settings = MagicMock()
+    doc.getFootnoteSettings.return_value = settings
+    doc.getEndnoteSettings.return_value = settings
+
+    tool = FootnotesSettingsUpdate()
+    ctx = FakeCtx(doc)
+
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Nope": 3})
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert res["updated_properties"] == []
+    assert "Nope" in res["message"]
+    settings.setPropertyValue.assert_not_called()
+
+    # Footnote-only setting rejected upfront for endnotes too.
+    res_end = tool.execute(ctx, note="endnote", properties={"Prefix": "[", "BeginNotice": "..."})
+    assert res_end["status"] == "error" and res_end["code"] == "INVALID_PARAM"
+    assert res_end["updated_properties"] == []
+    settings.setPropertyValue.assert_not_called()
+
+    # Invalid StartAt rejected upfront without setting earlier properties.
+    for bad in (0, -1, True):
+        res_bad = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "StartAt": bad})
+        assert res_bad["status"] == "error" and res_bad["code"] == "INVALID_PARAM"
+        assert res_bad["updated_properties"] == []
+        settings.setPropertyValue.assert_not_called()
+
+
+def test_footnotes_settings_update_runtime_value_failure():
     doc = MagicMock()
     doc.supportsService.return_value = True
 
     settings = MagicMock()
 
     def fake_set_property_value(name, val):
-        if name == "BadProp":
-            raise RuntimeError("Unknown property")
+        if name == "ParaStyleName":
+            raise RuntimeError("Unknown style")
 
     settings.setPropertyValue.side_effect = fake_set_property_value
     doc.getFootnoteSettings.return_value = settings
@@ -305,12 +340,12 @@ def test_footnotes_settings_update_partial_failure():
     tool = FootnotesSettingsUpdate()
     ctx = FakeCtx(doc)
 
-    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "BadProp": "invalid"})
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "ParaStyleName": "NoSuchStyle"})
 
     assert res["status"] == "error"
-    assert "Prefix" in res["updated_properties"]
+    assert res["updated_properties"] == ["Prefix"]
     assert "Prefix" in res["message"]
-    assert "BadProp" in res["message"]
+    assert "ParaStyleName" in res["message"]
 
 
 def test_footnotes_out_of_range_index():
