@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Hungarian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Munkalap konvertálása Pythonra..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "VBA-függvények konvertálása Pythonba..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -444,8 +448,8 @@ msgstr "Hiba: A főszál végrehajtása időtúllépést okozott ({0})"
 msgid "Error: {0}"
 msgstr "Hiba: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Ismeretlen hiba"
 
@@ -624,6 +628,54 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML beszúrása"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr ""
+"egy másik fájlra mutató hivatkozás, #REF! vagy valami más, ami nem olvasható"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "egy MI-prompt"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "egy tömbképlet"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "egy körkörös hivatkozás"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "egy váratlan hiba, lásd a naplót"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "A Python más értéket adott"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} itt nem kerül konvertálásra"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "a képlet része"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… és további {0} ok"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Ezek Calc-képletek maradtak:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} függvény nélküli képlet (például =A1*2) változatlan marad."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Konverzió befejeződött, eltérésekkel"
 
@@ -657,22 +709,304 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Az aktív dokumentum nem táblázat."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Konverzió sikertelen: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Ez a táblázat csak olvashatóként van megnyitva. Kapcsolja be a Szerkesztés >"
+" Szerkesztési mód lehetőséget, majd konvertálja."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Nem sikerült megnyitni az importálási párbeszédablakot: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Konverzió sikertelen: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Munkalap konvertálása Pythonra"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Eredmény beszúrása"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "egy hiba"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} a(z) {2} helyett {1} értéket adott."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr ""
+"Egy korábbi átalakításból származó {0} a(z) {1} egy másik értékét igényli."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "A Python nem tudta futtatni a konvertált függvényeket: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Ez a munkafüzet csak olvasható."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr ""
+"Ez a munkafüzet {0} dátumtól számítja a dátumokat, a VBA pedig "
+"1899-12-30-tól."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"A munkafüzet inicializáló parancsfájlja hibát tartalmaz a(z) {0}. sorban."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Az inicializáló parancsfájl már definiálja a következőt: {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Olyan függvényt hív meg, amely VBA marad."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Olyan függvényt hív meg, amely eltérő eredményt adott."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "VBA-függvények konvertálása Pythonba"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "A(z) {0} VBA marad."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Az ezt meghívó cellák: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "A(z) {0} konvertálható."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Az Excel által mentett eredményt adó cellák: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "A jelenleg mutatott eredményt adó cellák: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Összehasonlítható eredmény nélküli cellák: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Cellák, amelyek hibát adnak, és korábban is azt adtak, vagy nem adtak "
+"eredményt: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Cellák, amelyek továbbra is a VBA-függvényt hívják: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Egyetlen cella sem hívja."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Átalakítható VBA-függvények: {0} / {1}. Cellák, amelyek megváltoznának: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"A makrók ki vannak kapcsolva, ezért a VBA-függvényt továbbra is meghívó "
+"cella hibát jelez, amint újraszámításra kerül."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Az átalakítás miatt ezek közül {0} már most ezt teszi, mivel olyan cellát "
+"használnak, amely megváltozik, és a visszavonás nem állítja vissza az "
+"eredményüket."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Cellák, amelyek hibát jeleznének az átalakítás után: {0}. Bekapcsolt "
+"makrókkal továbbra is működnek."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Egy cella továbbra is az átalakítható függvényt hívja, ha logikai értéket, "
+"dátumot vagy semmit ad át olyan helyen, ahol az a Pythonban másként "
+"számítana, ha olyan függvényt is meghív, amely VBA marad, vagy ha védett, "
+"illetve tömbképlet része."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "VBA-függvények átalakítása Pythonra"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Ez a munkafüzet nem tartalmaz cellák által meghívható VBA-függvényeket."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"A LibreOffice nem olvasta be a VBA-kódját, mert a \"Basic-kód betöltése\" ki"
+" van kapcsolva itt: Eszközök > Beállítások > Betöltés/mentés > VBA-"
+"tulajdonságok."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Nem sikerült megnyitni a konverziós jelentést: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "egy nagyon hosszú kifejezés"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "A(z) {line}. sor nem olvasható ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"A(z) {line}. sor olyan cellákat vagy munkalapokat használ, amelyek nem "
+"argumentumok ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "A(z) {line}. sor egy Excel-munkalapfüggvényt hív meg ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "A(z) {line}. sor lekér valamit az Exceltől ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "A(z) {line}. sor egy objektumot használ ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr ""
+"A(z) {line}. sor fájlokat, a rendszert vagy egy másik programot használ "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "A(z) {line}. sor egy párbeszédablakot jelenít meg ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "A(z) {line}. sor a hívások között megőrzött értéket használ ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "A(z) {line}. sor minden futtatáskor más választ ad ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "A(z) {line}. sor módosít egy cellát ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "A(z) {line}. sor egy másik sorra ugrik ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "A(z) {line}. sor: a függvény egynél több értéket ad vissza ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr ""
+"A(z) {line}. sor olyan utasítást használ, amely nincs konvertálva ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr ""
+"A(z) {line}. sor olyan nevet használ, amely nem szerepel a munkafüzetben "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr ""
+"A(z) {line}. sor: a(z) {word} többször van definiálva a munkafüzetben."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr ""
+"A(z) {line}. sor olyasmit használ, ami még nincs konvertálva ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr ""
+"A(z) {line}. sor a(z) {word} elemet hívja meg, amely nem konvertálható."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -877,7 +1211,8 @@ msgstr "Az ügynök jóváhagyást kér"
 msgid "Proceed with this action?"
 msgstr "Folytatja ezt a műveletet?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Eszköz: %s"
@@ -954,6 +1289,21 @@ msgstr "MCP-kiszolgáló (fut)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-kiszolgáló (leállítva)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Memóriafrissítés: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Memóriafrissítés: kulcs %(key)s érték %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1732,6 +2082,14 @@ msgid "Cell {0} value: {1}"
 msgstr "{0} cella értéke: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Csak a fordítással válaszoljon az oldalsávban. Ne hívjon meg és ne írjon ki "
+"semmilyen eszközt."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1742,10 +2100,6 @@ msgstr "Beszélgetés tömörítve."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Nincs mit tömöríteni."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Még nincs mit tömöríteni (a történet még rövid)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1840,11 +2194,20 @@ msgstr "Leállítva."
 msgid "Formula generation failed."
 msgstr "A képletgenerálás sikertelen."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Eszköz: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr ""
 "[A modell nem támogatja a hangot. Visszatérés a beszédfelismeréshez "
 "(STT)...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Nem sikerült betölteni az eszközöket.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1874,6 +2237,36 @@ msgstr "Befejezés..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Megbízott futtatása (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Megbízott futtatása (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[megbízott (%(label)s) sikertelen: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[megbízott (%(label)s) befejezetlen: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[megbízott (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegálás (%s): kész]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Futtatás: delegálás (%s)"
 
@@ -1887,8 +2280,23 @@ msgid "Stopped"
 msgstr "Leállítva"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Eszköz futtatása: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Eszköz futtatása: %(name)s a következő argumentumokkal: %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Elérte az eszközök maximális körszámát."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Ez a(z) '%s' keresőkifejezés el lesz küldve a Wikimedia Commonsnak."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4915,8 +5323,8 @@ msgid "Clear"
 msgstr "Törlés"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Munkalap konvertálása Pythonra"
+msgid "Convert"
+msgstr "Átalakítás"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5075,10 +5483,6 @@ msgstr "Kimeneti mód"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Kérjük, adja meg a szerkesztési utasításokat:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Számformátumok megőrzése"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -6149,6 +6553,15 @@ msgstr ""
 "más motorok figyelmen kívül hagyják). Növelje a szemét szövegek "
 "kiszűréséhez; a 0.0 minden szöveget megtart."
 
+msgid "Delete image after OCR"
+msgstr "Kép törlése OCR után"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"A forráskép eltávolítása a dokumentumból, miután az OCR beillesztette a "
+"tartalmát."
+
 msgid "Document timeout (s)"
 msgstr "Dokumentum időtúllépése (mp)"
 
@@ -6161,12 +6574,3 @@ msgstr ""
 "esetén a már elkészült oldalak megmaradnak; kép esetén nem lesz szöveg. A "
 "modell letöltése és betöltése nem számít bele. A 0 érték kikapcsolja a "
 "korlátozást."
-
-msgid "Delete image after OCR"
-msgstr "Kép törlése OCR után"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"A forráskép eltávolítása a dokumentumból, miután az OCR beillesztette a "
-"tartalmát."

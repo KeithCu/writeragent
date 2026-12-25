@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Turkish <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Sayfayı Python'a Dönüştür..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "VBA İşlevlerini Python'a Dönüştür..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -440,8 +444,8 @@ msgstr "Hata: Ana iş parçacığı yürütme zaman aşımına uğradı ({0})"
 msgid "Error: {0}"
 msgstr "Hata: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Bilinmeyen hata"
 
@@ -618,6 +622,53 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML ekle"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr "başka bir dosyaya bağlantı, #REF! veya okunamayan başka bir şey"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "bir yapay zekâ istemi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "bir dizi formülü"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "bir döngüsel başvuru"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "beklenmeyen bir hata, günlüğe bakın"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python başka bir değer verdi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} burada dönüştürülmedi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "formülün bir parçası"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… ve {0} neden daha"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Bunlar Calc formülleri olarak kaldı:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "=A1*2 gibi bir işlev içermeyen {0} formül olduğu gibi kalır."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Dönüştürme uyumsuzluklarla tamamlandı"
 
@@ -651,22 +702,295 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Etkin belge bir hesap tablosu değil."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Dönüştürme başarısız: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Bu hesap tablosu salt okunur olarak açık. Düzenle > Düzenleme Kipi "
+"seçeneğini açın, ardından dönüştürün."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "İçe aktarma iletişim kutusu açılamadı: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Dönüştürme başarısız: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Sayfayı Python'a Dönüştür"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Sonucu ekle"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "bir hata"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0}, {2} yerine {1} verdi."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr ""
+"Daha önceki bir dönüştürmeden gelen {0}, {1} için başka bir değer "
+"gerektiriyor."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python dönüştürülen işlevleri çalıştıramadı: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Bu çalışma kitabı salt okunur."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr ""
+"Bu çalışma kitabı tarihleri {0} tarihinden, VBA ise 1899-12-30 tarihinden "
+"itibaren sayar."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr "Bu çalışma kitabının başlatma betiğinde {0}. satırda bir hata var."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Başlatma betiği zaten {0} tanımlıyor."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "VBA olarak kalan bir işlevi çağırıyor."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Farklı bir yanıt veren bir işlevi çağırıyor."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "VBA işlevlerini Python'a dönüştür"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} VBA olarak kalıyor."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Bunu çağıran hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} dönüştürülebilir."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Excel'in kaydettiği yanıtı veren hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Şu an gösterdikleri yanıtı veren hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Karşılaştırılacak bir yanıtı olmayan hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Hata veren ve daha önce de hata vermiş veya yanıtı olmayan hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "VBA işlevini çağırmaya devam eden hücreler: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Hiçbir hücre bunu çağırmıyor."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr "Dönüştürülebilecek VBA işlevleri: {0} / {1}. Değişecek hücreler: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makrolar kapalı, bu nedenle VBA işlevini çağırmaya devam eden bir hücre "
+"yeniden hesaplandığı anda hata gösterir."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Dönüştürme, değişen bir hücreyi kullandıklarından bunlardan {0} tanesinin "
+"bunu şimdi yapmasına neden olur ve geri alma, yanıtlarını geri getirmez."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Dönüştürme sonrasında hata gösterecek hücreler: {0}. Makrolar açıkken "
+"çalışmaya devam ederler."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Bir hücre; Python'da farklı değerlendirileceği durumlarda mantıksal bir "
+"değer, tarih veya hiçbir şey aktardığında, aynı zamanda VBA olarak kalan bir"
+" işlevi de çağırdığında ve korumalı olduğunda ya da bir dizi formülünün "
+"parçası olduğunda dönüştürülebilen bir işlevi çağırmaya devam eder."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "VBA İşlevlerini Python'a Dönüştür"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "Bu çalışma kitabında hücrelerin çağırabileceği hiçbir VBA işlevi yok."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice VBA kodunu okumadı, çünkü Araçlar > Seçenekler > Yükle/Kaydet > "
+"VBA Özellikleri içinde \"Basic kodunu yükle\" kapalı."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Dönüştürme raporu açılamadı: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "çok uzun bir ifade"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "{line}. satır okunamadı ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"{line}. satır bağımsız değişken olmayan hücreleri veya sayfaları kullanıyor "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "{line}. satır bir Excel çalışma sayfası işlevi çağırıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "{line}. satır Excel'den bir şey istiyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "{line}. satır bir nesne kullanıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr ""
+"{line}. satır dosyaları, sistemi veya başka bir programı kullanıyor "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "{line}. satır bir iletişim kutusu gösteriyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr ""
+"Satır {line}, çağrılar arasında saklanan bir değer kullanıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Satır {line}, her çalıştırmada farklı bir yanıt veriyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Satır {line}, bir hücreyi değiştiriyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Satır {line}, başka bir satıra atlıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Satır {line}: işlev birden fazla değer döndürüyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Satır {line}, dönüştürülmeyen bir ifade kullanıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr ""
+"Satır {line}, çalışma kitabında bulunmayan bir ad kullanıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Satır {line}: {word}, çalışma kitabında birden fazla kez tanımlanmış."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Satır {line}, henüz dönüştürülmemiş bir şey kullanıyor ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Satır {line}, dönüştürülemeyen {word} çağırıyor."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -870,7 +1194,8 @@ msgstr "Ajan onay istiyor"
 msgid "Proceed with this action?"
 msgstr "Bu işleme devam edilsin mi?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Araç: %s"
@@ -946,6 +1271,21 @@ msgstr "MCP Sunucusu (Çalışıyor)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP Sunucusu (Durduruldu)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Bellek güncellemesi: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Bellek güncellemesi: anahtar %(key)s değer %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1723,6 +2063,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Hücre {0} değeri: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Kenar çubuğunda yalnızca çeviriyle yanıt verin. Herhangi bir aracı "
+"çağırmayın veya yazmayın."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1733,10 +2081,6 @@ msgstr "Sohbet sıkıştırıldı."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Sıkıştırılacak bir şey yok."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Henüz sıkıştırılacak bir şey yok (geçmiş hala küçük)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1831,9 +2175,18 @@ msgstr "Durduruldu."
 msgid "Formula generation failed."
 msgstr "Formül oluşturma başarısız oldu."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Araç: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model sesi desteklemiyor. STT'ye dönülüyor...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Araçlar yüklenemedi.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1863,6 +2216,36 @@ msgstr "Tamamlanıyor..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Temsilci çalıştırılıyor (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Temsilci çalıştırılıyor (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[temsilci (%(label)s) başarısız oldu: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[temsilci (%(label)s) tamamlanmadı: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[temsilci (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[temsilci (%s): tamamlandı]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Çalıştırılıyor: temsilci (%s)"
 
@@ -1876,8 +2259,23 @@ msgid "Stopped"
 msgstr "Durduruldu"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Araç çalıştırılıyor: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "%(name)s aracı %(args)s ile çalıştırılıyor"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Maksimum araç turu sayısına ulaşıldı."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Bu arama sorgusu '%s', Wikimedia Commons'a gönderilecek."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4878,8 +5276,8 @@ msgid "Clear"
 msgstr "Temizle"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Sayfayı Python'a Dönüştür"
+msgid "Convert"
+msgstr "Dönüştür"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5039,10 +5437,6 @@ msgstr "Çıktı Kipi"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Lütfen düzenleme talimatlarını girin:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Sayı biçimlerini koru"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -6105,6 +6499,13 @@ msgstr ""
 " bunu yoksayar). Gereksiz metinleri elemek için artırın; 0.0 tüm metni "
 "tutar."
 
+msgid "Delete image after OCR"
+msgstr "OCR sonrası resmi sil"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "OCR içeriği ekledikten sonra kaynak resmi belgeden kaldır."
+
 msgid "Document timeout (s)"
 msgstr "Belge zaman aşımı (sn)"
 
@@ -6116,10 +6517,3 @@ msgstr ""
 "Bir belgenin Docling işlemini bu kadar saniye sonra durdurur. PDF, şimdiye "
 "kadar tamamlanan sayfaları korur; görsel ise metin vermez. Model indirme ve "
 "yükleme süreye dahil değildir. 0 değeri sınırı devre dışı bırakır."
-
-msgid "Delete image after OCR"
-msgstr "OCR sonrası resmi sil"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "OCR içeriği ekledikten sonra kaynak resmi belgeden kaldır."

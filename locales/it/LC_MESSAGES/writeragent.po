@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Italian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Converti foglio in Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Converti funzioni VBA in Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -445,8 +449,8 @@ msgstr "Errore: esecuzione nel thread principale scaduta ({0})"
 msgid "Error: {0}"
 msgstr "Errore: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Errore sconosciuto"
 
@@ -626,6 +630,55 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Inserisci HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr ""
+"un collegamento a un altro file, #RIF! o qualcos'altro che non può essere "
+"letto"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "un prompt di IA"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "una formula a matrice"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "un riferimento circolare"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "un errore imprevisto, consulta il log"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python ha restituito un altro valore"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} non viene convertito qui"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "parte della formula"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… e altri {0} motivi"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Queste sono rimaste formule di Calc:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formula(e) senza funzione, come =A1*2, rimangono invariate."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Conversione terminata con discrepanze"
 
@@ -659,22 +712,300 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Il documento attivo non è un foglio elettronico."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Conversione non riuscita: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Questo foglio elettronico è aperto in sola lettura. Attiva Modifica > "
+"Modalità di modifica, quindi convertilo."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Impossibile aprire la finestra di dialogo di importazione: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Conversione non riuscita: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Converti foglio in Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Inserisci risultato"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "un errore"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} ha restituito {1} invece di {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} da una conversione precedente richiede un altro valore di {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python non è riuscito a eseguire le funzioni convertite: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Questa cartella di lavoro è in sola lettura."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr ""
+"Questa cartella di lavoro calcola le date a partire da {0}, e VBA dal "
+"1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"Lo script di inizializzazione di questa cartella di lavoro contiene un "
+"errore alla riga {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Lo script di inizializzazione definisce già {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Chiama una funzione che rimane in VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Chiama una funzione che ha fornito un'altra risposta."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Converti le funzioni VBA in Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} rimane in VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Celle che la chiamano: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} può essere convertito."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Celle che forniscono la risposta salvata da Excel: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Celle che forniscono la risposta che mostrano ora: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Celle senza una risposta con cui fare il confronto: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Celle che restituiscono un errore, e ne restituivano già uno prima o non "
+"avevano risposta: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Celle che continuano a chiamare la funzione VBA: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Nessuna cella la chiama."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Funzioni VBA convertibili: {0} di {1}. Celle che verrebbero modificate: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Le macro sono disattivate, quindi una cella che continua a chiamare una "
+"funzione VBA mostra un errore non appena viene ricalcolata."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"La conversione fa sì che {0} di esse lo facciano ora, poiché utilizzano una "
+"cella che cambia e l'annullamento non ripristina le relative risposte."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Celle che mostrerebbero un errore dopo la conversione: {0}. Con le macro "
+"attivate continuano a funzionare."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Una cella continua a chiamare una funzione convertibile quando passa un "
+"valore logico, una data o nulla laddove ciò verrebbe conteggiato "
+"diversamente in Python, quando chiama anche una funzione che rimane in VBA, "
+"e quando è protetta o fa parte di una formula a matrice."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Converti funzioni VBA in Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Questa cartella di lavoro non contiene funzioni VBA che le celle possano "
+"chiamare."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice non ha letto il suo codice VBA, poiché \"Carica codice Basic\" è"
+" disattivato in Strumenti > Opzioni > Carica/Salva > Proprietà VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Impossibile aprire il rapporto di conversione: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "un'espressione molto lunga"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Impossibile leggere la riga {line} ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr "La riga {line} usa celle o fogli che non sono argomenti ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr ""
+"La riga {line} chiama una funzione del foglio di lavoro di Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "La riga {line} richiede qualcosa a Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "La riga {line} usa un oggetto ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "La riga {line} usa file, il sistema o un altro programma ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "La riga {line} mostra una finestra di dialogo ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "La riga {line} utilizza un valore mantenuto tra le chiamate ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr ""
+"La riga {line} fornisce una risposta diversa a ogni esecuzione ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "La riga {line} modifica una cella ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "La riga {line} salta a un'altra riga ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Riga {line}: la funzione restituisce più di un valore ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr ""
+"La riga {line} utilizza un'istruzione che non viene convertita ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr ""
+"La riga {line} utilizza un nome che non è presente nella cartella di lavoro "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr ""
+"Riga {line}: {word} è definito più di una volta nella cartella di lavoro."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr ""
+"La riga {line} utilizza qualcosa che non è ancora stato convertito ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "La riga {line} chiama {word}, che non può essere convertito."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -882,7 +1213,8 @@ msgstr "L'agente richiede l'approvazione"
 msgid "Proceed with this action?"
 msgstr "Procedere con questa azione?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Strumento: %s"
@@ -959,6 +1291,21 @@ msgstr "Server MCP (In esecuzione)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Server MCP (Arrestato)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Aggiornamento memoria: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Aggiornamento memoria: chiave %(key)s valore %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1742,6 +2089,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Valore cella {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Rispondi solo con la traduzione, nella barra laterale. Non richiamare né "
+"scrivere alcuno strumento."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1752,10 +2107,6 @@ msgstr "Conversazione compattata."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Nulla da compattare."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Nulla da compattare (la cronologia è ancora breve)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1853,9 +2204,18 @@ msgstr "Interrotto."
 msgid "Formula generation failed."
 msgstr "Generazione della formula non riuscita."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Strumento: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Il modello non supporta l'audio. Ripiego su STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Impossibile caricare gli strumenti.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1885,6 +2245,36 @@ msgstr "Completamento..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Esecuzione delegato (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Esecuzione delegato (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegato (%(label)s) non riuscito: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegato (%(label)s) incompleto: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegato (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delega (%s): completato]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "In esecuzione: delegate (%s)"
 
@@ -1898,8 +2288,23 @@ msgid "Stopped"
 msgstr "Arrestato"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Esecuzione strumento: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Esecuzione strumento: %(name)s con %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Raggiunto il numero massimo di cicli dello strumento."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Questa query di ricerca '%s' verrà inviata a Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4927,8 +5332,8 @@ msgid "Clear"
 msgstr "Pulisci"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Converti foglio in Python"
+msgid "Convert"
+msgstr "Converti"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5087,10 +5492,6 @@ msgstr "Modalità output"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Inserire le istruzioni di modifica:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Mantieni formati numerici"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -6163,6 +6564,15 @@ msgstr ""
 "motori la ignorano). Aumentala per eliminare il testo spazzatura; 0.0 "
 "mantiene tutto il testo."
 
+msgid "Delete image after OCR"
+msgstr "Elimina immagine dopo OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Rimuovi l'immagine sorgente dal documento dopo che l'OCR ne ha inserito il "
+"contenuto."
+
 msgid "Document timeout (s)"
 msgstr "Timeout documento (s)"
 
@@ -6175,12 +6585,3 @@ msgstr ""
 "secondi. Un PDF mantiene le pagine completate fino a quel momento; "
 "un'immagine non restituisce alcun testo. Il download e il caricamento del "
 "modello non vengono conteggiati. 0 disattiva il limite."
-
-msgid "Delete image after OCR"
-msgstr "Elimina immagine dopo OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Rimuovi l'immagine sorgente dal documento dopo che l'OCR ne ha inserito il "
-"contenuto."

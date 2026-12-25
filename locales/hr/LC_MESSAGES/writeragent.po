@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Croatian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Pretvori list u Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Pretvori VBA funkcije u Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -439,8 +443,8 @@ msgstr "Pogreška: Vrijeme izvođenja glavne dretve je isteklo ({0})"
 msgid "Error: {0}"
 msgstr "Pogreška: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Nepoznata pogreška"
 
@@ -619,6 +623,54 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Umetni HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr ""
+"veza na drugu datoteku, #REF! ili nešto drugo što se ne može pročitati"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "AI upit"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "matrična formula"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "kružna referenca"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "neočekivana pogreška, pogledajte zapisnik"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python je vratio drugu vrijednost"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} se ovdje ne pretvara"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "dio formule"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… i još {0} razloga"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Ove su ostale formule programa Calc:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formula(e) bez funkcije, poput =A1*2, ostaje nepromijenjeno."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Pretvorba završena s neusklađenostima"
 
@@ -652,22 +704,289 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Aktivni dokument nije proračunska tablica."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Pretvorba nije uspjela: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Ova proračunska tablica otvorena je samo za čitanje. Uključite Uredi > Način"
+" uređivanja, a zatim je pretvorite."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Nije uspjelo otvaranje dijaloškog okvira za uvoz: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Pretvorba nije uspjela: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Pretvori list u Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Umetni rezultat"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "pogreška"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} je dalo {1} umjesto {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} iz ranije pretvorbe treba drugu vrijednost za {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python nije mogao pokrenuti pretvorene funkcije: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Ova radna knjiga je samo za čitanje."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr "Ova radna knjiga računa datume od {0}, a VBA od 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"Inicijalizacijska skripta ove radne knjige sadrži pogrešku u retku {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Inicijalizacijska skripta već definira {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Poziva funkciju koja ostaje VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Poziva funkciju koja je dala drugi odgovor."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Pretvori VBA funkcije u Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} ostaje VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Ćelije koje ga pozivaju: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} se može pretvoriti."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Ćelije koje daju odgovor koji je Excel spremio: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Ćelije koje daju odgovor koji sada prikazuju: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Ćelije bez odgovora za usporedbu: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Ćelije koje daju pogrešku, a davale su je i ranije ili nisu imale rezultat: "
+"{0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Ćelije koje nastavljaju pozivati VBA funkciju: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Nijedna ćelija je ne poziva."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"VBA funkcije koje se mogu pretvoriti: {0} od {1}. Ćelije koje bi se "
+"promijenile: {2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Makronaredbe su isključene, pa ćelija koja nastavlja pozivati VBA funkciju "
+"prikazuje pogrešku čim se ponovno izračuna."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Pretvaranje uzrokuje da {0} njih to učini sada, jer koriste ćeliju koja se "
+"mijenja, a poništavanje ne vraća njihove rezultate."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Ćelije koje bi prikazivale pogrešku nakon pretvaranja: {0}. Kad su "
+"makronaredbe uključene, nastavljaju raditi."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"Ćelija nastavlja pozivati funkciju koja se može pretvoriti kada prosljeđuje "
+"logičku vrijednost, datum ili ništa ondje gdje bi se to u Pythonu računalo "
+"drukčije, kada također poziva funkciju koja ostaje VBA te kada je zaštićena "
+"ili dio formule polja."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Pretvori VBA funkcije u Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr "Ova radna knjiga nema VBA funkcija koje ćelije mogu pozivati."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice nije pročitao svoj VBA kod jer je opcija \"Učitaj Basic kod\" "
+"isključena u Alati > Mogućnosti > Učitaj/Spremi > VBA svojstva."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Otvaranje izvještaja o pretvorbi nije uspjelo: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "vrlo dugačak izraz"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Redak {line} nije se mogao pročitati ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr "Redak {line} koristi ćelije ili listove koji nisu argumenti ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "Redak {line} poziva funkciju Excelova radnog lista ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Redak {line} traži nešto od Excela ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Redak {line} koristi objekt ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "Redak {line} koristi datoteke, sustav ili drugi program ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Redak {line} prikazuje dijaloški okvir ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "Redak {line} koristi vrijednost zadržanu između poziva ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Redak {line} daje drukčiji odgovor pri svakom pokretanju ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Redak {line} mijenja ćeliju ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Redak {line} skače na drugi redak ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Redak {line}: funkcija vraća više od jedne vrijednosti ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr "Redak {line} koristi naredbu koja nije pretvorena ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr "Redak {line} koristi naziv koji nije u radnoj knjizi ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr "Redak {line}: {word} je definiran više puta u radnoj knjizi."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Redak {line} koristi nešto što još nije pretvoreno ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Redak {line} poziva {word}, što se ne može pretvoriti."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -872,7 +1191,8 @@ msgstr "Agent traži odobrenje"
 msgid "Proceed with this action?"
 msgstr "Nastaviti s ovom radnjom?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Alat: %s"
@@ -949,6 +1269,21 @@ msgstr "MCP poslužitelj (pokrenut)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP poslužitelj (zaustavljen)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Ažuriranje memorije: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Ažuriranje memorije: ključ %(key)s vrijednost %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1726,6 +2061,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Vrijednost ćelije {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Odgovorite samo prijevodom, u bočnoj traci. Nemojte pozivati niti ispisivati"
+" nijedan alat."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1736,10 +2079,6 @@ msgstr "Razgovor sažet."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Ništa za sažimanje."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Još nema ničega za sažimanje (povijest je još uvijek mala)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1834,9 +2173,18 @@ msgstr "Zaustavljeno."
 msgid "Formula generation failed."
 msgstr "Generiranje formule nije uspjelo."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Alat: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model ne podržava zvuk. Prelazak na STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Učitavanje alata nije uspjelo.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1866,6 +2214,36 @@ msgstr "Završavanje..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Pokretanje delegata (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Pokretanje delegata (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegat (%(label)s) nije uspio: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegat (%(label)s) nepotpun: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegat (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegiranje (%s): dovršeno]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Izvršavanje: delegat (%s)"
 
@@ -1879,8 +2257,23 @@ msgid "Stopped"
 msgstr "Zaustavljeno"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Pokretanje alata: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Pokretanje alata: %(name)s s %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "Dosegnut je maksimalan broj krugova alata."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr "Ovaj upit za pretraživanje '%s' bit će poslan na Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4872,8 +5265,8 @@ msgid "Clear"
 msgstr "Očisti"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Pretvori list u Python"
+msgid "Convert"
+msgstr "Pretvori"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5031,10 +5424,6 @@ msgstr "Način izlaza"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Unesite upute za uređivanje:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Zadrži formate brojeva"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -6096,6 +6485,14 @@ msgstr ""
 "mehanizmi je zanemaruju). Povećajte je za uklanjanje neželjenog teksta; 0.0 "
 "zadržava sav tekst."
 
+msgid "Delete image after OCR"
+msgstr "Izbriši sliku nakon OCR-a"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Ukloni izvornu sliku iz dokumenta nakon što OCR umetne njezin sadržaj."
+
 msgid "Document timeout (s)"
 msgstr "Vremensko ograničenje dokumenta (s)"
 
@@ -6107,11 +6504,3 @@ msgstr ""
 "Zaustavlja Docling obradu jednog dokumenta nakon ovog broja sekundi. PDF "
 "zadržava do tada dovršene stranice; slika ne daje tekst. Preuzimanje i "
 "učitavanje modela se ne računaju. 0 isključuje ograničenje."
-
-msgid "Delete image after OCR"
-msgstr "Izbriši sliku nakon OCR-a"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Ukloni izvornu sliku iz dokumenta nakon što OCR umetne njezin sadržaj."

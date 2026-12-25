@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:19-0500\n"
+"POT-Creation-Date: 2026-12-24 19:54-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Romanian <LL@li.org>\n"
@@ -20,6 +20,10 @@ msgstr ""
 #: plugin/_manifest.py
 msgid "Convert Sheet to Python..."
 msgstr "Convertește foaia în Python..."
+
+#: plugin/_manifest.py
+msgid "Convert VBA Functions to Python..."
+msgstr "Convertește funcțiile VBA în Python..."
 
 #: plugin/_manifest.py
 msgid "Extend Selection"
@@ -443,8 +447,8 @@ msgstr "Eroare: Execuția în firul principal a expirat ({0})"
 msgid "Error: {0}"
 msgstr "Eroare: {0}"
 
-#: plugin/calc/python/addin_values.py plugin/scripting/python_runner.py
-#: plugin/scripting/python_runner_ui.py
+#: plugin/calc/python/addin_values.py plugin/chatbot/tool_loop_actions.py
+#: plugin/scripting/python_runner.py plugin/scripting/python_runner_ui.py
 msgid "Unknown error"
 msgstr "Eroare necunoscută"
 
@@ -625,6 +629,54 @@ msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Inserează HTML"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a link to another file, #REF! or something else that cannot be read"
+msgstr ""
+"o legătură către un alt fișier, #REF! sau altceva ce nu poate fi citit"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an AI prompt"
+msgstr "un prompt IA"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an array formula"
+msgstr "o formulă matriceală"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "a circular reference"
+msgstr "o referință circulară"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "an unexpected error, see the log"
+msgstr "o eroare neașteptată, consultați jurnalul"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Python gave another value"
+msgstr "Python a returnat o altă valoare"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} is not converted here"
+msgstr "{0} nu este convertit aici"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "part of the formula"
+msgstr "o parte din formulă"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "… and {0} more reasons"
+msgstr "… și încă {0} motive"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "These stayed Calc formulas:"
+msgstr "Acestea au rămas formule Calc:"
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "{0} formula(s) without a function, like =A1*2, stay as they are."
+msgstr "{0} formulă(e) fără o funcție, cum ar fi =A1*2, rămân neschimbate."
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "Conversion finished with mismatches"
 msgstr "Conversie finalizată cu neconcordanțe"
 
@@ -658,22 +710,300 @@ msgstr ""
 "{0}"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/calc/vba_import/dialog.py
 msgid "Active document is not a spreadsheet."
 msgstr "Documentul activ nu este o foaie de calcul."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr "Conversie eșuată: {0}"
+msgid ""
+"This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert "
+"it."
+msgstr ""
+"Această foaie de calcul este deschisă doar pentru citire. Activați Editare >"
+" Mod de editare, apoi convertiți-o."
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid "Failed to open import dialog: {0}"
 msgstr "Eșec la deschiderea dialogului de import: {0}"
 
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr "Conversie eșuată: {0}"
+
+#: plugin/calc/spreadsheet_import/pipeline.py plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr "Convertește foaia în Python"
+
 #: plugin/calc/tabular_egress.py plugin/writer/html_insert.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Inserare rezultat"
+
+#: plugin/calc/vba_import/convert.py
+msgid "an error"
+msgstr "o eroare"
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} gave {1} instead of {2}."
+msgstr "{0} a dat {1} în loc de {2}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "{0} from an earlier conversion needs another value of {1}."
+msgstr "{0} dintr-o conversie anterioară necesită o altă valoare pentru {1}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "Python could not run the converted functions: {0}"
+msgstr "Python nu a putut executa funcțiile convertite: {0}"
+
+#: plugin/calc/vba_import/convert.py
+msgid "This workbook is read-only."
+msgstr "Acest registru de calcul este doar pentru citire."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "This workbook counts dates from {0}, and VBA from 1899-12-30."
+msgstr ""
+"Acest registru de calcul numără datele de la {0}, iar VBA de la 1899-12-30."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script of this workbook has an error in line {0}."
+msgstr ""
+"Scriptul de inițializare al acestui registru de calcul conține o eroare la "
+"linia {0}."
+
+#: plugin/calc/vba_import/convert.py
+#, python-brace-format
+msgid "The initialization script already defines {0}."
+msgstr "Scriptul de inițializare definește deja {0}."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that stays VBA."
+msgstr "Apelează o funcție care rămâne VBA."
+
+#: plugin/calc/vba_import/convert.py
+msgid "It calls a function that gave another answer."
+msgstr "Apelează o funcție care a dat un alt răspuns."
+
+#: plugin/calc/vba_import/convert.py
+msgid "Convert VBA functions to Python"
+msgstr "Convertește funcțiile VBA în Python"
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} stays VBA."
+msgstr "{0} rămâne VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that call it: {0}."
+msgstr "Celule care o apelează: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "{0} can be converted."
+msgstr "{0} poate fi convertit."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer Excel saved: {0}."
+msgstr "Celule care dau răspunsul salvat de Excel: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give the answer they show now: {0}."
+msgstr "Celule care dau răspunsul pe care îl afișează acum: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells without an answer to compare with: {0}."
+msgstr "Celule fără un răspuns cu care să se compare: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that give an error, and gave one before or had no answer: {0}."
+msgstr ""
+"Celule care returnează o eroare și au returnat una și înainte sau nu aveau "
+"răspuns: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Cells that keep calling the VBA function: {0}."
+msgstr "Celule care continuă să apeleze funcția VBA: {0}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid "No cell calls it."
+msgstr "Nicio celulă nu o apelează."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"VBA functions that can be converted: {0} of {1}. Cells that would change: "
+"{2}."
+msgstr ""
+"Funcții VBA care pot fi convertite: {0} din {1}. Celule care s-ar modifica: "
+"{2}."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"Macros are off, so a cell that keeps calling a VBA function shows an error "
+"as soon as it recalculates."
+msgstr ""
+"Macrocomenzile sunt dezactivate, astfel că o celulă care continuă să apeleze"
+" o funcție VBA afișează o eroare de îndată ce se recalculează."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Converting makes {0} of them do that now, because they use a cell that "
+"changes, and undo does not bring their answers back."
+msgstr ""
+"Conversia face ca {0} dintre ele să facă acest lucru acum, deoarece "
+"utilizează o celulă care se modifică, iar anularea nu le readuce "
+"răspunsurile."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid ""
+"Cells that would show an error after converting: {0}. With macros on they "
+"keep working."
+msgstr ""
+"Celule care ar afișa o eroare după conversie: {0}. Cu macrocomenzile "
+"activate, acestea continuă să funcționeze."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"A cell keeps calling a function that can be converted when it passes a "
+"logical value, a date or nothing where that would count differently in "
+"Python, when it also calls one that stays VBA, and when it is protected or "
+"part of an array formula."
+msgstr ""
+"O celulă continuă să apeleze o funcție care poate fi convertită atunci când "
+"transmite o valoare logică, o dată sau nimic acolo unde aceasta ar conta "
+"diferit în Python, când apelează și una care rămâne VBA și când este "
+"protejată sau face parte dintr-o formulă matriceală."
+
+#: plugin/calc/vba_import/dialog.py plugin/xdl_strings.py
+msgid "Convert VBA Functions to Python"
+msgstr "Convertește funcțiile VBA în Python"
+
+#: plugin/calc/vba_import/dialog.py
+msgid "This workbook has no VBA functions that cells can call."
+msgstr ""
+"Acest registru de calcul nu conține funcții VBA pe care celulele să le poată"
+" apela."
+
+#: plugin/calc/vba_import/dialog.py
+msgid ""
+"LibreOffice did not read its VBA code, because \"Load Basic code\" is off in"
+" Tools > Options > Load/Save > VBA Properties."
+msgstr ""
+"LibreOffice nu a citit codul VBA, deoarece opțiunea „Încarcă codul Basic” "
+"este dezactivată în Instrumente > Opțiuni > Încărcare/Salvare > Proprietăți "
+"VBA."
+
+#: plugin/calc/vba_import/dialog.py
+#, python-brace-format
+msgid "Failed to open the conversion report: {0}"
+msgstr "Nu s-a putut deschide raportul de conversie: {0}"
+
+#: plugin/calc/vba_import/parser.py
+msgid "a very long expression"
+msgstr "o expresie foarte lungă"
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} could not be read ({word})."
+msgstr "Linia {line} nu a putut fi citită ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses cells or sheets that are not arguments ({word})."
+msgstr ""
+"Linia {line} folosește celule sau foi care nu sunt argumente ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls an Excel worksheet function ({word})."
+msgstr "Linia {line} apelează o funcție de foaie de calcul Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} asks Excel for something ({word})."
+msgstr "Linia {line} solicită ceva de la Excel ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses an object ({word})."
+msgstr "Linia {line} folosește un obiect ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses files, the system or another program ({word})."
+msgstr "Linia {line} folosește fișiere, sistemul sau un alt program ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} shows a dialog ({word})."
+msgstr "Linia {line} afișează o casetă de dialog ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a value kept between calls ({word})."
+msgstr "Linia {line} utilizează o valoare păstrată între apeluri ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} gives another answer on each run ({word})."
+msgstr "Linia {line} oferă un alt răspuns la fiecare rulare ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} changes a cell ({word})."
+msgstr "Linia {line} modifică o celulă ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} jumps to another line ({word})."
+msgstr "Linia {line} sare la o altă linie ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: the function returns more than one value ({word})."
+msgstr "Linia {line}: funcția returnează mai mult de o valoare ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a statement that is not converted ({word})."
+msgstr ""
+"Linia {line} utilizează o instrucțiune care nu este convertită ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses a name that is not in the workbook ({word})."
+msgstr ""
+"Linia {line} utilizează un nume care nu se află în registrul de calcul "
+"({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line}: {word} is defined more than once in the workbook."
+msgstr ""
+"Linia {line}: {word} este definit de mai multe ori în registrul de calcul."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} uses something that is not converted yet ({word})."
+msgstr "Linia {line} utilizează ceva ce nu este încă convertit ({word})."
+
+#: plugin/calc/vba_import/scope.py
+#, python-brace-format
+msgid "Line {line} calls {word}, which cannot be converted."
+msgstr "Linia {line} apelează {word}, care nu poate fi convertit."
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -880,7 +1210,8 @@ msgstr "Agentul solicită aprobarea"
 msgid "Proceed with this action?"
 msgstr "Continuați cu această acțiune?"
 
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr "Instrument: %s"
@@ -957,6 +1288,21 @@ msgstr "Server MCP (În execuție)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Server MCP (Oprit)"
+
+#: plugin/chatbot/librarian.py plugin/chatbot/smol_agent.py
+#, python-format
+msgid "%s..."
+msgstr "%s..."
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: %s]"
+msgstr "[Actualizare memorie: %s]"
+
+#: plugin/chatbot/memory.py
+#, python-format
+msgid "[Memory update: key %(key)s value %(value)s]"
+msgstr "[Actualizare memorie: cheie %(key)s valoare %(value)s]"
 
 #: plugin/chatbot/module_config_dialog.py
 #: plugin/scripting/editor_ui_strings.py
@@ -1735,6 +2081,14 @@ msgid "Cell {0} value: {1}"
 msgstr "Valoare celulă {0}: {1}"
 
 #: plugin/chatbot/slash_commands.py
+msgid ""
+"Reply with the translation only, in the sidebar. Do not call or write out "
+"any tool."
+msgstr ""
+"Răspundeți doar cu traducerea, în bara laterală. Nu apelați și nu scrieți "
+"niciun instrument."
+
+#: plugin/chatbot/slash_commands.py
 msgid "WriterAgent"
 msgstr "WriterAgent"
 
@@ -1745,10 +2099,6 @@ msgstr "Conversație compactată."
 #: plugin/chatbot/slash_commands.py
 msgid "Nothing to compact."
 msgstr "Nimic de compactat."
-
-#: plugin/chatbot/slash_commands.py
-msgid "Nothing to compact yet (history is still small)."
-msgstr "Nimic de compactat încă (istoricul este încă mic)."
 
 #: plugin/chatbot/slash_commands.py
 msgid "Compaction is not available for this model."
@@ -1844,9 +2194,18 @@ msgstr "Oprit."
 msgid "Formula generation failed."
 msgstr "Generarea formulei a eșuat."
 
+#: plugin/chatbot/smol_agent.py
+#, python-format
+msgid "Tool: %s..."
+msgstr "Instrument: %s..."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Modelul nu suportă audio. Se revine la STT...]"
+
+#: plugin/chatbot/tool_loop.py
+msgid "[Failed to load tools.]"
+msgstr "[Nu s-au putut încărca instrumentele.]"
 
 #: plugin/chatbot/tool_loop.py
 msgid "Reading document..."
@@ -1876,6 +2235,36 @@ msgstr "Se finalizează..."
 
 #: plugin/chatbot/tool_loop_actions.py
 #, python-format
+msgid "[Running delegate (%(domain)s): %(task)s]"
+msgstr "[Se execută delegatul (%(domain)s): %(task)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[Running delegate (%s)...]"
+msgstr "[Se execută delegatul (%s)...]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) failed: %(note)s]"
+msgstr "[delegat (%(label)s) eșuat: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s) incomplete: %(note)s]"
+msgstr "[delegat (%(label)s) incomplet: %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%(label)s): %(note)s]"
+msgstr "[delegat (%(label)s): %(note)s]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
+msgid "[delegate (%s): done]"
+msgstr "[delegare (%s): finalizată]"
+
+#: plugin/chatbot/tool_loop_actions.py
+#, python-format
 msgid "Running: delegate (%s)"
 msgstr "Se execută: delegat (%s)"
 
@@ -1889,8 +2278,24 @@ msgid "Stopped"
 msgstr "Oprit"
 
 #: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "[Running tool: %s...]"
+msgstr "[Se execută instrumentul: %s...]"
+
+#: plugin/chatbot/tool_loop_state.py
+#, python-format
+msgid "Running tool: %(name)s with %(args)s"
+msgstr "Se execută instrumentul: %(name)s cu %(args)s"
+
+#: plugin/chatbot/tool_loop_state.py
 msgid "Reached the maximum number of tool rounds."
 msgstr "S-a atins numărul maxim de runde ale instrumentului."
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to Wikimedia Commons."
+msgstr ""
+"Această interogare de căutare '%s' va fi trimisă către Wikimedia Commons."
 
 #: plugin/chatbot/web_research.py
 msgid "all fetched pages"
@@ -4897,8 +5302,8 @@ msgid "Clear"
 msgstr "Șterge"
 
 #: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr "Convertește foaia în Python"
+msgid "Convert"
+msgstr "Convertește"
 
 #: plugin/xdl_strings.py
 msgid "Copy"
@@ -5059,10 +5464,6 @@ msgstr "Mod ieșire"
 #: plugin/xdl_strings.py
 msgid "Please enter edit instructions:"
 msgstr "Vă rugăm să introduceți instrucțiunile de editare:"
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr "Păstrare formate numerice"
 
 #: plugin/xdl_strings.py
 msgid "Public Tunnel:"
@@ -6134,6 +6535,15 @@ msgstr ""
 " o ignoră). Creșteți valoarea pentru a elimina textul irelevant; 0.0 "
 "păstrează tot textul."
 
+msgid "Delete image after OCR"
+msgstr "Șterge imaginea după OCR"
+
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Elimină imaginea sursă din document după ce OCR inserează conținutul "
+"acesteia."
+
 msgid "Document timeout (s)"
 msgstr "Timp limită document (s)"
 
@@ -6146,12 +6556,3 @@ msgstr ""
 "PDF păstrează paginile finalizate până în acel moment; o imagine nu oferă "
 "niciun text. Descărcarea și încărcarea modelului nu sunt luate în calcul. 0 "
 "dezactivează limita."
-
-msgid "Delete image after OCR"
-msgstr "Șterge imaginea după OCR"
-
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr ""
-"Elimină imaginea sursă din document după ce OCR inserează conținutul "
-"acesteia."
