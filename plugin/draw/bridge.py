@@ -479,8 +479,8 @@ class DrawBridge:
                 if is_disposal(exc):
                     raise
                 if isinstance(exc, PageExchangeRollbackError):
-                    # Shapes may sit on blank or the temp page. Removing a page
-                    # here could delete them; report where they are instead.
+                    # Shapes, comments, or page metadata may not be fully restored
+                    # across blank or the temp page; keep the pages so nothing is deleted.
                     log.exception("create_slide could not place the new page at index 0")
                     raise
                 self._remove_page_quietly(pages, blank)
@@ -539,8 +539,9 @@ class DrawBridge:
         transition, speaker notes, and comments. Because the fallback cannot
         safely copy page ``Background`` objects or ``XAnimationNode`` trees,
         any affected slide that has them raises ``SlideMoveUnsupportedError``
-        before mutating the deck. If a reverse neighbor swap fails, this raises
-        ``PageExchangeRollbackError`` instead of returning False.
+        before mutating the deck. When slide contents or slide order cannot be
+        restored after a failure, this raises ``PageExchangeRollbackError``
+        instead of returning False.
         """
         pages = self.get_pages()
         count = pages.getCount()
@@ -587,8 +588,9 @@ class DrawBridge:
         try:
             self._bubble_page(pages, from_index, to_index)
         except Exception as exc:
-            # PageExchangeRollbackError or disposal means shapes may remain on the temp page.
-            # Re-raise those; return False only when rollback completed cleanly.
+            # PageExchangeRollbackError or disposal means shapes, comments, page metadata,
+            # or slide order could not be fully restored. Re-raise those; return False only
+            # when rollback completed cleanly.
             if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
                 raise
             log.debug("move_slide reorder failed: %s", exc)
@@ -918,7 +920,7 @@ class DrawBridge:
             if undo_error is not None and not is_disposal(exc):
                 raise PageExchangeRollbackError(
                     "Slide move could not restore page metadata after a failed swap. "
-                    "Original error: %s" % exc
+                    "The deck may be partially reordered. Original error: %s" % exc
                 ) from undo_error
             raise
 
@@ -1133,7 +1135,8 @@ class DrawBridge:
             if restore_error is not None:
                 raise PageExchangeRollbackError(
                     "Slide move could not restore comments after a failed swap; "
-                    "some comments may be missing. Original error: %s" % exc
+                    "some comments may be missing. The deck may be partially reordered. "
+                    "Original error: %s" % exc
                 ) from restore_error
             raise
 
