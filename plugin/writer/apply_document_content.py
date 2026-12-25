@@ -179,24 +179,27 @@ def _first_label_diff(before: list[str], after: list[str]) -> str:
     return ""
 
 
-def _numbered_paragraph_labels(doc: Any, limit: int | None = None) -> list[str]:
-    """Return non-empty ``ListLabelString`` values of top-level non-table paragraphs in order
+def _numbered_paragraph_labels(doc: Any, *, new_only: bool = False) -> list[str]:
+    """Return the ``ListLabelString`` values of numbered, non-empty top-level paragraphs in order
     (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
 
-    ``summarize_written_blocks`` counts only top-level slots (``_BlockLoStyleExtractor`` in
-    ``html_import_styles.py`` skips table content), so skipping ``TextTable`` elements here
-    keeps the ``limit`` window aligned with ``paragraph_count``.
+    *new_only* stops at the first struck paragraph: a recorded ``full_document`` write puts the
+    new text before the struck old text. The HTML's own paragraph count cannot mark that point,
+    because the body also gets paragraphs that keep tables apart (``TablesKeptApart``) and
+    LibreOffice's import drops an empty ``<p></p>``. Empty paragraphs are left out because
+    replacing the user's own pending text can leave one numbered paragraph behind, empty.
     """
     paras: Iterator[Any] = (
         el for el in iter_elements(doc.getText().createEnumeration())
         if not supports_service(el, "com.sun.star.text.TextTable")
     )
-    if limit is not None:
-        paras = itertools.islice(paras, limit)
+    if new_only:
+        deletions = TrackedDeletions(doc)
+        paras = itertools.takewhile(lambda el: not deletions.state_at(el).in_delete, paras)
     labels: list[str] = []
     for el in paras:
         label = str(uno_read(lambda: el.getPropertyValue("ListLabelString"), "") or "")
-        if label:
+        if label and el.getString():
             labels.append(label)
     return labels
 
@@ -588,9 +591,7 @@ def _edit_full_document(
     if own_format:
         flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
     if labels_before:
-        # A recorded replace imports into a fresh paragraph before the struck old text,
-        # so the first paragraph_count body paragraphs are the new ones.
-        labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
+        labels_after = _numbered_paragraph_labels(ctx.doc, new_only=True)
         if labels_after != labels_before:
             diff_note = _first_label_diff(labels_before, labels_after)
             append_warnings(res, [{

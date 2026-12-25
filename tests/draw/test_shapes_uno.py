@@ -3101,3 +3101,42 @@ def test_single_upsert_create_one_undo_writer_uno(ctx, doc):
     titles_before = undo_titles(doc)
     doc.getUndoManager().undo()
     assert ShapeCount().execute(tctx)["count"] == base, f"before={titles_before} after={undo_titles(doc)}"
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_upsert_line_color_preserves_dashed_outline_uno(ctx, doc):
+    """Editing line_color keeps LineStyle.DASH and only turns LineStyle.NONE to SOLID."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+
+    created = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        x=1000,
+        y=1000,
+        width=3000,
+        height=2000,
+        line_color="#0000FF",
+        line_width=100,
+    )
+    assert created.get("status") == "ok", created
+    shape = settled_shape(page, created["index"])
+    dash_style = uno.Enum("com.sun.star.drawing.LineStyle", "DASH")
+    none_style = uno.Enum("com.sun.star.drawing.LineStyle", "NONE")
+    solid_style = uno.Enum("com.sun.star.drawing.LineStyle", "SOLID")
+    shape.setPropertyValue("LineStyle", dash_style)
+
+    edited = upsert.execute(tctx, action="edit", page=0, index=created["index"], line_color="#ff0000")
+    assert edited.get("status") == "ok", edited
+    assert shape.getPropertyValue("LineColor") == 0xFF0000
+    assert shape.getPropertyValue("LineStyle") == dash_style
+
+    shape.setPropertyValue("LineStyle", none_style)
+    re_enabled = upsert.execute(tctx, action="edit", page=0, index=created["index"], line_color="#00ff00")
+    assert re_enabled.get("status") == "ok", re_enabled
+    assert shape.getPropertyValue("LineColor") == 0x00FF00
+    assert shape.getPropertyValue("LineStyle") == solid_style

@@ -901,10 +901,12 @@ def test_catalog_and_help_show_collection_forms():
     catalog = format_script_api_catalog(["sheets"])
     assert "for item in wa.sheet" in catalog
     assert "wa.sheet[sheet]" in catalog
-    assert "del wa.sheet[sheet]" in catalog
+    assert "wa.sheet.delete(" in catalog
     assert "wa.sheet.rename(" in catalog
     assert "wa.sheet.list(" not in catalog
 
+    assert api.help("sheet.delete").startswith("wa.sheet.delete(")
+    assert api.help("bookmark_delete").startswith("del wa.bookmark[name]")
     assert api.help("bookmark_get").startswith("wa.bookmark[name]")
     full_help = api.help()
     assert "wa.bookmark[name] (bookmark_get)" in full_help
