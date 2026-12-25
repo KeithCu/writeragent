@@ -105,7 +105,9 @@ def test_clone_shape_colors_survive_pptx_roundtrip_uno(ctx: Any, doc: Any) -> No
         dest_page = doc.getDrawPages().getByIndex(0)
         clone_shape(doc, dest_page, src_rect, uno_ctx=ctx)
     finally:
+        src_rect = src_page = None
         close_draw_family_doc(src_doc)
+        src_doc = None
         settle_after_draw_family_close()
 
     with tempfile.TemporaryDirectory() as tmpdir:
