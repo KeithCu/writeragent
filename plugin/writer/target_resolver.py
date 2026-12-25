@@ -14,7 +14,9 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise
 from plugin.framework.uno_context import supports_service
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
 from plugin.doc.compound_undo import next_agent_edit_undo_title
+from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.recorded_edit import commit_recorded_mutation, edit_is_recorded
+from plugin.writer.table_nesting import ensure_beginning_paragraph
 from plugin.writer.table_protection import edit_lock
 
 if TYPE_CHECKING:
@@ -250,12 +252,16 @@ def insert_at_target(
             # restored on rollback if the subsequent insert fails. Otherwise, a failed insert
             # would leave the document with missing text.
             cursor.setString("")
+        insert_cursor = cursor
+        if target == "beginning" and not is_recording_changes(ctx.doc) and ensure_beginning_paragraph(ctx.doc):
+            insert_cursor = ctx.doc.getText().createTextCursor()
+            insert_cursor.gotoStart(False)
         # Upstream LibreOffice SwXText::insertTextContent (sw/source/core/unocore/unotext.cxx)
         # attaches content with bAbsorb=False at xRange->getStart(). When the match is deleted
         # untracked, the cursor is collapsed at the insert point; when the deletion is recorded
         # (or replace_match is False), the cursor still spans the match and the new content
         # attaches at its start.
-        return insert(cursor)
+        return insert(insert_cursor)
 
     err, recording = commit_recorded_mutation(
         ctx.doc,

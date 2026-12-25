@@ -12,6 +12,7 @@ from plugin.framework.errors import is_disposal
 from plugin.writer.table_nesting import (
     cell_hosted_table_names,
     cell_plain_siblings,
+    ensure_beginning_paragraph,
     set_host_paragraphs,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
@@ -175,3 +176,37 @@ def test_iter_text_frames_in_para_sees_frame_inside_content_control() -> None:
     para = FakeUnoPara([cc])
 
     assert list(_iter_text_frames_in_para(para)) == [frame]
+
+
+def test_ensure_beginning_paragraph_inserts_before_leading_table_or_enclosing_section() -> None:
+    inserted: list[tuple[Any, Any]] = []
+    para_marker = object()
+
+    def _make_doc(elements: list[Any]) -> Any:
+        text = SimpleNamespace(
+            createEnumeration=lambda: FakeUnoEnum(elements),
+            insertTextContentBefore=lambda p, target: inserted.append((p, target)),
+        )
+        return SimpleNamespace(
+            getText=lambda: text,
+            createInstance=lambda _svc: para_marker,
+        )
+
+    # Leading paragraph: nothing inserted.
+    assert ensure_beginning_paragraph(_make_doc([_Paragraph("intro"), _Table("T1")])) is False
+    assert inserted == []
+
+    # Plain leading table: paragraph inserted before the table.
+    tbl = _Table("T1")
+    tbl.getPropertyValue = lambda _k: None  # type: ignore[attr-defined]
+    assert ensure_beginning_paragraph(_make_doc([tbl])) is True
+    assert inserted == [(para_marker, tbl)]
+
+    # Leading table inside nested sections: paragraph inserted before the outermost section.
+    inserted.clear()
+    outer_sec = SimpleNamespace(getParentSection=lambda: None)
+    inner_sec = SimpleNamespace(getParentSection=lambda: outer_sec)
+    tbl_in_sec = _Table("T2")
+    tbl_in_sec.getPropertyValue = lambda k: inner_sec if k == "TextSection" else None  # type: ignore[attr-defined]
+    assert ensure_beginning_paragraph(_make_doc([tbl_in_sec])) is True
+    assert inserted == [(para_marker, outer_sec)]

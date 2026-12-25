@@ -616,6 +616,61 @@ def _set_plain_cell_paragraphs(
     return report.formatting
 
 
+def _set_host_cell_paragraphs(
+    session: EditReviewSession,
+    doc: Any,
+    cell: Any,
+    hosts: list[Any],
+    new_text: str,
+) -> write_report.FormattingOutcome:
+    """Rewrite a nested-table host cell's own paragraphs with Track Changes off, keeping run formatting.
+
+    Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
+    so a trailing blank paragraph after a nested table stays untouched. Each matched paragraph
+    runs through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning
+    only that paragraph; extra lines append at the last target's end, and surplus host
+    paragraphs are cleared without spanning across any nested table.
+    """
+    if not hosts:
+        session.record_mutation(lambda: set_host_paragraphs(cell, new_text))
+        return write_report.FORMATTING_KEPT
+    targets = [para for para in hosts if para.getString()] or [hosts[0]]
+    lines = new_text.split("\n")
+    common = min(len(targets), len(lines))
+    report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
+    for i in range(common):
+        para = targets[i]
+        if normalize_linebreaks(para.getString()) != lines[i]:
+            span = cell.createTextCursorByRange(para.getStart())
+            span.gotoRange(para.getEnd(), True)
+            outcome = record_preserve_replace(
+                session, doc, span, lines[i], session.enabled, allow_host_cell=True
+            )
+            report.note_formatting(outcome)
+    if len(lines) > len(targets):
+        tail = targets[-1]
+        extra_lines = lines[len(targets):]
+
+        def _append_host_lines() -> None:
+            cur = cell.createTextCursorByRange(tail.getEnd())
+            for line in extra_lines:
+                cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+                cell.insertString(cur, line, False)
+
+        session.record_mutation(_append_host_lines)
+        report.note_formatting(write_report.FORMATTING_KEPT)
+    elif len(lines) < len(targets):
+        extras = targets[len(lines):]
+
+        def _clear_extras() -> None:
+            for extra in extras:
+                extra.setString("")
+
+        session.record_mutation(_clear_extras)
+        report.note_formatting(write_report.FORMATTING_KEPT)
+    return report.formatting
+
+
 class TableSetCell(ToolWriterTableBase):
     name: str | None = "table_set_cell"
     description: str = (
@@ -723,15 +778,16 @@ class TableSetCell(ToolWriterTableBase):
                             # the new text drops its number. Keeping the number would make Accept
                             # All delete the note and leave its number as typed digits.
                             raise_if_struck_note_kept(ctx.doc, cell, host, new)
-                    else:
-                        _refuse_unrecorded_cell_ranges(ctx.doc, deletions, hosts, cell_name, name)
-                        if hosts:
-                            _refuse_unrecorded_row_write(ctx.doc, uno_ctx, hosts[0], cell_name, name)
-                        if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
-                            raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+                        format_guard(hosts)
+                        session.record_mutation(lambda: set_host_paragraphs(cell, normalized_new))
+                        return write_report.FORMATTING_KEPT, recording
+                    _refuse_unrecorded_cell_ranges(ctx.doc, deletions, hosts, cell_name, name)
+                    if hosts:
+                        _refuse_unrecorded_row_write(ctx.doc, uno_ctx, hosts[0], cell_name, name)
+                    if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
+                        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     format_guard(hosts)
-                    session.record_mutation(lambda: set_host_paragraphs(cell, normalized_new))
-                    return write_report.FORMATTING_KEPT, recording
+                    return _set_host_cell_paragraphs(session, ctx.doc, cell, hosts, normalized_new), recording
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
                 span.gotoStart(False)

@@ -329,6 +329,9 @@ def test_get_table_cells_unknown_table_lists_names():
 
 
 def test_set_table_cell_host_rewrites_existing_paragraphs():
+    from unittest.mock import patch
+    from plugin.writer import write_report
+
     para = FakeParagraph("old-caption")
     child = FakeTable(1, 1, name="Child")
     parent = FakeParentTable(
@@ -336,8 +339,26 @@ def test_set_table_cell_host_rewrites_existing_paragraphs():
         nested_by_cell={"B2": [para, FakeTextTableElement("Child")]},
         name="Parent",
     )
+    orig_get_cell = parent.getCellByName
+
+    def _get_cell_with_cursor(name):
+        cell = orig_get_cell(name)
+        cell.createTextCursorByRange = lambda _r: SimpleNamespace(
+            gotoRange=lambda _end, _expand: None,
+            para=para,
+        )
+        return cell
+
+    parent.getCellByName = _get_cell_with_cursor
+
+    def _fake_preserve(_session, _doc, span, new_text, _review, *, allow_host_cell=False):
+        assert allow_host_cell is True
+        span.para.setString(new_text)
+        return write_report.FORMATTING_KEPT
+
     ctx = _ctx({"Parent": parent, "Child": child})
-    res = TableSetCell().execute(ctx, name="Parent", cell="B2", text="new-caption")
+    with patch("plugin.writer.specialized.tables.record_preserve_replace", _fake_preserve):
+        res = TableSetCell().execute(ctx, name="Parent", cell="B2", text="new-caption")
     assert res["status"] == "ok", res
     assert res["old_text"] == "old-caption" and res["new_text"] == "new-caption"
     assert res["nested_tables"] == ["Child"]

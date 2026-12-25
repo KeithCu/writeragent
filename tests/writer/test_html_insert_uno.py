@@ -29,10 +29,15 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
+from plugin.doc.text_helpers import is_text_table, iter_elements
 from plugin.writer import html_insert, image_placeholders as ip
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.html_insert import insert_content_at_position, without_trailing_break
+from plugin.writer.specialized.fields import FieldsInsert
+from plugin.writer.specialized.indexes import IndexesCreate
+from plugin.writer.specialized.textframes import FrameInsert
+from plugin.writer.target_resolver import leading_tables
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -1201,3 +1206,73 @@ def test_selection_prepared_inline_content_keeps_protected_lead_uno(ctx: Any) ->
                 assert doc.getGraphicObjects().hasByName("Pic")
             else:
                 assert texts == ["A", "x  y"], texts
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_beginning_target_inserts_before_leading_table_uno(ctx: Any, doc: Any) -> None:
+    """target='beginning' inserts before a leading table across apply_content and insert_at_target tools."""
+    text = doc.getText()
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    um = doc.getUndoManager()
+
+    def _seed_leading_table() -> None:
+        for tbl in leading_tables(text):
+            text.removeTextContent(tbl)
+        text.setString("")
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(text.getStart(), tbl, False)
+        tbl.getCellByName("A1").setString("Existing")
+        text.insertString(text.getEnd(), "After", False)
+        assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+        um.clear()
+
+    # apply_content block HTML and plain text land before the table and undo in one step.
+    _seed_leading_table()
+    res = ApplyDocumentContent().execute(tool_ctx, content=["<p>New title</p>"], target="beginning")
+    assert res["status"] == "ok", res
+    assert body_structure(text) == ["Paragraph:New title", "TextTable", "Paragraph:After"], body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_plain = ApplyDocumentContent().execute(tool_ctx, content="Plain title", target="beginning")
+    assert res_plain["status"] == "ok", res_plain
+    assert body_structure(text) == ["Paragraph:Plain title", "TextTable", "Paragraph:After"], body_structure(text)
+
+    # index_create, field_insert, and frame_insert also land before the table and undo in one step.
+    _seed_leading_table()
+    res_idx = IndexesCreate().execute(
+        tool_ctx, kind="toc", title="TOC", create_from_outline=True, target="beginning"
+    )
+    assert res_idx["status"] == "ok", res_idx
+    elems = list(iter_elements(text.createEnumeration()))
+    assert not is_text_table(elems[0]) and elems[0].getString() == "TOC", body_structure(text)
+    assert any(is_text_table(el) for el in elems[1:]), body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_fld = FieldsInsert().execute(tool_ctx, field="PageNumber", target="beginning")
+    assert res_fld["status"] == "ok", res_fld
+    assert body_structure(text) == ["Paragraph:1", "TextTable", "Paragraph:After"], body_structure(text)
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+
+    _seed_leading_table()
+    res_frm = FrameInsert().execute(
+        tool_ctx, text="Box", width_mm=80.0, height_mm=30.0, anchor_type=0, target="beginning"
+    )
+    assert res_frm["status"] == "ok", res_frm
+    elems = list(iter_elements(text.createEnumeration()))
+    assert body_structure(text) == ["Paragraph:", "TextTable", "Paragraph:After"], body_structure(text)
+    frm = doc.getTextFrames().getByIndex(0)
+    assert text.compareRegionStarts(frm.getAnchor(), elems[0]) == 0
+    assert len(um.getAllUndoActionTitles()) == 1
+    um.undo()
+    assert body_structure(text) == ["TextTable", "Paragraph:After"], body_structure(text)
+    assert doc.getTextFrames().getCount() == 0

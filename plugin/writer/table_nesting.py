@@ -135,6 +135,30 @@ class TablesKeptApart:
         cursor.makeRedline("Insert", (create_property_value("RedlineAuthor", mark),))
 
 
+def ensure_beginning_paragraph(doc: Any) -> bool:
+    """Insert an empty paragraph before a leading body table; True when one was inserted.
+
+    ``SwXTextCursor::gotoStart`` (``sw/source/core/unocore/unoobj.cxx``) steps past leading
+    tables, so inserting at ``gotoStart`` lands after them. When the body starts with a
+    ``TextTable``, ``SwXText::insertTextContentBefore`` (``sw/source/core/unocore/unotext.cxx``)
+    opens an empty paragraph before it (or before its outermost leading ``TextSection``, so a
+    leading protected section is never entered). Call inside an undo step so rollback and
+    Ctrl+Z remove that paragraph with the insert.
+    """
+    text = doc.getText()
+    first = next(iter_elements(text.createEnumeration()), None)
+    if first is None or not is_text_table(first):
+        return False
+    anchor = first
+    sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
+    while sec is not None:
+        anchor = sec
+        sec = uno_read(lambda s=sec: s.getParentSection(), None)
+    # Created inline: a held SwXParagraph breaks later enumeration (SwXParagraph::attachToText).
+    text.insertTextContentBefore(doc.createInstance("com.sun.star.text.Paragraph"), anchor)
+    return True
+
+
 def _container_xtext(obj: Any) -> Any | None:
     """Inner XText of an as-character TextFrame, else None.
 

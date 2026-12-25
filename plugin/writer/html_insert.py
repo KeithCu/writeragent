@@ -29,7 +29,7 @@ from plugin.framework.i18n import _
 from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
-from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
+from .table_nesting import TablesKeptApart, ensure_beginning_paragraph, raise_if_range_hosts_nested_table
 
 
 def insert_html_at_cursor(
@@ -357,9 +357,10 @@ def _insert_at_beginning(
 ) -> write_report.WriteReport:
     """Insert *content* at the beginning of the document body."""
     text = model.getText()
+    created = not recording and ensure_beginning_paragraph(model)
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
-    if _should_insert_into_empty_paragraph(cursor, content, recording=recording):
+    if created or _should_insert_into_empty_paragraph(cursor, content, recording=recording):
         return html_block_replace.insert_into_empty_paragraph(
             model, ctx, cursor, content, apply_styles=True, recording=recording
         )

@@ -41,6 +41,7 @@ from tests.writer.doc_builders import (
     reloaded_as,
     strike_substring,
 )
+from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
@@ -3976,3 +3977,68 @@ def test_table_set_cell_multi_line_refuses_striking_or_dropping_form_field_uno(c
         pass
     reject_all_changes(doc, ctx)
     assert [merged_portions(p) for p in body_paragraphs(cell_ok_rej)] == two_cb_portions
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_preserves_formatting_uno(ctx, doc):
+    """With Track Changes off, table_set_cell on a nested-table host cell keeps per-run formatting."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "FmtHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "plain ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "bold", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cell.insertString(cur, " ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharPosture", ITALIC)
+    cell.insertString(cur, "italic", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="FmtHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    inner_name = ins["table_name"]
+
+    def _runs(para):
+        return [
+            (
+                p.getString(),
+                float(p.getPropertyValue("CharWeight")),
+                p.getPropertyValue("CharPosture").value,
+            )
+            for p in iter_elements(para.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+        ]
+
+    res = TableSetCell().execute(tool_ctx, name="FmtHost", cell="A1", text="plain bold italics")
+    assert res["status"] == "ok", res
+    assert "warnings" not in res, res
+    hosts = list(host_paragraphs(cell))
+    assert _runs(hosts[0]) == [
+        ("plain ", 100.0, "NONE"),
+        ("bold", 150.0, "NONE"),
+        (" ", 100.0, "NONE"),
+        ("italics", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+    # Adding a second line keeps first-line formatting and the nested table.
+    res_multi = TableSetCell().execute(
+        tool_ctx, name="FmtHost", cell="A1", text="plain bold italics\nsecond line"
+    )
+    assert res_multi["status"] == "ok", res_multi
+    non_empty = [h for h in host_paragraphs(cell) if h.getString()]
+    assert [h.getString() for h in non_empty] == ["plain bold italics", "second line"]
+    assert _runs(non_empty[0]) == [
+        ("plain ", 100.0, "NONE"),
+        ("bold", 150.0, "NONE"),
+        (" ", 100.0, "NONE"),
+        ("italics", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
