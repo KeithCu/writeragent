@@ -959,8 +959,9 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
     - table, row, and cell backgrounds stay when the new ``BackColor`` is not ``-1`` (a table
       colour also suppresses old row/cell fills; a row colour suppresses old fills in that row);
     - borders are restored with the old look first, then saved imported borders are overlaid last
-      (all four sides of every cell when every cell imported a visible line such as ``border='1'``,
-      otherwise only the visible sides so untouched cells keep their old borders);
+      (all four sides of every cell when the import drew a full grid — visible left, right, and
+      bottom on every cell plus visible top on the first row, as ``border='1'`` produces —
+      otherwise only the visible sides so untouched sides keep their old borders);
     - width stays when the new table has ``IsWidthRelative`` true (skipping ``Width``,
       ``RelativeWidth``, and ``HoriOrient=FULL`` so a relative width is not forced full-width);
     - ``HoriOrient`` stays when ``2`` (CENTER), ``HeaderRowCount`` stays when ``> 0`` (``<thead>``),
@@ -977,19 +978,30 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
         for idx in range(len(look.row_looks))
     ]
     colored_rows = {idx for idx, bg in enumerate(new_row_bgs) if bg != -1}
+    cell_rows: dict[str, int] = {}
     new_cell_bgs: dict[str, int] = {}
     new_cell_vert_orients: dict[str, int] = {}
     new_cell_borders: dict[str, dict[str, Any]] = {}
     for cell_name in look.cell_names:
         cell = tbl.getCellByName(cell_name)
+        pos = writer_cell_position(cell_name)
+        if pos is not None:
+            cell_rows[cell_name] = pos[1]
         new_cell_bgs[cell_name] = int(cell.getPropertyValue("BackColor"))
         new_cell_vert_orients[cell_name] = int(cell.getPropertyValue("VertOrient"))
         new_cell_borders[cell_name] = {
             prop: cell.getPropertyValue(prop) for prop in _BORDER_LINE_PROPS
         }
-    all_cells_bordered = bool(look.cell_names) and all(
-        any(_line_is_visible(line) for line in sides.values())
-        for sides in new_cell_borders.values()
+    # HTML border='1' draws left, right, and bottom on every cell and top only on row 0
+    # (HTMLTable::FixFrameFormat in sw/source/filter/html/htmltab.cxx stores each shared
+    # horizontal edge on the upper cell, leaving lower rows' TopBorder empty). Only a full
+    # grid replaces empty sides; partial border edits write only their visible sides.
+    full_border_grid = bool(look.cell_names) and all(
+        _line_is_visible(sides["LeftBorder"])
+        and _line_is_visible(sides["RightBorder"])
+        and _line_is_visible(sides["BottomBorder"])
+        and (cell_rows.get(cell_name, 0) > 0 or _line_is_visible(sides["TopBorder"]))
+        for cell_name, sides in new_cell_borders.items()
     )
     apply_template = bool(look.template_name)
     if apply_template:
@@ -1034,8 +1046,7 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
         cell = tbl.getCellByName(cell_name)
         new_cell_bg = new_cell_bgs[cell_name]
         keep_new_cell_bg = new_cell_bg != -1
-        pos = writer_cell_position(cell_name)
-        in_colored_row = pos is not None and pos[1] in colored_rows
+        in_colored_row = cell_rows.get(cell_name) in colored_rows
         skip_cell_bg = keep_new_table_bg or in_colored_row or keep_new_cell_bg
         new_vert = new_cell_vert_orients[cell_name]
         keep_new_vert = new_vert != _CELL_VERT_IMPORT_DEFAULT
@@ -1057,7 +1068,7 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
             if keep_new_vert and int(cell.getPropertyValue("VertOrient")) != new_vert:
                 cell.setPropertyValue("VertOrient", new_vert)
         for bprop, line in new_cell_borders[cell_name].items():
-            if all_cells_bordered or _line_is_visible(line):
+            if full_border_grid or _line_is_visible(line):
                 cell.setPropertyValue(bprop, line)
         new_paras = cell_paragraphs(cell)
         old_indices = _pair_cell_paragraph_indices(

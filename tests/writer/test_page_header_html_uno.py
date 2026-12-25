@@ -3256,6 +3256,28 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
     for cname in ("A2", "B2"):
         assert int(new_t6.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) == 53
 
+    # 6b. Adding a bottom border to every cell of a 1x2 table keeps the old 53-wide top line.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl6b = doc.createInstance("com.sun.star.text.TextTable")
+    tbl6b.initialize(1, 2)
+    header.insertTextContent(header.getStart(), tbl6b, False)
+    for cname in tbl6b.getCellNames():
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl6b.getCellByName(cname).setPropertyValue(bprop, _border_line(0))
+        tbl6b.getCellByName(cname).setPropertyValue("TopBorder", _border_line(53))
+    r6b = _set(
+        doc,
+        ctx,
+        "header",
+        "<table><tr><td style='border-bottom:1px solid #000'>a</td>"
+        "<td style='border-bottom:1px solid #000'>b</td></tr></table>",
+    )
+    assert r6b["status"] == "ok", r6b
+    new_t6b = _header_tables(doc)[0]
+    for cname in ("A1", "B1"):
+        assert int(new_t6b.getCellByName(cname).getPropertyValue("TopBorder").OuterLineWidth) == 53
+        assert int(new_t6b.getCellByName(cname).getPropertyValue("BottomBorder").OuterLineWidth) > 0
+
     # 7. border='1' over a thick 53-wide grid replaces all old grid lines (no surviving 53 inner tops)
     #    and preserves TableTemplateName.
     assert _set(doc, ctx, "header", "")["status"] == "ok"

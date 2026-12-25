@@ -544,7 +544,6 @@ def _fake_table(
         "SizeType": 0,
         "Height": 0,
         "IsSplitAllowed": True,
-        "HasTextChangesOnly": True,
         "TableColumnSeparators": (),
     }
     row_obj = MagicMock()
@@ -693,8 +692,8 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     assert set_calls["BackColor"] == 0xFFEECC
     good_tbl.setName.assert_called_with("T1")
 
-    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested
-    # TableBorder2 is restored first and imported cell borders are overlaid last; requested
+    # Per-group override: requested relative width skips Width and HoriOrient=FULL; the old
+    # TableBorder2 is restored first and requested cell borders are overlaid last; requested
     # table/cell BackColor, HoriOrient=CENTER, VertOrient!=2, and HeaderRowCount>0 stay.
     override_tbl = _fake_table(
         "Table1",
@@ -761,3 +760,70 @@ def test_pair_cell_paragraph_indices() -> None:
     assert pair(["b", "b"], ["a", "b", "b"]) == [1, 2]
     # Empty old list yields no pairings.
     assert pair(["a"], []) == []
+
+
+def test_apply_table_look_full_grid_vs_partial_borders() -> None:
+    def _line(width: int) -> MagicMock:
+        ln = MagicMock()
+        ln.OuterLineWidth = width
+        ln.InnerLineWidth = 0
+        return ln
+
+    def _table_with_borders(
+        rows: int, cols: int, borders: dict[str, tuple[int, int, int, int]]
+    ) -> tuple[MagicMock, dict[str, MagicMock]]:
+        tbl = _fake_table("T", rows, cols, tuple(borders), formatted=True)
+        cells: dict[str, MagicMock] = {}
+        for cname, (top, bottom, left, right) in borders.items():
+            cprops = {
+                "BackColor": -1,
+                "BackTransparent": True,
+                "TopBorder": _line(top),
+                "BottomBorder": _line(bottom),
+                "LeftBorder": _line(left),
+                "RightBorder": _line(right),
+                "TopBorderDistance": 0,
+                "BottomBorderDistance": 0,
+                "LeftBorderDistance": 0,
+                "RightBorderDistance": 0,
+                "VertOrient": 2,
+                "WritingMode": 4,
+                "IsProtected": False,
+            }
+            cell = MagicMock()
+            cell.getString.return_value = ""
+            cell.getType.return_value.value = "TEXT"
+            cell.createEnumeration.side_effect = lambda: FakeUnoEnum([])
+            cell.getPropertyValue.side_effect = lambda prop, p=cprops: p[prop]
+            cells[cname] = cell
+        tbl.getCellByName.side_effect = lambda name: cells[name]
+        return tbl, cells
+
+    def _last_border_width(cell: MagicMock, bprop: str) -> int:
+        return [c.args[1] for c in cell.setPropertyValue.call_args_list if c.args[0] == bprop][-1].OuterLineWidth
+
+    # Single-side border-bottom on every cell of a 1x2 table keeps the old 53-wide top border.
+    old_1x2, _ = _table_with_borders(1, 2, {"A1": (53, 0, 0, 0), "B1": (53, 0, 0, 0)})
+    new_1x2, cells_1x2 = _table_with_borders(1, 2, {"A1": (0, 9, 0, 0), "B1": (0, 9, 0, 0)})
+    html_replace._apply_table_look(MagicMock(), new_1x2, html_replace._snapshot_table_look(old_1x2))
+    for cname in ("A1", "B1"):
+        assert _last_border_width(cells_1x2[cname], "TopBorder") == 53
+        assert _last_border_width(cells_1x2[cname], "BottomBorder") == 9
+
+    # Missing first-row top border is not a full grid even when left, right, and bottom are visible.
+    old_notop, _ = _table_with_borders(1, 2, {"A1": (53, 0, 0, 0), "B1": (53, 0, 0, 0)})
+    new_notop, cells_notop = _table_with_borders(1, 2, {"A1": (0, 9, 9, 9), "B1": (9, 9, 2, 9)})
+    html_replace._apply_table_look(MagicMock(), new_notop, html_replace._snapshot_table_look(old_notop))
+    assert _last_border_width(cells_notop["A1"], "TopBorder") == 53
+
+    # Full 2x2 border='1' grid (lower-row TopBorder=0) replaces every side, including empty lower tops.
+    old_2x2, _ = _table_with_borders(
+        2, 2, {c: (53, 53, 53, 53) for c in ("A1", "B1", "A2", "B2")}
+    )
+    new_2x2, cells_2x2 = _table_with_borders(
+        2, 2, {"A1": (9, 2, 9, 9), "B1": (9, 2, 2, 9), "A2": (0, 9, 9, 9), "B2": (0, 9, 2, 9)}
+    )
+    html_replace._apply_table_look(MagicMock(), new_2x2, html_replace._snapshot_table_look(old_2x2))
+    assert _last_border_width(cells_2x2["A2"], "TopBorder") == 0
+    assert _last_border_width(cells_2x2["B2"], "TopBorder") == 0
+    assert _last_border_width(cells_2x2["A1"], "TopBorder") == 9
