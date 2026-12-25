@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import random
+from dataclasses import dataclass
 from typing import Any
 
 from plugin.testing_runner import native_test
@@ -21,7 +22,8 @@ from tests.edit_checks.calc import (
     calc_save_differences,
     calc_snapshot,
 )
-from tests.edit_checks.calc_faults import PLANTED_FAULTS, run_with_fault
+from tests.edit_checks.calc_faults import PLANTED_FAULTS
+from tests.edit_checks.faults import run_with_fault
 from tests.edit_checks.core import CheckName, Failure, check_edits
 from tests.edit_checks.test_edit_checks_uno import classify_known_failures
 from tests.testing_utils import reset_native_doc
@@ -30,12 +32,10 @@ from tests.testing_utils import reset_native_doc
 # Any listed entry that starts passing fails the suite until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
-    ("apply_filter", "undo"): "sheet_apply_filter undo leaves the new criteria and hidden rows in place",
-    ("clear_filter", "undo"): "sheet_clear_filter undo does not restore the previous filter",
-    ("sheet_create", "undo"): "sheet_create undo leaves the new sheet in the workbook",
+    ("write_text_007", "save"): ".xlsx reload drops the '@' text format on a newly written 007 cell",
+    ("write_date", "save"): ".xlsx reload drops the date format on a newly written date cell",
+    ("delete_column", "save"): "save rewrites =Sales.#REF!1 to =#REF! (.ods) or =#ref! / #NAME? (.xlsx)",
     ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
-    ("sheet_move", "save"): "sheet_move changes named-range base sheets in the open workbook but the .xlsx reload keeps the unedited names",
-    ("sheet_move", "undo"): "sheet_move undo does not restore sheet order",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
 
@@ -43,63 +43,77 @@ _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
 
+@dataclass(frozen=True)
+class _BaselineResult:
+    base_saved: dict[str, Any]
+    by_action: dict[str, list[str]]
+    ran_names: list[str]
+    all_failures: list[Failure]
+    needs_rebuild: bool
+
+
 def _rebuild(ctx: Any, doc: Any) -> None:
     reset_native_doc(doc, "calc", ctx)
     build_basic_document(ctx, doc)
 
 
+def _ensure_baseline(ctx: Any, doc: Any) -> _BaselineResult:
+    """Run every starter Calc action once per UNO context, caching save snapshots and per-action results."""
+    _rebuild(ctx, doc)
+    base_open = calc_snapshot(doc)
+    base_saved = CALC_APP.save_snapshots(ctx, doc)
+    all_failures: list[Failure] = []
+    ran_names: list[str] = []
+    by_action: dict[str, list[str]] = {}
+    needs_rebuild = False
+
+    for action in CALC_ACTIONS:
+        if needs_rebuild:
+            _rebuild(ctx, doc)
+        else:
+            doc.getUndoManager().clear()
+        assert action.make(base_open, random.Random(_SEED)) is not None, (
+            f"{action.name}.make() returned None on the basic document"
+        )
+        ran_names.append(action.name)
+        act_failures = check_edits(ctx, doc, CALC_APP, [action], seed=_SEED, initial_saved=base_saved)
+        all_failures.extend(act_failures)
+        by_action[action.name] = classify_known_failures([action.name], act_failures, KNOWN_FAILURES)
+        needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
+
+    _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
+    return _BaselineResult(
+        base_saved=base_saved,
+        by_action=by_action,
+        ran_names=ran_names,
+        all_failures=all_failures,
+        needs_rebuild=needs_rebuild,
+    )
+
+
 @native_test(timeout=240)
 def test_calc_starter_actions_uno(ctx: Any) -> None:
     """Each starter Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
-    with TestingFactory.native_doc(ctx, doc_type="calc") as doc:
-        _rebuild(ctx, doc)
-        base_open = calc_snapshot(doc)
-        base_saved = CALC_APP.save_snapshots(ctx, doc)
-        all_failures: list[Failure] = []
-        ran_names: list[str] = []
-        by_action: dict[str, list[str]] = {}
-        needs_rebuild = False
+    # Visible documents: Calc undo for sheet insert/move and filter returns at once with no view
+    # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
+    # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        baseline = _ensure_baseline(ctx, doc)
 
-        for action in CALC_ACTIONS:
-            if needs_rebuild:
-                _rebuild(ctx, doc)
-            else:
-                doc.getUndoManager().clear()
-            assert action.make(base_open, random.Random(_SEED)) is not None, (
-                f"{action.name}.make() returned None on the basic document"
-            )
-            ran_names.append(action.name)
-            act_failures = check_edits(ctx, doc, CALC_APP, [action], seed=_SEED, initial_saved=base_saved)
-            all_failures.extend(act_failures)
-            by_action[action.name] = classify_known_failures([action.name], act_failures, KNOWN_FAILURES)
-            needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
-
-        _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
-
-    action_problems = classify_known_failures(ran_names, all_failures, KNOWN_FAILURES)
+    action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
 
 
 @native_test(timeout=240)
 def test_calc_planted_faults_uno(ctx: Any) -> None:
     """Each planted Calc fault is caught by its expected check, and its base action passes without the fault."""
-    with TestingFactory.native_doc(ctx, doc_type="calc") as doc:
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         cached = _BASELINE_CACHE.get(id(ctx))
         if cached is None:
-            _rebuild(ctx, doc)
-            base_saved = CALC_APP.save_snapshots(ctx, doc)
-            clean_problems_by_action: dict[str, list[str]] = {}
-            needs_rebuild = False
-            for action in CALC_ACTIONS:
-                if needs_rebuild:
-                    _rebuild(ctx, doc)
-                else:
-                    doc.getUndoManager().clear()
-                act_failures = check_edits(ctx, doc, CALC_APP, [action], seed=_SEED, initial_saved=base_saved)
-                clean_problems_by_action[action.name] = classify_known_failures(
-                    [action.name], act_failures, KNOWN_FAILURES
-                )
-                needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
+            baseline = _ensure_baseline(ctx, doc)
+            base_saved = baseline.base_saved
+            clean_problems_by_action = baseline.by_action
+            needs_rebuild = baseline.needs_rebuild
         else:
             base_saved, clean_problems_by_action = cached
             _rebuild(ctx, doc)
@@ -140,6 +154,9 @@ def test_calc_snapshot_stable_uno(ctx: Any) -> None:
     assert "QtyBlock" in {item["name"] for item in first["names"]}
     assert first["by_sheet"]["Sales"]["charts"]
     assert first["by_sheet"]["Summary"]["pivots"]
+    assert first["by_sheet"]["Sales"]["validation"] == [
+        {"cell": "A2", "type": "LIST", "formula1": '"Apples";"Pears";"Plums"', "operator": "NONE"}
+    ]
 
 
 def _look(**overrides: Any) -> dict[str, Any]:
@@ -182,7 +199,6 @@ def _sheet() -> dict[str, Any]:
             "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
             "B2": _cell("3", 3.0, "3"),
         },
-        "look_blocks": [{"ranges": ["A1:B2"], "look": _look()}],
         "merges": [],
         "col_widths": [(0, 4000)],
         "row_heights": [(0, None)],
@@ -195,7 +211,7 @@ def _sheet() -> dict[str, Any]:
         "filter": None,
         "comments": [{"cell": "A1", "author": "A", "text": "n"}],
         "shapes": [],
-        "charts": [{"name": "Chart_0", "ranges": [(0, 0, 0, 1, 1)]}],
+        "charts": [{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 1)]}],
         "pivots": [],
     }
 
@@ -203,7 +219,7 @@ def _sheet() -> dict[str, Any]:
 def _snap() -> dict[str, Any]:
     return {
         "sheets": [{"name": "Sales", "visible": True, "protected": False}],
-        "names": [{"scope": "global", "name": "QtyBlock", "content": "$Sales.$B$2", "base": (0, 0, 0)}],
+        "names": [{"scope": "global", "name": "QtyBlock", "content": "$Sales.$B$2", "base": ("Sales", 0, 0)}],
         "databases": [],
         "by_sheet": {"Sales": _sheet()},
     }
@@ -227,6 +243,12 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     look_after["by_sheet"]["Sales"]["cells"]["B2"]["data"] = 4.0
     assert calc_differences(before, look_after, Allowed(look=frozenset({("Sales", "B2")}))) != []
 
+    blank = copy.deepcopy(before)
+    blank["by_sheet"]["Sales"]["cells"]["C9"] = _cell(
+        "", "", "", cell_type="EMPTY", look=_look(borders=((50, 0),) * 4, CharPosture="ITALIC", CharHeight=30.0, IsTextWrapped=True)
+    )
+    assert calc_differences(before, blank, None) != []
+
     open_1 = copy.deepcopy(before)
     open_1["by_sheet"]["Sales"]["cells"]["B2"] = _cell("8", 8.0, "8")
     saved_1 = copy.deepcopy(open_1)
@@ -237,3 +259,45 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     lost["by_sheet"]["Sales"]["cells"]["A1"]["formula"] = "Gone"
     lost["by_sheet"]["Sales"]["cells"]["A1"]["data"] = "Gone"
     assert calc_save_differences([before, open_1], before, lost) != []
+
+    wrong_value = copy.deepcopy(open_1)
+    wrong_value["by_sheet"]["Sales"]["cells"]["B2"] = _cell("999", 999.0, "999")
+    assert calc_save_differences([before, open_1], before, wrong_value) != []
+
+    comment_open = copy.deepcopy(before)
+    comment_open["by_sheet"]["Sales"]["comments"].append({"cell": "B2", "author": "A", "text": "new"})
+    comment_saved = copy.deepcopy(before)
+    comment_saved["by_sheet"]["Sales"]["comments"] = [{"cell": "Z9", "author": "", "text": "garbage"}]
+    assert calc_save_differences([before, comment_open], before, comment_saved) != []
+
+    renamed_open = copy.deepcopy(before)
+    renamed_open["by_sheet"]["CostsX"] = renamed_open["by_sheet"].pop("Sales")
+    renamed_open["sheets"][0]["name"] = "CostsX"
+    renamed_saved = copy.deepcopy(renamed_open)
+    renamed_saved["by_sheet"]["CostsX"]["cells"] = {}
+    renamed_saved["by_sheet"]["CostsX"]["comments"] = []
+    assert calc_save_differences([before, renamed_open], before, renamed_saved) != []
+
+    bold_open = copy.deepcopy(before)
+    bold_open["by_sheet"]["Sales"]["cells"]["A1"]["look"]["CharWeight"] = 150.0
+    bold_saved = copy.deepcopy(before)
+    bold_saved["by_sheet"]["Sales"]["cells"]["A1"]["look"]["CharWeight"] = 50.0
+    assert calc_save_differences([before, bold_open], before, bold_saved) != []
+
+    new_open = copy.deepcopy(before)
+    new_open["by_sheet"]["Sales"]["cells"]["A6"] = _cell(
+        "007", "007", "007", cell_type="TEXT", look=_look(CharWeight=150.0, number_format="@")
+    )
+    new_saved = copy.deepcopy(new_open)
+    new_saved["by_sheet"]["Sales"]["cells"]["A6"] = _cell("007", "007", "7", cell_type="TEXT")
+    assert calc_save_differences([before, new_open], before, new_saved) != []
+
+    xlsx_saved = copy.deepcopy(before)
+    xlsx_saved["by_sheet"]["Sales"]["charts"] = [{"name": "Object 1", "ranges": [("Sales", 0, 0, 1, 1)]}]
+    insert_open = copy.deepcopy(before)
+    insert_open["by_sheet"]["Sales"]["charts"] = [{"name": "Chart_0", "ranges": [("Sales", 0, 1, 1, 2)]}]
+    insert_saved = copy.deepcopy(xlsx_saved)
+    insert_saved["by_sheet"]["Sales"]["charts"] = [{"name": "Object 1", "ranges": [("Sales", 0, 1, 1, 2)]}]
+    assert calc_save_differences([before, insert_open], xlsx_saved, insert_saved) == []
+    stale_saved = copy.deepcopy(xlsx_saved)
+    assert calc_save_differences([before, insert_open], xlsx_saved, stale_saved) != []

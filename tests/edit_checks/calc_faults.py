@@ -7,16 +7,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
-from unittest.mock import patch
 
 from plugin.doc.compound_undo import UndoLock
-from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.calc import WRITE_BLOCK, WRITE_VALUE, Allowed, CalcSnap
-from tests.edit_checks.core import Action, App, CheckName, Failure, check_edits
+from tests.edit_checks.calc import (
+    INSERT_ROW,
+    SHEET_RENAME,
+    SORT_RANGE,
+    WRITE_BLOCK,
+    WRITE_VALUE,
+    Allowed,
+    CalcSnap,
+)
+from tests.edit_checks.core import Action, CheckName
 
 _SAVE_ONLY_ADDR = ("Costs", 0, 0)  # Costs.A1, left unchanged by WRITE_VALUE on a numeric cell
+_SAVE_WRITTEN_ADDR = ("Costs", 1, 1)  # Costs.B2, the cell WRITE_VALUE edits
 
 
 @dataclass(frozen=True)
@@ -28,6 +35,8 @@ class PlantedFault:
     action: Action[CalcSnap, Allowed]
     apply: Callable[[Any], None]
     on_save_only: bool = False
+    restore: Callable[[Any], None] | None = None
+    in_undo: bool = False
 
 
 def _sales(doc: Any) -> Any:
@@ -160,56 +169,41 @@ def _restore_saved_only_value(doc: Any) -> None:
     doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setString("Item")
 
 
-def run_with_fault(
-    ctx: Any,
-    doc: Any,
-    app: App[CalcSnap, Allowed],
-    fault: PlantedFault,
-    *,
-    seed: int,
-    initial_saved: dict[str, CalcSnap] | None = None,
-) -> list[Failure]:
-    """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
-    real_exec = TestingFactory.execute_tool
-    armed = False
-    check_save = "save" in fault.caught_by
+def fault_written_value_wrong_in_saved_file(doc: Any) -> None:
+    """Write a wrong value into the edited cell strictly around export."""
+    sheet_name, col, row = _SAVE_WRITTEN_ADDR
+    doc.getSheets().getByName(sheet_name).getCellByPosition(col, row).setValue(999)
 
-    if fault.on_save_only:
-        orig_save = app.save_snapshots
 
-        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, CalcSnap]:
-            if not armed:
-                return orig_save(save_ctx, save_doc)
-            with UndoLock(save_doc):
-                fault.apply(save_doc)
-            try:
-                return orig_save(save_ctx, save_doc)
-            finally:
-                with UndoLock(save_doc):
-                    _restore_saved_only_value(save_doc)
+def _restore_written_value(doc: Any) -> None:
+    sheet_name, col, row = _SAVE_WRITTEN_ADDR
+    cell = doc.getSheets().getByName(sheet_name).getCellByPosition(col, row)
+    cell.setValue(4.0)
 
-        active_app = replace(app, save_snapshots=faulty_save_snapshots)
 
-        def arm_after_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            nonlocal armed
-            res = real_exec(target_doc, *args, **kwargs)
-            armed = True
-            return res
+def fault_rename_overwrites_cells(doc: Any) -> None:
+    """A rename also overwrites a Sales value and formula and a value on the renamed sheet."""
+    sales = _sales(doc)
+    sales.getCellRangeByName("B3").setValue(999)
+    sales.getCellRangeByName("D3").setFormula("=B3+C3")
+    doc.getSheets().getByName("CostsX").getCellRangeByName("B3").setString("lost")
 
-        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
-            return check_edits(
-                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-            )
 
-    def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        res = real_exec(target_doc, *args, **kwargs)
-        fault.apply(target_doc)
-        return res
+def fault_insert_breaks_followers(doc: Any) -> None:
+    """A row insert also points QtyBlock one row off, splits F1:G1's shifted merge, and rewrites D3."""
+    doc.NamedRanges.getByName("QtyBlock").setContent("$Sales.$B$4:$B$6")
+    sales = _sales(doc)
+    sales.getCellRangeByName("F2:G2").merge(False)
+    sales.getCellRangeByName("D3").setFormula("=B4*C4")
 
-    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
-        return check_edits(
-            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
-        )
+
+def fault_sort_leaves_names(doc: Any) -> None:
+    """Qty is sorted but the item names stay put."""
+    sales = _sales(doc)
+    first, second = sales.getCellRangeByName("A2"), sales.getCellRangeByName("A3")
+    left, right = first.getString(), second.getString()
+    first.setString(right)
+    second.setString(left)
 
 
 PLANTED_FAULTS: tuple[PlantedFault, ...] = (
@@ -235,5 +229,35 @@ PLANTED_FAULTS: tuple[PlantedFault, ...] = (
         WRITE_VALUE,
         fault_value_gone_only_in_saved_file,
         on_save_only=True,
+        restore=_restore_saved_only_value,
+    ),
+    PlantedFault(
+        "saved_written_value",
+        frozenset({"save"}),
+        WRITE_VALUE,
+        fault_written_value_wrong_in_saved_file,
+        on_save_only=True,
+        restore=_restore_written_value,
+    ),
+    PlantedFault(
+        "rename_overwrites_cells",
+        frozenset({"neighbours"}),
+        SHEET_RENAME,
+        fault_rename_overwrites_cells,
+        in_undo=True,
+    ),
+    PlantedFault(
+        "insert_breaks_followers",
+        frozenset({"neighbours", "landed"}),
+        INSERT_ROW,
+        fault_insert_breaks_followers,
+        in_undo=True,
+    ),
+    PlantedFault(
+        "sort_leaves_names",
+        frozenset({"landed", "neighbours"}),
+        SORT_RANGE,
+        fault_sort_leaves_names,
+        in_undo=True,
     ),
 )

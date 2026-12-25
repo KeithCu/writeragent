@@ -36,6 +36,8 @@ class PlantedFault:
     action: Action[WriterSnap, Allowed]
     apply: Callable[[Any], None]
     on_save_only: bool = False
+    restore: Callable[[Any], None] | None = None
+    in_undo: bool = False
 
 
 def _untouched_paragraphs(doc: Any) -> list[Any]:
@@ -277,11 +279,11 @@ def fault_refused_changed_document(doc: Any) -> None:
 def run_with_fault(
     ctx: Any,
     doc: Any,
-    app: App[WriterSnap, Allowed],
-    fault: PlantedFault,
+    app: App[Any, Any],
+    fault: Any,
     *,
     seed: int,
-    initial_saved: dict[str, WriterSnap] | None = None,
+    initial_saved: dict[str, Any] | None = None,
 ) -> list[Failure]:
     """Run ``fault.action`` through :func:`check_edits` with *fault* injected immediately after the edit."""
     real_exec = TestingFactory.execute_tool
@@ -291,8 +293,9 @@ def run_with_fault(
 
     if fault.on_save_only:
         orig_save = app.save_snapshots
+        restore = fault.restore
 
-        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, WriterSnap]:
+        def faulty_save_snapshots(save_ctx: Any, save_doc: Any) -> dict[str, Any]:
             if not armed:
                 return orig_save(save_ctx, save_doc)
             # Corrupt on the main thread strictly across storeToURL; re-entering UNO from a C++
@@ -303,7 +306,7 @@ def run_with_fault(
                 return orig_save(save_ctx, save_doc)
             finally:
                 with UndoLock(save_doc):
-                    _restore_saved_only_paragraph(save_doc)
+                    restore(save_doc)
 
         active_app = replace(app, save_snapshots=faulty_save_snapshots)
 
@@ -319,6 +322,16 @@ def run_with_fault(
             )
 
     def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if fault.in_undo:
+            # Damage inside the tool's undo step so undo restores it and only neighbours/landed can catch it.
+            um = target_doc.getUndoManager()
+            um.enterUndoContext("planted fault")
+            try:
+                res = real_exec(target_doc, *args, **kwargs)
+                fault.apply(target_doc)
+            finally:
+                um.leaveUndoContext()
+            return res
         res = real_exec(target_doc, *args, **kwargs)
         fault.apply(target_doc)
         return res
@@ -359,6 +372,7 @@ PLANTED_FAULTS: tuple[PlantedFault, ...] = (
         REPLACE_WORD,
         fault_paragraph_changed_only_in_saved_file,
         on_save_only=True,
+        restore=_restore_saved_only_paragraph,
     ),
     PlantedFault("undo_cleared", frozenset({"undo"}), REPLACE_WORD, fault_undo_cleared),
     PlantedFault("two_undo_steps", frozenset({"undo"}), REPLACE_WORD, fault_two_undo_steps),
