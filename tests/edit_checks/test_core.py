@@ -274,7 +274,7 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
     assert [f.check for f in f_dirty] == ["refused"]
 
 
-def test_check_edits_skipped_prepare_view_initial_snapshot_and_classify() -> None:
+def test_check_edits_skipped_prepare_view_initial_snapshot_and_make_error() -> None:
     doc = _FakeDoc(["a", "b"])
     snap_calls = 0
     seen_tags: list[str] = []
@@ -299,8 +299,12 @@ def test_check_edits_skipped_prepare_view_initial_snapshot_and_classify() -> Non
         seen_tags.append(view[-1])
         return Call(args={"index": 0, "value": "A"}, allowed=1, landed=lambda _b, a: a[0] == "A")
 
+    def make_raises(_view: list[str], _rng: Any) -> Call[list[str], int] | None:
+        raise RuntimeError("get_content failed")
+
     noop = Action("no_target", "set_line", "lines", make=lambda _v, _r: None)
     edit = Action("needs_view", "set_line", "lines", make=make_needs_view)
+    broken = Action("broken_make", "set_line", "lines", make=make_raises)
 
     def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         prior = list(d.lines)
@@ -314,20 +318,25 @@ def test_check_edits_skipped_prepare_view_initial_snapshot_and_classify() -> Non
             None,
             doc,
             app,
-            [edit, noop],
+            [edit, noop, broken],
             initial_snapshot=["a", "b"],
             check_save=False,
             skipped=skipped,
         )
-    assert failures == []
+    assert len(failures) == 1
+    assert failures[0].check == "landed"
+    assert failures[0].action == "broken_make"
+    assert "get_content failed" in failures[0].details
     assert skipped == ["no_target"]
     assert seen_tags == ["view-marker"]
     # Only after-edit and after-undo snapshots ran (initial_snapshot skipped the pre-edit snapshot).
     assert snap_calls == 2
 
-    known = {("add a comment", "undo"): "two undo steps"}
+
+def test_classify_known_failures() -> None:
+    known: dict[tuple[str, Any], str] = {("add a comment", "undo"): "two undo steps"}
     assert classify_known_failures(["add a comment"], [Failure("undo", "add a comment", "got 2")], known) == []
     xpass = classify_known_failures(["add a comment"], [], known)
-    assert len(xpass) == 1 and "XPASS" in xpass[0]
+    assert len(xpass) == 1 and "XPASS" in xpass[0] and "two undo steps" in xpass[0]
     unexpected = classify_known_failures(["set a cell"], [Failure("save", "set a cell", "lost")], known)
     assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]

@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import copy
 import functools
-import html as html_mod
 import math
 import os
 import re
@@ -68,6 +67,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
 from tests.writer.doc_builders import accept_all_changes, body_elements, body_paragraphs, reject_all_changes
+from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 RoundTripOp = Literal[
     "full", "search", "edit3", "range", "plain", "paragraph", "list", "span", "header", "footer"
@@ -258,9 +258,6 @@ _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
     "span": _REPLACE_GUARDS | _REDLINE_GUARDS,
 }
 _TABLE = "com.sun.star.text.TextTable"
-_PDIV = "<!--Next 'div' was a 'text:p'.-->"
-_TAG_RE = re.compile(r"<!--.*?-->|<(/?)([A-Za-z][A-Za-z0-9]*)\b[^>]*?(/?)>", re.S)
-_VOID_TAGS = frozenset({"img", "br", "hr", "col", "meta", "input"})
 _WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _ASCII_FOLD = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2013": "-", "\u2014": "-", "\t": " "})
 
@@ -846,98 +843,6 @@ def content_str(content: Any) -> str:
     return "\n".join(content) if isinstance(content, list) else str(content or "")
 
 
-def _parse_elements(html: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    stack: list[int] = []
-    for m in _TAG_RE.finditer(html):
-        if m.group(0).startswith("<!--"):
-            continue
-        close, tag, selfclose = m.group(1), m.group(2).lower(), m.group(3)
-        if close:
-            while stack:
-                idx = stack.pop()
-                out[idx]["end"] = m.end()
-                if out[idx]["tag"] == tag:
-                    break
-            continue
-        out.append({"tag": tag, "start": m.start(), "end": m.end(), "open": m.group(0), "depth": len(stack), "parent": stack[-1] if stack else None})
-        if not selfclose and tag not in _VOID_TAGS:
-            stack.append(len(out) - 1)
-    return out
-
-
-def _find_in_text(html: str, needle: str, start: int, end: int) -> int:
-    """``html.find`` that skips hits inside a tag, such as the same words in a link's address."""
-    pos = html.find(needle, start, end)
-    while pos >= 0 and html.rfind("<", 0, pos) > html.rfind(">", 0, pos):
-        pos = html.find(needle, pos + 1, end)
-    return pos
-
-
-def block_span_for(
-    html: str, needle: str, *, search_from: int = 0, search_to: int | None = None
-) -> tuple[int, int, str] | None:
-    """Return ``(start, end, block_html)`` for the outermost block holding *needle* (wrapping ``<li>`` in its list tag)."""
-    hi = len(html) if search_to is None else search_to
-    els = _parse_elements(html)
-    candidates = [
-        e for e in els
-        if e["start"] >= search_from and e["end"] <= hi
-        and (e["tag"] == "p" or re.fullmatch(r"h[1-6]", e["tag"]) or (e["tag"] == "div" and "data-lo-style=" in e["open"]))
-    ]
-    norm_needle = needle.replace("\xa0", " ")
-    chosen: dict[str, Any] | None = None
-    pos = _find_in_text(html, needle, search_from, hi)
-    if pos < 0:
-        pos = _find_in_text(html, html_mod.escape(needle, quote=False), search_from, hi)
-    if pos >= 0:
-        holds = [e for e in candidates if e["start"] <= pos < e["end"]]
-        if holds:
-            chosen = min(holds, key=lambda x: x["depth"])
-    if chosen is None:
-        # Match against tag-stripped text (stripping ruby readings and normalising whitespace)
-        # when inline markup splits *needle* or HTML normalises leading/tab spaces.
-        norm_ws = re.sub(r"[ \t]+", " ", norm_needle).strip()
-        for el in candidates:
-            chunk = re.sub(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", "", html[el["start"]:el["end"]], flags=re.S)
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", chunk)).replace("\xa0", " ")
-            if norm_needle in plain or (norm_ws and norm_ws in re.sub(r"[ \t]+", " ", plain).strip()):
-                chosen = el
-                break
-    if chosen is None and len(norm_needle.strip()) >= 8:
-        # Fallback when an inline annotation/footnote body sits inside the paragraph text.
-        stripped = norm_needle.strip()
-        head, tail = stripped[:5], stripped[-5:]
-        for el in candidates:
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", html[el["start"]:el["end"]])).replace("\xa0", " ")
-            hpos = plain.find(head)
-            if hpos >= 0 and plain.find(tail, hpos + len(head)) >= 0:
-                chosen = el
-                break
-    if chosen is None:
-        return None
-    parent = els[chosen["parent"]] if chosen["parent"] is not None else None
-    if parent is not None and parent["tag"] == "li" and parent["parent"] is not None:
-        lst = els[parent["parent"]]
-        wrapped = f"{lst['open']}{html[parent['start']:parent['end']]}</{lst['tag']}>"
-        return parent["start"], parent["end"], wrapped
-    start = chosen["start"]
-    lead = html[:start].rstrip()
-    if lead.endswith(_PDIV):
-        start = len(lead) - len(_PDIV)
-    return start, chosen["end"], html[start:chosen["end"]]
-
-
-def _replace_in_html_text(fragment: str, old: str, new: str) -> str | None:
-    """Replace the first occurrence of *old* with *new* in HTML text nodes only (never inside tags/attributes)."""
-    parts = re.split(r"(<[^>]+>)", fragment)
-    for idx in range(0, len(parts), 2):
-        if old in parts[idx]:
-            parts[idx] = parts[idx].replace(old, new, 1)
-            return "".join(parts)
-    return None
-
-
 def _balance_list_slice(raw_slice: str, first_block: str, last_block: str) -> str:
     """Wrap unmatched leading/trailing ``<li>`` items in their list tag when a multi-block slice crosses a list."""
     out = raw_slice
@@ -1391,7 +1296,7 @@ def _run_edit3(
         raise RoundtripMismatchError(f"edit3 could not locate 3 blocks around [{idx}] in read:\n{html[:600]}")
 
     mid_orig = html[s_mid[0]:s_mid[1]]
-    mid_edited = _replace_in_html_text(mid_orig, old_word, new_word)
+    mid_edited = replace_in_html_text(mid_orig, old_word, new_word)
     if mid_edited is None:
         raise RoundtripMismatchError(f"edit3 word {old_word!r} missing from middle block text:\n{mid_orig[:400]}")
     raw_edited = html[s_first[0]:s_mid[0]] + mid_edited + html[s_mid[1]:s_last[1]]

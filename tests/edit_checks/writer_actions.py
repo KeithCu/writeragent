@@ -6,22 +6,20 @@
 
 from __future__ import annotations
 
-import html as html_mod
 import random
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from tests.edit_checks.core import Action, Call
+from tests.edit_checks.core import Action, Call, CheckName
+from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 WriterSnap = dict[str, Any]
 
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
 _CELL_NAME_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
-_TAG_OR_TEXT_RE = re.compile(r"(<[^>]+>|[^<]+)")
-_BLOCK_HTML_RE = re.compile(r"<(p|h[1-6])\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
-_WS_RE = re.compile(r"\s+")
+_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 
 
 @dataclass(frozen=True)
@@ -35,6 +33,12 @@ class Allowed:
 
 
 NO_CHANGE = Allowed()
+
+# Single known-failures table shared by Writer edit-check UNO suites.
+# Any listed entry that starts passing fails classification until removed.
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("add a comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
+}
 
 
 def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
@@ -91,35 +95,55 @@ def field_spans(runs: Sequence[tuple[Any, ...]]) -> list[tuple[int, int]]:
     return spans
 
 
-def _protected_spans(view: WriterSnap) -> list[str]:
-    comment_anchors = [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
-    bookmark_texts = [txt for _is_range, txt in view["parts"]["bookmarks"].values() if txt]
-    return [*comment_anchors, *bookmark_texts]
+def _marker_spans(text: str) -> list[tuple[int, int]]:
+    """Character ``(start, end)`` spans of ``\\x00...\\x00`` dynamic-field/footnote markers."""
+    return [(m.start(), m.end()) for m in _MARKER_RE.finditer(text)]
 
 
-def _overlaps_protected(text: str, protected: Sequence[str]) -> bool:
-    return any(text in span or span in text for span in protected)
+def _comment_anchors(view: WriterSnap) -> list[str]:
+    return [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
+
+
+def _bookmark_texts(view: WriterSnap) -> list[str]:
+    return [txt for _is_range, txt in view["parts"]["bookmarks"].values() if txt]
+
+
+def _protected_char_spans(para_text: str, anchors: Sequence[str]) -> list[tuple[int, int]]:
+    """Character ``(start, end)`` spans where any anchor text occurs in *para_text*."""
+    spans: list[tuple[int, int]] = []
+    for anchor in anchors:
+        if not anchor:
+            continue
+        start = 0
+        while True:
+            pos = para_text.find(anchor, start)
+            if pos < 0:
+                break
+            spans.append((pos, pos + len(anchor)))
+            start = pos + 1
+    return spans
+
+
+def _ranges_overlap(start: int, end: int, spans: Sequence[tuple[int, int]]) -> bool:
+    return any(start < s_end and s_start < end for s_start, s_end in spans)
 
 
 def unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
     """Return ``(body_idx, word)`` pairs for unique 4+ letter words in plain body paragraphs."""
     all_texts = all_searchable_texts(view)
-    protected = _protected_spans(view)
+    protected = [*_comment_anchors(view), *_bookmark_texts(view)]
     candidates: list[tuple[int, str]] = []
     for idx, block in enumerate(view["body"]):
         # Skip tables and paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
         if "cells" in block or "\x00" in block["text"]:
             continue
-        spans = field_spans(block["runs"])
+        blocked = [*field_spans(block["runs"]), *_protected_char_spans(block["text"], protected)]
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
             if sum(text.count(word) for text in all_texts) != 1:
                 continue
-            # LibreOffice search cannot match text inside or across a TextField run.
-            if any(match.start() < end and start < match.end() for start, end in spans):
-                continue
-            # Avoid comment anchors and range bookmarks so replacing a word does not alter those parts.
-            if _overlaps_protected(word, protected):
+            # Avoid TextField runs, comment anchors, and range bookmarks by character span.
+            if _ranges_overlap(match.start(), match.end(), blocked):
                 continue
             candidates.append((idx, word))
     return candidates
@@ -130,11 +154,16 @@ def _plain_unique_paragraphs(
     *,
     skip_lists: bool = True,
     skip_anchored: bool = False,
-    skip_protected: bool = False,
+    skip_comments: bool = False,
+    skip_bookmarks: bool = False,
     skip_non_text_runs: bool = False,
 ) -> list[tuple[int, dict[str, Any]]]:
     all_texts = all_searchable_texts(view)
-    protected = _protected_spans(view) if skip_protected else ()
+    anchors: list[str] = []
+    if skip_comments:
+        anchors.extend(_comment_anchors(view))
+    if skip_bookmarks:
+        anchors.extend(_bookmark_texts(view))
     out: list[tuple[int, dict[str, Any]]] = []
     for idx, block in enumerate(view["body"]):
         if "cells" in block or not block["text"] or "\x00" in block["text"]:
@@ -145,7 +174,7 @@ def _plain_unique_paragraphs(
             continue
         if skip_non_text_runs and any(run[0] != "text" for run in block["runs"]):
             continue
-        if skip_protected and _overlaps_protected(block["text"], protected):
+        if anchors and _protected_char_spans(block["text"], anchors):
             continue
         if sum(text.count(block["text"]) for text in all_texts) != 1:
             continue
@@ -153,18 +182,119 @@ def _plain_unique_paragraphs(
     return out
 
 
+# --- Shared landed helpers (paragraphs and table grids) ---------------------
+
+
+def _para_unchanged_except(
+    before_para: dict[str, Any],
+    after_para: dict[str, Any],
+    ignore_keys: frozenset[str],
+) -> bool:
+    return {k: v for k, v in before_para.items() if k not in ignore_keys} == {
+        k: v for k, v in after_para.items() if k not in ignore_keys
+    }
+
+
+def _merge_text_runs(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    out: list[tuple[Any, ...]] = []
+    for run in runs:
+        if run[0] == "text":
+            if not run[2]:
+                continue
+            if out and out[-1][:2] == ("text", run[1]):
+                out[-1] = ("text", run[1], out[-1][2] + run[2])
+            else:
+                out.append(run)
+        else:
+            out.append(run)
+    return out
+
+
 def _expected_replaced_runs(
-    runs: Sequence[tuple[Any, ...]], word: str, replacement: str
+    runs: Sequence[tuple[Any, ...]], word: str, replacement: str, *, replace_all: bool = False
 ) -> list[tuple[Any, ...]] | None:
     replaced = False
     out: list[tuple[Any, ...]] = []
     for run in runs:
-        if not replaced and run[0] == "text" and word in run[2]:
-            out.append(("text", run[1], run[2].replace(word, replacement, 1)))
+        if run[0] == "text" and word in run[2] and (replace_all or not replaced):
+            new_seg = run[2].replace(word, replacement) if replace_all else run[2].replace(word, replacement, 1)
+            out.append(("text", run[1], new_seg))
             replaced = True
         else:
             out.append(run)
     return out if replaced else None
+
+
+def _expected_formatted_runs(
+    runs: Sequence[tuple[Any, ...]],
+    word: str,
+    updates: Mapping[str, Any],
+) -> list[tuple[Any, ...]] | None:
+    """Return *runs* with *updates* applied only to the first occurrence of *word*."""
+    replaced = False
+    raw_out: list[tuple[Any, ...]] = []
+    for run in runs:
+        if not replaced and run[0] == "text" and word in run[2]:
+            pre, post = run[2].split(word, 1)
+            if pre:
+                raw_out.append(("text", run[1], pre))
+            new_look = dict(run[1])
+            new_look.update(updates)
+            raw_out.append(("text", tuple(sorted(new_look.items())), word))
+            if post:
+                raw_out.append(("text", run[1], post))
+            replaced = True
+        else:
+            raw_out.append(run)
+    return _merge_text_runs(raw_out) if replaced else None
+
+
+def _expected_footnote_runs(
+    runs: Sequence[tuple[Any, ...]],
+    word: str,
+    note_text: str,
+) -> list[tuple[Any, ...]] | None:
+    """Return *runs* with ``('Footnote', note_text)`` inserted immediately after *word*."""
+    inserted = False
+    raw_out: list[tuple[Any, ...]] = []
+    for run in runs:
+        if not inserted and run[0] == "text" and word in run[2]:
+            pre, post = run[2].split(word, 1)
+            raw_out.append(("text", run[1], pre + word))
+            raw_out.append(("Footnote", note_text))
+            if post:
+                raw_out.append(("text", run[1], post))
+            inserted = True
+        else:
+            raw_out.append(run)
+    return _merge_text_runs(raw_out) if inserted else None
+
+
+def _para_matches_word_replace(
+    before_para: dict[str, Any],
+    after_para: dict[str, Any],
+    word: str,
+    replacement: str,
+    *,
+    replace_all: bool = False,
+) -> bool:
+    expected_text = (
+        before_para["text"].replace(word, replacement)
+        if replace_all
+        else before_para["text"].replace(word, replacement, 1)
+    )
+    if after_para["text"] != expected_text:
+        return False
+    if not _para_unchanged_except(before_para, after_para, frozenset({"text", "runs"})):
+        return False
+    expected_runs = _expected_replaced_runs(before_para["runs"], word, replacement, replace_all=replace_all)
+    if expected_runs is not None:
+        return after_para["runs"] == expected_runs
+    before_non_text = [r for r in before_para["runs"] if r[0] != "text"]
+    after_non_text = [r for r in after_para["runs"] if r[0] != "text"]
+    before_looks = {r[1] for r in before_para["runs"] if r[0] == "text"}
+    after_looks = {r[1] for r in after_para["runs"] if r[0] == "text"}
+    return before_non_text == after_non_text and after_looks <= before_looks
 
 
 def _cell_row_col(cell_name: str) -> tuple[int, int] | None:
@@ -178,6 +308,27 @@ def _cell_row_col(cell_name: str) -> tuple[int, int] | None:
         val = (ord(ch) - ord("A") + 1) if "A" <= ch <= "Z" else (ord(ch) - ord("a") + 27)
         col = col * 52 + val
     return int(digits) - 1, col - 1
+
+
+def _table_cell_grid(table_block: dict[str, Any]) -> list[list[list[dict[str, Any]]]] | None:
+    """Project a rectangular table's cells into a ``rows x cols`` grid of comparable cell elements."""
+    rows, cols = table_block["rows"], table_block["cols"]
+    grid: list[list[list[dict[str, Any]] | None]] = [[None] * cols for _r in range(rows)]
+    for cname, _cprops, els in table_block["cells"]:
+        coords = _cell_row_col(cname)
+        if coords is None:
+            return None
+        r, c = coords
+        if not (0 <= r < rows and 0 <= c < cols) or grid[r][c] is not None:
+            return None
+        grid[r][c] = [comparable_block(e) for e in els]
+    if any(cell is None for row in grid for cell in row):
+        return None
+    return [[cell for cell in row if cell is not None] for row in grid]
+
+
+def _is_empty_cell(els: Sequence[dict[str, Any]]) -> bool:
+    return len(els) == 1 and "cells" not in els[0] and els[0]["text"] == ""
 
 
 def _body_tables(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
@@ -195,24 +346,6 @@ def _plain_cell_texts(table_block: dict[str, Any]) -> list[str]:
     return out
 
 
-def _strip_html_text(fragment: str) -> str:
-    plain = "".join(part for part in _TAG_OR_TEXT_RE.findall(fragment) if not part.startswith("<"))
-    return _WS_RE.sub(" ", html_mod.unescape(plain).replace("\xa0", " ")).strip()
-
-
-def _replace_word_in_html_text(fragment: str, word: str, replacement: str) -> str | None:
-    """Replace one occurrence of *word* in text nodes of *fragment*, never inside tags."""
-    replaced = False
-    pieces: list[str] = []
-    for part in _TAG_OR_TEXT_RE.findall(fragment):
-        if not replaced and not part.startswith("<") and word in part:
-            pieces.append(part.replace(word, replacement, 1))
-            replaced = True
-        else:
-            pieces.append(part)
-    return "".join(pieces) if replaced else None
-
-
 # --- Text actions (apply_content) -------------------------------------------
 
 
@@ -223,27 +356,11 @@ def make_replace_word(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, 
         return None
     target_idx, word = rng.choice(candidates)
     replacement = f"{word}Edited{rng.randrange(100, 999)}"
-    expected_text = view["body"][target_idx]["text"].replace(word, replacement, 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if target_idx >= len(after["body"]) or "cells" in after["body"][target_idx]:
             return False
-        before_para = before["body"][target_idx]
-        after_para = after["body"][target_idx]
-        if after_para["text"] != expected_text:
-            return False
-        if {k: v for k, v in before_para.items() if k not in ("text", "runs")} != {
-            k: v for k, v in after_para.items() if k not in ("text", "runs")
-        }:
-            return False
-        expected_runs = _expected_replaced_runs(before_para["runs"], word, replacement)
-        if expected_runs is not None:
-            return after_para["runs"] == expected_runs
-        before_non_text = [r for r in before_para["runs"] if r[0] != "text"]
-        after_non_text = [r for r in after_para["runs"] if r[0] != "text"]
-        before_looks = {r[1] for r in before_para["runs"] if r[0] == "text"}
-        after_looks = {r[1] for r in after_para["runs"] if r[0] == "text"}
-        return before_non_text == after_non_text and after_looks <= before_looks
+        return _para_matches_word_replace(before["body"][target_idx], after["body"][target_idx], word, replacement)
 
     return Call(
         args={"target": "search", "old_content": word, "content": replacement},
@@ -253,52 +370,50 @@ def make_replace_word(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, 
 
 
 def _make_rewrite_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    get_content = view.get("get_content")
-    if not callable(get_content):
-        return None
-    res = get_content()
-    if not isinstance(res, dict) or res.get("status") != "ok":
-        return None
-    doc_html = res.get("content")
-    if not isinstance(doc_html, str) or not doc_html:
-        return None
-
-    blocks_by_text: dict[str, str] = {}
-    for match in _BLOCK_HTML_RE.finditer(doc_html):
-        block_html = match.group(0)
-        key = _strip_html_text(block_html)
-        if key and key not in blocks_by_text:
-            blocks_by_text[key] = block_html
-
-    candidates: list[tuple[int, dict[str, Any], str, str]] = []
+    bookmarks = _bookmark_texts(view)
+    candidates: list[tuple[int, dict[str, Any], str]] = []
+    # Skip paragraphs holding comments: apply_content refuses replacing across annotations by design (OBJECT_IN_REPLACE_RANGE).
     for idx, block in _plain_unique_paragraphs(
-        view, skip_lists=True, skip_anchored=True, skip_protected=True, skip_non_text_runs=True
+        view, skip_lists=True, skip_anchored=False, skip_comments=True, skip_bookmarks=False, skip_non_text_runs=True
     ):
-        norm_text = _WS_RE.sub(" ", block["text"]).strip()
-        block_html = blocks_by_text.get(norm_text)
-        if block_html is None:
-            continue
-        words = _WORD_RE.findall(block["text"])
-        for word in words:
-            if block["text"].count(word) == 1:
-                candidates.append((idx, block, block_html, word))
-                break
+        bm_spans = _protected_char_spans(block["text"], bookmarks)
+        for match in _WORD_RE.finditer(block["text"]):
+            word = match.group(0)
+            if block["text"].count(word) != 1:
+                continue
+            # Keep range bookmark text unchanged so Allowed(replaced=1) stays accurate.
+            if _ranges_overlap(match.start(), match.end(), bm_spans):
+                continue
+            candidates.append((idx, block, word))
+            break
 
     if not candidates:
         return None
-    target_idx, block, block_html, word = rng.choice(candidates)
+
+    get_content = view.get("get_content")
+    if not callable(get_content):
+        raise RuntimeError("rewrite one paragraph requires view['get_content']")
+    res = get_content()
+    if not isinstance(res, dict) or res.get("status") != "ok":
+        raise RuntimeError(f"get_content failed: {res!r}")
+    doc_html = res.get("content")
+    if not isinstance(doc_html, str) or not doc_html:
+        raise RuntimeError(f"get_content returned empty HTML: {res!r}")
+
+    target_idx, block, word = rng.choice(candidates)
+    span = block_span_for(doc_html, block["text"])
+    if span is None:
+        raise RuntimeError(f"get_content HTML did not contain paragraph {block['text']!r}")
+    _start, _end, block_html = span
     replacement = f"{word}Rewritten{rng.randrange(100, 999)}"
-    new_html = _replace_word_in_html_text(block_html, word, replacement)
+    new_html = replace_in_html_text(block_html, word, replacement)
     if new_html is None:
-        return None
-    expected_text = block["text"].replace(word, replacement, 1)
-    expected_style = block["ParaStyleName"]
+        raise RuntimeError(f"word {word!r} not found in exported paragraph HTML {block_html!r}")
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
-        after_para = after["body"][target_idx]
-        return after_para["text"] == expected_text and after_para["ParaStyleName"] == expected_style
+        return _para_matches_word_replace(before["body"][target_idx], after["body"][target_idx], word, replacement)
 
     return Call(
         args={"target": "search", "old_content": block["text"], "content": new_html},
@@ -308,7 +423,7 @@ def _make_rewrite_paragraph(view: WriterSnap, rng: random.Random) -> Call[Writer
 
 
 def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    protected = _protected_spans(view)
+    protected = [*_comment_anchors(view), *_bookmark_texts(view)]
     non_body_texts: list[str] = []
     for block in view["body"]:
         if "cells" in block:
@@ -327,14 +442,10 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
             continue
         text = block["text"]
         has_special = "\x00" in text
-        spans = field_spans(block["runs"])
+        blocked = [*field_spans(block["runs"]), *_protected_char_spans(text, protected)]
         for match in _WORD_RE.finditer(text):
             word = match.group(0)
-            if (
-                has_special
-                or any(match.start() < end and start < match.end() for start, end in spans)
-                or _overlaps_protected(word, protected)
-            ):
+            if has_special or _ranges_overlap(match.start(), match.end(), blocked):
                 disqualified.add(word)
             else:
                 word_blocks.setdefault(word, set()).add(idx)
@@ -355,13 +466,16 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
         return None
     word, target_idxs = rng.choice(candidates)
     replacement = f"{word}All{rng.randrange(100, 999)}"
-    expected = {idx: view["body"][idx]["text"].replace(word, replacement) for idx in target_idxs}
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]):
             return False
-        for idx, exp_text in expected.items():
-            if "cells" in after["body"][idx] or after["body"][idx]["text"] != exp_text:
+        for idx in target_idxs:
+            if "cells" in after["body"][idx]:
+                return False
+            if not _para_matches_word_replace(
+                before["body"][idx], after["body"][idx], word, replacement, replace_all=True
+            ):
                 return False
         return True
 
@@ -382,23 +496,26 @@ def _make_delete_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterS
     body = view["body"]
     if len(body) < 2:
         return None
-    plain_by_idx = {
+    prev_by_idx = {
+        idx: block
+        for idx, block in _plain_unique_paragraphs(view, skip_lists=True, skip_non_text_runs=True)
+    }
+    deletable_by_idx = {
         idx: block
         for idx, block in _plain_unique_paragraphs(
-            view, skip_lists=True, skip_anchored=True, skip_protected=True, skip_non_text_runs=True
+            view,
+            skip_lists=True,
+            skip_anchored=True,
+            skip_comments=True,
+            skip_bookmarks=True,
+            skip_non_text_runs=True,
         )
     }
     candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
-    for idx, block in plain_by_idx.items():
+    for idx, block in deletable_by_idx.items():
         prev_idx = idx - 1
-        prev_block = plain_by_idx.get(prev_idx)
+        prev_block = prev_by_idx.get(prev_idx)
         if prev_block is None:
-            continue
-        # Require uniform character formatting on the preceding paragraph so cross-paragraph replacement keeps it intact.
-        word_looks = {r[1] for r in prev_block["runs"] if r[0] == "text" and r[2].strip()}
-        if len(word_looks) != 1:
-            continue
-        if idx + 1 < len(body) and "cells" in body[idx + 1] and prev_idx > 0 and "cells" in body[prev_idx - 1]:
             continue
         candidates.append((prev_idx, prev_block, block))
     if not candidates:
@@ -412,7 +529,7 @@ def _make_delete_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterS
             len(after["body"]) == len(before["body"]) - 1
             and prev_idx < len(after["body"])
             and "cells" not in after["body"][prev_idx]
-            and after["body"][prev_idx]["text"] == prev_text
+            and comparable_block(after["body"][prev_idx]) == comparable_block(before["body"][prev_idx])
             and all("cells" in b or b["text"] != target_text for b in after["body"])
         )
 
@@ -593,25 +710,32 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
     candidates = [
         (idx, block)
         for idx, block in _plain_unique_paragraphs(view, skip_lists=True)
-        # Avoid inserting a table directly adjacent to an existing table so .docx export keeps them separate.
+        # Skip paragraphs directly before a table: inserting a table right before another table adds an extra paragraph block in Writer.
         if not (idx + 1 < len(body) and "cells" in body[idx + 1])
     ]
     if not candidates:
-        candidates = _plain_unique_paragraphs(view, skip_lists=True)
-    if not candidates:
         return None
     target_idx, block = rng.choice(candidates)
+    # Writer cannot end a text body with a table (plugin/writer/html_replace.py), so inserting after the last block adds a trailing empty paragraph.
+    is_last = target_idx == len(body) - 1
+    expected_added = 2 if is_last else 1
     tag = rng.randrange(100, 999)
     cells = (f"ColA {tag}", f"ColB {tag}", f"ValA {tag}", f"ValB {tag}")
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         t_idx = target_idx + 1
-        if len(after["body"]) != len(before["body"]) + 1 or t_idx >= len(after["body"]):
+        if len(after["body"]) != len(before["body"]) + expected_added or t_idx >= len(after["body"]):
             return False
         tbl = after["body"][t_idx]
         if "cells" not in tbl or tbl["rows"] != 2 or tbl["cols"] != 2:
             return False
-        return _plain_cell_texts(tbl) == list(cells)
+        if _plain_cell_texts(tbl) != list(cells):
+            return False
+        if is_last:
+            tail = after["body"][t_idx + 1]
+            if "cells" in tail or tail["text"] != "":
+                return False
+        return True
 
     return Call(
         args={
@@ -623,7 +747,7 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
                 f"<tr><td>{cells[2]}</td><td>{cells[3]}</td></tr></table>"
             ),
         },
-        allowed=Allowed(added=1),
+        allowed=Allowed(added=expected_added),
         landed=landed,
     )
 
@@ -685,9 +809,14 @@ def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
-        b_tbl = before["body"][table_idx]
-        a_tbl = after["body"][table_idx]
-        return a_tbl["rows"] == b_tbl["rows"] + 1 and a_tbl["cols"] == b_tbl["cols"]
+        b_grid = _table_cell_grid(before["body"][table_idx])
+        a_grid = _table_cell_grid(after["body"][table_idx])
+        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid) + 1:
+            return False
+        return (
+            all(_is_empty_cell(cell) for cell in a_grid[row_idx])
+            and a_grid[:row_idx] + a_grid[row_idx + 1 :] == b_grid
+        )
 
     return Call(
         args={"action": "insert", "axis": "row", "name": table_block["table_name"], "index": row_idx},
@@ -722,9 +851,11 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
-        b_tbl = before["body"][table_idx]
-        a_tbl = after["body"][table_idx]
-        return a_tbl["rows"] == b_tbl["rows"] - 1 and a_tbl["cols"] == b_tbl["cols"]
+        b_grid = _table_cell_grid(before["body"][table_idx])
+        a_grid = _table_cell_grid(after["body"][table_idx])
+        if b_grid is None or a_grid is None:
+            return False
+        return a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
 
     return Call(
         args={"action": "delete", "axis": "row", "name": table_block["table_name"], "index": row_idx},
@@ -743,9 +874,16 @@ def _make_insert_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
-        b_tbl = before["body"][table_idx]
-        a_tbl = after["body"][table_idx]
-        return a_tbl["cols"] == b_tbl["cols"] + 1 and a_tbl["rows"] == b_tbl["rows"]
+        b_grid = _table_cell_grid(before["body"][table_idx])
+        a_grid = _table_cell_grid(after["body"][table_idx])
+        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid):
+            return False
+        for b_row, a_row in zip(b_grid, a_grid):
+            if len(a_row) != len(b_row) + 1:
+                return False
+            if not _is_empty_cell(a_row[col_idx]) or a_row[:col_idx] + a_row[col_idx + 1 :] != b_row:
+                return False
+        return True
 
     return Call(
         args={"action": "insert", "axis": "column", "name": table_block["table_name"], "index": col_idx},
@@ -766,9 +904,11 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
-        b_tbl = before["body"][table_idx]
-        a_tbl = after["body"][table_idx]
-        return a_tbl["cols"] == b_tbl["cols"] - 1 and a_tbl["rows"] == b_tbl["rows"]
+        b_grid = _table_cell_grid(before["body"][table_idx])
+        a_grid = _table_cell_grid(after["body"][table_idx])
+        if b_grid is None or a_grid is None or len(a_grid) != len(b_grid):
+            return False
+        return all(a_row == b_row[:col_idx] + b_row[col_idx + 1 :] for b_row, a_row in zip(b_grid, a_grid))
 
     return Call(
         args={"action": "delete", "axis": "column", "name": table_block["table_name"], "index": col_idx},
@@ -801,12 +941,25 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
         for idx, (b_cell, a_cell) in enumerate(zip(b_tbl["cells"], a_tbl["cells"])):
             if idx != cell_pos and b_cell != a_cell:
                 return False
-        nested = [el for el in a_tbl["cells"][cell_pos][2] if "cells" in el]
-        return (
+        after_els = a_tbl["cells"][cell_pos][2]
+        nested = [el for el in after_els if "cells" in el]
+        if not (
             len(nested) == 1
             and nested[0]["rows"] == 2
             and nested[0]["cols"] == 2
             and _plain_cell_texts(nested[0]) == flat
+        ):
+            return False
+        # Host cell's original paragraphs must survive before the nested table.
+        before_host = b_tbl["cells"][cell_pos][2]
+        after_host = [el for el in after_els if "cells" not in el]
+        if after_host == before_host:
+            return True
+        # Writer appends an empty trailing paragraph when a nested table is inserted at cell end.
+        return (
+            len(after_host) == len(before_host) + 1
+            and after_host[:-1] == before_host
+            and after_host[-1]["text"] == ""
         )
 
     return Call(
@@ -848,7 +1001,7 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     candidates: list[tuple[int, dict[str, Any], str]] = []
     for idx, block in _plain_unique_paragraphs(
-        view, skip_lists=True, skip_anchored=True, skip_protected=True, skip_non_text_runs=True
+        view, skip_lists=True, skip_anchored=True, skip_comments=True, skip_bookmarks=True, skip_non_text_runs=True
     ):
         for style in ("Heading 2", "Heading 3", "Text body"):
             if block["ParaStyleName"] != style:
@@ -862,8 +1015,26 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
+        before_para = before["body"][target_idx]
         after_para = after["body"][target_idx]
-        return after_para["text"] == para_text and after_para["ParaStyleName"] == target_style
+        if after_para["text"] != para_text or after_para["ParaStyleName"] != target_style:
+            return False
+        if after_para["anchored"] != before_para["anchored"]:
+            return False
+        before_non_text = [r for r in before_para["runs"] if r[0] != "text"]
+        after_non_text = [r for r in after_para["runs"] if r[0] != "text"]
+        if before_non_text != after_non_text:
+            return False
+        after_text_from_runs = "".join(r[2] for r in after_para["runs"] if r[0] == "text")
+        if after_text_from_runs != para_text:
+            return False
+        # Direct hyperlinks and explicit colors on runs survive apply_style(clear_direct="style_props").
+        for prop in ("HyperLinkURL", "CharColor"):
+            before_marked = [(r[2], dict(r[1])[prop]) for r in before_para["runs"] if r[0] == "text" and prop in dict(r[1])]
+            after_marked = [(r[2], dict(r[1])[prop]) for r in after_para["runs"] if r[0] == "text" and prop in dict(r[1])]
+            if before_marked != after_marked:
+                return False
+        return True
 
     return Call(
         args={
@@ -897,19 +1068,17 @@ def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[Wri
     if not candidates:
         return None
     target_idx, word = rng.choice(candidates)
+    updates = {"CharWeight": 150.0, "CharColor": _FORMAT_COLOR_INT}
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
+        before_para = before["body"][target_idx]
         after_para = after["body"][target_idx]
-        if after_para["text"] != before["body"][target_idx]["text"]:
+        if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
             return False
-        for run in after_para["runs"]:
-            if run[0] == "text" and word in run[2]:
-                look = dict(run[1])
-                if look.get("CharWeight", 100.0) >= 150.0 and look.get("CharColor") == _FORMAT_COLOR_INT:
-                    return True
-        return False
+        expected_runs = _expected_formatted_runs(before_para["runs"], word, updates)
+        return expected_runs is not None and after_para["runs"] == expected_runs
 
     return Call(
         args={
@@ -995,31 +1164,31 @@ def _make_change_word_in_footer(view: WriterSnap, rng: random.Random) -> Call[Wr
         return None
     region_key = f"{style}/FooterText"
     els = footer["regions"].get(region_key, [])
-    region_texts = [e["text"] for e in els if "cells" not in e]
+    region_plain_texts = [_MARKER_RE.sub("", e["text"]) for e in els if "cells" not in e]
     candidates: list[tuple[int, str]] = []
     for p_idx, block in enumerate(els):
         if "cells" in block:
             continue
-        spans = field_spans(block["runs"])
+        # Skip both fixed TextField spans and dynamic \x00field:...\x00 / \x00fn\x00 marker spans.
+        blocked = [*field_spans(block["runs"]), *_marker_spans(block["text"])]
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
-            if sum(t.count(word) for t in region_texts) != 1:
+            if _ranges_overlap(match.start(), match.end(), blocked):
                 continue
-            if any(match.start() < end and start < match.end() for start, end in spans):
+            if sum(t.count(word) for t in region_plain_texts) != 1:
                 continue
             candidates.append((p_idx, word))
     if not candidates:
         return None
     p_idx, word = rng.choice(candidates)
     replacement = f"{word}Ftr{rng.randrange(100, 999)}"
-    expected_text = els[p_idx]["text"].replace(word, replacement, 1)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         b_els = before["parts"]["footer"]["regions"].get(region_key, [])
         a_els = after["parts"]["footer"]["regions"].get(region_key, [])
         if len(a_els) != len(b_els) or "cells" in a_els[p_idx]:
             return False
-        if a_els[p_idx]["text"] != expected_text:
+        if not _para_matches_word_replace(b_els[p_idx], a_els[p_idx], word, replacement):
             return False
         for i, (b_el, a_el) in enumerate(zip(b_els, a_els)):
             if i != p_idx and comparable_block(b_el) != comparable_block(a_el):
@@ -1054,9 +1223,15 @@ def _make_add_footnote(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
         )
         if not has_note or target_idx >= len(after["body"]) or "cells" in after["body"][target_idx]:
             return False
-        b_fn_count = sum(1 for r in before["body"][target_idx]["runs"] if r[0] == "Footnote")
-        a_fn_count = sum(1 for r in after["body"][target_idx]["runs"] if r[0] == "Footnote")
-        return a_fn_count == b_fn_count + 1
+        before_para = before["body"][target_idx]
+        after_para = after["body"][target_idx]
+        expected_text = before_para["text"].replace(word, f"{word}\x00fn\x00", 1)
+        if after_para["text"] != expected_text:
+            return False
+        if not _para_unchanged_except(before_para, after_para, frozenset({"text", "runs"})):
+            return False
+        expected_runs = _expected_footnote_runs(before_para["runs"], word, note_text)
+        return expected_runs is not None and after_para["runs"] == expected_runs
 
     return Call(
         args={"note": "footnote", "text": note_text, "insert_after": word},
@@ -1100,8 +1275,11 @@ def _make_insert_page_break(view: WriterSnap, rng: random.Random) -> Call[Writer
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
             return False
+        before_para = before["body"][target_idx]
         after_para = after["body"][target_idx]
-        return after_para["text"] == para_text and after_para.get("BreakType") == "PAGE_BEFORE"
+        return after_para.get("BreakType") == "PAGE_BEFORE" and _para_unchanged_except(
+            before_para, after_para, frozenset({"BreakType"})
+        )
 
     return Call(
         args={"before_text": para_text},

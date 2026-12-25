@@ -85,8 +85,11 @@ def check_edits(
 
     In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
     attributed to the last non-error edit's action name, whichever earlier step caused them.
-    Pass ``check_save=False`` only when a harness (such as planted non-save fault tests)
-    explicitly opts out of export/reload checks.
+    Pass ``initial_snapshot`` only when it matches *doc*'s current state, because the final
+    ``undo`` check compares the undone document against it. When ``skipped`` is passed,
+    action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
+    only when a harness (such as planted non-save fault tests) explicitly opts out of
+    export/reload checks.
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
@@ -105,7 +108,11 @@ def check_edits(
     for action in actions:
         before = current
         view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
-        call = action.make(view, rng)
+        try:
+            call = action.make(view, rng)
+        except Exception as exc:
+            failures.append(Failure("landed", action.name, f"action.make raised {type(exc).__name__}: {exc}"))
+            continue
         if call is None:
             if skipped is not None:
                 skipped.append(action.name)

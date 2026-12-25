@@ -13,11 +13,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures
+from tests.edit_checks.core import Failure, check_edits, classify_known_failures
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
 from tests.edit_checks.writer import (
     ADD_COMMENT,
@@ -28,10 +27,12 @@ from tests.edit_checks.writer import (
     WRITER_ACTIONS,
     WRITER_APP,
     normalise_raw_snapshot,
+    wipe_writer_doc,
     writer_differences,
     writer_save_differences,
     writer_undo_cleared,
 )
+from tests.edit_checks.writer_actions import KNOWN_FAILURES
 from tests.writer.doc_builders import (
     add_comment,
     body_elements,
@@ -40,12 +41,6 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import differences as roundtrip_differences, visible
-
-# Known product failures keyed by (action, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add_comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
 
 _SEED = 7
 
@@ -60,30 +55,8 @@ class _BaselineResult:
 
 
 def _wipe_fixture_residue(doc: Any, default_left_margin: int | None) -> None:
-    """Clear comments, footnotes, direct formatting, and page-margin drift before re-seeding *doc*."""
-    annotations: list[Any] = []
-    fenum = doc.getTextFields().createEnumeration()
-    while enum_has_more(fenum):
-        fld = fenum.nextElement()
-        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-            annotations.append(fld)
-    for fld in annotations:
-        fld.getAnchor().getText().removeTextContent(fld)
-
-    notes = doc.getFootnotes()
-    while notes.getCount() > 0:
-        notes.getByIndex(0).dispose()
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.setPropertyValue("NumberingStyleName", "")
-    cur.setPropertyToDefault("ParaBottomMargin")
-    cur.setPropertyToDefault("CharWeight")
-    cur.setPropertyToDefault("CharHeight")
-
+    """Clear fixture objects, direct formatting, and page-margin drift before re-seeding *doc*."""
+    wipe_writer_doc(doc)
     page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     if default_left_margin is not None and int(page_style.getPropertyValue("LeftMargin")) != default_left_margin:
         page_style.setPropertyValue("LeftMargin", default_left_margin)
@@ -267,26 +240,6 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
             seed=_SEED,
         )
     assert failures == [], failures
-
-
-@native_test
-def test_known_failures_table_rejects_unexpected_pass_uno(ctx: Any) -> None:
-    """An entry in KNOWN_FAILURES that starts passing fails classification until removed."""
-    del ctx
-    known: dict[tuple[str, CheckName], str] = {("replace_word", "save"): "demo export gap"}
-    assert classify_known_failures(
-        ["replace_word"],
-        [Failure("save", "replace_word", "[.docx] body[0].text")],
-        known,
-    ) == []
-    xpass = classify_known_failures(["replace_word"], [], known)
-    assert len(xpass) == 1 and "XPASS" in xpass[0] and "demo export gap" in xpass[0]
-    unexpected = classify_known_failures(
-        ["replace_word"],
-        [Failure("undo", "replace_word", "undo list is empty after edit")],
-        {},
-    )
-    assert len(unexpected) == 1 and "replace_word [undo]" in unexpected[0]
 
 
 def _pure_para(

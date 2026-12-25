@@ -22,16 +22,12 @@ from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.writer_actions import (
+    ACTIONS_BY_NAME,
     Allowed,
     NO_CHANGE,
     WriterSnap,
     all_searchable_texts,
     comparable_block,
-    make_add_comment,
-    make_add_paragraph_after,
-    make_replace_word,
-    make_set_header_text,
-    make_set_table_cell,
 )
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
@@ -611,8 +607,8 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 # --- Basic Writer document fixture ------------------------------------------
 
 
-def _wipe_writer_doc(doc: Any) -> None:
-    """Clear every object, note, annotation, bookmark, direct override, and header/footer from *doc*."""
+def wipe_writer_doc(doc: Any) -> None:
+    """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections, shapes, and embedded objects are not cleared)."""
     annotations: list[Any] = []
     fenum = doc.getTextFields().createEnumeration()
     while enum_has_more(fenum):
@@ -675,7 +671,7 @@ def basic_document(doc: Any) -> None:
     bulleted and numbered lists, two tables with text between them, a header and a footer
     with a page number, a footnote, a comment, a bookmark, and an embedded picture.
     """
-    _wipe_writer_doc(doc)
+    wipe_writer_doc(doc)
     seed_styled_body(
         doc,
         [
@@ -781,11 +777,11 @@ def _make_refused_call(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
     )
 
 
-REPLACE_WORD = Action("replace_word", "apply_content", "text", make_replace_word)
-ADD_PARAGRAPH = Action("add_paragraph", "apply_content", "text", make_add_paragraph_after)
-SET_TABLE_CELL = Action("set_table_cell", "table_set_cell", "tables", make_set_table_cell)
-SET_HEADER_TEXT = Action("set_header_text", "page_set_header_footer_text", "page", make_set_header_text)
-ADD_COMMENT = Action("add_comment", "comment_add", "comments", make_add_comment)
+REPLACE_WORD = ACTIONS_BY_NAME["replace a word"]
+ADD_PARAGRAPH = ACTIONS_BY_NAME["add a paragraph after"]
+SET_TABLE_CELL = ACTIONS_BY_NAME["set a cell"]
+SET_HEADER_TEXT = ACTIONS_BY_NAME["set the header text"]
+ADD_COMMENT = ACTIONS_BY_NAME["add a comment"]
 REFUSED_CALL = Action("refused_missing_search", "apply_content", "text", _make_refused_call)
 
 WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (

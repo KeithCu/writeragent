@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -20,7 +21,9 @@ from tests.edit_checks.run import (
     parse_action_names,
     partition_sequences,
     plan_sequences,
+    reconcile_worker_results,
     replay_command,
+    run_sequences,
     select_actions,
     write_jsonl,
 )
@@ -69,7 +72,7 @@ def test_partition_sequences_round_robin_and_bounds() -> None:
         partition_sequences(seqs, workers=0)
 
 
-def test_jsonl_roundtrip_and_skipped_by_rule_formatting(tmp_path: Path) -> None:
+def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
     records = [
         SequenceRecord(names=["set a cell", "insert a row"], failures=[], seconds=1.2345, skipped=[], seed=0),
         SequenceRecord(
@@ -86,17 +89,18 @@ def test_jsonl_roundtrip_and_skipped_by_rule_formatting(tmp_path: Path) -> None:
             skipped=[],
             seed=7,
         ),
+        SequenceRecord(names=["delete a row"], failures=[], seconds=0.0, skipped=[], seed=0, not_run=True),
     ]
     out_file = tmp_path / "results.jsonl"
     write_jsonl(out_file, records)
     loaded = load_jsonl(out_file)
 
-    assert len(loaded) == 3
+    assert len(loaded) == 4
     assert loaded[0].seconds == 1.234
-    assert not loaded[0].skipped_by_rule
-    assert loaded[1].skipped_by_rule
+    assert loaded[0].skipped == []
     assert loaded[1].skipped == ["set a cell"]
     assert loaded[2].failures[0]["check"] == "undo"
+    assert loaded[3].not_run is True
 
     assert format_record_line(loaded[0]).startswith("PASS  set a cell, insert a row")
     skip_line = format_record_line(loaded[1])
@@ -105,6 +109,51 @@ def test_jsonl_roundtrip_and_skipped_by_rule_formatting(tmp_path: Path) -> None:
     fail_line = format_record_line(loaded[2])
     assert fail_line.startswith("FAIL  add a comment")
     assert "[undo] add a comment: expected 1 undo step, got 2" in fail_line
+    assert format_record_line(loaded[3]) == "NOT_RUN  delete a row"
+
+
+def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
+    seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
+    buckets = [seqs]
+    done = [SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=2)]
+
+    # Dead worker: first unfinished sequence becomes a worker failure, rest are marked not_run.
+    reconciled = reconcile_worker_results(seqs, buckets, [done], [1], seed=2, interrupted=False)
+    assert len(reconciled) == 3
+    assert reconciled[0].names == ["set a cell"] and not reconciled[0].failures
+    assert reconciled[1].names == ["insert a row"]
+    assert reconciled[1].failures[0]["check"] == "worker"
+    assert reconciled[1].failures[0]["action"] == "insert a row"
+    assert reconciled[2].names == ["delete a row"] and reconciled[2].not_run is True
+
+    summary = format_summary(reconciled)
+    assert 'worker | insert a row | 1x | python tests/edit_checks/run.py --actions "insert a row" --seed 2' in summary
+    assert "not_run | 1 sequence(s) not run" in summary
+
+    # Interrupt during run_workers still writes completed + not_run records to --out.
+    out_file = tmp_path / "interrupted.jsonl"
+
+    def fake_run_workers(specs: list[object], **_kw: object) -> object:
+        # Write one completed record to worker 1's --worker-out before interrupting.
+        cmd = getattr(specs[0], "cmd")
+        w_out = Path(cmd[cmd.index("--worker-out") + 1])
+        write_jsonl(w_out, done)
+        raise KeyboardInterrupt
+
+    with (
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run_sequences(seqs, seed=2, workers=1, out_file=out_file, lo_python="/fake/python")
+
+    assert out_file.is_file()
+    saved = load_jsonl(out_file)
+    assert len(saved) == 3
+    assert saved[0].names == ["set a cell"] and not saved[0].not_run
+    assert saved[1].names == ["insert a row"] and saved[1].not_run
+    assert saved[2].names == ["delete a row"] and saved[2].not_run
+    assert "2 not run" in format_summary(saved)
 
 
 def test_group_failures_picks_shortest_replay_and_summary_cli(

@@ -10,15 +10,9 @@ from typing import Any
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures
+from tests.edit_checks.core import Failure, check_edits, classify_known_failures
 from tests.edit_checks.writer import WRITER_APP, basic_document
-from tests.edit_checks.writer_actions import ACTIONS
-
-# Known product failures keyed by (action_name, check) -> one-line reason.
-# Any listed entry that starts passing fails the suite until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add a comment", "undo"): "comment_add inserts a range annotation without an undo group, leaving two undo steps",
-}
+from tests.edit_checks.writer_actions import ACTIONS, KNOWN_FAILURES
 
 _SEED = 7
 
