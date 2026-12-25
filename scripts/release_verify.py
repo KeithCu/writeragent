@@ -113,26 +113,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     lo_python = args.lo_python.strip()
-    if not lo_python:
-        sys.stderr.write(
-            "error: LO_PYTHON is not set and could not be detected.\n"
-            "  macOS: /Applications/LibreOffice.app/Contents/Resources/python\n"
-            "  Linux: distro python3 with python3-uno installed\n"
-            "  Windows: LibreOffice/program/python.exe\n"
-            "Set LO_PYTHON to LibreOffice's bundled interpreter — not the project .venv.\n"
-        )
-        return 1
-
-    probe_env = _make_uno_env(lo_python, PROJECT_ROOT)
-    probe_cmd = [
-        lo_python,
-        "-c",
-        "from plugin.testing_runner import _ensure_libreoffice_python_path; "
-        "_ensure_libreoffice_python_path(); import officehelper, uno",
-    ]
-    proc = subprocess.run(probe_cmd, cwd=str(PROJECT_ROOT), env=probe_env, check=False)
-    if proc.returncode != 0:
-        print(lo_paths.CHECK_FAIL_MSG % lo_python, file=sys.stderr)
+    if lo_paths.check_lo_python(["--python", lo_python]) != 0:
         return 1
 
     # Tip: keep Windows paths short. The OXT carries tests/ paths over 100 chars, and

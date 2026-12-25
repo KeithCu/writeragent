@@ -17,8 +17,10 @@ and writes a JSON report (never modifies ``.po`` files): stdout lists every stri
 and applies remaining ``suggest`` rows to ``locales/<LOCALE>/LC_MESSAGES/writeragent.po``;
 by default skips rows whose ``current_msgstr`` no longer matches the PO (use
 ``--force-apply-review`` to apply anyway).
-``--execute`` and ``--apply-review`` compile each updated catalog with ``msgfmt``. If it is
-missing or fails, the ``.po`` edits stay saved and the script exits nonzero.
+``--execute`` checks every selected catalog with ``msgfmt``, even when nothing needed translating,
+and ``--apply-review`` checks the one it updated. If ``msgfmt`` is missing or fails, the ``.po``
+edits stay saved and the script exits nonzero. The shipped ``.mo`` files come from
+``scripts/compile_translations.py``.
 """
 
 import argparse
@@ -889,10 +891,10 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
     return updated
 
 
-def _compile_mo(po_path: str) -> bool:
-    """Compile *po_path* to the ``.mo`` beside it; log and return False if ``msgfmt`` is missing or fails."""
+def _check_po(po_path: str) -> bool:
+    """Check that *po_path* compiles, discarding the output; log and return False if ``msgfmt`` is missing or fails."""
     try:
-        proc = subprocess.run(["msgfmt", "-o", po_path.replace(".po", ".mo"), po_path])
+        proc = subprocess.run(["msgfmt", "-o", os.devnull, po_path])
     except OSError as e:
         log.error("msgfmt failed for %s: %s", po_path, e)
         return False
@@ -900,6 +902,12 @@ def _compile_mo(po_path: str) -> bool:
         log.error("msgfmt failed for %s (exit %s)", po_path, proc.returncode)
         return False
     return True
+
+
+def _check_po_files(po_files: List[Tuple[str, str]]) -> bool:
+    """Check every ``(lang, path)`` catalog, so each broken one is logged; return False if any fails."""
+    results = [_check_po(f_path) for _lang, f_path in po_files]
+    return all(results)
 
 
 def translate_batch_worker(texts: List[str], lang: str, model: str, api_key: Optional[str] = None) -> Dict[str, str]:
@@ -1035,7 +1043,7 @@ def main():
         )
         for w in warns:
             print(w, flush=True)
-        if applied and not _compile_mo(str(po_path)):
+        if applied and not _check_po(str(po_path)):
             raise SystemExit(1)
         return
 
@@ -1126,13 +1134,10 @@ def main():
         return
 
     pot_file = load_pot_file()
-    po_files = glob_po_files("locales")
+    po_files = [(lang, f_path) for lang, f_path in glob_po_files("locales") if not args.lang or args.lang == lang]
 
     work_items: List[Tuple[str, str, List[Dict[str, str]]]] = []
     for lang, f_path in po_files:
-        if args.lang and args.lang != lang:
-            continue
-
         log.info(f"Checking {lang}...")
         missing = find_missing_translations(f_path, pot_file)
         if not missing:
@@ -1143,6 +1148,8 @@ def main():
         work_items.append((lang, f_path, missing))
 
     if not work_items:
+        if not _check_po_files(po_files):
+            raise SystemExit(1)
         if not args.skip_initial_status:
             print("\n=== All locales up to date. ===\n")
         return
@@ -1190,13 +1197,10 @@ def main():
                 log.error(f"Batch failed with exception: {e}")
 
     did_update = False
-    msgfmt_failed = False
     for f_path, translations in aggregated.items():
-        if translations:
-            if update_po_file(f_path, translations):
-                did_update = True
-            if not _compile_mo(f_path):
-                msgfmt_failed = True
+        if translations and update_po_file(f_path, translations):
+            did_update = True
+    catalogs_ok = _check_po_files(po_files)
 
     if did_update:
         print("\n=== Post Translation Status ===")
@@ -1207,7 +1211,7 @@ def main():
         f"{rejected_entries} entries rejected.",
         flush=True,
     )
-    if rejected_batches > 0 or msgfmt_failed:
+    if rejected_batches > 0 or not catalogs_ok:
         # Exit nonzero when any batch yields zero accepted translations, or a catalog does not
         # compile, so release builds notice.
         raise SystemExit(1)
