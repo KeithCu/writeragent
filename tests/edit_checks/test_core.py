@@ -184,6 +184,8 @@ def test_check_edits_undo_step_counts_and_undo_cleared_reset() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=two_steps):
         failures_two = check_edits(None, doc_two, app_bad_save, [_edit_line_action(0, "A")])
     assert [f.check for f in failures_two] == ["undo", "save"]
+    assert failures_two[0].chain is False
+    assert failures_two[1].chain is True
     assert "got 2" in failures_two[0].details
 
     # Announced undo clear resets baseline to state after that edit.
@@ -314,6 +316,7 @@ def test_check_edits_undo_allowed_and_classify_known_failures() -> None:
         doc2 = _FakeDoc(["a", "b"])
         f_strict = check_edits(None, doc2, base_app, [_edit_line_action(0, "A")], check_save=False)
         assert [f.check for f in f_strict] == ["undo"]
+        assert f_strict[0].chain is True
 
     known = {("act_a", "undo"): "known limit"}
     assert classify_known_failures(["act_a"], [Failure("undo", "act_a", "empty")], known) == []
@@ -409,6 +412,7 @@ def test_check_edits_skipped_prepare_view_initial_snapshot_and_make_error() -> N
     assert failures[0].check == "landed"
     assert failures[0].action == "broken_make"
     assert "get_content failed" in failures[0].details
+    assert "Traceback (most recent call last):" in failures[0].details
     assert skipped == ["no_target"]
     assert seen_tags == ["view-marker"]
     # Only after-edit and after-undo snapshots ran (initial_snapshot skipped the pre-edit snapshot).
@@ -422,3 +426,34 @@ def test_classify_known_failures() -> None:
     assert len(xpass) == 1 and "XPASS" in xpass[0] and "two undo steps" in xpass[0]
     unexpected = classify_known_failures(["set a cell"], [Failure("save", "set a cell", "lost")], known)
     assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]
+
+
+def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
+    """Writing equal values twice leaves snapshots equal and expects no undo step on the second call."""
+    doc = _FakeDoc(["a", "b"])
+    app = _make_fake_app()
+
+    def idempotent_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if d.lines[args["index"]] == args["value"]:
+            return {"status": "ok"}
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    action = _edit_line_action(0, "A")
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=idempotent_exec):
+        failures = check_edits(None, doc, app, [action, action], check_save=False)
+    assert failures == []
+    assert doc.lines == ["a", "b"]
+
+    # A real change that omits an undo step still fails undo.
+    doc_missing_undo = _FakeDoc(["a", "b"])
+
+    def silent_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=silent_exec):
+        f_missing = check_edits(None, doc_missing_undo, app, [action], check_save=False)
+    assert [f.check for f in f_missing] == ["undo"]

@@ -9,7 +9,8 @@ from __future__ import annotations
 import random
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,10 +23,12 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, App, Call
+from tests.edit_checks.core import Action, App, AppTarget, Call
 from tests.edit_checks.writer_actions import (
+    ACTIONS,
     ACTIONS_BY_NAME,
     Allowed,
+    KNOWN_FAILURES,
     NO_CHANGE,
     WriterSnap,
     all_searchable_texts,
@@ -664,6 +667,31 @@ def _block_text(block: dict[str, Any]) -> Any:
     return ("table", tuple((cname, tuple(_block_text(e) for e in els)) for cname, _cprops, els in block["cells"]))
 
 
+_BREAK_TRANSFER_KEYS = ("BreakType", "PageDescName")
+
+
+def _took_break_from_following(
+    added_block: dict[str, Any],
+    before_next: dict[str, Any],
+    after_next: dict[str, Any],
+) -> bool:
+    """True when *added_block* took BreakType/PageDescName from *before_next*, leaving *after_next* otherwise equal."""
+    if before_next == after_next:
+        return False
+    if {k: v for k, v in before_next.items() if k not in _BREAK_TRANSFER_KEYS} != {
+        k: v for k, v in after_next.items() if k not in _BREAK_TRANSFER_KEYS
+    }:
+        return False
+    for key, empty_vals in (("BreakType", (None, "NONE")), ("PageDescName", (None, ""))):
+        b_val = before_next.get(key)
+        a_val = after_next.get(key)
+        if b_val == a_val:
+            continue
+        if b_val in empty_vals or a_val not in empty_vals or added_block.get(key) != b_val:
+            return False
+    return True
+
+
 def _body_fits(before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]], allowed: Allowed) -> bool:
     """True when *after* is reachable from *before* within ``(replaced, added, removed)`` block edits."""
     m, n = len(before), len(after)
@@ -689,6 +717,13 @@ def _body_fits(before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]
                 nxt = (r, a + 1, d)
                 if i > frontier.get(nxt, -1):
                     frontier[nxt] = i
+                if i < m:
+                    # Inserting before a block with a page break transfers BreakType/PageDescName onto the new block.
+                    for k in range(1, allowed.added - a + 1):
+                        if j + k < n and _took_break_from_following(after[j], before[i], after[j + k]):
+                            nxt_k = (r, a + k, d)
+                            if i + 1 > frontier.get(nxt_k, -1):
+                                frontier[nxt_k] = i + 1
             if i < m and d < allowed.removed:
                 nxt = (r, a, d + 1)
                 if i + 1 > frontier.get(nxt, -1):
@@ -1487,6 +1522,26 @@ def basic_document(doc: Any) -> None:
     footer_text.insertTextContent(footer_text.getEnd(), page_num, False)
 
     doc.getUndoManager().clear()
+
+
+@contextmanager
+def open_basic_writer(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
+    """Open a fresh Writer document, build ``basic_document``, and yield ``(doc, reset)``."""
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        def _reset() -> None:
+            basic_document(doc)
+
+        _reset()
+        yield doc, _reset
+
+
+WRITER_TARGET: AppTarget[WriterSnap, Allowed] = AppTarget(
+    name="writer",
+    app=WRITER_APP,
+    actions=ACTIONS,
+    known_failures=KNOWN_FAILURES,
+    open_doc=open_basic_writer,
+)
 
 
 # --- Starter Writer actions -------------------------------------------------

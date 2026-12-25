@@ -665,3 +665,29 @@ def test_delete_paragraph_allows_formatted_prev_and_skips_lists() -> None:
     assert call.landed(doc, _snap([copy.deepcopy(bold_prev)]))
     # Dropping bold on the preceding paragraph fails landed.
     assert not call.landed(doc, _snap([_para("Has bold word.")]))
+
+
+def test_add_paragraph_start_and_end_reuse_empty_edge_paragraph() -> None:
+    """Empty first or last paragraphs are replaced in place (replaced=1, added=0) instead of adding a block."""
+    doc = _snap([_para(""), _para("Middle body text."), _para("")])
+
+    start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
+    assert start_call is not None
+    assert start_call.allowed == Allowed(replaced=1)
+    start_text = start_call.args["content"].removeprefix("<p>").removesuffix("</p>")
+    assert start_call.landed(doc, _snap([_para(start_text), _para("Middle body text."), _para("")]))
+    assert not start_call.landed(doc, _snap([_para(start_text), _para(""), _para("Middle body text."), _para("")]))
+
+    end_call = ACTIONS_BY_NAME["add a paragraph at the end"].make(doc, random.Random(0))
+    assert end_call is not None
+    assert end_call.allowed == Allowed(replaced=1)
+    end_text = end_call.args["content"].removeprefix("<p>").removesuffix("</p>")
+    assert end_call.landed(doc, _snap([_para(""), _para("Middle body text."), _para(end_text)]))
+    assert not end_call.landed(doc, _snap([_para(""), _para("Middle body text."), _para(""), _para(end_text)]))
+
+    # Non-empty edge paragraphs still expect an added block.
+    non_empty = _snap([_para("First."), _para("Last.")])
+    start_non_empty = ACTIONS_BY_NAME["add a paragraph at the start"].make(non_empty, random.Random(0))
+    end_non_empty = ACTIONS_BY_NAME["add a paragraph at the end"].make(non_empty, random.Random(0))
+    assert start_non_empty is not None and start_non_empty.allowed == Allowed(added=1)
+    assert end_non_empty is not None and end_non_empty.allowed == Allowed(added=1)
