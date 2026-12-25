@@ -354,7 +354,7 @@ class _Rewriter(ast.NodeTransformer):
         shapes = tuple(_shape(target) for target in node.targets)
         node.targets = [self.visit(target) for target in node.targets]
         if len(shapes) == 1 and _is_flat_display(node.value, shapes[0]):
-            return node  # each part is an expression of the script, so it is checked already
+            return node  # each part is bound as a plain assignment would bind it, so it needs no further check
         if len(shapes) == 1 and shapes[0]:
             node.value = self._call("unpack", node.value, self._constant(shapes[0], node), at=node.value)
         elif any(shapes):
