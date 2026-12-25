@@ -325,6 +325,7 @@ def test_run_python_monaco_reopen_refuses_second_run():
 
     def fake_launch1(_ctx, *, exe, load_message, on_save, on_closed=None):
         captured1["on_save"] = on_save
+        captured1["load_message"] = load_message
         return True
 
     def fake_launch2(_ctx, *, exe, load_message, on_save, on_closed=None):
@@ -367,6 +368,8 @@ def test_run_python_monaco_reopen_refuses_second_run():
                         res1 = on_save1("result = 2", False, None, "run")
                         assert isinstance(res1, DeferredEditorResult)
                         mock_execute.assert_not_called()
+                        # The run flag and the editor session's target hold the same document key.
+                        assert pr._monaco_run_in_flight == {captured1["load_message"]["doc_uid"]}
 
                         # Second closure, action "run", returns error frame and must not call start_native_script_run again
                         with patch.object(pr, "start_native_script_run") as mock_run:

@@ -668,6 +668,9 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
     show_binding = ScriptFacts.from_source(initial_code).needs_data_binding(doc=doc)
     session_doc_url = document_scripts_identity(doc)
     # The one document key: the run flag below and the editor session's target both use it.
+    # It needs no fallback: LibreOffice gives every document model a RuntimeUID when it is constructed
+    # (IMPL_SfxBaseModel_DataContainer, sfx2/source/doc/sfxbasemodel.cxx), so only test doubles have an
+    # empty one, and those share one key.
     doc_uid = get_runtime_uid(doc)
 
     def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
