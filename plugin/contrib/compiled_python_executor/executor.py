@@ -186,7 +186,6 @@ class Runner:
             # The thread only waits and marks the run's time as up, so it touches no object of the host.
             watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             watchdog.start()
-            # Set after the start, which can fail: a slot holding a thread that never ran would leave every later run unwatched.
             self._watchdog = watchdog
         elif self._next_look is None or self._next_look > deadline:
             self._changed.notify()

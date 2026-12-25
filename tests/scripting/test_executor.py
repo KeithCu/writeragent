@@ -1971,6 +1971,7 @@ def test_run_after_the_watchdog_died_before_its_first_look_has_a_time_limit() ->
         watchdog = ex.runner._watchdog
         assert watchdog is not None
         watchdog.join(5)
+        assert not watchdog.is_alive()
     finally:
         threading.settrace(old_hook)
     ex.timeout = 0.1
