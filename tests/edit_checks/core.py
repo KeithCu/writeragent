@@ -143,7 +143,8 @@ def run_with_fault(
         )
 
 
-def _undo_titles(um: Any) -> tuple[str, ...]:
+def undo_titles(um: Any) -> tuple[str, ...]:
+    """Return the undo stack titles from *um*, newest first."""
     return tuple(um.getAllUndoActionTitles() or ())
 
 
@@ -178,7 +179,7 @@ def check_edits(
 
     um = doc.getUndoManager()
     undo_base = current
-    titles_before = _undo_titles(um)
+    titles_before = undo_titles(um)
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
@@ -202,7 +203,7 @@ def check_edits(
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
         after = app.snapshot(doc)
-        titles_after = _undo_titles(um)
+        titles_after = undo_titles(um)
 
         if result.get("status") == "error":
             problems: list[str] = []

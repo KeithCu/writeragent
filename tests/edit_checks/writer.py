@@ -1386,3 +1386,83 @@ WRITER_ACTIONS: tuple[Action[WriterSnap, Allowed], ...] = (
     ADD_COMMENT,
     REFUSED_CALL,
 )
+
+
+def sample_writer_snapshot() -> WriterSnap:
+    """Pure-Python Writer snapshot matching ``basic_document`` so unit tests can call every action without LibreOffice."""
+
+    def para(text: str, style: str = "Text body", *, list_label: str = "", numbering: str = "") -> dict[str, Any]:
+        return {
+            "text": text,
+            "ParaStyleName": style,
+            "NumberingStyleName": numbering,
+            "NumberingLevel": 0 if (list_label or numbering) else None,
+            "ListLabelString": list_label,
+            "PageDescName": None,
+            "PageNumberOffset": None,
+            "BreakType": "NONE",
+            "runs": [("text", (), text)] if text else [],
+            "anchored": [],
+        }
+
+    def table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
+        return {
+            "table_name": name,
+            "rows": 2,
+            "cols": 2,
+            "cell_names": tuple(cname for cname, _txt in cells),
+            "Width": 10000,
+            "HoriOrient": 6,
+            "RepeatHeadline": False,
+            "HeaderRowCount": 0,
+            "TableColumnSeparators": (),
+            "BreakType": "NONE",
+            "PageDescName": None,
+            "cells": [(cname, {}, [para(txt, "Standard")]) for cname, txt in cells],
+        }
+
+    body: list[dict[str, Any]] = [
+        para("Project Charter", "Heading 1"),
+        para("Overview", "Heading 2"),
+        para("The vendor delivers quartz hardware on schedule."),
+        para("Every quartz milestone follows standard billing."),
+        para("Confidentiality survives termination of this contract."),
+        para("Closing notes summarize the deliverables."),
+        para("First bullet item", "Standard", list_label="•", numbering="List 1"),
+        para("Second bullet item", "Standard", list_label="•", numbering="List 1"),
+        para("First numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Second numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
+        table("ScheduleTable", (("A1", "Task"), ("B1", "Owner"), ("A2", "Design"), ("B2", "Nora"))),
+        para("Bridge paragraph between tables."),
+        table("BudgetTable", (("A1", "Item"), ("B1", "Cost"), ("A2", "Hosting"), ("B2", "Fifty"))),
+        para("Signed by both parties."),
+    ]
+    content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
+    return {
+        "body": body,
+        "first_page_style": "Standard",
+        "get_content": lambda: {"status": "ok", "content": content_html},
+        "parts": {
+            "header": {
+                "on": {"Standard": True},
+                "regions": {"Standard/HeaderText": [para("Charter Header Banner", "Header")]},
+                "objects": {},
+            },
+            "footer": {
+                "on": {"Standard": True},
+                "regions": {"Standard/FooterText": [para("Charter Footer Notice", "Footer")]},
+                "objects": {},
+            },
+            "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
+            "notes": [("Footnotes", "1", [para("Net thirty days from invoice.", "Footnote")])],
+            "comments": [("Alice", "Check duration", False, "survives termination", True)],
+            "bookmarks": {},
+            "sections": [],
+            "frames": [],
+            "graphics": [],
+            "embedded": [],
+            "shapes": (),
+            "indexes": 0,
+            "redlines": 0,
+        },
+    }

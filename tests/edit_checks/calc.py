@@ -2174,3 +2174,135 @@ CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     ADD_COMMENT,
     ADD_NAME,
 )
+
+
+def sample_calc_snapshot() -> CalcSnap:
+    """Pure-Python Calc snapshot matching ``build_basic_document`` so unit tests can call every action without LibreOffice."""
+
+    def look(**overrides: Any) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "CellStyle": "Default",
+            "CharFontName": "Liberation Sans",
+            "CharHeight": 10.0,
+            "CharWeight": 100.0,
+            "CharPosture": "NONE",
+            "CharUnderline": 0,
+            "CharColor": -1,
+            "CellBackColor": -1,
+            "IsCellBackgroundTransparent": True,
+            "HoriJustify": 0,
+            "VertJustify": 0,
+            "IsTextWrapped": False,
+            "borders": ((0, 0), (0, 0), (0, 0), (0, 0)),
+            "number_format": "General",
+        }
+        base.update(overrides)
+        return base
+
+    def cell(formula: str, data: Any, shown: str, *, cell_type: str = "VALUE", **look_overrides: Any) -> dict[str, Any]:
+        return {
+            "formula": formula,
+            "data": data,
+            "type": cell_type,
+            "error": 0,
+            "shown": shown,
+            "array": None,
+            "look": look(**look_overrides),
+        }
+
+    def empty_sheet(used: str, cells: dict[str, dict[str, Any]], **extra: Any) -> dict[str, Any]:
+        sheet: dict[str, Any] = {
+            "used": used,
+            "cells": cells,
+            "merges": [],
+            "col_widths": [(0, 4000)],
+            "default_width": 2258,
+            "row_heights": [(0, None)],
+            "hidden_rows": [],
+            "filtered_rows": [],
+            "hidden_cols": [],
+            "validation": [],
+            "print_areas": [],
+            "conditional": [],
+            "filter": None,
+            "comments": [],
+            "shapes": [],
+            "charts": [],
+            "pivots": [],
+        }
+        sheet.update(extra)
+        return sheet
+
+    sales = empty_sheet(
+        "A1:I6",
+        {
+            "A1": cell("Item", "Item", "Item", cell_type="TEXT", CharWeight=150.0),
+            "B1": cell("Qty", "Qty", "Qty", cell_type="TEXT"),
+            "C1": cell("Price", "Price", "Price", cell_type="TEXT"),
+            "D1": cell("Total", "Total", "Total", cell_type="TEXT"),
+            "E1": cell("=SUM(D2:D4)", 20.5, "20.5", cell_type="FORMULA"),
+            "F1": cell("Sales board", "Sales board", "Sales board", cell_type="TEXT"),
+            "A2": cell("Apples", "Apples", "Apples", cell_type="TEXT"),
+            "B2": cell("3", 3.0, "3"),
+            "C2": cell("1.5", 1.5, "1.5", CellBackColor=0xFFFF00, IsCellBackgroundTransparent=False),
+            "D2": cell("=B2*C2", 4.5, "4.5", cell_type="FORMULA", CellStyle="Result"),
+            "I2": cell("Note", "Note", "Note", cell_type="TEXT"),
+            "A3": cell("Pears", "Pears", "Pears", cell_type="TEXT"),
+            "B3": cell("5", 5.0, "5"),
+            "C3": cell("2", 2.0, "2"),
+            "D3": cell("=B3*C3", 10.0, "10", cell_type="FORMULA"),
+            "F3": cell("Region", "Region", "Region", cell_type="TEXT"),
+            "G3": cell("Score", "Score", "Score", cell_type="TEXT"),
+            "A4": cell("Plums", "Plums", "Plums", cell_type="TEXT"),
+            "B4": cell("2", 2.0, "2"),
+            "C4": cell("3", 3.0, "3"),
+            "D4": cell("=B4*C4", 6.0, "6", cell_type="FORMULA"),
+            "F4": cell("East", "East", "East", cell_type="TEXT"),
+            "G4": cell("10", 10.0, "10"),
+            "A5": cell("007", "007", "007", cell_type="TEXT"),
+            "F5": cell("West", "West", "West", cell_type="TEXT"),
+            "G5": cell("20", 20.0, "20"),
+            "F6": cell("East", "East", "East", cell_type="TEXT"),
+            "G6": cell("30", 30.0, "30"),
+        },
+        merges=["F1:G1"],
+        hidden_rows=[9],
+        filtered_rows=[4],
+        filter={"range": "F3:G6", "has_header": True, "criteria": [(0, "EQUAL", "East")]},
+        comments=[{"cell": "A2", "author": "", "text": "Check apples"}],
+        charts=[{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 3)]}],
+    )
+    costs = empty_sheet(
+        "A1:D3",
+        {
+            "A1": cell("Item", "Item", "Item", cell_type="TEXT"),
+            "B1": cell("Cost", "Cost", "Cost", cell_type="TEXT"),
+            "C1": cell("=Sales.E1", 20.5, "20.5", cell_type="FORMULA"),
+            "D1": cell("=SUM(Sales.D1:E4)", 20.5, "20.5", cell_type="FORMULA"),
+            "A2": cell("Apples", "Apples", "Apples", cell_type="TEXT"),
+            "B2": cell("0.4", 0.4, "0.4", CharWeight=150.0, CellBackColor=0xFF0000, IsCellBackgroundTransparent=False),
+            "A3": cell("Pears", "Pears", "Pears", cell_type="TEXT"),
+            "B3": cell("0.6", 0.6, "0.6"),
+        },
+        comments=[{"cell": "B2", "author": "", "text": "Cost note"}],
+    )
+    summary = empty_sheet(
+        "A1:A2",
+        {
+            "A1": cell("=Sales.E1", 20.5, "20.5", cell_type="FORMULA"),
+            "A2": cell("=Costs.B2+Costs.B3", 1.0, "1", cell_type="FORMULA"),
+        },
+    )
+    return {
+        "sheets": [
+            {"name": "Sales", "visible": True, "protected": False},
+            {"name": "Costs", "visible": True, "protected": False},
+            {"name": "Summary", "visible": True, "protected": False},
+        ],
+        "names": [
+            {"scope": "global", "name": "QtyBlock", "content": "$Sales.$B$2:$B$4", "base": ("Sales", 0, 0)},
+            {"scope": "Sales", "name": "LocalQty", "content": "$Sales.$B$2", "base": ("Sales", 0, 0)},
+        ],
+        "databases": [{"name": "SalesData", "area": ("Sales", 0, 0, 3, 3), "auto_filter": True}],
+        "by_sheet": {"Sales": sales, "Costs": costs, "Summary": summary},
+    }
