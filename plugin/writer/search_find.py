@@ -724,6 +724,25 @@ def _only_in_index_message(subject: str) -> str:
     )
 
 
+def _first_pass_count(body: Any, hits: list[Any]) -> int:
+    """Number of distinct ranges in *hits* that the first search pass found.
+
+    Each pass lists its hits in document order, so a hit that starts before the previous one
+    belongs to a later, looser pass over the same text.
+    """
+    count = 0
+    prev = None
+    for hit in hits:
+        if prev is not None:
+            if same_range(hit, prev):
+                continue
+            if _starts_before(body, hit, prev):
+                break
+        count += 1
+        prev = hit
+    return count
+
+
 def _find_literal_outside_indexes(
     doc: Any,
     search_string: str,
@@ -736,7 +755,7 @@ def _find_literal_outside_indexes(
     Uses the same index rule as ``find_replaceable_ranges``: when a tighter pass matches only
     inside an index, returns no hits with that tighter mode so a looser pass cannot jump to
     merely similar body text. ``mode.skipped_index_matches`` records how many distinct index
-    ranges were passed over (on both hit and index-only returns).
+    ranges were passed over by the first pass that met any (on both hit and index-only returns).
     """
     if not match_location.document_has_indexes(doc):
         return find_literal_ranges(doc, search_string, case_sensitive=case_sensitive, limit=limit)
@@ -746,14 +765,13 @@ def _find_literal_outside_indexes(
     def keep(found: Any) -> bool:
         if _outside_indexes(found):
             return True
-        if not any(same_range(found, prev) for prev in skipped_ranges):
-            skipped_ranges.append(found)
+        skipped_ranges.append(found)
         return False
 
     hits, mode = find_literal_ranges(
         doc, search_string, case_sensitive=case_sensitive, limit=limit, keep=keep
     )
-    skipped = len(skipped_ranges)
+    skipped = _first_pass_count(doc.getText(), skipped_ranges)
     first_mode = match_modes(search_string, case_sensitive)[0]
     if hits:
         if mode != first_mode or mode.decoded_entities:

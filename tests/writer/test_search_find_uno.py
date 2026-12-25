@@ -17,7 +17,7 @@ from plugin.tests.testing_utils import TestingFactory, native_writer_tool_contex
 from plugin.writer.edit_locks import enclosing_index
 from plugin.writer.page import PageInsertBreak
 from plugin.writer.search import SearchInDocument
-from plugin.writer.search_find import find_anchor_span, find_first_range
+from plugin.writer.search_find import find_anchor_span, find_first_range, find_occurrence_range
 from plugin.writer.specialized.comments import AddComment
 from plugin.writer.specialized.embedded import EmbeddedInsert
 from plugin.writer.specialized.fields import FieldsInsert
@@ -276,3 +276,22 @@ def test_comment_on_field_heading_counts_skipped_toc_row_once_uno(ctx: Any, doc:
     oor = AddComment().execute(tctx, content="Nope", search="Budget plan Ann Lee", occurrence=5, author="WA")
     assert oor["status"] == "error" and oor.get("code") == "OCCURRENCE_OUT_OF_RANGE", oor
     assert "skipped 1 match in a table of contents / index" in oor["message"], oor
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_skipped_index_count_uses_first_pass_only_uno(ctx: Any, doc: Any) -> None:
+    """Skipped index matches count only the first pass's rows, not extra rows from looser passes."""
+    reset_body(doc, ctx, "Budget plan ", "BUDGET plan ", "Budget plan ", "Body text.")
+    paras = body_paragraphs(doc.getText())
+    for para in paras[:3]:
+        para.setPropertyValue("ParaStyleName", "Heading 1")
+        _insert_author_field(doc, doc.getText(), para.getEnd(), "Ann Lee")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+
+    hit, mode = find_occurrence_range(doc, "Budget plan Ann Lee")
+    assert hit is not None
+    assert enclosing_index(hit) is None
+    assert mode.skipped_index_matches == 2, mode

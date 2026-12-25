@@ -14,6 +14,7 @@ from plugin.writer.search_normalize import (
     normalize_search_string_for_find,
     prepare_old_content,
 )
+from plugin.writer import search_find
 from plugin.writer.search_find import (
     _compare_normalize_with_spans,
     _paragraph_matches_part,
@@ -597,3 +598,20 @@ def test_occurrence_and_first_range_skip_index_hits_and_error_when_only_in_index
             with pytest.raises(MatchOnlyInIndex) as exc_info:
                 find_first_range(doc, "Table of Contents")
             assert exc_info.value.mode.skipped_index_matches == 1
+
+
+def test_skipped_index_hits_are_not_compared_pairwise():
+    toc_hits = [MagicMock(name=f"toc{i}") for i in range(6)]
+    body_hit = MagicMock(name="body")
+    for hit in (*toc_hits, body_hit):
+        hit.getString.return_value = "Budget plan"
+    doc = MagicMock()
+    doc.getDocumentIndexes.return_value.hasElements.return_value = True
+    doc.findFirst.return_value = toc_hits[0]
+    doc.findNext.side_effect = [*toc_hits[1:], body_hit]
+    with patch("plugin.writer.edit_locks.enclosing_index", side_effect=lambda r: MagicMock() if r in toc_hits else None), \
+         patch.object(search_find, "uno_same", return_value=False), \
+         patch.object(search_find, "same_range", wraps=search_find.same_range) as spy:
+        found, mode = search_find.find_occurrence_range(doc, "Budget plan")
+    assert found is body_hit and mode.skipped_index_matches == 6
+    assert spy.call_count < len(toc_hits)
