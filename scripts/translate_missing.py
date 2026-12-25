@@ -32,6 +32,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import string
 import subprocess
 import sys
 import time
@@ -260,9 +261,27 @@ def _parse_json_array(content: str, expected_len: Optional[int] = None) -> Optio
     return data
 
 
-def extract_placeholders(text: str) -> Counter[str]:
+def _extract_placeholders(text: str) -> Counter[str]:
     """Return a multiset of Python brace and printf placeholder tokens in ``text``."""
     return Counter(m.group(1) for m in _PLACEHOLDER_RE.finditer(text) if m.group(1))
+
+
+def _braces_parse(text: str) -> bool:
+    """True when ``str.format`` accepts the brace syntax of ``text``."""
+    try:
+        list(string.Formatter().parse(text))
+    except ValueError:
+        return False
+    return True
+
+
+def placeholder_mismatch(msgid: str, msgstr: str) -> bool:
+    """True when ``msgstr`` changes the placeholders of ``msgid`` (their order is not checked) or breaks its braces."""
+    wanted = _extract_placeholders(msgid)
+    if wanted != _extract_placeholders(msgstr):
+        return True
+    has_fields = any(token.startswith("{") for token in wanted)
+    return has_fields and _braces_parse(msgid) and not _braces_parse(msgstr)
 
 
 def _resolve_api_key(api_key: Optional[str]) -> Optional[str]:
@@ -401,15 +420,14 @@ def call_translate_batch(
             log.error("Translate entry rejected (%s): empty translation for %r", target_lang, source)
             validated.append(None)
             continue
-        src_placeholders = extract_placeholders(source)
-        dst_placeholders = extract_placeholders(translated)
-        if src_placeholders != dst_placeholders:
+        if placeholder_mismatch(source, translated):
             log.error(
-                "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s)",
+                "Translate entry rejected (%s): placeholder mismatch for %r (expected %s, got %s in %r)",
                 target_lang,
                 source,
-                dict(src_placeholders),
-                dict(dst_placeholders),
+                dict(_extract_placeholders(source)),
+                dict(_extract_placeholders(translated)),
+                translated,
             )
             validated.append(None)
             continue
@@ -512,7 +530,7 @@ def _validate_review_suggestion(
         return "Suggest action missing non-empty suggestion."
 
     if clean_sug and not orig.get("msgid_plural"):
-        if extract_placeholders(orig["msgid"]) != extract_placeholders(clean_sug):
+        if placeholder_mismatch(orig["msgid"], clean_sug):
             return "Suggested translation has mismatched placeholders."
 
     return clean_sug, clean_pl
@@ -892,9 +910,9 @@ def update_po_file(po_file: str, translations_dict: Dict[str, str]) -> bool:
 
 
 def _check_po(po_path: str) -> bool:
-    """Check that *po_path* compiles, discarding the output; log and return False if ``msgfmt`` is missing or fails."""
+    """Check that *po_path* passes ``msgfmt -c``, discarding the output; log and return False if ``msgfmt`` is missing or fails."""
     try:
-        proc = subprocess.run(["msgfmt", "-o", os.devnull, po_path])
+        proc = subprocess.run(["msgfmt", "-c", "-o", os.devnull, po_path])
     except OSError as e:
         log.error("msgfmt failed for %s: %s", po_path, e)
         return False
