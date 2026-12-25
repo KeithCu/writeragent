@@ -44,7 +44,6 @@ from tests.testing_utils import reset_native_doc
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
     ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
-    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
 
@@ -55,7 +54,6 @@ _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_text_007", "undo"): ("by_sheet.Sales.cells.H1: '<absent>' -> {'formula': '',",),
     ("sheet_copy", "neighbours"): ("by_sheet.CostsCopy.cells.C1.", "by_sheet.CostsCopy.cells.D1."),
-    ("sheet_copy", "undo"): ("expected 1 undo step, got 2 (",),
     ("sheet_delete", "undo"): (
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",
