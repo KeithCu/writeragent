@@ -2763,7 +2763,7 @@ msgid ""
 "the tunnel token could not be read (keyring locked?). Unlock it, then stop "
 "and start the MCP server."
 msgstr ""
-"no s'ha pogut llegir el testimoni del túnel (el porta-claus està blocat?). "
+"no s'ha pogut llegir el token del túnel (el porta-claus està blocat?). "
 "Desbloqueu-lo i, a continuació, atureu i inicieu el servidor MCP."
 
 #: plugin/mcp_server/tunnel.py
@@ -5819,7 +5819,7 @@ msgid ""
 "Bearer token. Settings OK stores it in the system keyring when one is "
 "available, otherwise in writeragent.json."
 msgstr ""
-"Testimoni de portador (Bearer token). En prémer D'acord, es desa a l'anell "
+"Token de portador (Bearer token). En prémer D'acord, es desa a l'anell "
 "de claus del sistema si n'hi ha un de disponible; altrament, es desa a "
 "writeragent.json."
 

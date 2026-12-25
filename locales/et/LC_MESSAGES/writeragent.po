@@ -4877,7 +4877,7 @@ msgstr "Muuda seadistust (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Muuda lisamärke:"
+msgstr "Muuda lisatokeneid:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -4909,7 +4909,7 @@ msgstr "Olemid"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Suurenda märkide maksimumarvu:"
+msgstr "Suurenda tokenite maksimumarvu:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
@@ -4961,7 +4961,7 @@ msgstr "Võtmefraasid"
 
 #: plugin/xdl_strings.py
 msgid "Max Tokens:"
-msgstr "Maksimaalne märkide arv:"
+msgstr "Maksimaalne tokenite arv:"
 
 #: plugin/xdl_strings.py
 msgid "Message"
@@ -5563,7 +5563,7 @@ msgid ""
 msgstr ""
 "Saadetavate lausete arv LLM-i päringu kohta (1–8). 1 (vaikimisi) on kõige "
 "töökindlam; suuremad väärtused on kiiremad ja odavamad, kuid võivad ületada "
-"märgipiiranguid või põhjustada mudeli vigu."
+"tokenipiiranguid või põhjustada mudeli vigu."
 
 msgid "Concurrent requests"
 msgstr "Samaaegsed päringud"

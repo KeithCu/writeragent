@@ -4898,7 +4898,7 @@ msgstr "Muokkaa asetuksia (JSON)…"
 
 #: plugin/xdl_strings.py
 msgid "Edit extra tokens:"
-msgstr "Muokkaa lisätunnisteita:"
+msgstr "Muokkaa lisätokeneita:"
 
 #: plugin/xdl_strings.py
 msgid "Edit search query"
@@ -4930,7 +4930,7 @@ msgstr "Entiteetit"
 
 #: plugin/xdl_strings.py
 msgid "Extend max tokens:"
-msgstr "Laajenna enimmäistunnisteita:"
+msgstr "Laajenna enimmäistokeneita:"
 
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
@@ -5589,7 +5589,7 @@ msgid ""
 msgstr ""
 "Lähetettävien lauseiden määrä per LLM-pyyntö (1–8). 1 (oletus) on "
 "luotettavin; suuremmat arvot ovat nopeampia ja halvempia, mutta voivat "
-"ylittää tunnisterajat tai aiheuttaa mallivirheitä."
+"ylittää tokenirajat tai aiheuttaa mallivirheitä."
 
 msgid "Concurrent requests"
 msgstr "Samanaikaiset pyynnöt"
