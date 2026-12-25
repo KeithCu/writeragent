@@ -20,6 +20,7 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import CheckName, Failure, check_edits
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
 from tests.edit_checks.writer import (
+    ADD_COMMENT,
     Allowed,
     REPLACE_WORD,
     SET_HEADER_TEXT,
@@ -480,11 +481,12 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     assert writer_differences(before, shifted, Allowed(replaced=1)) != []
     assert writer_differences(before, shifted, Allowed(added=1, removed=1)) == []
 
-    # Dynamic fields (including count/FileName), footnote shifts, duplicated header shapes, and hoisted first page style.
+    # Dynamic fields (including Chapter, count, and FileName), footnote shifts, duplicated header shapes, and hoisted first page style.
     b1 = _raw_para(
-        "Page 1 words10 file /tmp/a.odt note1",
+        "Page 1 ch Alpha words10 file /tmp/a.odt note1",
         [
             ("TextField", ("PageNumber",), "1", (("Offset", 0),)),
+            ("TextField", ("Chapter",), "Alpha", ()),
             ("TextField", ("CharacterCount",), "10", ()),
             ("TextField", ("FileName",), "/tmp/a.odt", ()),
             ("Footnote", "1", "Body A"),
@@ -497,9 +499,10 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     )
     b2_cover = _raw_para("Cover", pdesc="First Page", poffset=3)
     b2_shifted = _raw_para(
-        "Page 2 words42 file /tmp/b.odt note2",
+        "Page 2 ch AlphaEdited words42 file /tmp/b.odt note2",
         [
             ("TextField", ("PageNumber",), "2", (("Offset", 0),)),
+            ("TextField", ("Chapter",), "AlphaEdited", ()),
             ("TextField", ("CharacterCount",), "42", ()),
             ("TextField", ("FileName",), "/tmp/b.odt", ()),
             ("Footnote", "2", "Body A"),
@@ -516,9 +519,10 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
 
     # Changing footnote text is still caught.
     b2_bad_fn = _raw_para(
-        "Page 2 words42 file /tmp/b.odt note2",
+        "Page 2 ch AlphaEdited words42 file /tmp/b.odt note2",
         [
             ("TextField", ("PageNumber",), "2", (("Offset", 0),)),
+            ("TextField", ("Chapter",), "AlphaEdited", ()),
             ("TextField", ("CharacterCount",), "42", ()),
             ("TextField", ("FileName",), "/tmp/b.odt", ()),
             ("Footnote", "2", "Body CHANGED"),
@@ -624,15 +628,75 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     bad_added["body"][1]["text"] = "Corrupted text"
     assert writer_save_differences([open_0, open_1], init_docx, bad_added) != []
 
-    # Save (a): two adjacent tables merged in .docx in both initial_saved and final_saved.
-    t1 = _pure_table("T1", [("A1", "x"), ("B1", "y")])
-    t2 = _pure_table("T2", [("A1", "p"), ("B1", "q")])
-    t12 = _pure_table("T1", [("A1", "x"), ("B1", "y"), ("A2", "p"), ("B2", "q")])
+    # Save (a): two adjacent tables merged in .docx — both untouched edit elsewhere and editing cell B1 -> B2.
+    t1 = _pure_table("T1", [("A1", ""), ("B1", "")])
+    t2 = _pure_table("T2", [("A1", ""), ("B1", "")])
+    t2_ed = _pure_table("T2", [("A1", ""), ("B1", "CellVal 141")])
+    t1_ed = _pure_table("T1", [("A1", "CellVal 252"), ("B1", "")])
+    t12 = _pure_table("T1", [("A1", ""), ("B1", ""), ("A2", ""), ("B2", "")])
+    t12_ed_b2 = _pure_table("T1", [("A1", ""), ("B1", ""), ("A2", ""), ("B2", "CellVal 141")])
+    t12_ed_both = _pure_table("T1", [("A1", "CellVal 252"), ("B1", ""), ("A2", ""), ("B2", "CellVal 141")])
     assert writer_save_differences(
         [_pure_snap([_pure_para("Bravo"), t1, t2]), _pure_snap([_pure_para("BravoX"), t1, t2])],
         _pure_snap([_pure_para("Bravo"), t12]),
         _pure_snap([_pure_para("BravoX"), t12]),
     ) == []
+    assert writer_save_differences(
+        [_pure_snap([_pure_para("Bravo"), t1, t2]), _pure_snap([_pure_para("Bravo"), t1, t2_ed])],
+        _pure_snap([_pure_para("Bravo"), t12]),
+        _pure_snap([_pure_para("Bravo"), t12_ed_b2]),
+    ) == []
+    # Save (b): both adjacent tables edited in one chain (two blocks changed in open, one merged table in .docx).
+    assert writer_save_differences(
+        [_pure_snap([_pure_para("Bravo"), t1, t2]), _pure_snap([_pure_para("Bravo"), t1_ed, t2_ed])],
+        _pure_snap([_pure_para("Bravo"), t12]),
+        _pure_snap([_pure_para("Bravo"), t12_ed_both]),
+    ) == []
+    assert writer_save_differences(
+        [_pure_snap([_pure_para("Bravo"), t1, t2]), _pure_snap([_pure_para("Bravo"), t1_ed, t2_ed])],
+        _pure_snap([_pure_para("Bravo"), t12]),
+        _pure_snap([_pure_para("Bravo"), t12_ed_b2]),
+    ) != []
+
+    # Save (c): header holds a Chapter/TableCount field altered by .docx export, and First Page renamed to Standard.
+    ch_hdr_open_0 = _pure_snap(
+        [_pure_para("Body")],
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Head \x00field:Chapter\x00")]}},
+    )
+    ch_hdr_open_1 = _pure_snap(
+        [_pure_para("Body")],
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_pure_para("Updated header 1234")]}},
+    )
+    ch_hdr_docx_0 = _pure_snap(
+        [_pure_para("Body")],
+        header={
+            "on": {"Standard": True},
+            "regions": {"Standard/HeaderText": [_pure_para("Head \x00field:GetReference,GetReference\x00")]},
+        },
+    )
+    assert writer_save_differences([ch_hdr_open_0, ch_hdr_open_1], ch_hdr_docx_0, ch_hdr_open_1) == []
+    assert writer_save_differences([ch_hdr_open_0, ch_hdr_open_1], ch_hdr_docx_0, ch_hdr_docx_0) != []
+
+    # Save (d): replace_word in a paragraph holding a Chapter field that .docx reloads as GetReference.
+    ch_body_o0 = _pure_snap([_pure_para("Bravo two \x00field:Chapter\x00")])
+    ch_body_o1 = _pure_snap([_pure_para("BravoEdited876 two \x00field:Chapter\x00")])
+    ch_body_s0 = _pure_snap([_pure_para("Bravo two \x00field:GetReference,GetReference\x00")])
+    ch_body_s1 = _pure_snap([_pure_para("BravoEdited876 two \x00field:GetReference,GetReference\x00")])
+    ch_body_wrong = _pure_snap([_pure_para("WrongWord two \x00field:GetReference,GetReference\x00")])
+    assert writer_save_differences([ch_body_o0, ch_body_o1], ch_body_s0, ch_body_s1) == []
+    assert writer_save_differences([ch_body_o0, ch_body_o1], ch_body_s0, ch_body_s0) != []
+    assert writer_save_differences([ch_body_o0, ch_body_o1], ch_body_s0, ch_body_wrong) != []
+
+    # Save (position): an added block saved at the wrong position fails save.
+    pos_diffs = writer_save_differences(
+        [
+            _pure_snap([_pure_para("One"), _pure_para("Two"), _pure_para("Three")]),
+            _pure_snap([_pure_para("One"), _pure_para("New"), _pure_para("Two"), _pure_para("Three")]),
+        ],
+        _pure_snap([_pure_para("One"), _pure_para("Two"), _pure_para("Three")]),
+        _pure_snap([_pure_para("One"), _pure_para("Two"), _pure_para("Three"), _pure_para("New")]),
+    )
+    assert pos_diffs == ["body position 'One' -> 'Three'"], pos_diffs
 
     # Save (b): .docx renames First Page header to Standard/HeaderTextFirst.
     hdr_open_0 = _pure_snap(
@@ -682,7 +746,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     assert writer_save_differences([hdr_open_0, hdr_open_1], hdr_docx_0, hdr_docx_1) == []
     assert writer_save_differences([hdr_open_0, hdr_open_1], hdr_docx_0, hdr_docx_0) != []
 
-    # Save (c): .docx drops line break in a pre-existing multiline comment when another comment is added.
+    # Save (e): .docx drops line break in a multiline comment when another comment is added or the comment is removed.
     c_old = ("Ann", "para one\npara two", False, "Alpha", True)
     c_old_docx = ("Ann", "para onepara two", False, "Alpha", True)
     c_new = ("Bob", "new note", False, "Bravo", True)
@@ -693,6 +757,16 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     ) == []
     assert writer_save_differences(
         [_pure_snap([_pure_para("Alpha")], comments=[c_old]), _pure_snap([_pure_para("Alpha")], comments=[c_old, c_new])],
+        _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
+        _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
+    ) != []
+    assert writer_save_differences(
+        [_pure_snap([_pure_para("Alpha")], comments=[c_old]), _pure_snap([_pure_para("Alpha")], comments=[])],
+        _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
+        _pure_snap([_pure_para("Alpha")], comments=[]),
+    ) == []
+    assert writer_save_differences(
+        [_pure_snap([_pure_para("Alpha")], comments=[c_old]), _pure_snap([_pure_para("Alpha")], comments=[])],
         _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
         _pure_snap([_pure_para("Alpha")], comments=[c_old_docx]),
     ) != []
@@ -755,6 +829,24 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
     clobbered_other_style["parts"]["header"]["regions"]["Standard/HeaderText"] = [_pure_para(new_hdr_txt)]
     clobbered_other_style["parts"]["header"]["regions"]["Landscape/HeaderText"] = [_pure_para("Clobbered")]
     assert not hdr_call.landed(two_hdr_before, clobbered_other_style)
+
+    # Word candidates skip words inside or touching TextField runs (e.g. docinfo.Title).
+    title_only = _pure_snap([
+        _pure_para("xx"),
+        _pure_para("ab Title", runs=[("text", (), "ab "), ("TextField", ("docinfo.Title",), "Title", ())]),
+    ])
+    assert REPLACE_WORD.make(title_only, random.Random(0)) is None
+    assert ADD_COMMENT.make(title_only, random.Random(0)) is None
+    with_plain_word = _pure_snap([
+        _pure_para(
+            "Hello Title",
+            runs=[("text", (), "Hello "), ("TextField", ("docinfo.Title",), "Title", ())],
+        ),
+    ])
+    picked_word = REPLACE_WORD.make(with_plain_word, random.Random(0))
+    assert picked_word is not None and picked_word.args["old_content"] == "Hello"
+    picked_comment = ADD_COMMENT.make(with_plain_word, random.Random(0))
+    assert picked_comment is not None and picked_comment.args["search"] == "Hello"
 
     assert writer_undo_cleared({"status": "ok", "warning": _(PAGE_STYLE_UNDO_CLEARED_WARNING)})
     assert not writer_undo_cleared({"status": "ok", "warning": "unrelated"})

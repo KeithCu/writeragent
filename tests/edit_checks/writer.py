@@ -26,8 +26,9 @@ from tests.writer.roundtrip import (
 
 WriterSnap = dict[str, Any]
 
-# Fields whose rendered presentation depends on layout, pagination, document counts, file path, or wall-clock time.
+# Fields whose rendered presentation depends on layout, pagination, headings, document counts, file path, or wall-clock time.
 _DYNAMIC_FIELDS = frozenset({
+    "Chapter",
     "PageNumber",
     "PageCount",
     "PageCountRange",
@@ -49,6 +50,8 @@ _DYNAMIC_FIELDS = frozenset({
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
 _LAYOUT_PAGE_PROPS = ("Width", "Height", "IsLandscape", "LeftMargin", "RightMargin", "TopMargin", "BottomMargin")
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
+_SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
+_SAVE_WORD_RE = re.compile(r"\w+")
 _DIGITS_RE = re.compile(r"\d+")
 _LOWER_RE = re.compile(r"[a-z]+")
 _UPPER_RE = re.compile(r"[A-Z]+")
@@ -384,16 +387,107 @@ def writer_save_snapshots(ctx: Any, doc: Any) -> dict[str, WriterSnap]:
 
 def _body_delta(
     before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]
-) -> tuple[list[Any], list[Any]]:
-    """Removed and added block texts between *before* and *after*, pairing untouched blocks by full content."""
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Removed texts, added texts, and nearest preceding kept-block anchor text for each added block."""
     b_cmp = [_comparable_block(b, for_save=True) for b in before]
     a_cmp = [_comparable_block(b, for_save=True) for b in after]
     pairs = _lcs_pairs(b_cmp, a_cmp)
     kept_b = {i for i, _j in pairs}
     kept_a = {j for _i, j in pairs}
     removed = [_block_text(before[i]) for i in range(len(before)) if i not in kept_b]
-    added = [_block_text(after[j]) for j in range(len(after)) if j not in kept_a]
-    return removed, added
+    added: list[Any] = []
+    anchors: list[Any] = []
+    last_kept: Any = None
+    for j, block in enumerate(after):
+        text = _block_text(block)
+        if j in kept_a:
+            last_kept = text
+        else:
+            added.append(text)
+            anchors.append(last_kept)
+    return removed, added, anchors
+
+
+def _strip_cell_names(block_text: Any) -> Any:
+    if isinstance(block_text, tuple) and len(block_text) == 2 and block_text[0] == "table":
+        return ("table", tuple(tuple(_strip_cell_names(e) for e in els) for _cname, els in block_text[1]))
+    return block_text
+
+
+def _delta_units(items: Sequence[Any], kind: str) -> list[Any]:
+    """Split delta items into comparable units (paragraphs, nameless table cells, notes, or comments)."""
+    out: list[Any] = []
+    if kind == "body":
+        for item in items:
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "table":
+                for _cname, cell_els in item[1]:
+                    out.append(tuple(_strip_cell_names(e) for e in cell_els))
+            else:
+                out.append(item)
+    elif kind in ("header", "footer"):
+        for region_texts in items:
+            out.extend(_delta_units(region_texts, "body"))
+    elif kind == "notes":
+        for note_kind, note_texts in items:
+            for unit in _delta_units(note_texts, "body"):
+                out.append((note_kind, unit))
+    else:
+        out.extend(items)
+    return out
+
+
+def _extract_strings(value: Any, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, tuple):
+        for part in value:
+            _extract_strings(part, out)
+
+
+def _unit_words(counts: Counter[Any]) -> Counter[str]:
+    words: Counter[str] = Counter()
+    for unit, mult in counts.items():
+        strings: list[str] = []
+        _extract_strings(unit, strings)
+        for text in strings:
+            for tok in _SAVE_WORD_RE.findall(_SAVE_MARKER_RE.sub(" ", text)):
+                words[tok] += mult
+    return words
+
+
+def _save_delta_diffs(
+    label: str,
+    o_rem: list[Any],
+    o_add: list[Any],
+    s_rem: list[Any],
+    s_add: list[Any],
+) -> list[str]:
+    """Compare open vs saved deltas: exact when removed texts match, otherwise removed-unit count and net new words."""
+    if o_rem == s_rem:
+        if o_add == s_add:
+            return []
+        return roundtrip_differences({f"{label}.added": o_add}, {f"{label}.added": s_add})
+
+    if not o_rem and not o_add:
+        return roundtrip_differences(
+            {f"{label}.removed": o_rem, f"{label}.added": o_add},
+            {f"{label}.removed": s_rem, f"{label}.added": s_add},
+        )
+
+    def shape(rem: list[Any], add: list[Any]) -> tuple[int, Counter[str]]:
+        r_units = Counter(_delta_units(rem, label))
+        a_units = Counter(_delta_units(add, label))
+        gone = r_units - a_units
+        new = a_units - r_units
+        return sum(gone.values()), _unit_words(new) - _unit_words(gone)
+
+    if shape(o_rem, o_add) == shape(s_rem, s_add):
+        return []
+
+    diffs = roundtrip_differences({f"{label}.removed": o_rem}, {f"{label}.removed": s_rem})
+    if o_add != s_add:
+        diffs.extend(roundtrip_differences({f"{label}.added": o_add}, {f"{label}.added": s_add}))
+    return diffs
 
 
 def _region_text_set(part: dict[str, Any]) -> set[tuple[Any, ...]]:
@@ -446,12 +540,16 @@ def writer_save_differences(
     open_final = history[-1]
     diffs: list[str] = []
 
-    open_removed, open_added = _body_delta(open_0["body"], open_final["body"])
-    saved_removed, saved_added = _body_delta(initial_saved["body"], final_saved["body"])
-    if open_removed != saved_removed:
-        diffs.extend(roundtrip_differences({"body.removed": open_removed}, {"body.removed": saved_removed}))
-    if open_added != saved_added:
-        diffs.extend(roundtrip_differences({"body.added": open_added}, {"body.added": saved_added}))
+    open_removed, open_added, open_anchors = _body_delta(open_0["body"], open_final["body"])
+    saved_removed, saved_added, saved_anchors = _body_delta(initial_saved["body"], final_saved["body"])
+    diffs.extend(_save_delta_diffs("body", open_removed, open_added, saved_removed, saved_added))
+    if len(open_anchors) == len(saved_anchors):
+        init_saved_texts = {_block_text(b) for b in initial_saved["body"]}
+        for open_anc, saved_anc in zip(open_anchors, saved_anchors):
+            if open_anc is not None and open_anc not in init_saved_texts:
+                continue
+            if open_anc != saved_anc:
+                diffs.append(f"body position {open_anc!r} -> {saved_anc!r}")
 
     for part_name, open_part in open_final["parts"].items():
         open_init_part = open_0["parts"][part_name]
@@ -466,28 +564,17 @@ def writer_save_differences(
             o_rem, o_add = sorted(o0_set - o1_set, key=repr), sorted(o1_set - o0_set, key=repr)
             s_rem, s_add = sorted(s0_set - s1_set, key=repr), sorted(s1_set - s0_set, key=repr)
             if o_rem or o_add or s_rem or s_add:
-                if o_rem != s_rem:
-                    diffs.extend(
-                        roundtrip_differences({f"{part_name}.removed": o_rem}, {f"{part_name}.removed": s_rem})
-                    )
-                if o_add != s_add:
-                    diffs.extend(roundtrip_differences({f"{part_name}.added": o_add}, {f"{part_name}.added": s_add}))
+                diffs.extend(_save_delta_diffs(part_name, o_rem, o_add, s_rem, s_add))
             elif s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
         elif part_name == "comments":
             o_rem, o_add = _counter_delta(open_init_part, open_part)
             s_rem, s_add = _counter_delta(s_init, s_final)
-            if o_rem != s_rem:
-                diffs.extend(roundtrip_differences({"comments.removed": o_rem}, {"comments.removed": s_rem}))
-            if o_add != s_add:
-                diffs.extend(roundtrip_differences({"comments.added": o_add}, {"comments.added": s_add}))
+            diffs.extend(_save_delta_diffs("comments", o_rem, o_add, s_rem, s_add))
         elif part_name == "notes":
             o_rem, o_add = _notes_delta(open_init_part, open_part)
             s_rem, s_add = _notes_delta(s_init, s_final)
-            if o_rem != s_rem:
-                diffs.extend(roundtrip_differences({"notes.removed": o_rem}, {"notes.removed": s_rem}))
-            if o_add != s_add:
-                diffs.extend(roundtrip_differences({"notes.added": o_add}, {"notes.added": s_add}))
+            diffs.extend(_save_delta_diffs("notes", o_rem, o_add, s_rem, s_add))
         else:
             if s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
@@ -529,6 +616,24 @@ def _all_searchable_texts(view: WriterSnap) -> list[str]:
     return texts
 
 
+def _field_spans(runs: Sequence[tuple[Any, ...]]) -> list[tuple[int, int]]:
+    """Character ``(start, end)`` spans of ``TextField`` runs within a paragraph's text."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for run in runs:
+        kind = run[0]
+        if kind == "text":
+            pos += len(run[2])
+        elif kind == "TextField":
+            shown = run[2]
+            if isinstance(shown, str) and shown:
+                spans.append((pos, pos + len(shown)))
+                pos += len(shown)
+        elif kind not in ("Ruby", "object") and len(run) > 1 and isinstance(run[1], str):
+            pos += len(run[1])
+    return spans
+
+
 def _unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
     all_texts = _all_searchable_texts(view)
     comment_anchors = [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
@@ -537,9 +642,13 @@ def _unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
         # Skip tables and paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
         if "cells" in block or "\x00" in block["text"]:
             continue
+        field_spans = _field_spans(block["runs"])
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
             if sum(text.count(word) for text in all_texts) != 1:
+                continue
+            # LibreOffice search cannot match text inside or across a TextField run.
+            if any(match.start() < end and start < match.end() for start, end in field_spans):
                 continue
             # Avoid words inside comment anchors so replacing a word does not disturb or drop the comment.
             if any(word in anc or anc in word for anc in comment_anchors):
