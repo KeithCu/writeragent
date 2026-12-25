@@ -253,7 +253,10 @@ _PAGE = '<span title="page-number">5</span>'
         (_TODAY, '<span title="date" data-fixed="true">12/25/26</span>', None),
         (_DEC, _DEC.replace("D MMMM YYYY", "YYYY-MM-DD").replace("24 December 2024", "2024-12-24"), None),
         (_DEC, '<span title="date" data-fixed="false">12/25/26</span>', None),
-        # An empty span leaves the field that an edited span copies.
+        (_AUTHOR, '<span title="author-name" data-fixed="true" data-content="">New</span>', "New"),
+        # A span that is no exact copy leaves the field that an edited span copies.
+        (_DEC, _DEC.replace("December", "March") + _DEC_LIVE, "24 March 2024"),
+        (_DEC + _DEC.replace("en-US", "en-GB"), _DEC_LIVE + _DEC.replace("December", "March"), "24 March 2024"),
         (_DEC, _DEC.replace("December", "March") + '<span title="date"/>', "24 March 2024"),
         (_DEC + _JAN, _DEC.replace("December", "March") + '<span title="date"/>', "24 March 2024"),
         (_JAN + _DEC, '<span title="date"/>' + _DEC.replace("December", "March"), "24 March 2024"),

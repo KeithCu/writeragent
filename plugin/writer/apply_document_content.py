@@ -414,7 +414,7 @@ def _reset_value_cell(
         report.note_formatting(write_report.FORMATTING_RESET)
 
 
-def _edited_match_index(doc: Any, params: EditParams, ranges: list[Any]) -> int:
+def _edited_match_index(params: EditParams, ranges: list[Any], deletions: TrackedDeletions) -> int:
     """Index in *ranges* of the one match a call without ``all_matches`` edits.
 
     An ``old_content`` copied as an HTML block names a paragraph, so it takes the first match that
@@ -423,7 +423,6 @@ def _edited_match_index(doc: Any, params: EditParams, ranges: list[Any]) -> int:
     if params.occurrence is not None:
         return params.occurrence
     if params.old_is_block and not params.all_matches:
-        deletions = TrackedDeletions(doc)
         for index, found in enumerate(ranges):
             if fills_paragraphs(found, deletions):
                 return index
@@ -1275,9 +1274,9 @@ class ApplyDocumentContent(ToolBase):
             reraise_if_disposed(e)
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
-        edit_idx = _edited_match_index(ctx.doc, params, ranges)
-        labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
+        edit_idx = _edited_match_index(params, ranges, deletions)
+        labeler = match_location.LocationLabeler(ctx.doc)
         recorded = edit_is_recorded(ctx.doc)
         replacing_preview = params.position == "replace"
         refuse_unrecorded = replacing_preview and not recorded
@@ -1989,17 +1988,17 @@ class ApplyDocumentContent(ToolBase):
                 params,
                 old_text=html_import_styles.decode_complete_character_references(params.old_text),
             )
-        # Crossing matches are refused only when the edit is not recorded, whether found literally or
-        # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
-        # inserting beside a match leaves it untouched.
         replacing = params.position == "replace"
         deletions = TrackedDeletions(doc)
-        first = _edited_match_index(doc, params, ranges)
+        first = _edited_match_index(params, ranges, deletions)
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
         # unrecorded), sits in protected or linked content, or, while recording, holds a footnote
         # or endnote under HTML content that carries its read note link markup is not edited.
         # all_matches skips it and edits the rest; a single match is refused with its reason.
+        # Crossing matches are refused only when the edit is not recorded, whether found literally or
+        # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
+        # inserting beside a match leaves it untouched.
         refusals = (
             replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
             if replacing and not recorded

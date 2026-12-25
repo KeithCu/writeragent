@@ -147,7 +147,7 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                     props.append("fixed=1")
                     fixed_emitted = True
                 raw = attrs.get(prop.attr)
-                if raw is None:
+                if not raw:
                     continue
                 if prop.kind == "fixed_text":
                     props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
@@ -287,7 +287,7 @@ def _first_edited_span(
     Unedited spans use up their field first, so what is left over is an edit or a new field.
     Spans with text come before empty ones, because an empty one fits any field of its kind.
     Within each group a span whose attributes copy a live field exactly comes first and takes
-    that field, and an empty span that is no such copy leaves a field that an edited span copies.
+    that field, and any span that is no such copy leaves a field that an edited span copies.
     """
     unpaired = list(live)
     leftover: list[CarriedField] = []
@@ -295,8 +295,8 @@ def _first_edited_span(
     def _fits(span: CarriedField, field: CarriedField) -> bool:
         if not _asks_for_live_field(span, field):
             return False
-        if span.text:
-            return span.text == field.text
+        if span.text and span.text != field.text:
+            return False
         token = _own_token(field)
         return _own_token(span) == token or all(_own_token(edited) != token for edited in leftover)
 
