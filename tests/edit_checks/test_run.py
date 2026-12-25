@@ -33,7 +33,7 @@ from tests.edit_checks.run import (
     select_actions,
     write_jsonl,
 )
-from tests.edit_checks.writer_actions import ACTIONS
+from tests.edit_checks.writer_catalog import ACTIONS
 
 
 def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
@@ -44,7 +44,7 @@ def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
     assert each_all[0] == [ACTIONS[0].name]
 
     table_actions = select_actions("tables")
-    assert len(table_actions) == 16
+    assert len(table_actions) == 28
     each_tables = plan_sequences(each=True, area="tables")
     assert each_tables == [[a.name] for a in table_actions]
 

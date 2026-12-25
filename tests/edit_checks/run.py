@@ -32,8 +32,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import lo_paths, uno_parallel  # noqa: E402
-from tests.edit_checks.core import Action, check_edits  # noqa: E402
-from tests.edit_checks.writer_actions import ACTIONS, ACTIONS_BY_NAME, AREAS, Allowed, WriterSnap  # noqa: E402
+from tests.edit_checks.core import Action, Failure, check_edits, classify_known_failures  # noqa: E402
+from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, AREAS, KNOWN_FAILURES  # noqa: E402
+from tests.edit_checks.writer_types import Allowed, WriterSnap  # noqa: E402
 
 DEFAULT_SEQUENCE_TIMEOUT_SEC = 120
 log = logging.getLogger(__name__)
@@ -346,7 +347,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
     from plugin.tests.testing_utils import TestingFactory
-    from tests.edit_checks.writer import WRITER_APP, basic_document
+    from tests.edit_checks.writer import WRITER_APP, prepare_writer_document
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     install_from_environ()
@@ -374,74 +375,68 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         setattr(config_mod, "get_config", _get_config)
         keeper = tr._open_keeper(ctx)
 
-        with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-            basic_document(doc)
-            base_open = WRITER_APP.snapshot(doc)
-            base_saved = WRITER_APP.save_snapshots(ctx, doc)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", encoding="utf-8") as handle:
+            for seq_names in sequences:
+                seq_actions: list[Action[WriterSnap, Allowed]] = [ACTIONS_BY_NAME[name] for name in seq_names]
+                step_skipped: list[str] = []
+                t0 = time.monotonic()
 
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            with out_path.open("w", encoding="utf-8") as handle:
-                for idx, seq_names in enumerate(sequences):
-                    seq_actions: list[Action[WriterSnap, Allowed]] = [ACTIONS_BY_NAME[name] for name in seq_names]
-                    step_skipped: list[str] = []
-                    t0 = time.monotonic()
+                def _write_record(rec_failures: list[dict[str, str]]) -> None:
+                    rec = SequenceRecord(
+                        names=seq_names,
+                        failures=rec_failures,
+                        seconds=time.monotonic() - t0,
+                        skipped=step_skipped,
+                        seed=seed,
+                    )
+                    handle.write(rec.to_json_line() + "\n")
+                    handle.flush()
 
-                    def _write_record(rec_failures: list[dict[str, str]]) -> None:
-                        rec = SequenceRecord(
-                            names=seq_names,
-                            failures=rec_failures,
-                            seconds=time.monotonic() - t0,
-                            skipped=step_skipped,
-                            seed=seed,
-                        )
-                        handle.write(rec.to_json_line() + "\n")
-                        handle.flush()
-
-                    watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
-                    raised: Exception | None = None
-                    failures: list[Any] = []
-                    try:
-                        if idx > 0:
-                            basic_document(doc)
+                watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
+                raised: Exception | None = None
+                failures: list[Any] = []
+                try:
+                    # A fresh document keeps style_update / style_import from leaking into the next sequence.
+                    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+                        prepare_writer_document(doc, seq_names[0] if len(seq_names) == 1 else None)
                         failures = check_edits(
                             ctx,
                             doc,
                             WRITER_APP,
                             seq_actions,
                             seed=seed,
-                            initial_snapshot=base_open,
-                            initial_saved=base_saved,
                             skipped=step_skipped,
                         )
-                    except Exception as exc:
-                        raised = exc
-                    fired = watchdog.disarm()
-                    if fired:
-                        timed_out = True
-                        _write_record(
-                            [
-                                {
-                                    "check": "timeout",
-                                    "action": seq_names[-1],
-                                    "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
-                                }
-                            ]
-                        )
-                        break
-                    if raised is not None:
-                        _write_record(
-                            [
-                                {
-                                    "check": "worker",
-                                    "action": seq_names[-1],
-                                    "details": f"{type(raised).__name__}: {raised}",
-                                }
-                            ]
-                        )
-                        return 1
+                except Exception as exc:
+                    raised = exc
+                fired = watchdog.disarm()
+                if fired:
+                    timed_out = True
                     _write_record(
-                        [{"check": f.check, "action": f.action, "details": f.details} for f in failures]
+                        [
+                            {
+                                "check": "timeout",
+                                "action": seq_names[-1],
+                                "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
+                            }
+                        ]
                     )
+                    break
+                if raised is not None:
+                    _write_record(
+                        [
+                            {
+                                "check": "worker",
+                                "action": seq_names[-1],
+                                "details": f"{type(raised).__name__}: {raised}",
+                            }
+                        ]
+                    )
+                    return 1
+                _write_record(
+                    [{"check": f.check, "action": f.action, "details": f.details} for f in failures]
+                )
     finally:
         if keeper is not None and not timed_out:
             try:
@@ -637,7 +632,20 @@ def main(argv: list[str] | None = None) -> int:
     not_run = sum(1 for r in records if r.not_run)
     extra = f", {not_run} not run" if not_run else ""
     print(f"Summary: {passed} passed, {skipped} skipped, {failed} failed{extra} ({len(records)} sequence(s))")
-    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences):
+    classify_problems: list[str] = []
+    if args.each:
+        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        observed = [
+            Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
+            for rec in records
+            for fail in rec.failures
+        ]
+        classify_problems = classify_known_failures(ran_names, observed, KNOWN_FAILURES)
+        if classify_problems:
+            print("Known-failure classification:")
+            for item in classify_problems:
+                print(f"  {item}")
+    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences) or classify_problems:
         return 1
     return 0
 

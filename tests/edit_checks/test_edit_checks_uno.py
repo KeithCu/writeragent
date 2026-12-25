@@ -55,7 +55,7 @@ from tests.edit_checks.writer import (
     writer_snapshot,
     writer_undo_cleared,
 )
-from tests.edit_checks.writer_actions import KNOWN_FAILURES
+from tests.edit_checks.writer_catalog import KNOWN_FAILURES
 from tests.writer.doc_builders import (
     add_comment,
     body_elements,

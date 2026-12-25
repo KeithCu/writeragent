@@ -13,13 +13,13 @@ from typing import Any
 
 import pytest
 
-from tests.edit_checks.writer_actions import (
+from tests.edit_checks.writer_catalog import (
     ACTIONS,
     ACTIONS_BY_NAME,
     AREAS,
-    Allowed,
-    unique_word_candidates,
 )
+from tests.edit_checks.writer_types import Allowed
+from tests.edit_checks.writer_helpers import unique_word_candidates
 
 
 def _para(

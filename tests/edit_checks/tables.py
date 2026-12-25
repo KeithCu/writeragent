@@ -7,28 +7,28 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
 from typing import Any
 
 from tests.edit_checks.core import Action, Call
+from tests.edit_checks.writer_helpers import (
+    all_table_cell_texts,
+    band_grids,
+    body_tables,
+    cell_plain_text,
+    cell_row_col,
+    comparable_block,
+    edited_cell_els,
+    is_empty_cell,
+    select_phrase,
+    token,
+)
 from tests.edit_checks.writer_types import Allowed, WriterSnap
 
 LEFT_OUT: dict[str, str] = {}
 
 
-def _token(rng: random.Random, stem: str) -> str:
-    return f"{stem}{rng.randrange(1000, 9999)}"
-
-
-def _cell_text(els: Sequence[dict[str, Any]]) -> str:
-    return "\n".join(el["text"] for el in els if "cells" not in el)
-
-
 def _find_table(view: WriterSnap, name: str) -> tuple[int, dict[str, Any]] | None:
-    # Named cycle: writer_actions appends TABLE_ACTIONS after this module loads.
-    from tests.edit_checks.writer_actions import _body_tables
-
-    for idx, block in _body_tables(view):
+    for idx, block in body_tables(view):
         if block["table_name"] == name:
             return idx, block
     return None
@@ -42,10 +42,7 @@ def _cell_pos(table: dict[str, Any], cell_name: str) -> int | None:
 
 
 def _nested_name(view: WriterSnap) -> tuple[int, str] | None:
-    # Named cycle: writer_actions appends TABLE_ACTIONS after this module loads.
-    from tests.edit_checks.writer_actions import _body_tables
-
-    for idx, block in _body_tables(view):
+    for idx, block in body_tables(view):
         for _cname, _props, els in block["cells"]:
             for el in els:
                 if "cells" in el and el.get("table_name"):
@@ -53,18 +50,43 @@ def _nested_name(view: WriterSnap) -> tuple[int, str] | None:
     return None
 
 
+def _grid_table(view: WriterSnap, name: str) -> tuple[int, dict[str, Any]] | None:
+    found = _find_table(view, name)
+    if found is None:
+        return None
+    return found
+
+
+def body_tables_unchanged(before: WriterSnap, after: WriterSnap, table_idx: int) -> bool:
+    if len(before["body"]) != len(after["body"]):
+        return False
+    for idx, (b_block, a_block) in enumerate(zip(before["body"], after["body"])):
+        if idx == table_idx:
+            continue
+        if comparable_block(b_block) != comparable_block(a_block):
+            return False
+    return True
+
+
 def _make_insert_at_caret(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     if not view["body"]:
         return None
-    helper = view.get("select_phrase")
-    if not callable(helper) or not helper("Closing summary for final approval.", caret=True, after=True):
+    if not select_phrase(view, "Closing summary for final approval.", caret=True, after=True):
         return None
     size = rng.choice((1, 2, 3))
-    token = _token(rng, "Caret")
-    data = [[token if r == 0 and c == 0 else f"R{r}C{c}" for c in range(size)] for r in range(size)]
+    tok = token(rng, "Caret")
+    data = [[tok if r == 0 and c == 0 else f"R{r}C{c}" for c in range(size)] for r in range(size)]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            return token in str(after["body"]) and len(after["body"]) >= len(before["body"]) + 1
+        new_tables = [
+            block
+            for block in after["body"]
+            if "cells" in block and tok in all_table_cell_texts(block)
+        ]
+        if len(new_tables) != 1:
+            return False
+        tbl = new_tables[0]
+        return tbl["rows"] == size and tbl["cols"] == size and all_table_cell_texts(tbl)[0] == tok
 
     return Call(
         args={"rows": size, "columns": size, "data": data},
@@ -78,14 +100,23 @@ def _make_merge(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowe
     if found is None:
         return None
     table_idx, table = found
-    if table["rows"] < 2 or table["cols"] < 2 or _cell_pos(table, "A1") is None:
+    if table["rows"] < 2 or table["cols"] < 2 or _cell_pos(table, "A1") is None or _cell_pos(table, "B1") is None:
         return None
+    kept_texts = all_table_cell_texts(table)
+    before_names = tuple(cname for cname, _p, _e in table["cells"])
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
         after_tbl = after["body"][table_idx]
-        return len(after_tbl["cells"]) < len(before["body"][table_idx]["cells"])
+        names = tuple(after_tbl.get("cell_names") or tuple(c[0] for c in after_tbl["cells"]))
+        # Merging A1:B1 drops B1 and keeps the other ScheduleTable names.
+        if names != tuple(name for name in before_names if name != "B1"):
+            return False
+        after_texts = all_table_cell_texts(after_tbl)
+        return all(text in "".join(after_texts) for text in kept_texts if text) and body_tables_unchanged(
+            before, after, table_idx
+        )
 
     return Call(
         args={"name": "ScheduleTable", "cell_range": "A1:B1"},
@@ -103,13 +134,23 @@ def _make_split(direction: str) -> Any:
         if _cell_pos(table, "B2") is None:
             return None
         parts = rng.choice((2, 3))
+        kept_texts = all_table_cell_texts(table)
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
                 return False
             before_tbl = before["body"][table_idx]
             after_tbl = after["body"][table_idx]
-            return len(after_tbl["cell_names"]) > len(before_tbl["cell_names"])
+            if len(after_tbl["cells"]) != len(before_tbl["cells"]) + (parts - 1):
+                return False
+            after_texts = all_table_cell_texts(after_tbl)
+            before_names = tuple(cname for cname, _p, _e in before_tbl["cells"])
+            after_names = tuple(cname for cname, _p, _e in after_tbl["cells"])
+            if "B2" not in after_names or not set(before_names) <= set(after_names):
+                return False
+            return all(text in after_texts or text in "".join(after_texts) for text in kept_texts if text) and body_tables_unchanged(
+                before, after, table_idx
+            )
 
         return Call(
             args={"name": "ScheduleTable", "cell": "B2", "direction": direction, "parts": parts},
@@ -122,23 +163,23 @@ def _make_split(direction: str) -> Any:
 
 def _make_set_cell_kind(kind: str) -> Any:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        token = _token(rng, "Set")
+        tok = token(rng, "Set")
         if kind == "several":
             found = _find_table(view, "ScheduleTable")
             cell = "A2"
-            text = f"{token} first\n{token} second"
+            text = f"{tok} first\n{tok} second"
         elif kind == "number":
             found = _find_table(view, "CalcTable")
             cell = "B2"
-            text = token
+            text = tok
         elif kind == "formula":
             found = _find_table(view, "CalcTable")
-            cell = "A2"
-            text = token
+            cell = "C3" if found and _cell_pos(found[1], "C3") is not None else "A2"
+            text = tok
         else:
             found = _find_table(view, "NestHost")
             cell = "A1"
-            text = token
+            text = tok
         if found is None:
             return None
         table_idx, table = found
@@ -147,18 +188,15 @@ def _make_set_cell_kind(kind: str) -> Any:
             return None
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            # Named cycle: writer_actions appends TABLE_ACTIONS after this module loads.
-            from tests.edit_checks.writer_actions import _edited_cell_els
-
-            els = _edited_cell_els(before, after, table_idx, cell_pos)
+            els = edited_cell_els(before, after, table_idx, cell_pos)
             if els is None:
                 return False
-            joined = _cell_text(els)
+            joined = cell_plain_text(els)
             if kind == "several":
-                return token in joined and len([el for el in els if "cells" not in el]) >= 2
+                return joined == text and len([el for el in els if "cells" not in el]) >= 2
             if kind == "nested":
-                return token in joined and any("cells" in el for el in els)
-            return joined == text or token in joined
+                return tok in joined and any("cells" in el for el in els)
+            return joined == text
 
         return Call(
             args={"name": table["table_name"], "cell": cell, "text": text},
@@ -176,13 +214,116 @@ def _make_delete_nested(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
     table_idx, nested = found
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return _nested_name(after) is None and table_idx < len(after["body"])
+        if _nested_name(after) is not None or table_idx >= len(after["body"]):
+            return False
+        if "cells" not in after["body"][table_idx]:
+            return False
+        return nested not in str(after["body"][table_idx])
 
     return Call(
         args={"name": nested},
         allowed=Allowed(replaced=1),
         landed=landed,
     )
+
+
+def _blank_formula_texts(table: dict[str, Any], grid: list[list[Any]]) -> list[list[Any]]:
+    """Drop shown text on formula cells. Insert and delete rewrite those results."""
+    formula_names = {cname for cname, props, _els in table["cells"] if props.get("formula")}
+    rows, cols = table["rows"], table["cols"]
+    name_grid = [[""] * cols for _r in range(rows)]
+    for cname, _props, _els in table["cells"]:
+        coords = cell_row_col(cname)
+        if coords is None:
+            return grid
+        r, c = coords
+        if 0 <= r < rows and 0 <= c < cols:
+            name_grid[r][c] = cname
+    out: list[list[Any]] = []
+    for r, row in enumerate(grid):
+        new_row = []
+        for c, cell in enumerate(row):
+            if r < len(name_grid) and c < len(name_grid[r]) and name_grid[r][c] in formula_names:
+                look, els = cell
+                blanked = [
+                    {**el, "text": "", "runs": []} if "cells" not in el else el for el in els
+                ]
+                new_row.append((look, blanked))
+            else:
+                new_row.append(cell)
+        out.append(new_row)
+    return out
+
+
+def _band_index(kind: str, count: int, *, insert: bool) -> int:
+    if kind == "start":
+        return 0
+    if kind == "end":
+        return count if insert else count - 1
+    return 1 if count >= 3 else 0
+
+
+def _make_structure(action: str, axis: str, place: str) -> Any:
+    def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+        found = _grid_table(view, "CalcTable")
+        if found is None:
+            return None
+        table_idx, table = found
+        count = table["rows"] if axis == "row" else table["cols"]
+        if action == "delete" and count < 3:
+            return None
+        if action == "insert" and count < 2:
+            return None
+        index = _band_index(place, count, insert=action == "insert")
+        formula_before = ""
+        for cname, props, _els in table["cells"]:
+            if props.get("formula"):
+                formula_before = str(props["formula"])
+
+        def landed(before: WriterSnap, after: WriterSnap) -> bool:
+            grids = band_grids(before, after, table_idx, axis="row" if axis == "row" else "column")
+            if grids is None:
+                return False
+            b_grid, a_grid = grids
+            b_grid = _blank_formula_texts(before["body"][table_idx], b_grid)
+            a_grid = _blank_formula_texts(after["body"][table_idx], a_grid)
+            if action == "insert" and axis == "row":
+                if len(a_grid) != len(b_grid) + 1:
+                    return False
+                ok = all(is_empty_cell(cell[1]) for cell in a_grid[index]) and a_grid[:index] + a_grid[index + 1 :] == b_grid
+            elif action == "delete" and axis == "row":
+                ok = a_grid == b_grid[:index] + b_grid[index + 1 :]
+            elif action == "insert" and axis == "column":
+                if len(a_grid) != len(b_grid):
+                    return False
+                ok = True
+                for b_row, a_row in zip(b_grid, a_grid):
+                    if len(a_row) != len(b_row) + 1:
+                        return False
+                    if not is_empty_cell(a_row[index][1]) or a_row[:index] + a_row[index + 1 :] != b_row:
+                        ok = False
+            else:
+                if len(a_grid) != len(b_grid):
+                    return False
+                ok = all(a_row == b_row[:index] + b_row[index + 1 :] for b_row, a_row in zip(b_grid, a_grid))
+            if not ok:
+                return False
+            if not formula_before:
+                return True
+            after_tbl = after["body"][table_idx]
+            formulas = [str(props.get("formula") or "") for _n, props, _e in after_tbl["cells"]]
+            if any("<" in f for f in formulas):
+                return True
+            # Deleting the formula's own row or column removes the formula cell.
+            return action == "delete" and not any(props.get("formula") for _n, props, _e in after_tbl["cells"])
+
+        return Call(
+            args={"action": action, "axis": axis, "name": table["table_name"], "index": index},
+            allowed=Allowed(replaced=1),
+            landed=landed,
+        )
+
+    return make
 
 
 TABLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
@@ -195,4 +336,16 @@ TABLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("set a formula cell", "table_set_cell", "tables", _make_set_cell_kind("formula")),
     Action("set a cell that holds a nested table", "table_set_cell", "tables", _make_set_cell_kind("nested")),
     Action("delete a nested table", "table_delete", "tables", _make_delete_nested),
+    Action("insert a row at the start", "table_manage_structure", "tables", _make_structure("insert", "row", "start")),
+    Action("insert a row in the middle", "table_manage_structure", "tables", _make_structure("insert", "row", "middle")),
+    Action("insert a row at the end", "table_manage_structure", "tables", _make_structure("insert", "row", "end")),
+    Action("delete a row at the start", "table_manage_structure", "tables", _make_structure("delete", "row", "start")),
+    Action("delete a row in the middle", "table_manage_structure", "tables", _make_structure("delete", "row", "middle")),
+    Action("delete a row at the end", "table_manage_structure", "tables", _make_structure("delete", "row", "end")),
+    Action("insert a column at the start", "table_manage_structure", "tables", _make_structure("insert", "column", "start")),
+    Action("insert a column in the middle", "table_manage_structure", "tables", _make_structure("insert", "column", "middle")),
+    Action("insert a column at the end", "table_manage_structure", "tables", _make_structure("insert", "column", "end")),
+    Action("delete a column at the start", "table_manage_structure", "tables", _make_structure("delete", "column", "start")),
+    Action("delete a column in the middle", "table_manage_structure", "tables", _make_structure("delete", "column", "middle")),
+    Action("delete a column at the end", "table_manage_structure", "tables", _make_structure("delete", "column", "end")),
 ]

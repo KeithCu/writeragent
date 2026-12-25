@@ -483,9 +483,14 @@ def test_edit_checks_guard_fails_when_an_action_is_removed() -> None:
         ("writer", "add a footnote", "footnote_insert"),
         ("calc", "replace_text", "replace_cells"),
     ):
+        drop = (
+            {a.name for a in actions_by_app[app_name] if a.name.startswith("replace the full document")}
+            if action_name.startswith("replace the full document")
+            else {action_name}
+        )
         trimmed = {
             **actions_by_app,
-            app_name: tuple(a for a in actions_by_app[app_name] if a.name != action_name),
+            app_name: tuple(a for a in actions_by_app[app_name] if a.name not in drop),
         }
         findings = check_guard(registry, trimmed, sample_snaps, LEFT_OUT)
         assert any(expected_needle in msg for msg in findings), (
