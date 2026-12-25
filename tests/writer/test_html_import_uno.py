@@ -7125,6 +7125,43 @@ def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
         if tag == "ol":
             assert paras[1].getPropertyValue("ListLabelString") == "1."
 
+    # Wrapped lists (e.g. inside <blockquote>) keep the first item's numbering too.
+    _seed_anchor("centered")
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Anchor",
+        position="after",
+        content="<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>",
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Anchor", "One", "Two"]
+    num1 = paras[1].getPropertyValue("NumberingStyleName")
+    num2 = paras[2].getPropertyValue("NumberingStyleName")
+    assert num1 and num1 == num2, (num1, num2)
+    assert paras[1].getPropertyValue("ListId") == paras[2].getPropertyValue("ListId")
+    assert paras[1].getPropertyValue("ListLabelString") == "1."
+    assert paras[2].getPropertyValue("ListLabelString") == "2."
+
+    # Caret in an empty centered paragraph with a page break keeps both the first bullet and PAGE_BEFORE.
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setAllPropertiesToDefault()
+    clear_direct_numbering(cur)
+    text.insertString(cur, "Before", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    doc.getCurrentController().select(cur)
+    res = tool.execute(tctx, target="selection", content="<ul><li>One</li><li>Two</li></ul>")
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Before", "One", "Two"]
+    assert paras[1].getPropertyValue("NumberingStyleName")
+    assert paras[1].getPropertyValue("ListId") == paras[2].getPropertyValue("ListId")
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
     # target="end" still carries the preceding paragraph's direct font onto inserted list items.
     text.setString("")
     cur = text.createTextCursor()

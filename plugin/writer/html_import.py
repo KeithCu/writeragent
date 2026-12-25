@@ -1286,7 +1286,9 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
 
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 _LEADING_LIST_RE = re.compile(
-    r"(?:\s|<!--[\s\S]*?-->|<(?:div|section|article|main|aside)\b[^>]*>)*<(?:ul|ol)(?=[\s/>])",
+    r"(?:\s|<!--(?:(?!-->)[\s\S])*-->"
+    r"|</?(?:div|section|article|main|aside|nav|header|footer|blockquote|center|figure|form|address|span|font|a|b|i|u|em|strong)\b[^>]*>)*"
+    r"<(?:ul|ol|menu|dir|li)(?=[\s/>])",
     re.IGNORECASE,
 )
 _LIST_ITEM_TAG_RE = re.compile(r"<li(?=[\s/>])", re.IGNORECASE)
@@ -1322,11 +1324,13 @@ def _drop_leading_list_guard(
     guard.gotoStartOfParagraph(False)
     guard.gotoEndOfParagraph(True)
     if guard.getString() != marker:
-        return
+        raise ToolExecutionError("HTML import could not find the temporary leading list paragraph to remove.")
     brk = text_obj.createTextCursorByRange(guard.getEnd())
     if (
         brk.goRight(1, True)
         and brk.getString() in PARAGRAPH_BREAKS
+        # Stop at tail so a degenerate import that adds nothing after the guard does not join it
+        # into the user's following paragraph.
         and text_obj.compareRegionStarts(brk.getEnd(), tail.getStart()) == 1
     ):
         # Deleting from offset 0 of the guard to offset 0 of the first list item keeps the
@@ -1348,9 +1352,9 @@ def import_at_unstyled_target(
 ) -> tuple[str | None, dict[str, Any], Any | None]:
     """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
 
-    When *guard_leading_list* is True and *cursor* sits at paragraph start, a leading ``<ul>`` or
-    ``<ol>`` is imported behind a temporary paragraph that is removed right afterward so direct
-    attributes on the target paragraph cannot strip the first item's numbering.
+    When *guard_leading_list* is True and *cursor* sits at paragraph start, a leading list is
+    imported behind a temporary paragraph that is removed right afterward so direct attributes
+    on the target paragraph cannot strip the first item's numbering.
 
     Returns ``(stamp_source, stamped, imported_end)``: what ``clear_stamped_style_attrs`` still has to
     clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
@@ -1449,8 +1453,9 @@ def insert_mixed_or_plain_html(
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
     # content, so anchor one character to the left and step back right after the import.
     start_anchor = insert_start_anchor(text_obj, cursor)
-    # Guard leading lists when not recording unless the caller intentionally kept direct list
-    # numbering on cursor (same-kind list replace under keep_layout, where exit_list is False).
+    # Guard leading lists when not recording unless cursor is already in a list with exit_list
+    # False (same-kind list replace under keep_layout, or a caret in an empty list item via
+    # html_block_replace.insert_into_empty_paragraph).
     guard_leading_list = (
         not record_changes.is_recording_changes(model)
         and (exit_list or not cursor_in_list(cursor))

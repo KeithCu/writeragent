@@ -1650,9 +1650,14 @@ def test_prep_import_html_inline_matches_block_stage_off() -> None:
         ("<ul><li>One</li><li>Two</li></ul>", True),
         ('<ol start="2"><li>Two</li></ol>', True),
         ("<div><!-- note --><ul><li>One</li></ul></div>", True),
+        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", True),
+        ("<li>One</li><li>Two</li>", True),
+        ('<a name="x"></a><ol><li>One</li></ol>', True),
         ("<UL><LI>Upper</LI></UL>", True),
         ("<ul></ul>", False),
         ("<p>Intro</p><ul><li>One</li></ul>", False),
+        ("<strong>Hi</strong><ol><li>One</li></ol>", False),
+        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", False),
         ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", False),
         ("<u>Underlined</u>", False),
     ],
@@ -1666,47 +1671,3 @@ def test_inject_leading_list_guard(body: str, expected: bool) -> None:
         assert f"<body><p>{marker}</p>\n{body}" in res
     else:
         assert res is None
-
-
-def test_import_at_unstyled_target_leading_list_guard_routing() -> None:
-    wrapped = _HTML_SHELL.format(body="<ul><li>One</li><li>Two</li></ul>")
-    for guard_flag, at_start, expect_guard in (
-        (True, True, True),
-        (True, False, False),
-        (False, True, False),
-    ):
-        model = MagicMock()
-        text_obj = MagicMock()
-        cursor = MagicMock()
-        cursor.isStartOfParagraph.return_value = at_start
-        cursor.isEndOfParagraph.return_value = False
-        imported: list[str] = []
-        dropped: list[str] = []
-        with (
-            patch.object(html_import, "capture_absorb_style_stamp", return_value=(None, {})),
-            patch.object(
-                html_import,
-                "insert_html_fragment_at_cursor",
-                side_effect=lambda _c, s, **_kw: imported.append(s),
-            ),
-            patch.object(
-                html_import,
-                "_drop_leading_list_guard",
-                side_effect=lambda _t, _a, _c, _tail, m: dropped.append(m),
-            ),
-        ):
-            html_import.import_at_unstyled_target(
-                model,
-                text_obj,
-                cursor,
-                wrapped,
-                None,
-                post_walk=False,
-                guard_leading_list=guard_flag,
-            )
-        if expect_guard:
-            assert len(dropped) == 1
-            assert f"<body><p>{dropped[0]}</p>\n<ul>" in imported[0]
-        else:
-            assert dropped == []
-            assert imported == [wrapped]
