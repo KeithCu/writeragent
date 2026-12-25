@@ -30,7 +30,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextvars import copy_context
-from typing import TYPE_CHECKING, Any, Literal, final
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, final
 
 from . import _gates
 from ._gates import CodeError, CodeTimeout, ExecutionTimeoutError, InterpreterError, truncate_content
@@ -118,15 +118,18 @@ class Runner:
             self._deadline = None
             if deadline is None and timeout_seconds is not None:
                 deadline = time.monotonic() + timeout_seconds
-            if deadline is not None and deadline <= time.monotonic():
+            # The caller can give up on a worker thread before the script begins there. ``abandon`` found no active run
+            # to stop then, so the script has to start with its time up.
+            abandoned = self._pending is not None and not self._pending[0].done()
+            if abandoned or (deadline is not None and deadline <= time.monotonic()):
                 self.expire()
-                self.active = True
-                return
-            if self.expired():
-                self._time_up.release()
-            if deadline is not None:
-                self._watch_until(deadline + watchdog_delay)
-        self.active = True
+            else:
+                if self.expired():
+                    self._time_up.release()
+                if deadline is not None:
+                    self._watch_until(deadline + watchdog_delay)
+            # Under the lock, so that ``abandon`` either finds the run active or has come before the check above.
+            self.active = True
 
     @property
     def deadline(self) -> float | None:
@@ -142,6 +145,10 @@ class Runner:
         self.active = False
         with self._changed:
             self.value, self.state = None, {}
+
+    def running_here(self) -> bool:
+        """Whether this thread is inside a run."""
+        return self.active and self.thread_ident == threading.get_ident()
 
     def expire(self) -> None:
         self._time_up.acquire(blocking=False)
@@ -360,7 +367,7 @@ def _script_frame(code: types.CodeType, line: int) -> _Frames:
 def _traceback_frames(exc: BaseException) -> _Frames:
     """The script's frames in the traceback of *exc*, innermost first."""
     frames: _Frames = []
-    trace = exc.__traceback__
+    trace = _gates._real_traceback(exc)
     while trace is not None:
         frames += _script_frame(trace.tb_frame.f_code, trace.tb_lineno)
         trace = trace.tb_next
@@ -377,23 +384,32 @@ def _running_frames(thread_ident: int) -> _Frames:
     return frames
 
 
-def _user_traceback(exc: BaseException, code: str) -> str:
-    """``_gates``'s traceback text, from the real tracebacks of *exc* and the exceptions it chains from."""
-    seen: set[int] = set()
+def _user_traceback(exc: BaseException, code: str, handled: BaseException | None) -> str:
+    """``_gates``'s traceback text, from the real tracebacks of *exc* and the exceptions it chains from.
+
+    The walk stops at *handled*, the exception that was being handled when the run began. It can belong to an outer
+    script, whose ``__str__`` must not run under the policy of this one. The outer run formats it under its own.
+    """
+    if exc is handled:
+        # The script raised that exception again. What it chains from came before the run.
+        return _gates._format_user_traceback(exc, code, {id(exc): _traceback_frames(exc)})
+    frames_of: dict[int, _Frames] = {}
+    seen = {id(handled)}
     link: BaseException | None = exc
     while link is not None and id(link) not in seen:
         seen.add(id(link))
         frames = _traceback_frames(link)
         if frames:
-            link.__dict__[_gates._USER_FRAMES_ATTR] = frames
-        if link.__cause__ is not None:
-            link = link.__cause__
-            if link.__traceback__ is None:
+            frames_of[id(link)] = frames
+        cause = _gates._real_cause(link)
+        if cause is not None:
+            link = cause
+            if _gates._real_traceback(cause) is None:
                 # A cause that was never raised: the empty list makes it print its one line.
-                link.__dict__.setdefault(_gates._USER_FRAMES_ATTR, [])
+                frames_of.setdefault(id(cause), [])
         else:
-            link = None if link.__suppress_context__ else link.__context__
-    return _gates._format_user_traceback(exc, code)
+            link = None if _gates._real_suppress_context(link) else _gates._real_context(link)
+    return _gates._format_user_traceback(exc, code, frames_of)
 
 
 def _rejection(message: str, code: str, filename: str) -> InterpreterError:
@@ -411,10 +427,11 @@ _UNBOUND_LOCAL_RE = re.compile(r"local variable '(\w+)'")
 
 def _safe_str(exc: BaseException) -> str:
     try:
-        return str(exc)
-    except ExecutionTimeoutError:
-        raise
-    except BaseException:
+        # A __str__ of the script can return its own subclass of str, whose __format__ would run in the caller's
+        # f-string. str.__str__ makes a plain str of it.
+        return str.__str__(str(exc))
+    except (Exception, SystemExit):
+        # A passed time limit and a Ctrl-C are neither, and go on.
         return "<exception str() failed>"
 
 
@@ -451,7 +468,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
 
 def _failed_at(exc: Exception) -> tuple[int, int]:
     """The line and column of the cell's own statements where *exc* came up."""
-    trace = exc.__traceback__
+    trace = _gates._real_traceback(exc)
     while trace is not None:
         script = trace.tb_frame.f_code
         if _source_of(script) is not None:
@@ -473,7 +490,7 @@ def _failure(exc: Exception, code: str, module: ast.Module, at: tuple[int, int])
     before = [node for node in module.body if (node.lineno, node.col_offset) <= at]
     statement = before[-1] if before else module.body[0]
     # An uncaught NameError is labelled InterpreterError so that Calc shows #VALUE! and not #NAME?.
-    kind = "InterpreterError" if isinstance(exc, (NameError, _Refusal)) else type(exc).__name__
+    kind = "InterpreterError" if issubclass(type(exc), (NameError, _Refusal)) else _gates._type_name(exc)
     segment = ast.get_source_segment(code, statement)
     assert segment is not None
     # The line that failed can be deep inside a long statement, which is named by its first line only.
@@ -507,10 +524,6 @@ def _repeat_alarm(runner: Runner) -> None:
     signal.setitimer(signal.ITIMER_REAL, remaining, _ALARM_REPEAT_SEC)
 
 
-# Where ``evaluate`` puts, on a script's SystemExit, the ``CodeError`` that ``Executor.run`` raises for it.
-_EXIT_ERROR = "_exit_error"
-
-
 _STILL_RUNNING = "An earlier script ran past its time limit and is still running. Try again when it has stopped."
 
 
@@ -528,11 +541,13 @@ def evaluate(
     *,
     runner: Runner,
     interrupt: Interrupt = "signal",
+    wrap_system_exit: bool = False,
 ) -> Any:
     """Run *code* in *state* on *runner*, under the active policy, and return its value.
 
     *script_builtins* is the namespace behind the script's globals. A caller that keeps it across
-    runs lets functions of an earlier cell see the custom tools of this one.
+    runs lets functions of an earlier cell see the custom tools of this one. With *wrap_system_exit* a
+    ``SystemExit`` in the script raises ``CodeError``.
     """
     if runner.still_running():
         # A refused script must not leave the prints of the previous one in the state.
@@ -565,6 +580,7 @@ def evaluate(
 
     def run() -> Any:
         outer = runner.value, runner.state
+        handled = sys.exc_info()[1]
         if not in_a_cell:
             runner.begin(
                 timeout_seconds,
@@ -577,39 +593,49 @@ def evaluate(
         state["__builtins__"] = script_builtins
         print_stack = _gates._get_print_stack()
         print_stack.append(printed)
+        failure: CodeError | None = None
         try:
             if module.body:
-                # The script, with its guards compiled in.
-                exec(_compile(code, filename, module, guards, state), state)  # nosec B102
+                compiled = _compile(code, filename, module, guards, state)
+                # The script's own checks come after its first statement, so one that has no time left must not start.
+                if not runner.expired():
+                    # The script, with its guards compiled in.
+                    exec(compiled, state)  # nosec B102
             if runner.expired():
                 raise ExecutionTimeoutError(runner.limit_message)
             return runner.value
         except ExecutionTimeoutError as exc:
-            exc.user_traceback = _user_traceback(exc, code)
+            exc.user_traceback = _user_traceback(exc, code, handled)
             raise
         except SystemExit as exc:
-            # The text can come from the script's own __str__, so it is read here, where the time limit still holds.
-            error = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
-            error.user_traceback = _user_traceback(exc, code)
-            exc.__dict__[_EXIT_ERROR] = error
-            raise
+            if not wrap_system_exit:
+                raise
+            # The text can come from the script's own __str__. Here the policy, the audit window and the time limit
+            # still hold for that code.
+            failure = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
+            failure.user_traceback = _user_traceback(exc, code, handled)
         except _Refusal as refusal:
             error = _failure(refusal, code, module, (refusal.node.lineno, refusal.node.col_offset))
             entry = (("<module>", code, filename), refusal.node)
             error.user_traceback = _gates._format_user_frames(InterpreterError(str(refusal)), [entry], code)
             raise error from None
         except Exception as exc:
-            if active_host().passthrough(exc):
+            # Reading or setting an attribute of *exc* can run code of the script's exception class. When that fails
+            # or exits, the error loses its detail, and what the script's code raised does not get out.
+            try:
+                frames = _traceback_frames(exc)
+                # Without frames it comes from _compile: the script has not run, so no statement of it failed.
+                if not (active_host().passthrough(exc) or (issubclass(type(exc), InterpreterError) and not frames)):
+                    # Not isinstance, which also believes a __class__ that the script's class defines.
+                    if issubclass(type(exc), NameError) and frames:
+                        (_function, source, _label), node = frames[0]
+                        exc.args = (_name_error_text(cast("NameError", exc), source, node.lineno, state),)
+                    failure = _failure(exc, code, module, _failed_at(exc))
+                    failure.user_traceback = _user_traceback(exc, code, handled)
+            except (Exception, SystemExit):
+                failure = InterpreterError(f"Code execution failed due to: {_gates._type_name(exc)}: {_safe_str(exc)}")
+            if failure is None:
                 raise
-            frames = _traceback_frames(exc)
-            if isinstance(exc, InterpreterError) and not frames:
-                raise  # from _compile: the script has not run, so no statement of it failed
-            if isinstance(exc, NameError) and frames:
-                (_function, source, _label), node = frames[0]
-                exc.args = (_name_error_text(exc, source, node.lineno, state),)
-            error = _failure(exc, code, module, _failed_at(exc))
-            error.user_traceback = _user_traceback(exc, code)
-            raise error
         finally:
             print_stack.pop()
             printed.value = truncate_content(str(printed), max_length=max_print_outputs_length)
@@ -619,6 +645,9 @@ def evaluate(
                 runner.value, runner.state = outer
             else:
                 runner.end()
+        # Raised here and not where the script's exception is handled, which would become its __context__: a host that
+        # logs the error would then run that exception's __str__ outside the audit window.
+        raise failure
 
     if in_a_cell:
         return run()
@@ -641,14 +670,17 @@ def evaluate(
     except ExecutionTimeoutError as exc:
         # On another thread the script can still be running.
         frames = None if runner.thread_ident == threading.get_ident() else runner.abandon()
+        if frames is None and not exc.user_traceback:
+            # The limit passed while ``run`` was reading an exception of the script. Only the frames of the timeout are
+            # shown: reading that exception again would run its code after the limit.
+            frames = _traceback_frames(exc)
         if frames is not None:
-            exc.__dict__[_gates._USER_FRAMES_ATTR] = frames
-            exc.user_traceback = _gates._format_user_traceback(exc, code)
+            exc.user_traceback = _gates._format_user_traceback(exc, code, {id(exc): frames})
         if runner.drain_on_timeout:
             runner.drain()
         raise
     finally:
-        if runner.active and runner.thread_ident == threading.get_ident():
+        if runner.running_here():
             # The alarm came during the cleanup of ``run``.
             del _gates._get_print_stack()[printing:]
             state.pop("__builtins__", None)
@@ -748,16 +780,17 @@ class Result:
     stdout: str
 
 
-def _code_timeout(exc: ExecutionTimeoutError, user_traceback: str, runner: Runner) -> CodeTimeout | ExecutionTimeoutError:
-    """The public error for *exc*, which is no ``Exception`` so that a script cannot catch it by accident.
+def _raise_code_timeout(exc: ExecutionTimeoutError, runner: Runner) -> NoReturn:
+    """Raise the public error for *exc*, which is no ``Exception`` so that a script cannot catch it by accident.
 
     Inside a script that is running on this thread the limit is that script's, so *exc* itself goes on to end it.
+    It goes on without ``from None``, which would hide the exception that script was handling from its traceback.
     """
-    if runner.active and runner.thread_ident == threading.get_ident():
-        return exc
+    if runner.running_here():
+        raise exc
     error = CodeTimeout(str(exc))
-    error.user_traceback = user_traceback
-    return error
+    error.user_traceback = exc.user_traceback
+    raise error from None
 
 
 class Executor:
@@ -859,17 +892,10 @@ class Executor:
                     deadline=deadline,
                     runner=self.runner,
                     interrupt=self.interrupt,
+                    wrap_system_exit=True,
                 )
         except ExecutionTimeoutError as exc:
-            raise _code_timeout(exc, exc.user_traceback, self.runner) from None
-        except SystemExit as exc:
-            # A script's SystemExit would end the embedding program. One without an error comes from the host,
-            # such as a signal handler that exits while this thread waits for the script, and has to pass.
-            # The pop avoids a reference cycle with the error, whose __context__ is *exc*.
-            error = exc.__dict__.pop(_EXIT_ERROR, None)
-            if error is None:
-                raise
-            raise error from None
+            _raise_code_timeout(exc, self.runner)
         finally:
             try:
                 stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
@@ -884,14 +910,23 @@ class Executor:
         Past the limit the block raises ``CodeTimeout``. Inside a run on the same runner, that run's deadline applies instead.
         """
         opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
+        handled = sys.exc_info()[1]
         try:
-            with opened, applied(self.policy), self.runner.time_limited(seconds):
-                yield
-                # A call that blocked past the limit and then returned has met no check.
-                if self.runner.expired():
-                    raise ExecutionTimeoutError(self.runner.limit_message)
+            with opened, applied(self.policy):
+                try:
+                    with self.runner.time_limited(seconds):
+                        yield
+                        # A call that blocked past the limit and then returned has met no check.
+                        if self.runner.expired():
+                            raise ExecutionTimeoutError(self.runner.limit_message)
+                except ExecutionTimeoutError as exc:
+                    # Reading the chained exceptions can run script code, so it happens inside the audit window. Inside
+                    # a run they are that script's, and the run reads them under its own policy.
+                    if not self.runner.running_here():
+                        exc.user_traceback = _user_traceback(exc, "", handled)
+                    raise
         except ExecutionTimeoutError as exc:
-            raise _code_timeout(exc, _user_traceback(exc, ""), self.runner) from None
+            _raise_code_timeout(exc, self.runner)
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.
