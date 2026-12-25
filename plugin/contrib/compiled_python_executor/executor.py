@@ -1115,6 +1115,9 @@ class _Guards:
                     return value
                 return functools.partial(func, *args, **keywords)
             if calls_script(value):
+                # Not ``remember_callable``: it reads the instance's ``__name__`` too.
+                with contextlib.suppress(TypeError):  # its type has no weak references
+                    entered_live[id(value)] = value
                 return value
             under_policy(_gates.check_safer_result, value, imports)
             if isinstance(value, types.ModuleType):
@@ -1231,7 +1234,11 @@ class _Guards:
                 remember(called, func, tool)
                 return tool
             if calls_script(func):
-                return check(func)
+                result = check(func)
+                # ``check`` does not remember a ``functools.partial``, whose ``keywords`` can change.
+                if entered_live.get(id(func)) is func:
+                    called_live[id(func)] = func
+                return result
             kind: Any = type(func)
             name = getattr(func, "__name__", None)
             if (
@@ -1543,8 +1550,8 @@ class _Guards:
                     yield unpack(item, shape)
 
         def managed(manager: Any, shape: tuple[Any, ...]) -> _Managed:
-            # ``with`` looks for both methods on the type, before it runs anything.
-            if not (hasattr(type(manager), "__enter__") and hasattr(type(manager), "__exit__")):
+            # ``with`` looks for both methods on the type, not on its metaclass, before it runs anything.
+            if not all(any(name in vars(base) for base in type(manager).__mro__) for name in ("__enter__", "__exit__")):
                 raise TypeError(f"'{type(manager).__name__}' object does not support the context manager protocol")
             return _Managed(manager, (lambda value: unpack(check(value), shape)) if shape else check)
 
@@ -1779,7 +1786,7 @@ def _name_error_text(exc: NameError, source: str, line: int, state: dict[Any, An
             return f"{text}. Add `global {name}` at the top of the function to change the {name} outside it."
         return text
     name = exc.name
-    if not isinstance(name, str) or text != f"name '{name}' is not defined":
+    if type(name) is not str or text != f"name '{name}' is not defined":
         return text
     hint = active_host().name_hints.get(name)
     if any(

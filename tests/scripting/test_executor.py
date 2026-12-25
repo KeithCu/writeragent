@@ -175,6 +175,8 @@ def test_library_loaders_refused(code: str) -> None:
         "r = []\ntry:\n    with None: r.append('body')\nexcept TypeError: r.append('refused')\nr",
         "class C:\n    def __enter__(self): r.append('enter')\nr = []\ntry:\n    with C(): r.append('body')\n"
         "except TypeError: r.append('refused')\nr",
+        "class M(type):\n    def __enter__(self): return 1\n    def __exit__(self, *exc): pass\nclass C(metaclass=M): pass\n"
+        "try:\n    with C(): r = 'body'\nexcept TypeError as e: r = str(e)\nr",
         "try:\n    (x for x in None)\n    r = 'made'\nexcept TypeError as e: r = str(e)\nr",
         "try:\n    (x for x, y in None)\n    r = 'made'\nexcept TypeError as e: r = str(e)\nr",
         # an iterator needs no ``__iter__`` of its own
@@ -873,9 +875,10 @@ def test_expression_too_deep_for_the_rewrite_is_refused_without_its_text() -> No
     assert str(exc_info.value) == "Code parsing failed: expression is too deeply nested"
 
 
-def test_name_error_with_a_name_that_is_no_string() -> None:
-    with pytest.raises(InterpreterError, match="name '\\[1\\]' is not defined"):
-        _executor()("raise NameError(\"name '[1]' is not defined\", name=[1])")
+@pytest.mark.parametrize("name", ["[1]", "S('zz')"])
+def test_name_error_with_a_name_that_is_no_plain_string(name: str) -> None:
+    with pytest.raises(InterpreterError, match="is not defined"):
+        _executor()(f"class S(str):\n    def __hash__(self): raise ValueError('boom')\nname = {name}\nraise NameError(f\"name '{{name}}' is not defined\", name=name)")
 
 
 def test_name_hint_does_not_suggest_the_missing_name() -> None:
