@@ -19,6 +19,15 @@ AllowT = TypeVar("AllowT")
 
 CheckName = Literal["landed", "neighbours", "save", "undo", "refused"]
 
+# Shared text samples (short, normal, multi-line, non-ASCII, and long) drawn from the seed by edit actions.
+SAMPLE_TEXTS: tuple[str, ...] = (
+    "ok",
+    "Quarterly summary note with details",
+    "Line one\nLine two\nLine three",
+    "Café résumé — 日本語 €120",
+    "Long note " + ("alpha beta gamma " * 18).strip(),
+)
+
 
 @dataclass(frozen=True)
 class Failure:
@@ -31,12 +40,18 @@ class Failure:
 
 @dataclass(frozen=True)
 class Call(Generic[SnapT, AllowT]):
-    """Concrete tool invocation prepared for the document's current state."""
+    """Concrete tool invocation prepared for the document's current state.
+
+    When *allowed* masks out an entire snapshot record (such as a named range,
+    pivot table, comment, or slide transition), *landed* must check that
+    record's remaining fields because ``neighbours`` ignores the masked entry.
+    """
 
     args: dict[str, Any]
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
+    expect_undo: bool = True
 
 
 @dataclass(frozen=True)
@@ -148,6 +163,20 @@ def undo_titles(um: Any) -> tuple[str, ...]:
     return tuple(um.getAllUndoActionTitles() or ())
 
 
+def apply_setup(
+    ctx: Any,
+    doc: Any,
+    doc_type: str,
+    action_name: str,
+    setup_calls: Sequence[tuple[str, dict[str, Any]]],
+) -> None:
+    """Run precondition tool calls for *action_name* and clear the undo stack."""
+    for tool_name, tool_args in setup_calls:
+        res = TestingFactory.execute_tool(doc, ctx, tool_name, tool_args, doc_type=doc_type)
+        assert res.get("status") == "ok", f"setup {tool_name} for {action_name} failed: {res}"
+    doc.getUndoManager().clear()
+
+
 def check_edits(
     ctx: Any,
     doc: Any,
@@ -249,6 +278,16 @@ def check_edits(
             undo_base = after
             undo_actions = []
             undo_broken = False
+        elif not call.expect_undo:
+            if titles_after != titles_before:
+                failures.append(
+                    Failure(
+                        "undo",
+                        action.name,
+                        f"non-undoable call altered undo stack ({titles_before!r} -> {titles_after!r})",
+                    )
+                )
+                undo_broken = True
         else:
             added_steps = len(titles_after) - len(titles_before)
             if added_steps != 1 or titles_after[1:] != titles_before:

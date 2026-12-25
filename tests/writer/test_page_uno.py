@@ -1014,7 +1014,7 @@ def test_page_style_clone_copies_cell_and_nested_cell_logos_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_page_style_clone_preserves_graphic_layout_and_image_only_header_uno(ctx, doc):
-    from plugin.writer.page import _region_shapes
+    from plugin.writer.range_copy import region_shapes
 
     style, s_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1044,7 +1044,7 @@ def test_page_style_clone_preserves_graphic_layout_and_image_only_header_uno(ctx
 
     cloned_style = resolve_page_style(doc, "ClonedLayoutLogo")
     cloned_header = cloned_style.getPropertyValue("HeaderText")
-    shapes = _region_shapes(doc, cloned_header)[0]
+    shapes = region_shapes(doc, cloned_header)[0]
     assert len(shapes) == 1
     cloned_gfx = shapes[0][0]
     assert cloned_gfx.getPropertyValue("TextWrap") == WRAP_NONE
@@ -1082,7 +1082,7 @@ def test_page_style_clone_preserves_graphic_layout_and_image_only_header_uno(ctx
         res_in = copy_page_style(doc, s_inline_name, clone_name)
         assert res_in["shapes_copied"] == 1, res_in
         c_header = resolve_page_style(doc, clone_name).getPropertyValue("HeaderText")
-        c_shapes = _region_shapes(doc, c_header)[0]
+        c_shapes = region_shapes(doc, c_header)[0]
         assert len(c_shapes) == 1
         measure = c_header.createTextCursor()
         measure.gotoStart(False)
@@ -1200,7 +1200,7 @@ def test_replace_header_with_table_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_copy_page_style_leaves_out_struck_header_uno(ctx, doc):
-    from plugin.writer.page import _region_shapes
+    from plugin.writer.range_copy import region_shapes
 
     style, s_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1232,7 +1232,7 @@ def test_copy_page_style_leaves_out_struck_header_uno(ctx, doc):
         cloned_header = resolve_page_style(doc, "ClonedStruckHeader").getPropertyValue("HeaderText")
         paras = [p.getString() for p in iter_elements(cloned_header.createEnumeration())]
         assert paras == ["first", "second"], paras
-        assert len(_region_shapes(doc, cloned_header)[0]) == 1
+        assert len(region_shapes(doc, cloned_header)[0]) == 1
     finally:
         doc.setPropertyValue("RecordChanges", False)
 
@@ -1747,7 +1747,7 @@ def test_set_footer_keeps_field_not_restored_when_shape_walk_fails_uno(ctx, doc)
     """page_set_header_footer_text keeps FIELD_NOT_RESTORED even if the draw-page shape walk would fail."""
     _footer_with_description_and_page_field(doc)
     dropped_span_html = _read_footer_without_description_span(doc, ctx)
-    with unittest.mock.patch("plugin.writer.page._region_shapes", side_effect=RuntimeError("shape read failed")):
+    with unittest.mock.patch("plugin.writer.page.region_shapes", side_effect=RuntimeError("shape read failed")):
         set_res = _set_text(doc, ctx, "footer", dropped_span_html)
     assert set_res.get("status") == "ok", set_res
     warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
@@ -1807,3 +1807,39 @@ def test_set_footer_refused_field_span_keeps_region_off_and_undo_uno(ctx, doc):
     assert res.get("code") == "FIELD_NOT_RESTORED", res
     assert undo_titles(doc) == before
     assert style.getPropertyValue("FooterIsOn") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_with_style_and_restart_is_one_undo_step_uno(ctx, doc):
+    """page_insert_break with page_style and restart_page_number lands in one undo step."""
+    from plugin.writer.page import PageInsertBreak
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "First para", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Second para", False)
+
+    um = doc.getUndoManager()
+    um.clear()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = PageInsertBreak().execute(
+        tctx,
+        before_text="Second para",
+        occurrence=0,
+        page_style="Standard",
+        restart_page_number=3,
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    sd = doc.createSearchDescriptor()
+    sd.SearchString = "Second para"
+    found = doc.findFirst(sd)
+    assert found is not None
+    para_cur = text.createTextCursorByRange(found.getStart())
+    assert para_cur.getPropertyValue("BreakType") == NONE
+    assert not para_cur.getPropertyValue("PageDescName")
+    assert (para_cur.getPropertyValue("PageNumberOffset") or 0) == 0
