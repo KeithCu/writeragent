@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CLI runner and app registry for :mod:`tests.edit_checks` (including ``--faults``)."""
+"""Runner and app registry for :mod:`tests.edit_checks` (including ``--faults``)."""
 
 from __future__ import annotations
 
@@ -85,6 +85,72 @@ def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
     return TestingFactory.native_doc(ctx, doc_type=doc_type)
 
 
+def run_clean_action(
+    ctx: Any,
+    doc: Any,
+    app: App[Any, Any],
+    action: Action[Any, Any],
+    *,
+    seed: int,
+    initial_saved: dict[str, Any] | None,
+    prepare: Callable[[], None],
+    needs_rebuild: bool,
+    check_save: bool = True,
+) -> tuple[list[Failure], bool]:
+    """Prepare *doc*, run *action* cleanly through :func:`check_edits`, and report whether *doc* needs rebuilding."""
+    if needs_rebuild:
+        prepare()
+    else:
+        doc.getUndoManager().clear()
+    failures = check_edits(
+        ctx,
+        doc,
+        app,
+        [action],
+        seed=seed,
+        initial_saved=initial_saved,
+        check_save=check_save,
+    )
+    next_rebuild = any(f.check in ("undo", "refused") for f in failures)
+    return failures, next_rebuild
+
+
+def run_fault_step(
+    ctx: Any,
+    doc: Any,
+    app: App[Any, Any],
+    action: Action[Any, Any],
+    fault: GenericFault,
+    *,
+    seed: int,
+    initial_saved: dict[str, Any] | None,
+    base_open: Any,
+    prepare: Callable[[], None],
+    needs_rebuild: bool,
+    baseline_failed: frozenset[CheckName] = frozenset(),
+) -> tuple[FaultOutcome, bool]:
+    """Prepare *doc*, run *action* with *fault* injected, and report whether *doc* needs rebuilding afterwards."""
+    if needs_rebuild:
+        prepare()
+    else:
+        doc.getUndoManager().clear()
+    outcome = run_generic_fault(
+        ctx,
+        doc,
+        app,
+        action,
+        fault,
+        seed=seed,
+        initial_saved=initial_saved,
+        baseline_failed=baseline_failed,
+    )
+    next_rebuild = (
+        any(f.check in ("undo", "refused") for f in outcome.failures)
+        or bool(app.differences(base_open, app.snapshot(doc), None))
+    )
+    return outcome, next_rebuild
+
+
 def run_fault_matrix(
     ctx: Any,
     suites: Sequence[AppSuite[Any, Any]],
@@ -94,8 +160,9 @@ def run_fault_matrix(
     seed: int = DEFAULT_SEED,
     doc_opener: Callable[[Any, str], AbstractContextManager[Any]] = _default_doc_opener,
 ) -> list[FaultOutcome]:
-    """Run every selected action in *suites* against every fault in *faults*."""
+    """Run every selected action clean once, then against every fault in *faults*."""
     outcomes: list[FaultOutcome] = []
+    need_save = any("save" in f.caught_by for f in faults)
     for suite in suites:
         selected = [a for a in suite.actions if action_names is None or a.name in action_names]
         if not selected:
@@ -104,16 +171,25 @@ def run_fault_matrix(
             prepare = suite.make_preparer(doc)
             prepare()
             base_open = suite.app.snapshot(doc)
-            base_saved = suite.app.save_snapshots(ctx, doc)
+            base_saved = suite.app.save_snapshots(ctx, doc) if need_save else None
             needs_rebuild = False
 
             for action in selected:
+                clean_failures, needs_rebuild = run_clean_action(
+                    ctx,
+                    doc,
+                    suite.app,
+                    action,
+                    seed=seed,
+                    initial_saved=base_saved,
+                    prepare=prepare,
+                    needs_rebuild=needs_rebuild,
+                    check_save=need_save,
+                )
+                baseline_failed = frozenset(f.check for f in clean_failures)
+
                 for fault in faults:
-                    if needs_rebuild:
-                        prepare()
-                    else:
-                        doc.getUndoManager().clear()
-                    outcome = run_generic_fault(
+                    outcome, needs_rebuild = run_fault_step(
                         ctx,
                         doc,
                         suite.app,
@@ -121,12 +197,12 @@ def run_fault_matrix(
                         fault,
                         seed=seed,
                         initial_saved=base_saved,
+                        base_open=base_open,
+                        prepare=prepare,
+                        needs_rebuild=needs_rebuild,
+                        baseline_failed=baseline_failed,
                     )
                     outcomes.append(outcome)
-                    needs_rebuild = (
-                        any(f.check in ("undo", "refused") for f in outcome.failures)
-                        or bool(suite.app.differences(base_open, suite.app.snapshot(doc), None))
-                    )
     return outcomes
 
 
@@ -152,14 +228,18 @@ def run_clean_checks(
             ran_names: list[str] = []
             needs_rebuild = False
             for action in selected:
-                if needs_rebuild:
-                    prepare()
-                else:
-                    doc.getUndoManager().clear()
                 ran_names.append(action.name)
-                act_failures = check_edits(ctx, doc, suite.app, [action], seed=seed, initial_saved=base_saved)
+                act_failures, needs_rebuild = run_clean_action(
+                    ctx,
+                    doc,
+                    suite.app,
+                    action,
+                    seed=seed,
+                    initial_saved=base_saved,
+                    prepare=prepare,
+                    needs_rebuild=needs_rebuild,
+                )
                 all_failures.extend(act_failures)
-                needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
             problems_by_app[suite.doc_type] = classify_known_failures(ran_names, all_failures, suite.known_failures)
     return problems_by_app
 
@@ -242,8 +322,8 @@ def _split_csv_flags(values: Sequence[str] | None) -> set[str] | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m tests.edit_checks.runner",
-        description="Run edit-check actions or the planted generic fault matrix.",
+        prog="tests.edit_checks.runner",
+        description="Run edit-check actions or the planted generic fault matrix inside a UNO session.",
     )
     parser.add_argument(
         "--faults",
@@ -277,11 +357,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    ctx: Any | None = None,
+    ctx: Any,
     suites: Sequence[AppSuite[Any, Any]] | None = None,
     doc_opener: Callable[[Any, str], AbstractContextManager[Any]] = _default_doc_opener,
 ) -> int:
-    """CLI entry point. Pass *ctx* directly when already inside a LibreOffice UNO process."""
+    """Entry point for running edit checks or ``--faults`` inside a LibreOffice UNO session."""
     args = build_parser().parse_args(argv)
     all_suites = tuple(registered_suites() if suites is None else suites)
 
@@ -319,14 +399,6 @@ def main(
         selected_faults = list(GENERIC_FAULTS)
         run_faults = bool(args.faults)
 
-    if ctx is None:
-        import officehelper  # in-function: standalone CLI bootstrap only; unused when UNO ctx is injected
-
-        ctx = officehelper.bootstrap()
-        if ctx is None:
-            print("error: officehelper.bootstrap() returned None", file=sys.stderr)
-            return 1
-
     if run_faults:
         outcomes = run_fault_matrix(
             ctx,
@@ -356,7 +428,3 @@ def main(
         else:
             print(f"{app_name}: ok")
     return 1 if any_problem else 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

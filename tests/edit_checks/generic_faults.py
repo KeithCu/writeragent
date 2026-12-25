@@ -9,14 +9,14 @@ from __future__ import annotations
 import copy
 import random
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 from unittest.mock import patch
 
 from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, Call, CheckName, Failure, check_edits
+from tests.edit_checks.core import Action, App, Call, CheckName, Failure, check_edits, undo_titles
 
 GenericFaultName = Literal[
     "nothing_done",
@@ -31,77 +31,55 @@ GenericFaultName = Literal[
 
 FaultStatus = Literal["caught", "missed", "inapplicable"]
 
-# Argument keys that carry the new value or formatting rather than the edit target.
-_PAYLOAD_KEYS = frozenset({
-    "author",
-    "bold",
-    "caption",
-    "color",
-    "comment",
-    "content",
-    "description",
-    "font",
-    "format",
-    "formula",
-    "html",
-    "italic",
-    "label",
-    "new_name",
-    "new_text",
-    "note",
-    "properties",
-    "style",
-    "style_name",
-    "text",
-    "title",
-    "underline",
-    "value",
-    "values",
-})
-
-# Keys that identify where or how to apply an edit rather than one property among several.
-_NON_PROPERTY_KEYS = frozenset({
-    "action",
-    "all",
-    "all_matches",
-    "anchor",
-    "author",
-    "axis",
-    "bookmark",
-    "case_sensitive",
+# Argument names that say where an edit goes (target object, cell, range, slide, search anchor, or slot).
+# wrong_place may change only these keys, and half_done must never drop one; any other name is treated as
+# payload so an unlisted target surfaces as "only targets one location" rather than a false catch.
+# "style" is added conditionally in _target_keys_for_call when the call also carries "content" (page header/footer).
+_TARGET_KEYS = frozenset({
+    "after_text",
+    "base_cell",
+    "before_text",
     "cell",
-    "comment_id",
-    "content",
-    "control",
-    "field",
-    "form",
-    "frame",
-    "html",
-    "id",
+    "cell_range",
+    "destination_cell",
+    "destination_sheet",
+    "end",
+    "end_anchor",
+    "end_locator",
+    "from_page",
+    "ids",
     "image_name",
     "index",
-    "kind",
-    "match_case",
+    "indices",
+    "insert_after",
+    "locator",
     "name",
+    "occurrence",
     "old_content",
+    "old_name",
     "page",
+    "pages",
+    "paragraph",
+    "parent",
+    "parent_name",
     "position",
     "range",
-    "regex",
     "region",
-    "replace_all",
+    "role",
+    "rule_index",
+    "scope",
     "search",
-    "section",
-    "shape_name",
+    "shape_index",
     "sheet",
-    "slide",
-    "style",
-    "table",
+    "sheet_index",
+    "source",
+    "source_range",
+    "source_sheet",
+    "start",
+    "start_anchor",
     "table_name",
     "target",
-    "text",
-    "type",
-    "use_regex",
+    "to_page",
 })
 
 _MULTI_FLAG_KEYS = ("replace_all", "all", "all_matches")
@@ -148,8 +126,10 @@ GENERIC_FAULTS: tuple[GenericFault, ...] = (
 GENERIC_FAULTS_BY_NAME: dict[GenericFaultName, GenericFault] = {f.name: f for f in GENERIC_FAULTS}
 
 
-def _undo_titles(um: Any) -> tuple[str, ...]:
-    return tuple(um.getAllUndoActionTitles() or ())
+def _target_keys_for_call(args: Mapping[str, Any]) -> frozenset[str]:
+    if "content" in args:
+        return _TARGET_KEYS | frozenset({"style"})
+    return _TARGET_KEYS
 
 
 def _added_undo_steps(before: tuple[str, ...], after: tuple[str, ...]) -> int:
@@ -166,14 +146,16 @@ def _find_wrong_place_args(
     seed: int,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Ask *action* for another target on *before*, returning ``(merged_args, alt_args)`` or ``None``."""
+    target_keys = _target_keys_for_call(call.args)
     for offset in range(1, _ALT_TARGET_ATTEMPTS + 1):
         alt = action.make(before, random.Random(seed + offset))
         if alt is None or alt.expect_refused:
             continue
+        alt_target_keys = target_keys | _target_keys_for_call(alt.args)
         diff_keys = [
             key
-            for key in set(call.args) | set(alt.args)
-            if key not in _PAYLOAD_KEYS and call.args.get(key) != alt.args.get(key)
+            for key in (set(call.args) | set(alt.args)) & alt_target_keys
+            if call.args.get(key) != alt.args.get(key)
         ]
         if not diff_keys:
             continue
@@ -190,12 +172,15 @@ def _find_wrong_place_args(
 def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
     """Generate reduced-argument variants that omit one part of a multi-part call."""
     variants: list[dict[str, Any]] = []
+    target_keys = _target_keys_for_call(args)
 
     def _add(candidate: dict[str, Any]) -> None:
         if candidate != args and candidate not in variants:
             variants.append(candidate)
 
     for key, val in args.items():
+        if key in target_keys:
+            continue
         if isinstance(val, list):
             if len(val) >= 2:
                 _add({**args, key: val[:-1]})
@@ -210,7 +195,7 @@ def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
             _add({**args, key: False})
 
     for key, val in args.items():
-        if not isinstance(val, str):
+        if key in target_keys or not isinstance(val, str):
             continue
         blocks = list(_HTML_BLOCK_RE.finditer(val))
         if len(blocks) >= 2:
@@ -226,7 +211,7 @@ def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(val, int) and not isinstance(val, bool) and val >= 2:
             _add({**args, key: val - 1})
 
-    prop_keys = [key for key in args if key not in _NON_PROPERTY_KEYS and args[key] is not None]
+    prop_keys = [key for key in args if key not in target_keys and args[key] is not None]
     if len(prop_keys) >= 2:
         for drop_key in reversed(prop_keys):
             _add({k: v for k, v in args.items() if k != drop_key})
@@ -279,7 +264,11 @@ def _find_sibling_targets(
             return []
 
         deeper: list[tuple[tuple[Any, ...], Any]] = []
-        if len(changed) == 1 and changed[0] in before and (path == () or not untouched):
+        if path == ():
+            for ck in changed:
+                if ck in before and isinstance(after[ck], (list, dict)) and type(before[ck]) is type(after[ck]):
+                    deeper.extend(_find_sibling_targets(before[ck], after[ck], (*path, ck)))
+        elif len(changed) == 1 and changed[0] in before and not untouched:
             ck = changed[0]
             if isinstance(after[ck], (list, dict)) and type(before[ck]) is type(after[ck]):
                 deeper = _find_sibling_targets(before[ck], after[ck], (*path, ck))
@@ -346,7 +335,7 @@ def _set_at_path(root: Any, path: tuple[Any, ...], new_value: Any) -> Any:
     raise TypeError(f"cannot descend into {type(root).__name__} at {head!r}")
 
 
-def _perturb_neighbour(before: Any, after: Any, app: App[Any, Any]) -> Any | None:
+def perturb_neighbour(before: Any, after: Any, app: App[Any, Any]) -> Any | None:
     """Perturb one untouched sibling next to the edit in *after* so ``app.differences`` observes it."""
     for target_path, orig_val in _find_sibling_targets(before, after):
         for new_val in _perturb_value(orig_val):
@@ -373,27 +362,28 @@ def _classify_outcome(
     fault: GenericFault,
     failures: list[Failure],
     inapplicable_reason: str | None,
+    effective_expected: frozenset[CheckName],
 ) -> FaultOutcome:
     if inapplicable_reason is not None:
         return _inapplicable(app, action, fault, inapplicable_reason)
     got = frozenset(f.check for f in failures)
-    if got & fault.caught_by:
+    if got & effective_expected:
         return FaultOutcome(
             app=app.doc_type,
             action=action.name,
             fault=fault.name,
             status="caught",
-            expected=fault.caught_by,
+            expected=effective_expected,
             got=got,
             failures=tuple(failures),
         )
-    detail = f"expected {sorted(fault.caught_by)}, got {sorted(got)}"
+    detail = f"expected {sorted(effective_expected)}, got {sorted(got)}"
     return FaultOutcome(
         app=app.doc_type,
         action=action.name,
         fault=fault.name,
         status="missed",
-        expected=fault.caught_by,
+        expected=effective_expected,
         got=got,
         reason=detail,
         failures=tuple(failures),
@@ -409,8 +399,14 @@ def run_generic_fault(
     *,
     seed: int = 0,
     initial_saved: dict[str, Any] | None = None,
+    baseline_failed: frozenset[CheckName] = frozenset(),
 ) -> FaultOutcome:
-    """Run *action* through :func:`check_edits` with generic *fault* injected."""
+    """Run *action* through :func:`check_edits` with generic *fault* injected.
+
+    Checks in *baseline_failed* already failed when *action* ran without a fault and are not
+    credited as catches. When every check in ``fault.caught_by`` is already in *baseline_failed*,
+    the outcome is ``inapplicable``.
+    """
     before = app.snapshot(doc)
     call = action.make(before, random.Random(seed))
     if call is None:
@@ -418,8 +414,13 @@ def run_generic_fault(
     if call.expect_refused:
         return _inapplicable(app, action, fault, "refused action")
 
+    effective_expected = fault.caught_by - baseline_failed
+    if not effective_expected:
+        failed_list = ", ".join(sorted(fault.caught_by))
+        return _inapplicable(app, action, fault, f"already fails {failed_list} without a fault")
+
     real_exec = TestingFactory.execute_tool
-    check_save = "save" in fault.caught_by
+    check_save = "save" in effective_expected
     inapplicable_reason: str | None = None
     active_app: App[Any, Any] = app
 
@@ -428,12 +429,12 @@ def run_generic_fault(
         def exec_nothing_done(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
             nonlocal inapplicable_reason
             um = target_doc.getUndoManager()
-            titles_before = _undo_titles(um)
+            titles_before = undo_titles(um)
             res = real_exec(target_doc, *args, **kwargs)
             if res.get("status") != "ok":
                 inapplicable_reason = f"tool returned status {res.get('status')!r}"
                 return res
-            added = _added_undo_steps(titles_before, _undo_titles(um))
+            added = _added_undo_steps(titles_before, undo_titles(um))
             if app.undo_cleared(res) or added <= 0 or not um.isUndoPossible():
                 inapplicable_reason = "edit did not record an undoable step"
                 return res
@@ -500,24 +501,41 @@ def run_generic_fault(
             target_doc: Any,
             exec_ctx: Any,
             tool_name: str,
-            _orig_args: dict[str, Any],
+            orig_args: dict[str, Any],
             **kwargs: Any,
         ) -> dict[str, Any]:
             nonlocal inapplicable_reason
             um = target_doc.getUndoManager()
+            titles_full_before = undo_titles(um)
+            full_res = real_exec(target_doc, exec_ctx, tool_name, orig_args, **kwargs)
+            if full_res.get("status") != "ok":
+                inapplicable_reason = f"full call returned status {full_res.get('status')!r}"
+                return full_res
+            added_full = _added_undo_steps(titles_full_before, undo_titles(um))
+            if app.undo_cleared(full_res) or added_full <= 0 or not um.isUndoPossible():
+                inapplicable_reason = "full edit did not record an undoable step"
+                return full_res
+            full_after = app.snapshot(target_doc)
+            for _idx in range(added_full):
+                if um.isUndoPossible():
+                    um.undo()
+
             for candidate_args in variants:
-                titles_before = _undo_titles(um)
+                titles_before = undo_titles(um)
                 res = real_exec(target_doc, exec_ctx, tool_name, candidate_args, **kwargs)
                 if res.get("status") != "ok":
                     continue
                 after_half = app.snapshot(target_doc)
-                if app.differences(before, after_half, None):
+                if app.differences(before, after_half, None) and app.differences(full_after, after_half, None):
                     return res
-                added = _added_undo_steps(titles_before, _undo_titles(um))
+                if app.undo_cleared(res):
+                    inapplicable_reason = "partial-edit variant cleared undo"
+                    return res
+                added = _added_undo_steps(titles_before, undo_titles(um))
                 for _idx in range(added):
                     if um.isUndoPossible():
                         um.undo()
-            inapplicable_reason = "no partial-edit variant changed the document"
+            inapplicable_reason = "no partial-edit variant produced a distinct partial change"
             return {"status": "ok"}
 
         wrapped_exec = exec_half_done
@@ -536,7 +554,7 @@ def run_generic_fault(
                 return snap
             if not perturbed_once:
                 perturbed_once = True
-                perturbed = _perturb_neighbour(snap_before, snap, app)
+                perturbed = perturb_neighbour(snap_before, snap, app)
                 if perturbed is None:
                     inapplicable_reason = "no untouched neighbour key in snapshot"
                     return snap
@@ -588,7 +606,7 @@ def run_generic_fault(
 
         wrapped_exec = exec_undo_cleared
 
-    elif fault.name == "lost_on_saving":
+    else:
         orig_save = app.save_snapshots
         armed_save = False
         added_for_save = 0
@@ -624,20 +642,17 @@ def run_generic_fault(
         def exec_lost_on_saving(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
             nonlocal armed_save, added_for_save, cleared_undo, inapplicable_reason
             um = target_doc.getUndoManager()
-            titles_before = _undo_titles(um)
+            titles_before = undo_titles(um)
             res = real_exec(target_doc, *args, **kwargs)
             if res.get("status") != "ok":
                 inapplicable_reason = f"tool returned status {res.get('status')!r}"
                 return res
             cleared_undo = app.undo_cleared(res)
-            added_for_save = 0 if cleared_undo else _added_undo_steps(titles_before, _undo_titles(um))
+            added_for_save = 0 if cleared_undo else _added_undo_steps(titles_before, undo_titles(um))
             armed_save = True
             return res
 
         wrapped_exec = exec_lost_on_saving
-
-    else:
-        raise ValueError(f"unknown generic fault: {fault.name!r}")
 
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=wrapped_exec):
         failures = check_edits(
@@ -650,4 +665,4 @@ def run_generic_fault(
             check_save=check_save,
         )
 
-    return _classify_outcome(app, action, fault, failures, inapplicable_reason)
+    return _classify_outcome(app, action, fault, failures, inapplicable_reason, effective_expected)

@@ -14,7 +14,7 @@ from plugin.app import get_tools
 from plugin.framework.tool import ToolBase, ToolRegistry
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.runner import registered_suites
-from tests.edit_checks.writer import ADD_PARAGRAPH, SET_TABLE_CELL, WRITER_ACTIONS, sample_writer_snapshot
+from tests.edit_checks.writer import REFUSED_CALL, WRITER_ACTIONS, sample_writer_snapshot
 
 _DOC_TYPES = ("writer", "calc", "draw", "impress")
 
@@ -43,20 +43,21 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     # --- Permanent exclusions ("for good") ----------------------------------
     ("*", "delegate_to_subagent"): "delegation tool; has no edit of its own",
     ("*", "document_redo"): "redo control; exercised directly by check_edits",
+    ("*", "document_save"): "saves the file; does not edit document content",
     ("*", "document_undo"): "undo control; exercised directly by check_edits",
     ("*", "image_extract_structure"): "needs an external vision model",
     ("*", "image_generate"): "needs an external image model",
-    ("*", "math_run_symbolic"): "Python symbolic math tool; has no edit of its own",
+    ("*", "math_run_symbolic"): "inserts a Writer formula or writes Calc cells; needs the Python worker",
     ("*", "python_delegate_domains"): "Python delegation tool; has no edit of its own",
-    ("*", "python_run_script"): "Python tool; has no edit of its own",
+    ("*", "python_run_script"): "can insert plots on the active Calc sheet; needs the Python worker",
     ("*", "tracking_manage"): "Track Changes is off for now",
     ("*", "tracking_show"): "Track Changes is off for now",
     ("*", "tracking_start"): "Track Changes is off for now",
     ("*", "tracking_stop"): "Track Changes is off for now",
-    ("writer", "brainstorming_save_design_spec"): "planning tool; has no edit of its own",
+    ("writer", "brainstorming_save_design_spec"): "inserts through apply_content, which has its own actions",
     ("writer", "mail_merge_register_source"): "does not change the open document",
     ("writer", "mail_merge_run"): "does not change the open document",
-    ("writer", "writing_plan_write_section"): "planning tool; has no edit of its own",
+    ("writer", "writing_plan_write_section"): "inserts through apply_content, which has its own actions",
     # --- Covered tools: remaining enum values ("to do") ---------------------
     ("writer", "apply_content", "target", "beginning"): "to do",
     ("writer", "apply_content", "target", "end"): "to do",
@@ -292,27 +293,9 @@ LEFT_OUT: dict[LeftOutKey, str] = {
 }
 
 
-def _domains_for_doc_type(registry: ToolRegistry, doc_type: str) -> list[str]:
-    # Mirrors tests/doc/test_tool_description_reachability.py:_domains_for_doc_type.
-    domains = {
-        str(getattr(t, "specialized_domain"))
-        for t in registry.get_tools(doc_type=doc_type, exclude_tiers=())
-        if getattr(t, "specialized_domain", None)
-    }
-    return sorted(domains)
-
-
-def _reachable_tools_for_doc_type(registry: ToolRegistry, doc_type: str) -> dict[str, ToolBase]:
-    """Collect every tool reachable from *doc_type*'s main list or any base specialized domain."""
-    tools: dict[str, ToolBase] = {}
-    for tool in registry.get_tools(doc_type=doc_type):
-        if tool.name:
-            tools[tool.name] = tool
-    for domain in _domains_for_doc_type(registry, doc_type):
-        for tool in registry.get_tools(doc_type=doc_type, active_domain=domain):
-            if tool.name:
-                tools[tool.name] = tool
-    return tools
+def _tools_for_doc_type(registry: ToolRegistry, doc_type: str) -> dict[str, ToolBase]:
+    """Collect every tool registered for *doc_type* across all tiers."""
+    return {tool.name: tool for tool in registry.get_tools(doc_type=doc_type, exclude_tiers=()) if tool.name}
 
 
 def _checked_enums_in_schema(schema: Any, prefix: str = "") -> list[tuple[str, tuple[Any, ...], Any]]:
@@ -392,7 +375,7 @@ def check_guard(
     enums_by_app_tool: dict[tuple[str, str], dict[str, tuple[tuple[Any, ...], Any]]] = {}
 
     for doc_type in _DOC_TYPES:
-        reachable = _reachable_tools_for_doc_type(registry, doc_type)
+        reachable = _tools_for_doc_type(registry, doc_type)
         reachable_by_app[doc_type] = reachable
         mutating = {name: t for name, t in reachable.items() if t.detects_mutation()}
         mutating_by_app[doc_type] = mutating
@@ -419,7 +402,6 @@ def check_guard(
                 continue
             if snap is None:
                 continue
-            saw_edit_call = False
             saw_any_call = False
             tool_enums = enums_by_app_tool.get((doc_type, action.tool), {})
             for seed in range(_ACTION_SAMPLE_SEEDS):
@@ -428,17 +410,14 @@ def check_guard(
                     continue
                 saw_any_call = True
                 if call.expect_refused:
+                    # Expected-refusal actions are valid, but they do not credit tool or enum coverage.
                     continue
-                saw_edit_call = True
                 covered_tools_by_app[doc_type].add(action.tool)
                 for param_path, (_vals, default) in tool_enums.items():
                     for val in _extract_param_values(call.args, param_path, default):
                         covered_enums_by_app[doc_type].add((action.tool, param_path, val))
             if not saw_any_call:
                 findings.append(f"{doc_type}: Action {action.name!r}.make() returned None on the sample snapshot")
-            elif not saw_edit_call:
-                # Expected-refusal actions are valid, but they do not credit tool or enum coverage.
-                pass
 
     # 2. Check every mutating tool and its checked enum values per app.
     for doc_type in _DOC_TYPES:
@@ -517,30 +496,30 @@ def test_edit_checks_guard_covers_all_mutating_tools_and_enums() -> None:
     """Every mutating tool and checked enum value per app has an Action or LEFT_OUT line, with no stale names."""
     registry, actions_by_app, sample_snaps = _live_registry_and_suites()
     for doc_type in _DOC_TYPES:
-        assert _domains_for_doc_type(registry, doc_type), f"No domains found for {doc_type}"
+        assert _tools_for_doc_type(registry, doc_type), f"No tools found for {doc_type}"
     findings = check_guard(registry, actions_by_app, sample_snaps, LEFT_OUT)
     assert not findings, "Edit-check coverage guard failures:\n" + "\n".join(findings)
 
 
 def test_edit_checks_guard_fails_when_an_action_is_removed() -> None:
-    """Removing any single action covering a tool or enum value makes the guard fail immediately."""
+    """Removing any single editing action covering a tool or enum value makes the guard fail immediately."""
     registry, actions_by_app, sample_snaps = _live_registry_and_suites()
 
-    # Removing SET_TABLE_CELL leaves table_set_cell uncovered on Writer.
-    without_table_cell = {
-        **actions_by_app,
-        "writer": tuple(a for a in WRITER_ACTIONS if a is not SET_TABLE_CELL),
-    }
-    findings_tool = check_guard(registry, without_table_cell, sample_snaps, LEFT_OUT)
-    assert any("table_set_cell" in msg and "has no Action" in msg for msg in findings_tool), findings_tool
+    for removed in WRITER_ACTIONS:
+        if removed is REFUSED_CALL:
+            continue
+        trimmed = {
+            **actions_by_app,
+            "writer": tuple(a for a in WRITER_ACTIONS if a is not removed),
+        }
+        findings = check_guard(registry, trimmed, sample_snaps, LEFT_OUT)
+        assert findings, f"removing {removed.name!r} did not trigger a guard finding"
 
-    # Removing ADD_PARAGRAPH leaves apply_content position='after' uncovered on Writer.
-    without_add_para = {
+    without_refused = {
         **actions_by_app,
-        "writer": tuple(a for a in WRITER_ACTIONS if a is not ADD_PARAGRAPH),
+        "writer": tuple(a for a in WRITER_ACTIONS if a is not REFUSED_CALL),
     }
-    findings_enum = check_guard(registry, without_add_para, sample_snaps, LEFT_OUT)
-    assert any("apply_content" in msg and "position='after'" in msg for msg in findings_enum), findings_enum
+    assert check_guard(registry, without_refused, sample_snaps, LEFT_OUT) == []
 
 
 def test_edit_checks_guard_fails_for_stale_action_and_left_out_entries() -> None:

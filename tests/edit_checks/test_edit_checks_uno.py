@@ -18,8 +18,14 @@ from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits
 from tests.edit_checks.faults import PLANTED_FAULTS, run_with_fault
-from tests.edit_checks.generic_faults import GENERIC_FAULTS, run_generic_fault
-from tests.edit_checks.runner import classify_known_failures, registered_suites
+from tests.edit_checks.generic_faults import GENERIC_FAULTS
+from tests.edit_checks.runner import (
+    DEFAULT_SEED,
+    classify_known_failures,
+    registered_suites,
+    run_clean_action,
+    run_fault_step,
+)
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,
@@ -31,16 +37,13 @@ from tests.edit_checks.writer import (
     WRITER_KNOWN_FAILURES,
     WriterSnap,
     build_writer_fixture,
+    make_writer_preparer,
     normalise_raw_snapshot,
     writer_differences,
     writer_save_differences,
     writer_undo_cleared,
 )
 from tests.writer.roundtrip import differences as roundtrip_differences, visible
-
-KNOWN_FAILURES = WRITER_KNOWN_FAILURES
-
-_SEED = 7
 
 
 @dataclass(frozen=True)
@@ -55,9 +58,9 @@ class _BaselineResult:
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
 
-def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
+def _ensure_baseline(ctx: Any, doc: Any, prepare: Any) -> _BaselineResult:
     """Run all six starter actions once per UNO context, caching ``base_saved`` and per-action clean results."""
-    build_writer_fixture(doc, default_left_margin=default_left)
+    prepare()
     base_open = WRITER_APP.snapshot(doc)
     base_saved = WRITER_APP.save_snapshots(ctx, doc)
     all_failures: list[Failure] = []
@@ -66,18 +69,22 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
     needs_rebuild = False
 
     for action in WRITER_ACTIONS:
-        if needs_rebuild:
-            build_writer_fixture(doc, default_left_margin=default_left)
-        else:
-            doc.getUndoManager().clear()
-        assert action.make(base_open, random.Random(_SEED)) is not None, (
+        assert action.make(base_open, random.Random(DEFAULT_SEED)) is not None, (
             f"{action.name}.make() returned None on the fixture document"
         )
         ran_names.append(action.name)
-        act_failures = check_edits(ctx, doc, WRITER_APP, [action], seed=_SEED, initial_saved=base_saved)
+        act_failures, needs_rebuild = run_clean_action(
+            ctx,
+            doc,
+            WRITER_APP,
+            action,
+            seed=DEFAULT_SEED,
+            initial_saved=base_saved,
+            prepare=prepare,
+            needs_rebuild=needs_rebuild,
+        )
         all_failures.extend(act_failures)
-        by_action[action.name] = classify_known_failures([action.name], act_failures, KNOWN_FAILURES)
-        needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
+        by_action[action.name] = classify_known_failures([action.name], act_failures, WRITER_KNOWN_FAILURES)
 
     _BASELINE_CACHE[id(ctx)] = (base_saved, by_action)
     return _BaselineResult(
@@ -91,13 +98,12 @@ def _ensure_baseline(ctx: Any, doc: Any, default_left: int) -> _BaselineResult:
 
 @native_test(timeout=60)
 def test_writer_six_actions_uno(ctx: Any) -> None:
-    """All six starter Writer actions pass every check (modulo KNOWN_FAILURES) on the fixture document."""
+    """All six starter Writer actions pass every check (modulo WRITER_KNOWN_FAILURES) on the fixture document."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-        std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        default_left = int(std_page.getPropertyValue("LeftMargin"))
-        baseline = _ensure_baseline(ctx, doc, default_left)
+        prepare = make_writer_preparer(doc)
+        baseline = _ensure_baseline(ctx, doc, prepare)
 
-    action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, KNOWN_FAILURES)
+    action_problems = classify_known_failures(baseline.ran_names, baseline.all_failures, WRITER_KNOWN_FAILURES)
     assert not action_problems, "edit-check action failures:\n" + "\n\n".join(action_problems)
 
 
@@ -105,17 +111,16 @@ def test_writer_six_actions_uno(ctx: Any) -> None:
 def test_planted_faults_uno(ctx: Any) -> None:
     """Each planted fault is caught by its expected check, and its base action passes without the fault."""
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
-        std_page = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        default_left = int(std_page.getPropertyValue("LeftMargin"))
+        prepare = make_writer_preparer(doc)
         cached = _BASELINE_CACHE.get(id(ctx))
         if cached is None:
-            baseline = _ensure_baseline(ctx, doc, default_left)
+            baseline = _ensure_baseline(ctx, doc, prepare)
             base_saved = baseline.base_saved
             clean_problems_by_action = baseline.by_action
             needs_rebuild = baseline.needs_rebuild
         else:
             base_saved, clean_problems_by_action = cached
-            build_writer_fixture(doc, default_left_margin=default_left)
+            prepare()
             needs_rebuild = False
 
         fault_problems: list[str] = []
@@ -126,7 +131,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
                 continue
 
             if needs_rebuild:
-                build_writer_fixture(doc, default_left_margin=default_left)
+                prepare()
             else:
                 doc.getUndoManager().clear()
             failures = run_with_fault(
@@ -134,7 +139,7 @@ def test_planted_faults_uno(ctx: Any) -> None:
                 doc,
                 WRITER_APP,
                 fault,
-                seed=_SEED,
+                seed=DEFAULT_SEED,
                 initial_saved=base_saved,
             )
             needs_rebuild = any(f.check in ("undo", "refused") for f in failures)
@@ -157,7 +162,7 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
             doc,
             WRITER_APP,
             [REPLACE_WORD, SET_HEADER_TEXT, SET_TABLE_CELL],
-            seed=_SEED,
+            seed=DEFAULT_SEED,
         )
     assert failures == [], failures
 
@@ -208,31 +213,49 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
             base_open = suite.app.snapshot(doc)
             base_saved = suite.app.save_snapshots(ctx, doc)
             needs_rebuild = False
+            baseline_failed_by_action: dict[str, frozenset[CheckName]] = {}
+            baseline_checked_save: set[str] = set()
 
             extra_actions: tuple[Action[Any, Any], ...] = (_ADD_TWO_PARAGRAPHS,) if suite.doc_type == "writer" else ()
             candidates = (*suite.actions, *extra_actions)
 
             for fault in GENERIC_FAULTS:
+                fault_needs_save = "save" in fault.caught_by
                 ran_applicable = False
                 for action in candidates:
-                    if any((action.name, check) in suite.known_failures for check in fault.caught_by):
-                        continue
-                    if needs_rebuild:
-                        prepare()
-                    else:
-                        doc.getUndoManager().clear()
-                    outcome = run_generic_fault(
+                    need_clean = action.name not in baseline_failed_by_action or (
+                        fault_needs_save and action.name not in baseline_checked_save
+                    )
+                    if need_clean:
+                        clean_failures, needs_rebuild = run_clean_action(
+                            ctx,
+                            doc,
+                            suite.app,
+                            action,
+                            seed=DEFAULT_SEED,
+                            initial_saved=base_saved,
+                            prepare=prepare,
+                            needs_rebuild=needs_rebuild,
+                            check_save=fault_needs_save,
+                        )
+                        baseline_failed_by_action[action.name] = baseline_failed_by_action.get(
+                            action.name, frozenset()
+                        ) | frozenset(f.check for f in clean_failures)
+                        if fault_needs_save:
+                            baseline_checked_save.add(action.name)
+
+                    outcome, needs_rebuild = run_fault_step(
                         ctx,
                         doc,
                         suite.app,
                         action,
                         fault,
-                        seed=_SEED,
+                        seed=DEFAULT_SEED,
                         initial_saved=base_saved,
-                    )
-                    needs_rebuild = (
-                        any(f.check in ("undo", "refused") for f in outcome.failures)
-                        or bool(suite.app.differences(base_open, suite.app.snapshot(doc), None))
+                        base_open=base_open,
+                        prepare=prepare,
+                        needs_rebuild=needs_rebuild,
+                        baseline_failed=baseline_failed_by_action[action.name],
                     )
                     if outcome.status == "inapplicable":
                         continue
@@ -248,7 +271,7 @@ def test_generic_faults_smoke_uno(ctx: Any) -> None:
 
 @native_test
 def test_known_failures_table_rejects_unexpected_pass_uno(ctx: Any) -> None:
-    """An entry in KNOWN_FAILURES that starts passing fails classification until removed."""
+    """An entry in WRITER_KNOWN_FAILURES that starts passing fails classification until removed."""
     del ctx
     known: dict[tuple[str, CheckName], str] = {("replace_word", "save"): "demo export gap"}
     assert classify_known_failures(
