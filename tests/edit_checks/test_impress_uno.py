@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import copy
 import random
+import sys
 from dataclasses import dataclass, replace
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import libreoffice_version
+from tests.edit_checks import impress
 from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
@@ -27,6 +30,7 @@ from tests.edit_checks.impress import (
     SHAPE_FILL,
     SHAPE_TEXT,
     SLIDE_ADD_END,
+    SLIDE_ADD_MIDDLE,
     SLIDE_DUPLICATE,
     SLIDE_SET_FOOTER,
     SLIDE_SET_TRANSITION,
@@ -586,6 +590,34 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     f_add_slide = copy.deepcopy(a_add_slide)
     del f_add_slide["slides"][2]["notes"]
     assert impress_save_differences([b, a_add_slide], two(), f_add_slide) != []
+    # A slide missing from both saved files is reported, so an edit on it cannot pass unseen.
+    kept = _pure_snap([_pure_slide("One")])
+    b7 = _pure_snap([_pure_slide("One"), _pure_slide("Two", notes="old")])
+    a7 = _pure_snap([_pure_slide("One"), _pure_slide("Two", notes="new")])
+    assert impress_save_differences([b7, a7], kept, kept) != []
+    # An added .pptx slide keeps its size, layout, background and transition; export rounding and footer flags may differ.
+    def pptx(snap: ImpressSnap) -> ImpressSnap:
+        out = copy.deepcopy(snap)
+        out["masters"] = []
+        for slide in out["slides"]:
+            del slide["name"], slide["master"]
+        return out
+
+    b8 = _pure_snap([_pure_slide("One")])
+    a8 = _pure_snap([_pure_slide("One"), _pure_slide("Added", layout=1)])
+    f8 = pptx(a8)
+    f8["slides"][1]["size"] = (28002, 15752)
+    f8["slides"][1]["header_footer"]["IsFooterVisible"] = True
+    assert impress_save_differences([b8, a8], pptx(b8), f8) == []
+    for key, bad in (
+        ("size", (1, 1)),
+        ("layout", 99),
+        ("background", {"style": "SOLID", "color": 1}),
+        ("transition", {"Effect": "DISSOLVE"}),
+    ):
+        wrong = copy.deepcopy(f8)
+        wrong["slides"][1][key] = bad
+        assert impress_save_differences([b8, a8], pptx(b8), wrong) != [], key
 
     # Tightened landed checks (L1-L4, C1-C5).
     rng = random.Random(0)
@@ -675,6 +707,26 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     )
     assert not c_add.landed(tbl_snap, af_c5)
 
+    # A slide added in the middle takes the master of the slide before it.
+    two_masters = _pure_snap([_pure_slide("One", master=0), _pure_slide("Two", master=1)])
+    c_mid = SLIDE_ADD_MIDDLE.make(two_masters, rng)
+    assert c_mid is not None
+    empty_title = _pure_shape("TitleTextShape", "", placeholder=("TitleTextShape", True))
+    for master, ok in ((0, True), (1, False)):
+        af_mid = copy.deepcopy(two_masters)
+        af_mid["slides"].insert(1, _pure_slide(layout=layout_id("title_only"), master=master, shapes=[empty_title]))
+        assert c_mid.landed(two_masters, af_mid) is ok
+
+    # An added "text" slide needs both its empty title and content placeholders.
+    one = _pure_snap([_pure_slide("One")])
+    c_end = SLIDE_ADD_END.make(one, rng)
+    assert c_end is not None
+    title, body = (_pure_shape(role, "", placeholder=(role, True)) for role in ("TitleTextShape", "OutlinerShape"))
+    for shapes, ok in (([title, body], True), ([title], False), ([], False)):
+        af_end = copy.deepcopy(one)
+        af_end["slides"].append(_pure_slide(layout=layout_id("text"), shapes=shapes))
+        assert c_end.landed(one, af_end) is ok
+
     # Every action returns None when its target is missing.
     empty_deck = _pure_snap([])
     for action in IMPRESS_ACTIONS:
@@ -692,3 +744,28 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     kf_268 = impress_known_failures_for_version((26, 8))
     assert ("slide_delete", "undo") in kf_262 and ("shape_fill", "save") not in kf_262
     assert ("shape_fill", "save") in kf_268 and ("slide_delete", "undo") not in kf_268
+
+
+@native_test
+def test_open_draw_doc_late_close_uno(ctx: Any) -> None:
+    """A close callback that runs after the wait timed out still closes the document."""
+    if sys.platform == "win32":
+        return
+    fake = MagicMock()
+    queued: list[Any] = []
+
+    def times_out(_ctx: Any, fn: Any) -> None:
+        queued.append(fn)
+        raise AssertionError("AsyncCallback did not fire within 30s")
+
+    with (
+        patch.object(impress.TestingFactory, "create_native_doc", return_value=fake),
+        patch.object(impress, "_run_on_vcl_main", times_out),
+    ):
+        try:
+            with open_draw_doc(ctx, "draw"):
+                pass
+        except AssertionError:
+            pass
+    queued[0]()
+    fake.close.assert_called_once_with(True)

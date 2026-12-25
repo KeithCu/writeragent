@@ -146,7 +146,7 @@ def open_draw_doc(ctx: Any, doc_type: str) -> Iterator[Any]:
             gc.collect()
             with automatic_gc_suspended():
                 time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
-                _run_on_vcl_main(ctx, lambda: doc.close(True))
+                _run_on_vcl_main(ctx, lambda closing=doc: closing.close(True))
         except Exception as exc:
             _log_close_doc_failure(exc)
             teardown_exc = _exception_leaving_native_doc(exc)
@@ -1060,10 +1060,11 @@ def _save_diff_slide(
 ) -> None:
     if ob is _MISSING:
         if is_pptx:
-            # New placeholders in .pptx get synthetic names and defaults; compare slide text and non-shape properties.
+            # New placeholders in .pptx get synthetic names and defaults, and reloading turns off the visible flag of
+            # an empty footer or date; compare slide text and the slide properties .pptx keeps.
             if Counter(_shape_texts(oa)) != Counter(_shape_texts(sa)):
                 out.append(f"{label}: added slide texts open={_shape_texts(oa)!r} saved={_shape_texts(sa)!r}")
-            for key in ("visible", "notes", "comments"):
+            for key in ("size", "layout", "visible", "background", "transition", "notes", "comments"):
                 _save_rule(_MISSING, oa.get(key), _MISSING, sa.get(key), f"{label}.{key}", out)
             return
         _save_rule(_MISSING, oa, _MISSING, sa, label, out)
@@ -1154,9 +1155,8 @@ def impress_save_differences(
         _save_rule(b_masters, a_masters, sb_masters, sa_masters, "masters", diffs)
 
     open_slide_delta = len(a_slides) - len(b_slides)
-    saved_slide_delta = len(sa_slides) - len(sb_slides)
-    if open_slide_delta != saved_slide_delta:
-        diffs.append(f"slide_count delta: open={open_slide_delta} saved={saved_slide_delta}")
+    if len(sb_slides) != len(b_slides) or len(sa_slides) != len(a_slides):
+        diffs.append(f"slide_count: open {len(b_slides)}->{len(a_slides)} saved {len(sb_slides)}->{len(sa_slides)}")
         return diffs
 
     if abs(open_slide_delta) > 1:
@@ -1534,22 +1534,20 @@ def _added_slide_landed(
     after: ImpressSnap,
     target_idx: int,
     expected_layout: int | None,
+    expected_roles: tuple[str, ...],
 ) -> bool:
     if len(after["slides"]) != len(before["slides"]) + 1:
         return False
     added = after["slides"][target_idx]
-    neighbor_idx = min(target_idx, len(before["slides"]) - 1)
     if (
         added["layout"] != expected_layout
         or added["visible"] not in (True, None)
-        or added["master"] != before["slides"][neighbor_idx]["master"]
+        or added["master"] != before["slides"][target_idx - 1]["master"]
         or added["comments"]
         or (added["notes"] or "").strip()
     ):
         return False
-    if expected_layout is not None:
-        return all(s["placeholder"] is not None and s["placeholder"][1] is True for s in added["shapes"])
-    return added["shapes"] == []
+    return [s["placeholder"] for s in added["shapes"]] == [(role, True) for role in expected_roles]
 
 
 def _strip_shape_names(shapes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1565,30 +1563,34 @@ def _strip_shape_names(shapes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
 def _make_slide_add_end(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if not view["slides"]:
         return None
-    args: dict[str, Any] = {"layout": "text"} if _is_impress_snap(view) else {}
+    is_imp = _is_impress_snap(view)
+    args: dict[str, Any] = {"layout": "text"} if is_imp else {}
     target_idx = len(view["slides"])
-    expected_layout = layout_id("text") if _is_impress_snap(view) else None
+    expected_layout = layout_id("text") if is_imp else None
+    expected_roles = ("TitleTextShape", "OutlinerShape") if is_imp else ()
 
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout),
+        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
     )
 
 
 def _make_slide_add_middle(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
     if len(view["slides"]) < 2:
         return None
+    is_imp = _is_impress_snap(view)
     target_idx = 1
     args: dict[str, Any] = {"page": target_idx}
-    if _is_impress_snap(view):
+    if is_imp:
         args["layout"] = "title_only"
-    expected_layout = layout_id("title_only") if _is_impress_snap(view) else None
+    expected_layout = layout_id("title_only") if is_imp else None
+    expected_roles = ("TitleTextShape",) if is_imp else ()
 
     return Call(
         args=args,
         allowed=ImpressAllowed(deck_op="add", slide_index=target_idx, current_slide=True),
-        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout),
+        landed=lambda before, after: _added_slide_landed(before, after, target_idx, expected_layout, expected_roles),
     )
 
 
