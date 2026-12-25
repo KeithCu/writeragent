@@ -555,6 +555,52 @@ def test_write_apostrophe_007_undo_restores_number_format_uno(ctx, doc):
     assert date_cell.getString() == ""
     assert int(date_cell.getPropertyValue("NumberFormat")) == date_key
 
+    # '=abc is not numeric-detected, so the '=' rule ensures '@' is recorded and undone.
+    eq_cell = sheet.getCellRangeByName("H3")
+    eq_prior = int(eq_cell.getPropertyValue("NumberFormat"))
+    um.clear()
+    res3 = _execute_calc_tool(doc, ctx, "write_range", {"range": ["H3"], "values": "'=abc"})
+    assert res3.get("status") == "ok", res3
+    assert eq_cell.getString() == "=abc"
+    assert formats.getByKey(int(eq_cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") == "@"
+    um.undo()
+    assert not um.isUndoPossible()
+    assert eq_cell.getString() == ""
+    assert int(eq_cell.getPropertyValue("NumberFormat")) == eq_prior
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_write_apostrophe_plain_label_keeps_cell_format_uno(ctx, doc):
+    """Plain apostrophe labels such as 'Total or 'n/a keep the cell's number format instead of switching to '@'."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    formats = doc.getNumberFormats()
+
+    num_cell = sheet.getCellRangeByName("A2")
+    _set_number_format(doc, num_cell, "0.00")
+    num_key = int(num_cell.getPropertyValue("NumberFormat"))
+
+    date_cell = sheet.getCellRangeByName("A3")
+    _set_number_format(doc, date_cell, "YYYY-MM-DD")
+    date_key = int(date_cell.getPropertyValue("NumberFormat"))
+
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A2"], "values": "'Total"}).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A3"], "values": "'n/a"}).get("status") == "ok"
+
+    assert num_cell.getString() == "Total"
+    assert int(num_cell.getPropertyValue("NumberFormat")) == num_key
+    assert formats.getByKey(int(num_cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
+    assert date_cell.getString() == "n/a"
+    assert int(date_cell.getPropertyValue("NumberFormat")) == date_key
+    assert formats.getByKey(int(date_cell.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
+    # Typing a number later via FormulaLocal still stores a VALUE, not TEXT.
+    num_cell.setPropertyValue("FormulaLocal", "5")
+    assert num_cell.getType().value == "VALUE"
+    date_cell.setPropertyValue("FormulaLocal", "5")
+    assert date_cell.getType().value == "VALUE"
+
 
 @native_test
 @with_native_doc("calc")

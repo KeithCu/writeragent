@@ -2246,6 +2246,7 @@ class CellManipulator:
         *,
         data_text: bool = False,
         locale: Any = None,
+        formatter: Any = None,
     ) -> _CommitResult:
         """Commit changed data, formulas, and text writes to the sheet and restore number format snapshots.
 
@@ -2259,7 +2260,7 @@ class CellManipulator:
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
         forced_text_cells: list[tuple[int, int, str]] = []
-        forced_text_format_coords: list[tuple[int, int]] = []
+        forced_text_candidates: list[tuple[int, int, str]] = []
         s29_snapshots: list[tuple[int, int, int]] = []  # col, row, key
         dest_categories: dict[tuple[int, int], str | None] = {}
         categories = NumberFormatCategories(formats)
@@ -2287,7 +2288,7 @@ class CellManipulator:
                 data_val = cell_write.data
                 formula = cell_write.formula
                 if cell_write.kind == "forced_text":
-                    forced_text_format_coords.append((col, row))
+                    forced_text_candidates.append((col, row, str(data_val)))
                 if data_text and cell_write.kind == "forced_text":
                     # setDataArray/SetString parses a leading '=' as a formula
                     # and float() would drop leading zeros. Commit text via setString.
@@ -2318,19 +2319,32 @@ class CellManipulator:
         formula_array = cell_range.getFormulaArray()
         self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
 
-        if forced_text_format_coords:
+        if forced_text_candidates:
             # ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx:992) and
             # lcl_PutDataArray (sc/source/ui/unoobj/cellsuno.cxx:1131) call ParseString with
             # setTextInput(), which applies '@' via ScColumn::ApplyPattern without an undo
-            # action. Setting NumberFormat first records ScUndoSelectionAttr in this write's
-            # undo group so one Undo restores the cell's prior format.
+            # action only when the text starts with '=' and is longer than one character or
+            # SvNumberFormatter::IsNumberFormat accepts it under the cell's prior key
+            # (sc/source/core/data/column3.cxx:2139-2150,2320-2326). Setting NumberFormat first
+            # for those cells records ScUndoSelectionAttr in this write's undo group while
+            # leaving plain labels such as 'Total with their existing format.
             resolved_locale = locale if locale is not None else resolve_document_locale(self.bridge.doc)
             text_key = int(formats.getStandardFormat(_NUMBER_FORMAT_TEXT, resolved_locale))
-            to_mark = [
-                (col, row, text_key)
-                for col, row in forced_text_format_coords
-                if prior_keys.get((col, row)) != text_key
-            ]
+            to_mark: list[tuple[int, int, int]] = []
+            for col, row, text in forced_text_candidates:
+                prior_key = prior_keys.get((col, row), 0)
+                if prior_key == text_key or not text:
+                    continue
+                if len(text) > 1 and text.startswith("="):
+                    to_mark.append((col, row, text_key))
+                    continue
+                if formatter is None:
+                    formatter = self._make_number_formatter(self.bridge.doc)
+                try:
+                    formatter.detectNumberFormat(prior_key, text)
+                except NotNumericException:
+                    continue
+                to_mark.append((col, row, text_key))
             self._set_number_formats(sheet, to_mark)
 
         # setDataArray undo does not clear previously-empty cells.
@@ -2739,6 +2753,7 @@ class CellManipulator:
                 formats,
                 data_text=data_text,
                 locale=locale,
+                formatter=formatter,
             )
 
             format_warning = self.apply_temporal_formats(
