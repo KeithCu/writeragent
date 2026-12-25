@@ -25,7 +25,8 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
     ran_names: list[str] = []
     skipped_actions: list[str] = []
 
-    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+    # writer_snapshot reads every built-in style (building Preformatted Text), so stay off the shared Writer pool.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         basic_document(doc)
         base_open = WRITER_APP.snapshot(doc)
         base_saved = WRITER_APP.save_snapshots(ctx, doc)

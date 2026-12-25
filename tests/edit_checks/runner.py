@@ -78,7 +78,14 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
 def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
     # Calc sheet/filter undo returns early without a view (ScUndoInsertTab::Undo in
     # sc/source/ui/undo/undotab.cxx and ScUndoQuery::Undo in sc/source/ui/undo/undodat.cxx).
-    return TestingFactory.native_doc(ctx, doc_type=doc_type, hidden=(doc_type != "calc"))
+    # writer_snapshot reads every built-in style (including Preformatted Text), which brings a
+    # fixed-pitch Liberation Mono face into the document; keep that out of the shared Writer pool.
+    return TestingFactory.native_doc(
+        ctx,
+        doc_type=doc_type,
+        hidden=(doc_type != "calc"),
+        reuse=False if doc_type == "writer" else None,
+    )
 
 
 def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:

@@ -150,7 +150,7 @@ Notebook leftover-list leak checks stay in
 - A heading imported over a different list inherits that list's restart and level (`FU-WRITER-SMALL-1124F` row 2347).
 - A list in a footnote or text frame turns off `data-lo-list*` for the whole read with no warning; the transformer could skip those items instead (LISTS-06, -07) [3367]. `parse_fodt_list_restarts` counts `text:list-item` while `_li_index` counts `<li>`; documents with `text:list-header` were not checked [3366].
 - An explicit restart at 1 on a named list whose style starts above 1 is still wrong [3548].
-- An empty list item gains a space (LISTS-11) [3613]. A selection write drops a paragraph-anchored frame in a list item (FRAMES-08) [3614].
+- A selection write drops a paragraph-anchored frame in a list item (FRAMES-08) [3614].
 - List write-back: node-level `Char*` is restored as hints, so the list-label font can differ [3726]; `CharComplexColor` theme links per portion [3727].
 - `ListAutoFormat` needs a value-based capture and a `[]NamedValue` setter that filters `CharComplexColor` (CHARACTER-06) [3722].
 - A search write cannot renumber an unnumbered list entry, because `NumberingIsNumber=True` is a no-op through UNO (`SetCursorPropertyValue`, `FN_UNO_IS_NUMBER`); needs a probe and a test on `ListLabelString` [4170].
