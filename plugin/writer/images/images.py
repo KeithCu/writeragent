@@ -618,6 +618,9 @@ class ImageList(ToolWriterImageBase):
         is_draw = doc_type in ("draw", "impress")
         is_writer = visual_helpers.is_writer_like(doc_type)
         graphics_names = visual_helpers.list_graphic_objects(doc, doc_type=doc_type)
+        if is_draw:
+            image_tools.name_listed_pictures(doc, [graphic for _name, graphic in graphics_names])
+            graphics_names = visual_helpers.list_graphic_objects(doc, doc_type=doc_type)
 
         doc_svc = ctx.services.document
         para_ranges = None

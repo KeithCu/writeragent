@@ -363,7 +363,7 @@ def test_runner_faults_cli_and_table_format(capsys: Any) -> None:
         doc_type="fake",
         app=app,
         actions=actions,
-        make_preparer=lambda d: d.reset,
+        make_preparer=lambda _ctx, d: d.reset,
         sample_snapshot=_initial_state,
     )
 
@@ -433,7 +433,7 @@ def test_fault_matrix_excludes_checks_that_already_fail_clean() -> None:
         doc_type="fake",
         app=app,
         actions=(set_value,),
-        make_preparer=lambda d: d.reset,
+        make_preparer=lambda _ctx, d: d.reset,
         sample_snapshot=_initial_state,
         known_failures={("set_value", "undo"): "leaves two undo steps"},
     )
@@ -463,7 +463,7 @@ def test_fault_matrix_excludes_checks_that_already_fail_clean() -> None:
         doc_type="fake",
         app=app,
         actions=(broken_action,),
-        make_preparer=lambda d: d.reset,
+        make_preparer=lambda _ctx, d: d.reset,
         sample_snapshot=_initial_state,
     )
     with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=two_step_exec):
@@ -644,10 +644,10 @@ def test_clean_run_and_fault_matrix_rebuild_after_undo_clearing_action() -> None
         yield _FakeDoc(_initial_state())
 
     with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_with_clear):
-        suite_pair = AppSuite("fake", app, (clears, set_value), lambda d: d.reset, _initial_state)
+        suite_pair = AppSuite("fake", app, (clears, set_value), lambda _ctx, d: d.reset, _initial_state)
         assert run_clean_checks(object(), [suite_pair], doc_opener=opener) == {"fake": []}
 
-        suite_single = AppSuite("fake", app, (clears,), lambda d: d.reset, _initial_state)
+        suite_single = AppSuite("fake", app, (clears,), lambda _ctx, d: d.reset, _initial_state)
         outcomes = run_fault_matrix(
             object(),
             [suite_single],
@@ -803,3 +803,39 @@ def test_half_done_drops_last_html_block() -> None:
     assert outcome.status == "caught", outcome
     assert "landed" in outcome.got
     assert seen_contents == ["<p>a</p><p>b</p>", "<p>a</p>"]
+
+
+def test_half_done_shrinks_a1_range_alongside_2d_values() -> None:
+    """When values is a multi-row grid paired with a matching A1 range, half_done shrinks both together."""
+    app = _make_fake_app()
+    seen: list[tuple[list[str], list[list[Any]]]] = []
+
+    def exec_grid(doc: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        rng_str = args["range"][0]
+        rows = args["values"]
+        expected_rows = 2 if rng_str.endswith("A2:B3") else 1
+        if len(rows) != expected_rows:
+            return {"status": "error", "code": "GRID_MISMATCH", "message": "shape mismatch"}
+        prior = _clone_state(doc.state)
+        seen.append((list(args["range"]), [list(r) for r in rows]))
+        doc.state["items"][0]["grid"] = [list(r) for r in rows]
+        doc.um.push("grid", prior)
+        return {"status": "ok"}
+
+    grid_action = Action(
+        name="write_grid",
+        tool="write_grid",
+        area="items",
+        make=lambda _v, _r: Call(
+            args={"range": ["Costs.A2:B3"], "values": [["Kiwi", 1.1], ["Fig", 1.2]]},
+            allowed={"items": 1, "parts": frozenset()},
+            landed=lambda _b, a: a["items"][0].get("grid") == [["Kiwi", 1.1], ["Fig", 1.2]],
+        ),
+    )
+    with patch("plugin.tests.testing_utils.TestingFactory.execute_tool", side_effect=exec_grid):
+        outcome = run_generic_fault(
+            None, _FakeDoc(_initial_state()), app, grid_action, GENERIC_FAULTS_BY_NAME["half_done"], seed=0
+        )
+    assert outcome.status == "caught", outcome
+    assert "landed" in outcome.got
+    assert seen[-1] == (["Costs.A2:B2"], [["Kiwi", 1.1]])

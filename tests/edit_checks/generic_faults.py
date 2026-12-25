@@ -100,6 +100,7 @@ _CREATED_NAME_KEYS = frozenset({"name", "sheet"})
 _MULTI_FLAG_KEYS = ("replace_all", "all", "all_matches")
 _COUNT_KEYS = ("rows", "cols", "columns", "count")
 _HTML_BLOCK_RE = re.compile(r"<(p|li|tr|div|h[1-6])\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_A1_RANGE_RE = re.compile(r"^(.*?)([A-Za-z]+)(\d+):([A-Za-z]+)(\d+)$")
 _ALT_TARGET_ATTEMPTS = 64
 _EXTRA_UNDO_TITLE = "Planted extra undo step"
 
@@ -198,6 +199,23 @@ def _find_wrong_place_args(
     return None
 
 
+def _shrink_a1_range_last_row(range_spec: Any, expected_rows: int) -> Any | None:
+    """Drop the last row from an A1 range string (or 1-element list of one) when its height equals *expected_rows*."""
+    if isinstance(range_spec, list) and len(range_spec) == 1 and isinstance(range_spec[0], str):
+        shrunk = _shrink_a1_range_last_row(range_spec[0], expected_rows)
+        return [shrunk] if shrunk is not None else None
+    if not isinstance(range_spec, str):
+        return None
+    match = _A1_RANGE_RE.match(range_spec)
+    if match is None:
+        return None
+    prefix, col1, row1_s, col2, row2_s = match.groups()
+    row1, row2 = int(row1_s), int(row2_s)
+    if row2 - row1 + 1 != expected_rows or row2 <= row1:
+        return None
+    return f"{prefix}{col1}{row1}:{col2}{row2 - 1}"
+
+
 def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
     """Generate reduced-argument variants that omit one part of a multi-part call."""
     variants: list[dict[str, Any]] = []
@@ -212,6 +230,10 @@ def _half_done_arg_variants(args: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if isinstance(val, list):
             if len(val) >= 2:
+                if "range" in args:
+                    shrunk_range = _shrink_a1_range_last_row(args["range"], len(val))
+                    if shrunk_range is not None:
+                        _add({**args, "range": shrunk_range, key: val[:-1]})
                 _add({**args, key: val[:-1]})
             elif len(val) == 1 and isinstance(val[0], list) and len(val[0]) >= 2:
                 _add({**args, key: [val[0][:-1]]})
@@ -419,6 +441,23 @@ def _classify_outcome(
     )
 
 
+def can_attempt_fault(
+    action: Action[Any, Any],
+    view: Any,
+    fault: GenericFault,
+    seed: int = 0,
+) -> bool:
+    """Fast pure-Python pre-check for whether *fault* can be attempted on *action* given *view*."""
+    call = action.make(view, random.Random(seed))
+    if call is None or call.expect_refused:
+        return False
+    if fault.name == "wrong_place":
+        return _find_wrong_place_args(action, view, call, seed) is not None
+    if fault.name == "half_done":
+        return bool(_half_done_arg_variants(call.args))
+    return True
+
+
 def run_generic_fault(
     ctx: Any,
     doc: Any,
@@ -437,7 +476,8 @@ def run_generic_fault(
     the outcome is ``inapplicable``.
     """
     before = app.snapshot(doc)
-    call = action.make(before, random.Random(seed))
+    view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
+    call = action.make(view, random.Random(seed))
     if call is None:
         return _inapplicable(app, action, fault, "action.make() returned None on this document")
     if call.expect_refused:
@@ -499,7 +539,7 @@ def run_generic_fault(
         wrapped_exec = exec_done_twice
 
     elif fault.name == "wrong_place":
-        wrong = _find_wrong_place_args(action, before, call, seed)
+        wrong = _find_wrong_place_args(action, view, call, seed)
         if wrong is None:
             return _inapplicable(app, action, fault, "action only targets one location on this document")
         merged_args, alt_args = wrong

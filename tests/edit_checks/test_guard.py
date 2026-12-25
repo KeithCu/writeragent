@@ -14,7 +14,7 @@ from plugin.app import get_tools
 from plugin.framework.tool import ToolBase, ToolRegistry
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.runner import registered_suites
-from tests.edit_checks.writer import REFUSED_CALL, WRITER_ACTIONS, sample_writer_snapshot
+from tests.edit_checks.writer import REFUSED_CALL
 
 _DOC_TYPES = ("writer", "calc", "draw", "impress")
 
@@ -59,18 +59,25 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "mail_merge_run"): "does not change the open document",
     ("writer", "writing_plan_write_section"): "inserts through apply_content, which has its own actions",
     # --- Covered tools: remaining enum values ("to do") ---------------------
-    ("writer", "apply_content", "target", "beginning"): "to do",
-    ("writer", "apply_content", "target", "end"): "to do",
     ("writer", "apply_content", "target", "selection"): "to do",
     ("writer", "apply_content", "target", "full_document"): "to do",
-    ("writer", "apply_content", "position", "before"): "to do",
+    ("writer", "apply_style", "target", "beginning"): "to do",
+    ("writer", "apply_style", "target", "end"): "to do",
+    ("writer", "apply_style", "target", "selection"): "to do",
+    ("writer", "apply_style", "target", "full_document"): "to do",
+    ("writer", "page_replace_header_footer_text", "region", "header"): "to do",
+    ("writer", "page_replace_header_footer_text", "region", "header_first"): "to do",
+    ("writer", "page_replace_header_footer_text", "region", "footer_first"): "to do",
+    ("writer", "page_replace_header_footer_text", "region", "header_left"): "to do",
+    ("writer", "page_replace_header_footer_text", "region", "footer_left"): "to do",
     ("writer", "page_set_header_footer_text", "region", "footer"): "to do",
     ("writer", "page_set_header_footer_text", "region", "header_first"): "to do",
     ("writer", "page_set_header_footer_text", "region", "footer_first"): "to do",
     ("writer", "page_set_header_footer_text", "region", "header_left"): "to do",
     ("writer", "page_set_header_footer_text", "region", "footer_left"): "to do",
+    ("writer", "style_format_text", "target", "selection"): "to do",
+    ("writer", "style_format_text", "target", "full_document"): "to do",
     # --- Writer tools without actions yet ("to do") -------------------------
-    ("writer", "apply_style"): "to do",
     ("writer", "bookmark_cleanup"): "to do",
     ("writer", "bookmark_create"): "to do",
     ("writer", "bookmark_delete"): "to do",
@@ -88,7 +95,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "field_update_all"): "to do",
     ("writer", "footnote_delete"): "to do",
     ("writer", "footnote_edit"): "to do",
-    ("writer", "footnote_insert"): "to do",
     ("writer", "footnote_update_settings"): "to do",
     ("writer", "form_create"): "to do",
     ("writer", "form_create_control"): "to do",
@@ -110,8 +116,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "index_refresh_toc_entry"): "to do",
     ("writer", "index_update_all"): "to do",
     ("writer", "mail_merge_insert_field"): "to do",
-    ("writer", "page_insert_break"): "to do",
-    ("writer", "page_replace_header_footer_text"): "to do",
     ("writer", "page_set_columns"): "to do",
     ("writer", "page_set_style_properties"): "to do",
     ("writer", "page_set_watermark"): "to do",
@@ -135,22 +139,16 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "shape_upsert_many"): "to do",
     ("writer", "style_clone"): "to do",
     ("writer", "style_create"): "to do",
-    ("writer", "style_format_text"): "to do",
     ("writer", "style_import"): "to do",
     ("writer", "style_update"): "to do",
-    ("writer", "table_delete"): "to do",
-    ("writer", "table_insert"): "to do",
-    ("writer", "table_manage_structure"): "to do",
     ("writer", "table_merge_cells"): "to do",
     ("writer", "table_split_cell"): "to do",
     # --- Calc tools without actions yet ("to do") ---------------------------
-    ("calc", "cell_comment_add"): "to do",
     ("calc", "cell_comment_delete"): "to do",
     ("calc", "chart_delete"): "to do",
     ("calc", "chart_upsert"): "to do",
     ("calc", "conditional_formatting_add"): "to do",
     ("calc", "conditional_formatting_remove"): "to do",
-    ("calc", "delete_structure"): "to do",
     ("calc", "document_set_properties"): "to do",
     ("calc", "form_create"): "to do",
     ("calc", "form_create_control"): "to do",
@@ -163,17 +161,12 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "image_replace"): "to do",
     ("calc", "image_set_properties"): "to do",
     ("calc", "insert_html"): "to do",
-    ("calc", "insert_structure"): "to do",
-    ("calc", "merge_cells"): "to do",
-    ("calc", "named_range_add"): "to do",
     ("calc", "named_range_create_from_titles"): "to do",
     ("calc", "named_range_delete"): "to do",
     ("calc", "named_range_edit"): "to do",
     ("calc", "pivot_table_create"): "to do",
     ("calc", "pivot_table_delete"): "to do",
     ("calc", "pivot_table_refresh"): "to do",
-    ("calc", "replace_cells"): "to do",
-    ("calc", "set_style"): "to do",
     ("calc", "shape_align"): "to do",
     ("calc", "shape_connect"): "to do",
     ("calc", "shape_create_diagram"): "to do",
@@ -184,18 +177,9 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "shape_ungroup"): "to do",
     ("calc", "shape_upsert"): "to do",
     ("calc", "shape_upsert_many"): "to do",
-    ("calc", "sheet_apply_filter"): "to do",
-    ("calc", "sheet_clear_filter"): "to do",
-    ("calc", "sheet_copy"): "to do",
-    ("calc", "sheet_create"): "to do",
-    ("calc", "sheet_delete"): "to do",
     ("calc", "sheet_hide"): "to do",
-    ("calc", "sheet_move"): "to do",
     ("calc", "sheet_protect"): "to do",
-    ("calc", "sheet_rename"): "to do",
     ("calc", "sheet_switch"): "to do",
-    ("calc", "sort_range"): "to do",
-    ("calc", "write_range"): "to do",
     # --- Draw tools without actions yet ("to do") ---------------------------
     ("draw", "apply_ppt_master_native_enhance"): "to do",
     ("draw", "apply_ppt_master_template_fill"): "to do",
@@ -502,22 +486,29 @@ def test_edit_checks_guard_covers_all_mutating_tools_and_enums() -> None:
 
 
 def test_edit_checks_guard_fails_when_an_action_is_removed() -> None:
-    """Removing any single editing action covering a tool or enum value makes the guard fail immediately."""
+    """Removing a sole-cover action for a tool or enum value fails the guard; removing a refused action does not."""
     registry, actions_by_app, sample_snaps = _live_registry_and_suites()
 
-    for removed in WRITER_ACTIONS:
-        if removed is REFUSED_CALL:
-            continue
+    # Removing any sole-cover editing action on Writer or Calc triggers a guard finding.
+    for app_name, action_name, expected_needle in (
+        ("writer", "set a cell", "table_set_cell"),
+        ("writer", "add a paragraph before", "position='before'"),
+        ("writer", "add a paragraph at the start", "target='beginning'"),
+        ("writer", "add a footnote", "footnote_insert"),
+        ("calc", "replace_text", "replace_cells"),
+    ):
         trimmed = {
             **actions_by_app,
-            "writer": tuple(a for a in WRITER_ACTIONS if a is not removed),
+            app_name: tuple(a for a in actions_by_app[app_name] if a.name != action_name),
         }
         findings = check_guard(registry, trimmed, sample_snaps, LEFT_OUT)
-        assert findings, f"removing {removed.name!r} did not trigger a guard finding"
+        assert any(expected_needle in msg for msg in findings), (
+            f"removing {app_name}/{action_name!r} did not flag {expected_needle!r}: {findings}"
+        )
 
     without_refused = {
         **actions_by_app,
-        "writer": tuple(a for a in WRITER_ACTIONS if a is not REFUSED_CALL),
+        "writer": tuple(a for a in actions_by_app["writer"] if a is not REFUSED_CALL),
     }
     assert check_guard(registry, without_refused, sample_snaps, LEFT_OUT) == []
 
@@ -534,8 +525,8 @@ def test_edit_checks_guard_fails_for_stale_action_and_left_out_entries() -> None
     )
     findings_action = check_guard(
         registry,
-        {**actions_by_app, "writer": (*WRITER_ACTIONS, ghost_action)},
-        {"writer": sample_writer_snapshot},
+        {**actions_by_app, "writer": (*actions_by_app["writer"], ghost_action)},
+        sample_snaps,
         LEFT_OUT,
     )
     assert any("nonexistent_tool_xyz" in msg and "unknown tool" in msg for msg in findings_action), findings_action

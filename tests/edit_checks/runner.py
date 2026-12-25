@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Generic
 
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits
+from tests.edit_checks.calc import CALC_ACTIONS, CALC_APP, build_basic_document, sample_calc_snapshot
+from tests.edit_checks.core import Action, AllowT, App, CheckName, Failure, SnapT, check_edits, classify_known_failures
 from tests.edit_checks.generic_faults import (
     GENERIC_FAULTS,
     GENERIC_FAULTS_BY_NAME,
@@ -23,14 +24,22 @@ from tests.edit_checks.generic_faults import (
     run_generic_fault,
 )
 from tests.edit_checks.writer import (
-    WRITER_ACTIONS,
+    REFUSED_CALL,
     WRITER_APP,
-    WRITER_KNOWN_FAILURES,
-    make_writer_preparer,
+    basic_document,
     sample_writer_snapshot,
 )
+from tests.edit_checks.writer_actions import ACTIONS as WRITER_ALL_ACTIONS, KNOWN_FAILURES as WRITER_KNOWN_FAILURES
+from tests.testing_utils import reset_native_doc
 
 DEFAULT_SEED = 7
+
+_CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
+    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
+    ("sheet_copy", "undo"): "sheet_copy records two undo steps ('Rename Sheet', 'Copy Sheet')",
+    ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
+}
 
 
 @dataclass(frozen=True)
@@ -40,9 +49,17 @@ class AppSuite(Generic[SnapT, AllowT]):
     doc_type: str
     app: App[SnapT, AllowT]
     actions: tuple[Action[SnapT, AllowT], ...]
-    make_preparer: Callable[[Any], Callable[[], None]]
+    make_preparer: Callable[[Any, Any], Callable[[], None]]
     sample_snapshot: Callable[[], SnapT]
     known_failures: Mapping[tuple[str, CheckName], str] = field(default_factory=dict)
+
+
+def _make_calc_preparer(ctx: Any, doc: Any) -> Callable[[], None]:
+    def _prepare() -> None:
+        reset_native_doc(doc, "calc", ctx)
+        build_basic_document(ctx, doc)
+
+    return _prepare
 
 
 def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
@@ -51,34 +68,20 @@ def registered_suites() -> tuple[AppSuite[Any, Any], ...]:
         AppSuite(
             doc_type="writer",
             app=WRITER_APP,
-            actions=WRITER_ACTIONS,
-            make_preparer=make_writer_preparer,
+            actions=(*WRITER_ALL_ACTIONS, REFUSED_CALL),
+            make_preparer=lambda _ctx, doc: lambda: basic_document(doc),
             sample_snapshot=sample_writer_snapshot,
             known_failures=WRITER_KNOWN_FAILURES,
         ),
+        AppSuite(
+            doc_type="calc",
+            app=CALC_APP,
+            actions=CALC_ACTIONS,
+            make_preparer=_make_calc_preparer,
+            sample_snapshot=sample_calc_snapshot,
+            known_failures=_CALC_KNOWN_FAILURES,
+        ),
     )
-
-
-def classify_known_failures(
-    ran_actions: Sequence[str],
-    failures: Sequence[Failure],
-    known: Mapping[tuple[str, CheckName], str],
-) -> list[str]:
-    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
-    problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
-    for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
-
-    ran_set = set(ran_actions)
-    for key, why in known.items():
-        action_name, check_name = key
-        if action_name in ran_set and key not in seen_keys:
-            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
-    return problems
 
 
 def _default_doc_opener(ctx: Any, doc_type: str) -> AbstractContextManager[Any]:
@@ -169,7 +172,7 @@ def run_fault_matrix(
         if not selected:
             continue
         with doc_opener(ctx, suite.doc_type) as doc:
-            prepare = suite.make_preparer(doc)
+            prepare = suite.make_preparer(ctx, doc)
             prepare()
             base_open = suite.app.snapshot(doc)
             base_saved = suite.app.save_snapshots(ctx, doc) if need_save else None
@@ -223,7 +226,7 @@ def run_clean_checks(
         if not selected:
             continue
         with doc_opener(ctx, suite.doc_type) as doc:
-            prepare = suite.make_preparer(doc)
+            prepare = suite.make_preparer(ctx, doc)
             prepare()
             base_open = suite.app.snapshot(doc)
             base_saved = suite.app.save_snapshots(ctx, doc)

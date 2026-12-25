@@ -5,11 +5,15 @@
 """Native checks for slide insert index and chat-context page identity."""
 
 import json
+from unittest.mock import patch
+
+from com.sun.star.awt import Point, Size
+from com.sun.star.drawing.FillStyle import SOLID
+from com.sun.star.util import DateTime
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
-from com.sun.star.awt import Point, Size
 
 
 def _exec(doc, ctx, name, args):
@@ -217,3 +221,307 @@ def test_shape_text_and_has_text_on_impress_shapes(ctx, doc):
     assert page_shapes, "expected a PageShape on the Impress notes page"
     assert shape_has_text(page_shapes[0]) is False
     assert shape_text(page_shapes[0]) is None
+
+
+def _page_comments(page):
+    from plugin.draw.bridge import iter_page_annotations
+
+    out = []
+    for ann in iter_page_annotations(page):
+        dt = ann.DateTime
+        out.append((ann.Author, (dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes), ann.TextRange.getString()))
+    return out
+
+
+def _add_comment(page, author: str, text: str):
+    ann = page.createAndInsertAnnotation()
+    ann.Author = author
+    ann.DateTime = DateTime(0, 0, 15, 10, 25, 12, 2026, False)
+    ann.TextRange.setString(text)
+    return ann
+
+
+def _set_solid_bg(doc, page, color: int):
+    bg = doc.createInstance("com.sun.star.drawing.Background")
+    bg.setPropertyValue("FillStyle", SOLID)
+    bg.setPropertyValue("FillColor", color)
+    page.setPropertyValue("Background", bg)
+
+
+def _bg_color(page):
+    bg = page.getPropertyValue("Background")
+    return None if bg is None else int(bg.getPropertyValue("FillColor"))
+
+
+def _add_shape_animation(ctx, doc, page):
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.setPosition(Point(500, 500))
+    rect.setSize(Size(2000, 1000))
+    page.add(rect)
+    smgr = ctx.getServiceManager()
+    seq = smgr.createInstanceWithContext("com.sun.star.animations.SequenceTimeContainer", ctx)
+    anim = smgr.createInstanceWithContext("com.sun.star.animations.AnimateSet", ctx)
+    anim.Target = rect
+    anim.AttributeName = "Visibility"
+    anim.To = True
+    seq.appendChild(anim)
+    page.getAnimationNode().appendChild(seq)
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_keeps_comment_background_footer_hidden_and_animation(ctx, doc):
+    """Moving a slide keeps comments, footer/date/number, red background, hidden flag, notes, transition, and animation."""
+    from plugin.draw.bridge import notes_text, set_notes_text
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    _add_comment(p0, "Alice", "Slide 1 note")
+    p0.setPropertyValue("FooterText", "Footer One")
+    p0.setPropertyValue("IsFooterVisible", True)
+    p0.setPropertyValue("DateTimeText", "2026-12-25")
+    p0.setPropertyValue("IsDateTimeVisible", True)
+    p0.setPropertyValue("IsDateTimeFixed", True)
+    p0.setPropertyValue("IsPageNumberVisible", True)
+    p0.setPropertyValue("Visible", False)
+    _set_solid_bg(doc, p0, 0xFF0000)
+    set_notes_text(p0, "Speaker note 1")
+    p0.setPropertyValue("Effect", 1)
+    _add_shape_animation(ctx, doc, p0)
+
+    moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+    assert moved.get("status") == "ok", moved
+
+    dest = pages.getByIndex(2)
+    assert _page_comments(dest) == [("Alice", (2026, 12, 25, 10, 15), "Slide 1 note")]
+    assert dest.getPropertyValue("FooterText") == "Footer One"
+    assert dest.getPropertyValue("IsFooterVisible") is True
+    assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
+    assert dest.getPropertyValue("IsDateTimeVisible") is True
+    assert dest.getPropertyValue("IsDateTimeFixed") is True
+    assert dest.getPropertyValue("IsPageNumberVisible") is True
+    assert dest.getPropertyValue("Visible") is False
+    assert _bg_color(dest) == 0xFF0000
+    assert notes_text(dest) == "Speaker note 1"
+    assert dest.getAnimationNode().hasElements() is True
+
+    first = pages.getByIndex(0)
+    assert _page_comments(first) == []
+    assert first.getPropertyValue("FooterText") == ""
+    assert first.getPropertyValue("Visible") is True
+    assert _bg_color(first) is None
+    assert first.getAnimationNode().hasElements() is False
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_add_page_zero_keeps_existing_comment_background_footer_and_hidden(ctx, doc):
+    """Inserting a slide at index 0 shifts the old first slide's comment, footer, background, and hidden mark to index 1."""
+    pages = doc.getDrawPages()
+    first = pages.getByIndex(0)
+    _add_comment(first, "Bob", "Keep on original")
+    first.setPropertyValue("FooterText", "Original footer")
+    first.setPropertyValue("IsFooterVisible", True)
+    first.setPropertyValue("Visible", False)
+    _set_solid_bg(doc, first, 0xCC0000)
+
+    added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+    assert added.get("status") == "ok", added
+    assert added.get("active_page_index") == 0, added
+
+    new_first = pages.getByIndex(0)
+    assert _page_comments(new_first) == []
+    assert new_first.getPropertyValue("FooterText") == ""
+    assert new_first.getPropertyValue("Visible") is True
+    assert _bg_color(new_first) is None
+
+    shifted = pages.getByIndex(1)
+    assert _page_comments(shifted) == [("Bob", (2026, 12, 25, 10, 15), "Keep on original")]
+    assert shifted.getPropertyValue("FooterText") == "Original footer"
+    assert shifted.getPropertyValue("IsFooterVisible") is True
+    assert shifted.getPropertyValue("Visible") is False
+    assert _bg_color(shifted) == 0xCC0000
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_fallback_carries_comments_footer_and_visible(ctx, doc):
+    """When native move is unavailable, fallback exchange carries comments, footer/date/number, and Visible."""
+    from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    _add_comment(p0, "Carol", "Fallback comment")
+    p0.setPropertyValue("FooterText", "Fallback footer")
+    p0.setPropertyValue("IsFooterVisible", True)
+    p0.setPropertyValue("DateTimeText", "2026-12-25")
+    p0.setPropertyValue("IsDateTimeVisible", True)
+    p0.setPropertyValue("IsDateTimeFixed", True)
+    p0.setPropertyValue("IsPageNumberVisible", True)
+    p0.setPropertyValue("Visible", False)
+    p0.setPropertyValue("IsBackgroundVisible", False)
+    p0.setPropertyValue("IsBackgroundObjectsVisible", False)
+    p0.setPropertyValue("TransitionType", 1)
+    p0.setPropertyValue("TransitionSubtype", 2)
+    p0.setPropertyValue("TransitionDirection", False)
+    p0.setPropertyValue("TransitionFadeColor", 0x123456)
+    p0.setPropertyValue("HighResDuration", 2.5)
+    p0.setPropertyValue("LoopSound", True)
+
+    bridge = DrawBridge(doc, ctx=ctx)
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        assert bridge.move_slide(0, 2) is True
+
+    dest = pages.getByIndex(2)
+    assert _page_comments(dest) == [("Carol", (2026, 12, 25, 10, 15), "Fallback comment")]
+    assert dest.getPropertyValue("FooterText") == "Fallback footer"
+    assert dest.getPropertyValue("IsFooterVisible") is True
+    assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
+    assert dest.getPropertyValue("IsDateTimeVisible") is True
+    assert dest.getPropertyValue("IsDateTimeFixed") is True
+    assert dest.getPropertyValue("IsPageNumberVisible") is True
+    assert dest.getPropertyValue("Visible") is False
+    assert dest.getPropertyValue("IsBackgroundVisible") is False
+    assert dest.getPropertyValue("IsBackgroundObjectsVisible") is False
+    assert dest.getPropertyValue("TransitionType") == 1
+    assert dest.getPropertyValue("TransitionSubtype") == 2
+    assert dest.getPropertyValue("TransitionDirection") is False
+    assert dest.getPropertyValue("TransitionFadeColor") == 0x123456
+    assert dest.getPropertyValue("HighResDuration") == 2.5
+    assert dest.getPropertyValue("LoopSound") is True
+    first = pages.getByIndex(0)
+    assert _page_comments(first) == []
+    assert first.getPropertyValue("FooterText") == ""
+    assert first.getPropertyValue("Visible") is True
+    assert first.getPropertyValue("IsBackgroundVisible") is True
+    assert first.getPropertyValue("IsBackgroundObjectsVisible") is True
+    assert first.getPropertyValue("TransitionFadeColor") == 0
+    assert first.getPropertyValue("LoopSound") is False
+
+    # Also pin fallback refusal for animations on Impress.
+    _add_shape_animation(ctx, doc, pages.getByIndex(0))
+    refused = False
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        try:
+            bridge.move_slide(0, 1)
+        except SlideMoveUnsupportedError as exc:
+            refused = "animations" in str(exc)
+    assert refused, "fallback must refuse moving a slide with animations"
+
+
+@native_test
+@with_native_doc("draw")
+def test_draw_fallback_carries_comments_and_refuses_background(ctx, doc):
+    """Headless Draw uses fallback: comments move along, while a custom background refuses the move."""
+    pages = doc.getDrawPages()
+    pages.insertNewByIndex(0)
+    p0 = pages.getByIndex(0)
+    p0.Name = "One"
+    pages.getByIndex(1).Name = "Two"
+    _add_comment(p0, "Dana", "Draw comment")
+
+    moved = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1}, doc_type="draw")
+    moved_data = moved if isinstance(moved, dict) else json.loads(moved)
+    assert moved_data.get("status") == "ok", moved_data
+    assert _page_comments(pages.getByIndex(1)) == [("Dana", (2026, 12, 25, 10, 15), "Draw comment")]
+    assert _page_comments(pages.getByIndex(0)) == []
+
+    _set_solid_bg(doc, pages.getByIndex(1), 0x0088FF)
+    refused = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 1, "to_page": 0}, doc_type="draw")
+    refused_data = refused if isinstance(refused, dict) else json.loads(refused)
+    assert refused_data.get("status") == "error", refused_data
+    assert "background" in (refused_data.get("message") or "").lower(), refused_data
+    assert "pane" in (refused_data.get("message") or "").lower(), refused_data
+    assert _names(pages) == ["Two", "One"]
+    assert _bg_color(pages.getByIndex(1)) == 0x0088FF
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_move_after_deleting_first_slide_under_drain_owner(ctx, doc):
+    """Deleting slide 0 leaves a stale pane selection entry; hopping pages keeps native move working."""
+    from plugin.framework import async_drain_guard
+    from plugin.framework.vcl_pumping import process_events_to_idle
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+    _set_solid_bg(doc, pages.getByIndex(2), 0xFF0000)
+
+    try:
+        with async_drain_guard.drain_owner_scope("stream"):
+            deleted = _exec(doc, ctx, "slide_delete", {"page": 0})
+            assert deleted.get("status") == "ok", deleted
+            moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 2})
+            assert moved.get("status") == "ok", moved
+
+        assert _names(pages) == ["C", "D", "B"]
+        assert _bg_color(pages.getByIndex(0)) == 0xFF0000
+        assert _bg_color(pages.getByIndex(2)) is None
+    finally:
+        # Flush the visible Slide Pane's queued selection/preview events before closing the frame.
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_move_after_duplicate_and_delete_under_drain_owner(ctx, doc):
+    """Duplicate then delete slide 0 leaves the pane remembering index 1; hopping twice clears selection."""
+    from plugin.framework import async_drain_guard
+    from plugin.framework.vcl_pumping import process_events_to_idle
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 4:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C", "D")):
+        _rename(pages.getByIndex(idx), name)
+
+    try:
+        with async_drain_guard.drain_owner_scope("stream"):
+            duplicated = _exec(doc, ctx, "slide_duplicate", {"page": 0})
+            assert duplicated.get("status") == "ok", duplicated
+            _rename(pages.getByIndex(1), "x")
+            deleted = _exec(doc, ctx, "slide_delete", {"page": 0})
+            assert deleted.get("status") == "ok", deleted
+            moved = _exec(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1})
+            assert moved.get("status") == "ok", moved
+
+        assert _names(pages) == ["B", "x", "C", "D"]
+    finally:
+        # Flush the visible Slide Pane's queued selection/preview events before closing the frame.
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+@with_native_doc("impress")
+def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(ctx, doc):
+    """Fallback keeps named transition (Effect/Transition*), TransitionDuration, and Sound=True stop flag."""
+    from plugin.draw.bridge import DrawBridge
+
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    p0 = pages.getByIndex(0)
+    applied = _exec(doc, ctx, "slide_set_transition", {"page": 0, "effect": "dissolve", "speed": "slow"})
+    assert applied.get("status") == "ok", applied
+    p0.setPropertyValue("TransitionDuration", 1.5)
+    p0.setPropertyValue("Sound", True)
+
+    bridge = DrawBridge(doc, ctx=ctx)
+    with patch.object(bridge, "_try_native_move", return_value=False):
+        assert bridge.move_slide(0, 2) is True
+
+    dest = pages.getByIndex(2)
+    neighbour = pages.getByIndex(0)
+    assert dest.getPropertyValue("Effect").value == "DISSOLVE"
+    assert dest.getPropertyValue("TransitionDuration") == 1.5
+    assert dest.getPropertyValue("Sound") is True
+    assert neighbour.getPropertyValue("Effect").value == "NONE"
+    assert neighbour.getPropertyValue("TransitionDuration") != 1.5
+    assert neighbour.getPropertyValue("Sound") == ""
