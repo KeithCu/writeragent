@@ -41,7 +41,8 @@ from tests.writer.doc_builders import (
     reloaded_as,
     strike_substring,
 )
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
@@ -3976,3 +3977,171 @@ def test_table_set_cell_multi_line_refuses_striking_or_dropping_form_field_uno(c
         pass
     reject_all_changes(doc, ctx)
     assert [merged_portions(p) for p in body_paragraphs(cell_ok_rej)] == two_cb_portions
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_preserves_formatting_uno(ctx, doc):
+    """With Track Changes off, table_set_cell on a nested-table host cell keeps per-run formatting."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "FmtHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "plain ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "bold", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cell.insertString(cur, " ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharPosture", ITALIC)
+    cell.insertString(cur, "italic", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="FmtHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    inner_name = ins["table_name"]
+
+    def _runs(para):
+        return [
+            (
+                p.getString(),
+                float(p.getPropertyValue("CharWeight")),
+                p.getPropertyValue("CharPosture").value,
+            )
+            for p in iter_elements(para.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+        ]
+
+    res = TableSetCell().execute(tool_ctx, name="FmtHost", cell="A1", text="plain bold italics")
+    assert res["status"] == "ok", res
+    assert "warnings" not in res, res
+    hosts = list(host_paragraphs(cell))
+    assert _runs(hosts[0]) == [
+        ("plain ", 100.0, "NONE"),
+        ("bold", 150.0, "NONE"),
+        (" ", 100.0, "NONE"),
+        ("italics", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+    # Adding a second line keeps first-line formatting and the nested table.
+    res_multi = TableSetCell().execute(
+        tool_ctx, name="FmtHost", cell="A1", text="plain bold italics\nsecond line"
+    )
+    assert res_multi["status"] == "ok", res_multi
+    non_empty = [h for h in host_paragraphs(cell) if h.getString()]
+    assert [h.getString() for h in non_empty] == ["plain bold italics", "second line"]
+    assert _runs(non_empty[0]) == [
+        ("plain ", 100.0, "NONE"),
+        ("bold", 150.0, "NONE"),
+        (" ", 100.0, "NONE"),
+        ("italics", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_keeps_soft_break_uno(ctx, doc):
+    """A soft line break in the first of two nested-table host paragraphs stays a soft break and keeps alignment."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "SoftHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "Acme Ltd", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, LINE_BREAK, False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "Springfield", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cur.setPropertyValue("CharPosture", ITALIC)
+    cell.insertString(cur, "c three", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="SoftHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    inner_name = ins["table_name"]
+
+    res = TableSetCell().execute(
+        tool_ctx, name="SoftHost", cell="A1", text="Acme Ltd\nShelbyville\nc four"
+    )
+    assert res["status"] == "ok", res
+
+    def _runs(para):
+        return [
+            (
+                normalize_linebreaks(p.getString()),
+                float(p.getPropertyValue("CharWeight")),
+                p.getPropertyValue("CharPosture").value,
+            )
+            for p in iter_elements(para.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+        ]
+
+    non_empty = [h for h in host_paragraphs(cell) if h.getString()]
+    assert [normalize_linebreaks(h.getString()) for h in non_empty] == [
+        "Acme Ltd\nShelbyville",
+        "c four",
+    ]
+    assert _runs(non_empty[0]) == [
+        ("Acme Ltd\n", 100.0, "NONE"),
+        ("Shelbyville", 150.0, "NONE"),
+    ]
+    assert _runs(non_empty[1]) == [
+        ("c four", 100.0, "ITALIC"),
+    ]
+    assert doc.getTextTables().getByName(inner_name).getCellByName("A1").getString() == "Inner"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_nested_host_blank_line_keeps_formatting_and_idempotence_uno(ctx, doc):
+    """A blank line in new text stays attached to the host paragraph above so later formatting and idempotence hold."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    outer = insert_named_table(doc, "BlankHost", 1, 1)
+    cell = outer.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cell.insertString(cur, "Terms", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.gotoEnd(False)
+    cell.insertString(cur, "Net ", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cell.insertString(cur, "30", False)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    cell.insertString(cur, " days", False)
+
+    ins = TableInsert().execute(
+        tool_ctx, parent="BlankHost", cell="A1", rows=1, columns=1, data=[["Inner"]]
+    )
+    assert ins["status"] == "ok", ins
+    hosts_before = len(list(host_paragraphs(cell)))
+
+    for _attempt in range(2):
+        res = TableSetCell().execute(
+            tool_ctx, name="BlankHost", cell="A1", text="Terms\n\nNet 30 days"
+        )
+        assert res["status"] == "ok", res
+
+    hosts_after = list(host_paragraphs(cell))
+    assert len(hosts_after) == hosts_before
+    non_empty = [h for h in hosts_after if h.getString()]
+    assert [
+        (p.getString(), float(p.getPropertyValue("CharWeight")))
+        for p in iter_elements(non_empty[1].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
+    ] == [("Net ", 100.0), ("30", 150.0), (" days", 100.0)]
+    assert TableGetCells().execute(tool_ctx, name="BlankHost")["cells"]["A1"] == "Terms\n\nNet 30 days"

@@ -7,11 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
 
 from plugin.framework.errors import is_disposal
 from plugin.writer.table_nesting import (
     cell_hosted_table_names,
     cell_plain_siblings,
+    ensure_beginning_paragraph,
     set_host_paragraphs,
 )
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
@@ -175,3 +177,60 @@ def test_iter_text_frames_in_para_sees_frame_inside_content_control() -> None:
     para = FakeUnoPara([cc])
 
     assert list(_iter_text_frames_in_para(para)) == [frame]
+
+
+def test_ensure_beginning_paragraph_inserts_before_leading_table_or_enclosing_section() -> None:
+    inserted: list[tuple[Any, Any]] = []
+    para_sets: list[tuple[str, Any]] = []
+    para_marker = object()
+
+    def _make_doc(elements: list[Any], *, recording: bool = False) -> Any:
+        cursor = SimpleNamespace(
+            gotoStart=lambda _expand: None,
+            setPropertyValue=lambda k, v: para_sets.append((k, v)),
+        )
+        text = SimpleNamespace(
+            createEnumeration=lambda: FakeUnoEnum(elements),
+            insertTextContentBefore=lambda p, target: inserted.append((p, target)),
+            createTextCursor=lambda: cursor,
+        )
+        return SimpleNamespace(
+            getText=lambda: text,
+            createInstance=lambda _svc: para_marker,
+            getPropertyValue=lambda k: recording if k == "RecordChanges" else None,
+        )
+
+    def _make_table(name: str, **props: Any) -> Any:
+        state = {"PageDescName": "", "PageNumberOffset": None, "BreakType": BREAK_NONE, "TextSection": None, **props}
+        tbl = _Table(name)
+        tbl.getPropertyValue = lambda k: state[k]  # type: ignore[attr-defined]
+        tbl.setPropertyValue = lambda k, v: state.__setitem__(k, v)  # type: ignore[attr-defined]
+        tbl._state = state  # type: ignore[attr-defined]
+        return tbl
+
+    # Leading paragraph: nothing inserted.
+    assert ensure_beginning_paragraph(_make_doc([_Paragraph("intro"), _make_table("T1")])) is False
+    assert inserted == []
+
+    # Recording on: leaves recorded inserts untouched.
+    assert ensure_beginning_paragraph(_make_doc([_make_table("T1")], recording=True)) is False
+    assert inserted == []
+
+    # Plain leading table with page style, page number, and page break: moves them to the new paragraph
+    # (PageDescName before PageNumberOffset) and clears them on the table.
+    tbl = _make_table("T1", PageDescName="Standard", PageNumberOffset=5, BreakType=PAGE_BEFORE)
+    assert ensure_beginning_paragraph(_make_doc([tbl])) is True
+    assert inserted == [(para_marker, tbl)]
+    assert para_sets == [("BreakType", PAGE_BEFORE), ("PageDescName", "Standard"), ("PageNumberOffset", 5)]
+    assert tbl._state["PageDescName"] == ""
+    assert tbl._state["BreakType"] == BREAK_NONE
+
+    # Leading table inside nested sections: paragraph inserted before the outermost section.
+    inserted.clear()
+    para_sets.clear()
+    outer_sec = SimpleNamespace(getParentSection=lambda: None)
+    inner_sec = SimpleNamespace(getParentSection=lambda: outer_sec)
+    tbl_in_sec = _make_table("T2", TextSection=inner_sec)
+    assert ensure_beginning_paragraph(_make_doc([tbl_in_sec])) is True
+    assert inserted == [(para_marker, outer_sec)]
+    assert para_sets == []

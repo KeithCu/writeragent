@@ -1840,6 +1840,49 @@ def test_style_tools_mid_batch_failure_rolls_back_in_off_and_record_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_apply_style_full_document_covers_leading_table_uno(ctx, doc):
+    """apply_style with target='full_document' styles cells of a leading table as well as body text."""
+    text = doc.getText()
+    t1 = _insert_table(doc, text, text.getStart(), rows=1, cols=2)
+    t1.getCellByName("A1").setString("LeadCell")
+    text.insertString(text.getEnd(), "BodyPara", False)
+    assert text.createEnumeration().nextElement().supportsService("com.sun.star.text.TextTable")
+
+    a1_para = t1.getCellByName("A1").createEnumeration().nextElement()
+    before_a1 = a1_para.getPropertyValue("ParaStyleName")
+    undo_mgr = doc.getUndoManager()
+    undo_before = len(undo_mgr.getAllUndoActionTitles())
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ApplyStyle().execute(
+        tool_ctx,
+        style="Quotations",
+        family="ParagraphStyles",
+        target="full_document",
+        clear_direct="style_props",
+    )
+    assert res["status"] == "ok", res
+    assert len(undo_mgr.getAllUndoActionTitles()) == undo_before + 1
+    assert t1.getCellByName("A1").createEnumeration().nextElement().getPropertyValue("ParaStyleName") == "Quotations"
+    assert body_paragraphs(text)[-1].getPropertyValue("ParaStyleName") == "Quotations"
+
+    undo_mgr.undo()
+    assert t1.getCellByName("A1").createEnumeration().nextElement().getPropertyValue("ParaStyleName") == before_a1
+
+    res_char = ApplyStyle().execute(
+        tool_ctx,
+        style="Emphasis",
+        family="CharacterStyles",
+        target="full_document",
+        clear_direct="none",
+    )
+    assert res_char["status"] == "ok", res_char
+    a1_portion = t1.getCellByName("A1").createEnumeration().nextElement().createEnumeration().nextElement()
+    assert a1_portion.getPropertyValue("CharStyleName") == "Emphasis"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_apply_style_search_skips_table_of_contents_uno(ctx, doc):
     """apply_style target='search' skips TOC rows even when the TOC is unprotected."""
     reset_body(doc, ctx, "Budget plan", "Text.")
