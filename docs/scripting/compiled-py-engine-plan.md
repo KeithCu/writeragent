@@ -109,7 +109,7 @@ and `_testlimitedcapi` in `sys.modules` (in addition to `DANGEROUS_MODULES`).
 
 - **Asker rule.** For a mapped event, the hook walks outward skipping standard-library and pseudo
   frames (`<frozen ...>`). The first other frame decides: a script code object (`script_policy`)
-  judges the event by the policy that script was compiled under; either engine module means the
+  judges the event by the policy that script was compiled under; any engine module means the
   current run asked; site-packages or host code means that caller asked and the event is allowed.
   If the whole stack is transparent, the owning thread decides (threads started by the script stay
   restricted even after the run returns; on 3.12+ thread-start audit events record who started each
