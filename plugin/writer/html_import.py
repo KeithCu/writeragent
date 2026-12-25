@@ -654,7 +654,7 @@ def restore_struck_cell_styles(
                         _set_para_style_preserving_direct_char(model, para, style)
 
 
-def _restore_table_names(
+def restore_table_names(
     tables_obj: Any,
     pairs: Sequence[tuple[str, str]],
     existing_names: frozenset[str],
@@ -1390,7 +1390,7 @@ def insert_mixed_or_plain_html(
     if tables_obj is not None:
         pairs = imported_table_pairs(text_obj, old_table_names, existing_table_names)
         restore_struck_cell_styles(model, tables_obj, pairs, existing_table_names)
-        _restore_table_names(tables_obj, pairs, existing_table_names)
+        restore_table_names(tables_obj, pairs, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
     # afterwards a UNO cursor steps or skips over the table (SwUnoCursor::IsSelOvr,

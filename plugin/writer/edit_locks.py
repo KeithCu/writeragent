@@ -345,7 +345,7 @@ def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
     return False
 
 
-def _table_has_formatting(tbl: Any) -> bool:
+def table_has_formatting(tbl: Any) -> bool:
     """True when *tbl* has formatting or cell types that our HTML write-back drops.
 
     A table written by our own HTML import (and plain 1-row ``TextTable.initialize`` tables with
@@ -393,7 +393,7 @@ def _table_has_formatting(tbl: Any) -> bool:
 
 
 def _table_formatting_object(tbl: Any) -> RangeObject | None:
-    if not _table_has_formatting(tbl):
+    if not table_has_formatting(tbl):
         return None
     tbl_name = uno_read(lambda: str(tbl.getName() or ""), "")
     label = f"formatted table {tbl_name!r}" if tbl_name else "formatted table"

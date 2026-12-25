@@ -2968,3 +2968,151 @@ def test_set_header_names_other_page_styles_in_use_uno(ctx, doc):
     # Standard lays out no page here, so the write is on none of them.
     note = _set(doc, ctx, "header", "<p>H</p>")["note"]
     assert "'First Page'" in note and "'Landscape'" in note, note
+
+
+def _header_tables(doc, region="header"):
+    return [
+        el
+        for el in iter_elements(_region_text(doc, region).createEnumeration())
+        if supports_service(el, "com.sun.star.text.TextTable")
+    ]
+
+
+def _sep_positions(tbl):
+    return [int(sep.Position) for sep in (tbl.getPropertyValue("TableColumnSeparators") or ())]
+
+
+def _first_table_metrics(doc, region="header"):
+    """Read (Width, TableBorder2, sep positions) without keeping the SwXTextTable proxy alive across Undo/Redo."""
+    tbl = _header_tables(doc, region)[0]
+    return (
+        int(tbl.getPropertyValue("Width")),
+        tbl.getPropertyValue("TableBorder2"),
+        _sep_positions(tbl),
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_rewrite_keeps_borders_width_and_columns_uno(ctx, doc):
+    """Writing a header table's HTML back (unchanged or with another paragraph) keeps borders, width, columns, and look."""
+    from plugin.framework.uno_context import uno_any
+
+    res = _set(doc, ctx, "header", "<p>Company</p><table border='1'><tr><td>a</td><td>b</td></tr></table>")
+    assert res["status"] == "ok", res
+    before_width, before_border, before_seps = _first_table_metrics(doc)
+    assert before_width < 5000, before_width
+    assert before_border.TopLine.LineWidth > 0
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+
+    # 1. Unchanged write-back keeps Width, TableBorder2, and TableColumnSeparators exactly.
+    res2 = _set(doc, ctx, "header", got["content"])
+    assert res2["status"] == "ok", res2
+    assert _first_table_metrics(doc) == (before_width, before_border, before_seps)
+
+    # 2. Adding a paragraph keeps the table's look with no separator drift, and Undo/Redo round-trips it cleanly.
+    res3 = _set(doc, ctx, "header", "<p>Tagline</p>" + got["content"])
+    assert res3["status"] == "ok", res3
+    assert _first_table_metrics(doc) == (before_width, before_border, before_seps)
+    assert "Tagline" in _region_text(doc, "header").getString()
+
+    doc.getUndoManager().undo()
+    assert "Tagline" not in _region_text(doc, "header").getString()
+    assert _first_table_metrics(doc) == (before_width, before_border, before_seps)
+    doc.getUndoManager().redo()
+    assert "Tagline" in _region_text(doc, "header").getString()
+    assert _first_table_metrics(doc) == (before_width, before_border, before_seps)
+
+    # 3. Letterhead table with bottom line, alignment, custom width, column split, margins, table & cell background, and custom name.
+    header = _region_text(doc, "header")
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    header.insertTextContent(header.getStart(), tbl, False)
+    tbl.setName("Letterhead")
+    tbl.setPropertyValue("HoriOrient", 2)  # CENTER
+    tbl.setPropertyValue("Width", 12000)
+    tbl.setPropertyValue("TopMargin", 200)
+    tbl.setPropertyValue("BottomMargin", 300)
+    tbl.setPropertyValue("BackColor", 0xF0F0F0)
+    tbl.setPropertyValue("BackTransparent", False)
+    seps = list(tbl.getPropertyValue("TableColumnSeparators"))
+    seps[0].Position = 3000
+    uno.invoke(tbl, "setPropertyValue", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", tuple(seps))))
+    tb = tbl.getPropertyValue("TableBorder2")
+    no_line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    no_line.LineStyle = 0x7FFF
+    no_line.LineWidth = 0
+    for attr in ("TopLine", "LeftLine", "RightLine", "HorizontalLine", "VerticalLine"):
+        setattr(tb, attr, no_line)
+    bottom_line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    bottom_line.Color = 0x1133AA
+    bottom_line.OuterLineWidth = 53
+    bottom_line.LineWidth = 53
+    bottom_line.LineStyle = 0
+    tb.BottomLine = bottom_line
+    tbl.setPropertyValue("TableBorder2", tb)
+    tbl.getCellByName("A1").setPropertyValue("BackColor", 0xDDEEFF)
+    tbl.getCellByName("A1").setPropertyValue("BackTransparent", False)
+    tbl.getCellByName("A1").setString("Acme LLP")
+    tbl.getCellByName("B1").setString("1 High St")
+    tbl.getCellByName("A2").setString("555-0100")
+    tbl.getCellByName("B2").setString("info@acme.test")
+
+    lh_top = int(tbl.getPropertyValue("TopMargin"))
+    lh_bottom = int(tbl.getPropertyValue("BottomMargin"))
+    lh_border = tbl.getPropertyValue("TableBorder2")
+    lh_seps = _sep_positions(tbl)
+    got_lh = _get(doc, ctx, "header")
+    assert got_lh["status"] == "ok", got_lh
+    res_lh = _set(doc, ctx, "header", got_lh["content"].replace("555-0100", "555-0199"))
+    assert res_lh["status"] == "ok", res_lh
+
+    new_lh = _header_tables(doc)[0]
+    assert new_lh.getName() == "Letterhead"
+    assert new_lh.getCellByName("A2").getString() == "555-0199"
+    assert int(new_lh.getPropertyValue("Width")) == 12000
+    assert int(new_lh.getPropertyValue("HoriOrient")) == 2
+    assert int(new_lh.getPropertyValue("TopMargin")) == lh_top and lh_top > 0
+    assert int(new_lh.getPropertyValue("BottomMargin")) == lh_bottom and lh_bottom > 0
+    assert int(new_lh.getPropertyValue("BackColor")) == 0xF0F0F0
+    assert new_lh.getPropertyValue("BackTransparent") is False
+    assert new_lh.getPropertyValue("TableBorder2") == lh_border
+    assert _sep_positions(new_lh) == lh_seps
+    assert int(new_lh.getCellByName("A1").getPropertyValue("BackColor")) == 0xDDEEFF
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
+    """Changing a formatted header table's shape or table count refuses with OBJECT_IN_REPLACE_RANGE; content='' still clears."""
+    assert _set(doc, ctx, "header", "<p>Company</p><table border='1'><tr><td>a</td><td>b</td></tr></table>")["status"] == "ok"
+    orig = _header_tables(doc)[0]
+    orig_width = int(orig.getPropertyValue("Width"))
+    orig_border = orig.getPropertyValue("TableBorder2")
+    orig_seps = _sep_positions(orig)
+    got = _get(doc, ctx, "header")["content"]
+
+    for bad_html in (
+        "<p>Company</p><table><tr><td>a</td><td>b</td><td>c</td></tr></table>",
+        got + "<table><tr><td>extra</td></tr></table>",
+        "<p>Only text</p>",
+    ):
+        res = _set(doc, ctx, "header", bad_html)
+        assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", (bad_html, res)
+        assert "page_replace_header_footer_text" in res["message"], res
+        tables = _header_tables(doc)
+        assert len(tables) == 1
+        tbl = tables[0]
+        assert tuple(tbl.getCellNames()) == ("A1", "B1")
+        assert [tbl.getCellByName(c).getString() for c in ("A1", "B1")] == ["a", "b"]
+        assert int(tbl.getPropertyValue("Width")) == orig_width
+        assert tbl.getPropertyValue("TableBorder2") == orig_border
+        assert _sep_positions(tbl) == orig_seps
+
+    # Blank content still clears the region so the header can be disabled.
+    cleared = _set(doc, ctx, "header", "")
+    assert cleared["status"] == "ok", cleared
+    assert _header_tables(doc) == []

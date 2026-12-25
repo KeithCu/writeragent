@@ -508,3 +508,104 @@ def test_replace_xtext_ruby_base_matches_tokenized_text() -> None:
     imported, ruby_spans = _capture_replace_xtext("<p><ruby>漢\t字<rt>かんじ</rt></ruby></p>")
     assert len(ruby_spans) == 1
     assert f"[[WA-RUBY:11223344:0]]{ruby_spans[0].base}" in imported
+
+
+def _fake_table(name: str, rows: int, cols: int, cell_names: tuple[str, ...], *, formatted: bool) -> MagicMock:
+    tbl = MagicMock()
+    tbl.getName.return_value = name
+    tbl.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    tbl.getRows.return_value.getCount.return_value = rows
+    tbl.getColumns.return_value.getCount.return_value = cols
+    tbl.getCellNames.return_value = cell_names
+    row_obj = MagicMock()
+    row_obj.getPropertyValue.side_effect = lambda prop: () if prop == "TableColumnSeparators" else None
+    tbl.getRows.return_value.getByIndex.return_value = row_obj
+    cell_obj = MagicMock()
+    cell_obj.getString.return_value = ""
+    cell_obj.createEnumeration.return_value = FakeUnoEnum([])
+    cell_obj.getPropertyValue.side_effect = lambda prop: -1 if prop == "BackColor" else 0
+    tbl.getCellByName.return_value = cell_obj
+    props = {
+        "TableTemplateName": "",
+        "TableBorder2": None,
+        "TableBorderDistances": None,
+        "TableColumnSeparators": (),
+        "IsWidthRelative": False,
+        "RelativeWidth": 0,
+        "BackColor": 0xFFEECC if formatted else -1,
+        "BackTransparent": not formatted,
+        "HoriOrient": 3,
+        "TopMargin": 0,
+        "BottomMargin": 0,
+        "LeftMargin": 0,
+        "RightMargin": 0,
+        "Width": 4000,
+        "CollapsingBorders": True,
+        "ShadowFormat": None,
+        "KeepTogether": False,
+        "Split": True,
+        "HeaderRowCount": 0,
+        "RepeatHeadline": False,
+    }
+    tbl.getPropertyValue.side_effect = lambda prop: props.get(prop, 0)
+    return tbl
+
+
+def test_replace_xtext_refuses_dropping_formatted_table_before_clear() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    model = _undo_model()
+    text = MagicMock()
+    text.getString.return_value = ""
+    tbl = _fake_table("Letterhead", 1, 2, ("A1", "B1"), formatted=True)
+    text.createEnumeration.side_effect = lambda: FakeUnoEnum([tbl])
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        html_replace.replace_xtext_with_html(text, "<p>Plain</p>", model=model)
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Letterhead" in str(exc_info.value)
+    assert "page_replace_header_footer_text" in str(exc_info.value)
+    text.removeTextContent.assert_not_called()
+    text.setString.assert_not_called()
+
+
+def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    def _run_with_imported(old_tbl: MagicMock, new_tbls: list[MagicMock]) -> None:
+        model = _undo_model()
+        text = MagicMock()
+        text.getString.return_value = ""
+        text.getText.return_value = text
+        text.createTextCursorByRange.return_value = text
+        cleared: list[bool] = []
+        text.setString.side_effect = lambda _s: cleared.append(True)
+        text.createEnumeration.side_effect = lambda: FakeUnoEnum(new_tbls if cleared else [old_tbl])
+        tables_by_name = {t.getName(): t for t in new_tbls}
+        tables_obj = model.getTextTables.return_value
+        tables_obj.getElementNames.return_value = ()
+        tables_obj.getByName.side_effect = lambda name: tables_by_name[name]
+        with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
+            html_replace.replace_xtext_with_html(text, "<table><tr><td>x</td></tr></table>", model=model)
+
+    # Shape mismatch refuses without mutating the imported table.
+    wrong_tbl = _fake_table("Table1", 1, 3, ("A1", "B1", "C1"), formatted=False)
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [wrong_tbl])
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    wrong_tbl.setPropertyValue.assert_not_called()
+
+    # Count mismatch (more tables) refuses.
+    t_a = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False)
+    t_b = _fake_table("Table2", 1, 1, ("A1",), formatted=False)
+    with pytest.raises(ToolExecutionError) as exc_info2:
+        _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [t_a, t_b])
+    assert exc_info2.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Matching shape applies saved properties and restores table name.
+    good_tbl = _fake_table("Table1", 1, 2, ("A1", "B1"), formatted=False)
+    _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [good_tbl])
+    set_calls = {call.args[0]: call.args[1] for call in good_tbl.setPropertyValue.call_args_list}
+    assert set_calls["Width"] == 4000
+    assert set_calls["BackColor"] == 0xFFEECC
+    good_tbl.setName.assert_called_with("T1")
