@@ -2108,6 +2108,21 @@ def test_script_without_time_left_does_not_start() -> None:
     assert "x" not in ex.state
 
 
+def test_script_whose_compilation_used_up_the_time_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    ex = Executor()
+    real_compile = engine._compile
+
+    def slow_compile(*args: Any) -> types.CodeType:
+        compiled = real_compile(*args)
+        ex.runner.expire()
+        return compiled
+
+    monkeypatch.setattr(engine, "_compile", slow_compile)
+    with pytest.raises(CodeTimeout):
+        ex.run("x = 1")
+    assert "x" not in ex.state
+
+
 def test_time_limited_reports_a_call_that_returns_after_the_limit() -> None:
     ex = Executor()
     ex.functions["block"] = lambda: ex.runner.expire()  # the limit passes during a call that then returns normally
@@ -2331,6 +2346,16 @@ raise E("name 'foo' is not defined")
     with pytest.raises(InterpreterError, match="at line 5, .* due to: E: name 'foo' is not defined$") as exc_info:
         Executor().run(script)
     assert "line 5, in <module>" in exc_info.value.user_traceback
+
+
+def test_reraise_of_the_exception_the_host_is_handling_keeps_the_script_frames() -> None:
+    try:
+        raise ValueError("host")
+    except ValueError as err:
+        with pytest.raises(CodeError) as exc_info:
+            Executor().run("def g(e):\n    raise e\ng(err)", variables={"err": err})
+    assert "line 2, in g" in exc_info.value.user_traceback
+    assert exc_info.value.user_traceback.endswith("\nValueError: host")
 
 
 @pytest.mark.parametrize("call", ["nested()", "joined()"])

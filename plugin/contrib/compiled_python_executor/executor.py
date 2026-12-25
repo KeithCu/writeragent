@@ -390,6 +390,9 @@ def _user_traceback(exc: BaseException, code: str, handled: BaseException | None
     The walk stops at *handled*, the exception that was being handled when the run began. It can belong to an outer
     script, whose ``__str__`` must not run under the policy of this one. The outer run formats it under its own.
     """
+    if exc is handled:
+        # The script raised that exception again. What it chains from came before the run.
+        return _gates._format_user_traceback(exc, code, {id(exc): _traceback_frames(exc)})
     frames_of: dict[int, _Frames] = {}
     seen = {id(handled)}
     link: BaseException | None = exc
@@ -592,10 +595,12 @@ def evaluate(
         print_stack.append(printed)
         failure: CodeError | None = None
         try:
-            # The script's own checks come after its first statement, so one that has no time left must not start.
-            if module.body and not runner.expired():
-                # The script, with its guards compiled in.
-                exec(_compile(code, filename, module, guards, state), state)  # nosec B102
+            if module.body:
+                compiled = _compile(code, filename, module, guards, state)
+                # The script's own checks come after its first statement, so one that has no time left must not start.
+                if not runner.expired():
+                    # The script, with its guards compiled in.
+                    exec(compiled, state)  # nosec B102
             if runner.expired():
                 raise ExecutionTimeoutError(runner.limit_message)
             return runner.value

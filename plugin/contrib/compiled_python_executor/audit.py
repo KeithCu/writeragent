@@ -41,7 +41,7 @@ Not covered by this hook:
 - C extensions that raise no audit event (e.g. duckdb, ``_gdbm``, ``_dbm``);
 - directory listing (``os.listdir``, ``os.scandir``);
 - deferred callables the host runs later (``atexit.register``, ``weakref.finalize``);
-- script code the host calls on the main thread outside a run;
+- script code the host calls on the main thread outside a run and outside ``Executor.time_limited``;
 - a raw ``_thread`` thread that outlives its run (on Python 3.12+ starting one needs ``_thread``
   opened): it is unrestricted while no run is active and gets the active run's policy otherwise,
   because only ``threading.Thread`` objects are tracked;
@@ -60,8 +60,8 @@ Known false-refusal limits (opposite direction from the gaps above):
   ``<`` and are treated as transparent, so events they raise during a run count as the script's;
 - a thread that host code starts while serving a script's tool call counts as the script's, also
   after the run, so start shared pools before the first run or submit host functions to them;
-- on Python 3.11 (no thread-start audit event): a host thread started during a run counts as the
-  script's.
+- on Python 3.11 (no thread-start audit event): a host thread started during a run or an
+  ``Executor.time_limited`` block counts as the script's.
 """
 
 from __future__ import annotations
