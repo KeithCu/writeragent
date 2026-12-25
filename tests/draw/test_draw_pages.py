@@ -344,6 +344,24 @@ def test_move_slide_reports_rollback_message():
     assert "Could not move slide" not in out["message"]
 
 
+def test_move_and_add_slide_report_unsupported_fallback_reason():
+    from plugin.draw.bridge import SlideMoveUnsupportedError
+
+    ctx = _ctx()
+    msg = "slide 0 has a custom background that the fallback cannot carry over."
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.move_slide.side_effect = SlideMoveUnsupportedError(msg)
+        out = MoveSlide().execute(ctx, from_page=0, to_page=1)
+    assert out["status"] == "error"
+    assert "custom background" in out["message"]
+
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.create_slide.side_effect = SlideMoveUnsupportedError(msg)
+        out_add = AddSlide().execute(ctx, page=0, activate=True)
+    assert out_add["status"] == "error"
+    assert "custom background" in out_add["message"]
+
+
 def test_add_slide_cleanup_reraises_dispose():
     ctx = _impress_ctx()
     page = MagicMock()
