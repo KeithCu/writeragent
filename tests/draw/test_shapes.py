@@ -53,6 +53,10 @@ class _RecordingShape:
         self._events = events
         self._props: dict = {}
         self.Name = ""
+        self._parent = None
+
+    def getParent(self):
+        return self._parent
 
     def setPosition(self, position):
         self._events.append(("setPosition", position.X, position.Y))
@@ -2773,6 +2777,7 @@ def test_upsert_create_records_undo_only_for_draw_documents(service, expect_acti
     page.remove.side_effect = page_shapes.remove
     page.getCount.side_effect = lambda: len(page_shapes)
     page.getByIndex.side_effect = lambda i: page_shapes[i]
+    shape._parent = page
 
     um = MagicMock()
     um.isLocked.return_value = False

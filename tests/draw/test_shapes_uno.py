@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
@@ -16,6 +17,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.draw.bridge import DrawBridge
+from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
     AlignShapes,
     DeleteShape,
@@ -3181,3 +3183,80 @@ def test_shape_create_undo_removes_and_redo_restores_geometry_uno(ctx, doc):
     size = restored.getSize()
     assert (pos.X, pos.Y) == (2500, 3500)
     assert (size.Width, size.Height) == (4000, 2200)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_create_undo_survives_cancelled_close_uno(ctx, doc):
+    """A cancelled close (controller.suspend True then False) must leave shape-insert undo working."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    base = page.getCount()
+    um = doc.getUndoManager()
+    um.clear()
+
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="KeepUndo",
+        x=2000,
+        y=2000,
+        width=3000,
+        height=2000,
+    )
+    assert created.get("status") == "ok", created
+    assert page.getCount() == base + 1
+
+    # Clear modified so SfxObjectShell::PrepareClose skips the save dialog while still firing OnPrepareUnload.
+    doc.setModified(False)
+    controller = doc.getCurrentController()
+    assert controller.suspend(True)
+    assert controller.suspend(False)
+
+    um.undo()
+    assert page.getCount() == base
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_create_undo_follows_shape_after_fallback_front_slide_insert_uno(ctx, doc):
+    """Undo/redo of a created shape follows the shape onto slide 1 after a fallback slide_add(page=0)."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    pages = DrawBridge(doc).get_pages()
+    um = doc.getUndoManager()
+    um.clear()
+
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="MovedShape",
+        x=2000,
+        y=2000,
+        width=3000,
+        height=2000,
+    )
+    assert created.get("status") == "ok", created
+
+    with patch("plugin.draw.bridge._can_pump_for_view_switch", return_value=False):
+        added = AddSlide().execute(tctx, page=0, activate=False, layout="blank")
+    assert added.get("status") == "ok", added
+    assert pages.getCount() == 2
+
+    def _names_on(idx: int) -> list[str]:
+        p = pages.getByIndex(idx)
+        return [settled_shape(p, i).Name for i in range(p.getCount())]
+
+    assert "MovedShape" in _names_on(1)
+    assert "MovedShape" not in _names_on(0)
+
+    um.undo()
+    assert "MovedShape" not in _names_on(1)
+    assert "MovedShape" not in _names_on(0)
+
+    um.redo()
+    assert "MovedShape" in _names_on(1)
+    assert "MovedShape" not in _names_on(0)

@@ -756,7 +756,7 @@ def test_calc_form_create_control_is_one_undo_step_uno(ctx, doc):
     assert um.getAllUndoActionTitles() == (_("WriterAgent: Form Control"), "Input")
     # Pin that the per-document close registry really attached to this live Calc document
     # (over URP, close safety comes from the harness release; the listener path itself is
-    # pinned by test_add_undo_action_releases_callbacks_on_prepare_unload_and_close).
+    # pinned by test_add_undo_action_releases_callbacks_on_close).
     reg_after = _UNDO_ACTION_REGISTRIES.get(uid)
     assert reg_after is reg_before and len(reg_after._actions) == 2
 
@@ -785,7 +785,7 @@ def test_calc_form_create_control_is_one_undo_step_uno(ctx, doc):
     assert len(reg_after._actions) == 2
     # Leave the entry on the stack; over URP, close safety comes from the harness pre-close
     # release, while the in-process listener path is pinned by
-    # test_add_undo_action_releases_callbacks_on_prepare_unload_and_close.
+    # test_add_undo_action_releases_callbacks_on_close.
 
 
 @native_test

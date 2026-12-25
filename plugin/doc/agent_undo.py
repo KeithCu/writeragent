@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.document_helpers import compute_doc_key, is_cacheable_doc_key
 from plugin.framework.doc_type import is_impress
-from plugin.framework.errors import reraise_if_disposed
+from plugin.framework.errors import best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -97,19 +101,19 @@ def undo_last_agent_edit(doc: Any) -> str:
     if current != record.after:
         return _("The document was edited since the last agent edit.")
     try:
-        prev_sorter_page: Any = None
-        restore_sorter: Any = None
+        restore_view: Callable[[], None] | None = None
         if is_impress(doc):
             # lazy: weight, only Impress needs the draw bridge.
             from plugin.draw.bridge import restore_slide_in_sorter, show_first_slide_in_sorter
 
-            prev_sorter_page = show_first_slide_in_sorter(doc)
-            restore_sorter = restore_slide_in_sorter
+            restore_view = partial(restore_slide_in_sorter, doc, show_first_slide_in_sorter(doc))
         um = doc.getUndoManager()
-        for _unused in range(record.steps):
-            um.undo()
-        if restore_sorter is not None and prev_sorter_page is not None:
-            restore_sorter(doc, prev_sorter_page)
+        try:
+            for _unused in range(record.steps):
+                um.undo()
+        finally:
+            if restore_view is not None:
+                best_effort(restore_view, "agent_undo: could not restore the Slide Sorter page")
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("agent_undo: undo failed")

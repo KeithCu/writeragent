@@ -37,7 +37,7 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import get_runtime_uid
-from plugin.framework.uno_listeners import BaseCloseListener, BaseDocumentEventListener
+from plugin.framework.uno_listeners import BaseCloseListener
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -211,7 +211,7 @@ _UNDO_ACTION_REGISTRIES_LOCK = threading.Lock()
 _UNDO_ACTION_REGISTRIES: dict[str, _DocumentUndoRegistry] = {}
 
 
-class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
+class _DocumentUndoRegistry(BaseCloseListener):
     """Per-document holder that releases Python undo-action callbacks before document teardown.
 
     When LibreOffice destroys a C++ ``UndoActionWrapper`` (on ``SfxUndoManager::Clear`` or
@@ -221,9 +221,11 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
     thread drops the last reference to a shape proxy (``SvxShape::~SvxShape``,
     ``svx/source/unodraw/unoshape.cxx``) during document teardown, heap corruption aborts soffice.
     Holding strong references here keeps ``pyunoGCThread`` from dropping the last ref on ``clear()``,
-    and releasing callbacks synchronously at ``OnPrepareUnload`` (UI close, before the save dialog)
-    and ``XCloseListener.notifyClosing`` (programmatic ``close(True)`` / ``dispose()``, before
-    ``SfxBaseModel::dispose``) frees the proxies while the document is still intact.
+    and releasing callbacks synchronously at ``XCloseListener.notifyClosing`` (which both UI and
+    programmatic closes reach before ``SfxBaseModel::dispose``) frees the proxies while the document
+    is still intact. ``OnPrepareUnload`` is not used because ``SfxObjectShell::PrepareClose``
+    (``sfx2/source/doc/objxtor.cxx``) fires it before the save prompt, and a cancelled close must
+    leave Undo working.
     """
 
     _uid: str
@@ -247,12 +249,6 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
         for action in actions:
             action.release()
 
-    def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
-        if Event.EventName == "OnPrepareUnload":
-            # Stay registered: if the user cancels the close dialog, actions added later
-            # on this still-open document must still be released when it eventually closes.
-            self.release_actions(unregister=False)
-
     def on_notify_closing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
         self.release_actions(unregister=True)
 
@@ -271,7 +267,6 @@ def _ensure_undo_registry(doc: Any) -> _DocumentUndoRegistry | None:
         reg = _DocumentUndoRegistry(uid)
         _UNDO_ACTION_REGISTRIES[uid] = reg
     try:
-        doc.addDocumentEventListener(reg)
         doc.addCloseListener(reg)
     except Exception as exc:
         with _UNDO_ACTION_REGISTRIES_LOCK:
@@ -316,6 +311,29 @@ def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Ca
         reg = _ensure_undo_registry(doc)
         if reg is not None:
             reg.track(action)
+
+
+def add_shape_insert_undo(um: Any, title: str, shape: Any) -> None:
+    """Add one undo entry for a shape insert, which ``SvxDrawPage::add`` does not record
+    (svx/source/unodraw/unopage.cxx).
+
+    Undo reads the shape's page and z-order when it runs: a front slide insert can move the
+    shape to another page object, and ``SvxDrawPage::remove`` ignores a shape on another page.
+    Redo puts the shape back at that page and z-order, because ``add`` always appends on top.
+    """
+    slot: list[Any] = []
+
+    def undo() -> None:
+        page = shape.getParent()
+        slot[:] = (page, shape.getPropertyValue("ZOrder"))
+        page.remove(shape)
+
+    def redo() -> None:
+        page, z_order = slot
+        page.add(shape)
+        shape.setPropertyValue("ZOrder", z_order)
+
+    add_undo_action(um, title, undo, redo)
 
 
 _MISSING_PROP = object()

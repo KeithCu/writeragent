@@ -297,3 +297,57 @@ def test_draw_table_insert_frees_its_frame_without_gc(ctx: Any, doc: Any) -> Non
         ]
     assert res.get("status") == "ok", res
     assert leaked == [], leaked
+
+
+@native_test
+@with_native_doc("draw")
+def test_draw_table_insert_redo_preserves_z_order(ctx: Any, doc: Any) -> None:
+    page = doc.getDrawPages().getByIndex(0)
+    um = doc.getUndoManager()
+    um.clear()
+
+    tbl = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_insert",
+            {"rows": 2, "columns": 2, "data": [["A", "B"], ["C", "D"]]},
+            doc_type="draw",
+        )
+    )
+    assert tbl.get("status") == "ok", tbl
+
+    ellipse = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "shape_upsert_many",
+            {
+                "shapes": [
+                    {
+                        "action": "create",
+                        "shape_type": "ellipse",
+                        "name": "TopEllipse",
+                        "x": 1500,
+                        "y": 1500,
+                        "width": 4000,
+                        "height": 3000,
+                    }
+                ]
+            },
+            doc_type="draw",
+        )
+    )
+    assert ellipse.get("status") == "ok", ellipse
+
+    table_name = tbl["name"]
+    before_names = [settled_shape(page, i).Name for i in range(page.getCount())]
+    assert before_names.index(table_name) < before_names.index("TopEllipse"), before_names
+
+    while um.isUndoPossible():
+        um.undo()
+    while um.isRedoPossible():
+        um.redo()
+
+    after_names = [settled_shape(page, i).Name for i in range(page.getCount())]
+    assert after_names.index(table_name) < after_names.index("TopEllipse"), after_names

@@ -6,13 +6,12 @@
 
 from __future__ import annotations
 
-from functools import partial
 import logging
 import re
 from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action
+from plugin.doc.compound_undo import UndoLock, add_shape_insert_undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
@@ -347,12 +346,7 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     # SvxDrawPage::add records no undo step (svx/source/unodraw/unopage.cxx), and wrapping
     # LibreOffice's internal table-sizing steps collapses the table width on redo; build under
     # UndoLock and add one remove/add action after unlocking.
-    add_undo_action(
-        ctx.doc.getUndoManager(),
-        _("WriterAgent: Insert table"),
-        partial(page.remove, shape),
-        partial(page.add, shape),
-    )
+    add_shape_insert_undo(ctx.doc.getUndoManager(), _("WriterAgent: Insert table"), shape)
 
     if result is not None:
         return result

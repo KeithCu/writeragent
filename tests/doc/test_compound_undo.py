@@ -1,5 +1,4 @@
 
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 import weakref
@@ -12,6 +11,7 @@ from plugin.doc.compound_undo import (
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
+    add_shape_insert_undo,
     add_undo_action,
     edit_with_property_undo,
     is_undo_locked,
@@ -1053,15 +1053,13 @@ def test_add_undo_action_skips_when_undo_locked() -> None:
     um.addUndoAction.assert_not_called()
 
 
-def test_add_undo_action_releases_callbacks_on_prepare_unload_and_close() -> None:
+def test_add_undo_action_releases_callbacks_on_close() -> None:
     class _HeldShape:
         pass
 
-    doc_listeners: list[Any] = []
     close_listeners: list[Any] = []
     doc = MagicMock()
     doc.getRuntimeUID.return_value = "test-doc-close-reg"
-    doc.addDocumentEventListener.side_effect = doc_listeners.append
     doc.addCloseListener.side_effect = close_listeners.append
     um = MagicMock()
     um.getParent.return_value = doc
@@ -1075,45 +1073,33 @@ def test_add_undo_action_releases_callbacks_on_prepare_unload_and_close() -> Non
 
     add_undo_action(um, "First", make_cb("u1", s1), make_cb("r1", s1))
     del s1
-    assert len(doc_listeners) == 1
+    doc.addDocumentEventListener.assert_not_called()
     assert len(close_listeners) == 1
-    assert doc_listeners[0] is close_listeners[0]
     action1 = um.addUndoAction.call_args.args[0]
     assert s1_ref() is not None
 
-    # OnPrepareUnload drops held references but keeps the listener registered for a cancelled close.
-    doc_listeners[0].documentEventOccured(SimpleNamespace(EventName="OnPrepareUnload"))
+    # release_document_undo_actions drops callbacks synchronously before URP close while keeping the listener.
+    release_document_undo_actions(doc)
     assert s1_ref() is None
     # Remaining entry on the stack is now a safe no-op.
     action1.undo()
     action1.redo()
     assert ran == []
 
-    # An action added after a cancelled close is still tracked by the same listener.
+    # A second action is tracked by the same close listener and dropped + unregistered on notifyClosing.
     s2 = _HeldShape()
     s2_ref = weakref.ref(s2)
     add_undo_action(um, "Second", make_cb("u2", s2), make_cb("r2", s2))
     del s2
-    assert len(doc_listeners) == 1
+    assert len(close_listeners) == 1
     assert s2_ref() is not None
-
-    # release_document_undo_actions drops callbacks synchronously before URP close.
-    release_document_undo_actions(doc)
+    close_listeners[0].notifyClosing(doc)
     assert s2_ref() is None
 
-    # A third action is dropped and unregistered on notifyClosing.
-    s3 = _HeldShape()
-    s3_ref = weakref.ref(s3)
-    add_undo_action(um, "Third", make_cb("u3", s3), make_cb("r3", s3))
-    del s3
-    assert len(doc_listeners) == 1
-    assert s3_ref() is not None
-    close_listeners[0].notifyClosing(doc)
-    assert s3_ref() is None
-
-    # A subsequent action attaches a fresh listener because notifyClosing unregistered the old one.
-    add_undo_action(um, "Fourth", lambda: None, lambda: None)
-    assert len(doc_listeners) == 2
+    # A subsequent action attaches a fresh close listener because notifyClosing unregistered the old one.
+    add_undo_action(um, "Third", lambda: None, lambda: None)
+    assert len(close_listeners) == 2
+    doc.addDocumentEventListener.assert_not_called()
     close_listeners[1].notifyClosing(doc)
 
 
@@ -1128,8 +1114,68 @@ def test_add_undo_action_cleans_up_registry_when_close_listener_attach_fails() -
 
     # The failed attach popped the registry entry, so a later call retries attaching.
     add_undo_action(um, "T2", lambda: None, lambda: None)
-    assert doc.addDocumentEventListener.call_count == 2
+    assert doc.addCloseListener.call_count == 2
+    doc.addDocumentEventListener.assert_not_called()
     doc.addCloseListener.call_args.args[0].notifyClosing(doc)
+
+
+def test_add_shape_insert_undo_reads_current_page_and_restores_z_order() -> None:
+    class _FakePage:
+        def __init__(self) -> None:
+            self.shapes: list[Any] = []
+
+        def add(self, shape: Any) -> None:
+            self.shapes.append(shape)
+            shape._parent = self
+            shape._z_order = len(self.shapes) - 1
+
+        def remove(self, shape: Any) -> None:
+            self.shapes.remove(shape)
+            shape._parent = None
+
+    class _FakeShape:
+        def __init__(self, parent: _FakePage, z_order: int) -> None:
+            self._parent: _FakePage | None = parent
+            self._z_order = z_order
+
+        def getParent(self) -> _FakePage | None:
+            return self._parent
+
+        def getPropertyValue(self, name: str) -> Any:
+            assert name == "ZOrder"
+            return self._z_order
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            assert name == "ZOrder"
+            self._z_order = value
+
+    page0 = _FakePage()
+    page1 = _FakePage()
+    other = _FakeShape(page1, 0)
+    page1.add(other)
+    shape = _FakeShape(page0, 0)
+    page0.add(shape)
+
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
+    add_shape_insert_undo(um, "Insert shape", shape)
+    action = um.addUndoAction.call_args.args[0]
+
+    # Simulate a content-exchange front slide insert moving shape onto page1 below another shape.
+    page0.remove(shape)
+    page1.shapes.insert(0, shape)
+    shape._parent = page1
+    shape._z_order = 0
+
+    action.undo()
+    assert page0.shapes == []
+    assert page1.shapes == [other]
+
+    action.redo()
+    assert shape in page1.shapes
+    assert shape not in page0.shapes
+    assert shape.getPropertyValue("ZOrder") == 0
 
 
 def test_controller_lock_unlocks_on_error_and_respects_outer_lock() -> None:
