@@ -999,6 +999,11 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         "page_set_style_properties with header_is_on=true (or footer_is_on=true) and its "
         "sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. "
         "Watermarks, frames and shapes the HTML does not show stay in place; content='' removes them. "
+        "With Track Changes off, a table with the same rows and columns keeps its borders, width and "
+        "column widths (new backgrounds, visible borders, relative % widths and cell alignments in the "
+        "HTML are applied, while border removal, column widths and fixed table widths in the HTML are "
+        "not); a different shape or number of formatted tables, or a table with a nested table or "
+        "value/formula cells, is refused. "
         "To change one substring and leave fields and floating graphics alone, use "
         "page_replace_header_footer_text."
     )

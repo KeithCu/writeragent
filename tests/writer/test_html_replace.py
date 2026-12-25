@@ -510,31 +510,77 @@ def test_replace_xtext_ruby_base_matches_tokenized_text() -> None:
     assert f"[[WA-RUBY:11223344:0]]{ruby_spans[0].base}" in imported
 
 
-def _fake_table(name: str, rows: int, cols: int, cell_names: tuple[str, ...], *, formatted: bool) -> MagicMock:
+def _fake_table(
+    name: str,
+    rows: int,
+    cols: int,
+    cell_names: tuple[str, ...],
+    *,
+    formatted: bool,
+    cell_type: str = "TEXT",
+    nested_table: bool = False,
+    cell_back_color: int = -1,
+    cell_border_width: int = 0,
+    is_width_relative: bool = False,
+    relative_width: int = 0,
+    hori_orient: int = 3,
+) -> MagicMock:
     tbl = MagicMock()
     tbl.getName.return_value = name
     tbl.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
     tbl.getRows.return_value.getCount.return_value = rows
     tbl.getColumns.return_value.getCount.return_value = cols
     tbl.getCellNames.return_value = cell_names
+    row_props = {
+        "BackColor": -1,
+        "BackTransparent": True,
+        "SizeType": 0,
+        "Height": 0,
+        "IsSplitAllowed": True,
+        "HasTextChangesOnly": True,
+        "TableColumnSeparators": (),
+    }
     row_obj = MagicMock()
-    row_obj.getPropertyValue.side_effect = lambda prop: () if prop == "TableColumnSeparators" else None
+    row_obj.getPropertyValue.side_effect = lambda prop: row_props.get(prop)
     tbl.getRows.return_value.getByIndex.return_value = row_obj
+    border_line = None
+    if cell_border_width > 0:
+        border_line = MagicMock()
+        border_line.OuterLineWidth = cell_border_width
+        border_line.InnerLineWidth = 0
+    cell_props = {
+        "BackColor": cell_back_color,
+        "BackTransparent": cell_back_color == -1,
+        "TopBorder": border_line,
+        "BottomBorder": border_line,
+        "LeftBorder": border_line,
+        "RightBorder": border_line,
+        "TopBorderDistance": 0,
+        "BottomBorderDistance": 0,
+        "LeftBorderDistance": 0,
+        "RightBorderDistance": 0,
+        "VertOrient": 0,
+        "WritingMode": 4,
+        "IsProtected": False,
+    }
     cell_obj = MagicMock()
     cell_obj.getString.return_value = ""
-    cell_obj.createEnumeration.return_value = FakeUnoEnum([])
-    cell_obj.getPropertyValue.side_effect = lambda prop: -1 if prop == "BackColor" else 0
+    cell_obj.getType.return_value.value = cell_type
+    nested_el = MagicMock()
+    nested_el.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    cell_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([nested_el] if nested_table else [])
+    cell_obj.getPropertyValue.side_effect = lambda prop: cell_props[prop]
     tbl.getCellByName.return_value = cell_obj
     props = {
         "TableTemplateName": "",
-        "TableBorder2": None,
+        "TableBorder2": MagicMock() if formatted else None,
         "TableBorderDistances": None,
         "TableColumnSeparators": (),
-        "IsWidthRelative": False,
-        "RelativeWidth": 0,
+        "IsWidthRelative": is_width_relative,
+        "RelativeWidth": relative_width,
         "BackColor": 0xFFEECC if formatted else -1,
         "BackTransparent": not formatted,
-        "HoriOrient": 3,
+        "HoriOrient": hori_orient,
         "TopMargin": 0,
         "BottomMargin": 0,
         "LeftMargin": 0,
@@ -564,9 +610,37 @@ def test_replace_xtext_refuses_dropping_formatted_table_before_clear() -> None:
         html_replace.replace_xtext_with_html(text, "<p>Plain</p>", model=model)
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "Letterhead" in str(exc_info.value)
+    assert "table_manage_structure" in str(exc_info.value)
     assert "page_replace_header_footer_text" in str(exc_info.value)
     text.removeTextContent.assert_not_called()
     text.setString.assert_not_called()
+
+
+def test_replace_xtext_refuses_nested_table_and_value_formula_cells_before_clear() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    for kwargs, expected in (
+        ({"nested_table": True}, "nested table"),
+        ({"cell_type": "FORMULA"}, "value or formula"),
+        ({"cell_type": "VALUE"}, "value or formula"),
+    ):
+        model = _undo_model()
+        text = MagicMock()
+        text.getString.return_value = ""
+        tbl = _fake_table("Outer", 1, 2, ("A1", "B1"), formatted=False, **kwargs)
+        text.createEnumeration.side_effect = lambda: FakeUnoEnum([tbl])
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            html_replace.replace_xtext_with_html(text, "<table><tr><td>a</td><td>b</td></tr></table>", model=model)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+        assert "Outer" in str(exc_info.value)
+        assert expected in str(exc_info.value)
+        text.removeTextContent.assert_not_called()
+        text.setString.assert_not_called()
+
+        # Blank content still clears the region.
+        with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"):
+            html_replace.replace_xtext_with_html(text, "", model=_undo_model())
 
 
 def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> None:
@@ -593,6 +667,7 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     with pytest.raises(ToolExecutionError) as exc_info:
         _run_with_imported(_fake_table("T1", 1, 2, ("A1", "B1"), formatted=True), [wrong_tbl])
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "table_manage_structure" in str(exc_info.value)
     wrong_tbl.setPropertyValue.assert_not_called()
 
     # Count mismatch (more tables) refuses.
@@ -609,3 +684,34 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     assert set_calls["Width"] == 4000
     assert set_calls["BackColor"] == 0xFFEECC
     good_tbl.setName.assert_called_with("T1")
+
+    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested visible
+    # border skips TableBorder2; requested cell BackColor skips cell BackColor/BackTransparent.
+    override_tbl = _fake_table(
+        "Table1",
+        1,
+        2,
+        ("A1", "B1"),
+        formatted=False,
+        cell_back_color=0xFF0000,
+        cell_border_width=9,
+        is_width_relative=True,
+        relative_width=50,
+    )
+    _run_with_imported(
+        _fake_table("T1", 1, 2, ("A1", "B1"), formatted=True, hori_orient=6),
+        [override_tbl],
+    )
+    tbl_props_written = {call.args[0] for call in override_tbl.setPropertyValue.call_args_list}
+    assert "Width" not in tbl_props_written
+    assert "HoriOrient" not in tbl_props_written
+    assert "TableBorder2" not in tbl_props_written
+    assert "BackColor" in tbl_props_written  # table BackColor was -1, so old table bg restored
+    cell_props_written = {
+        call.args[0] for call in override_tbl.getCellByName("A1").setPropertyValue.call_args_list
+    }
+    assert "BackColor" not in cell_props_written
+    assert "BackTransparent" not in cell_props_written
+    assert "BottomBorder" not in cell_props_written
+    assert "WritingMode" in cell_props_written
+    assert "IsProtected" in cell_props_written

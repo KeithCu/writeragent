@@ -3056,6 +3056,8 @@ def test_header_table_rewrite_keeps_borders_width_and_columns_uno(ctx, doc):
     tbl.setPropertyValue("TableBorder2", tb)
     tbl.getCellByName("A1").setPropertyValue("BackColor", 0xDDEEFF)
     tbl.getCellByName("A1").setPropertyValue("BackTransparent", False)
+    tbl.getCellByName("B2").setPropertyValue("WritingMode", 3)
+    tbl.getCellByName("B2").setPropertyValue("IsProtected", True)
     tbl.getCellByName("A1").setString("Acme LLP")
     tbl.getCellByName("B1").setString("1 High St")
     tbl.getCellByName("A2").setString("555-0100")
@@ -3082,12 +3084,115 @@ def test_header_table_rewrite_keeps_borders_width_and_columns_uno(ctx, doc):
     assert new_lh.getPropertyValue("TableBorder2") == lh_border
     assert _sep_positions(new_lh) == lh_seps
     assert int(new_lh.getCellByName("A1").getPropertyValue("BackColor")) == 0xDDEEFF
+    assert int(new_lh.getCellByName("B2").getPropertyValue("WritingMode")) == 3
+    assert new_lh.getCellByName("B2").getPropertyValue("IsProtected") is True
+
+    # 4. Full-width three-column table keeps [3333, 6666] across repeated rewrites with zero drift.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    wide_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    wide_tbl.initialize(1, 3)
+    header.insertTextContent(header.getStart(), wide_tbl, False)
+    wide_tbl.setPropertyValue("BackColor", 0xF5F5F5)
+    wide_tbl.setPropertyValue("BackTransparent", False)
+    wide_seps = _sep_positions(wide_tbl)
+    assert wide_seps == [3333, 6666], wide_seps
+    for _idx in range(3):
+        got_wide = _get(doc, ctx, "header")
+        assert got_wide["status"] == "ok", got_wide
+        assert _set(doc, ctx, "header", got_wide["content"])["status"] == "ok"
+        assert _sep_positions(_header_tables(doc)[0]) == wide_seps
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, doc):
+    """Explicit HTML look requests apply per property group while keeping the rest of the old table look."""
+    from plugin.doc.text_helpers import cell_paragraphs
+
+    def _border_line(width_hmm: int) -> object:
+        ln = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+        ln.OuterLineWidth = width_hmm
+        ln.LineWidth = width_hmm
+        ln.LineStyle = 0
+        return ln
+
+    # 1. bgcolor on a bordered table applies the red cell fill and keeps the bottom border.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    header = _region_text(doc, "header")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    header.insertTextContent(header.getStart(), tbl, False)
+    tbl.getCellByName("A1").setPropertyValue("BottomBorder", _border_line(53))
+    r_bg = _set(doc, ctx, "header", "<table><tr><td bgcolor='#ff0000'>xA1</td><td>xB1</td></tr></table>")
+    assert r_bg["status"] == "ok", r_bg
+    new_t = _header_tables(doc)[0]
+    assert int(new_t.getCellByName("A1").getPropertyValue("BackColor")) == 0xFF0000
+    assert int(new_t.getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) == 53
+
+    # 2. width='50%' on a plain full-width table applies the requested relative width.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl2 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl2.initialize(1, 2)
+    header.insertTextContent(header.getStart(), tbl2, False)
+    full_width = int(tbl2.getPropertyValue("Width"))
+    r_w = _set(doc, ctx, "header", "<table width='50%'><tr><td>xA1</td><td>xB1</td></tr></table>")
+    assert r_w["status"] == "ok", r_w
+    new_t2 = _header_tables(doc)[0]
+    assert new_t2.getPropertyValue("IsWidthRelative") is True
+    assert int(new_t2.getPropertyValue("RelativeWidth")) == 50
+    assert int(new_t2.getPropertyValue("HoriOrient")) != 6
+    assert int(new_t2.getPropertyValue("Width")) < full_width
+
+    # 3. A 0.5 pt (18/100 mm) bordered 8 cm table keeps its borders and width when a cell gets align='center'.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl3 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl3.initialize(1, 2)
+    header.insertTextContent(header.getStart(), tbl3, False)
+    tbl3.setPropertyValue("HoriOrient", 3)
+    tbl3.setPropertyValue("Width", 8000)
+    thin = _border_line(18)
+    for cname in ("A1", "B1"):
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            tbl3.getCellByName(cname).setPropertyValue(bprop, thin)
+    before_w3 = int(tbl3.getPropertyValue("Width"))
+    r_align = _set(doc, ctx, "header", "<p>Co</p><table><tr><td>xA1</td><td align='center'>xB1</td></tr></table>")
+    assert r_align["status"] == "ok", r_align
+    new_t3 = _header_tables(doc)[0]
+    assert int(new_t3.getPropertyValue("Width")) == before_w3
+    for cname in ("A1", "B1"):
+        for bprop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+            assert int(new_t3.getCellByName(cname).getPropertyValue(bprop).OuterLineWidth) == 18
+    assert int(cell_paragraphs(new_t3.getCellByName("B1"))[0].getPropertyValue("ParaAdjust")) == 3
+
+    # 4. border='1' on a plain borderless table still adds visible borders.
+    assert _set(doc, ctx, "header", "<table><tr><td>a</td><td>b</td></tr></table>")["status"] == "ok"
+    r_b = _set(doc, ctx, "header", "<table border='1'><tr><td>a</td><td>b</td></tr></table>")
+    assert r_b["status"] == "ok", r_b
+    new_t4 = _header_tables(doc)[0]
+    assert int(new_t4.getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) > 0
+
+    # 5. Right-aligned (1) and END-aligned (6, as from .docx) cells keep their raw ParaAdjust across write-back.
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    tbl5 = doc.createInstance("com.sun.star.text.TextTable")
+    tbl5.initialize(1, 2)
+    header.insertTextContent(header.getStart(), tbl5, False)
+    tbl5.getCellByName("A1").setString("Right")
+    tbl5.getCellByName("B1").setString("End")
+    cell_paragraphs(tbl5.getCellByName("A1"))[0].setPropertyValue("ParaAdjust", 1)
+    cell_paragraphs(tbl5.getCellByName("B1"))[0].setPropertyValue("ParaAdjust", 6)
+    got5 = _get(doc, ctx, "header")
+    assert got5["status"] == "ok", got5
+    r5 = _set(doc, ctx, "header", got5["content"].replace("Right", "Right2"))
+    assert r5["status"] == "ok", r5
+    new_t5 = _header_tables(doc)[0]
+    assert int(cell_paragraphs(new_t5.getCellByName("A1"))[0].getPropertyValue("ParaAdjust")) == 1
+    assert int(cell_paragraphs(new_t5.getCellByName("B1"))[0].getPropertyValue("ParaAdjust")) == 6
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
-    """Changing a formatted header table's shape or table count refuses with OBJECT_IN_REPLACE_RANGE; content='' still clears."""
+    """Changing a formatted header table's shape or count, or rewriting nested/formula tables, refuses; content='' clears."""
     assert _set(doc, ctx, "header", "<p>Company</p><table border='1'><tr><td>a</td><td>b</td></tr></table>")["status"] == "ok"
     orig = _header_tables(doc)[0]
     orig_width = int(orig.getPropertyValue("Width"))
@@ -3102,6 +3207,7 @@ def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
     ):
         res = _set(doc, ctx, "header", bad_html)
         assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", (bad_html, res)
+        assert "table_manage_structure" in res["message"], res
         assert "page_replace_header_footer_text" in res["message"], res
         tables = _header_tables(doc)
         assert len(tables) == 1
@@ -3115,4 +3221,37 @@ def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
     # Blank content still clears the region so the header can be disabled.
     cleared = _set(doc, ctx, "header", "")
     assert cleared["status"] == "ok", cleared
+    assert _header_tables(doc) == []
+
+    # Nested table refuses before clearing; content='' still clears.
+    header = _region_text(doc, "header")
+    outer = doc.createInstance("com.sun.star.text.TextTable")
+    outer.initialize(1, 2)
+    header.insertTextContent(header.getStart(), outer, False)
+    outer.setName("OuterTbl")
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    outer.getCellByName("A1").insertTextContent(outer.getCellByName("A1").getStart(), inner, False)
+    inner.setName("InnerTbl")
+    got_nested = _get(doc, ctx, "header")["content"]
+    res_nested = _set(doc, ctx, "header", got_nested)
+    assert res_nested["status"] == "error" and res_nested["code"] == "OBJECT_IN_REPLACE_RANGE", res_nested
+    assert "OuterTbl" in res_nested["message"] and "nested table" in res_nested["message"], res_nested
+    assert doc.getTextTables().hasByName("InnerTbl")
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
+    assert _header_tables(doc) == []
+
+    # Formula cell refuses before clearing; content='' still clears.
+    ftbl = doc.createInstance("com.sun.star.text.TextTable")
+    ftbl.initialize(1, 2)
+    header.insertTextContent(header.getStart(), ftbl, False)
+    ftbl.setName("CalcTbl")
+    ftbl.getCellByName("A1").setValue(21)
+    ftbl.getCellByName("B1").setFormula("<A1>*2")
+    got_formula = _get(doc, ctx, "header")["content"]
+    res_formula = _set(doc, ctx, "header", got_formula)
+    assert res_formula["status"] == "error" and res_formula["code"] == "OBJECT_IN_REPLACE_RANGE", res_formula
+    assert "CalcTbl" in res_formula["message"] and "value or formula" in res_formula["message"], res_formula
+    assert _header_tables(doc)[0].getCellByName("B1").getFormula() == "<A1>*2"
+    assert _set(doc, ctx, "header", "")["status"] == "ok"
     assert _header_tables(doc) == []
