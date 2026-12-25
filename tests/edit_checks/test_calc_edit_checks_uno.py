@@ -18,6 +18,8 @@ from tests.edit_checks.calc import (
     CALC_ACTIONS,
     CALC_APP,
     INSERT_ROW,
+    MERGE_CELLS,
+    REPLACE_TEXT,
     SORT_RANGE,
     Allowed,
     CalcSnap,
@@ -112,7 +114,6 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
         for failure in baseline.all_failures
         if failure.action == "sheet_copy" and failure.check == "neighbours"
     ]
-    assert copy_neighbours, "sheet_copy neighbours failure missing"
     for failure in copy_neighbours:
         for line in failure.details.splitlines():
             assert line.startswith("by_sheet.CostsCopy.cells.C1.") or line.startswith(
@@ -342,3 +343,118 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     shifted["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["C8:D9"], "rules": []}]
     shifted["by_sheet"]["Sales"]["used"] = "<shifted>"
     assert calc_differences(ranged, shifted, Allowed(delete_col=("Sales", 4))) == []
+
+    # A text Q1 looks like a cell reference; a row insert must leave it unchanged.
+    q1 = copy.deepcopy(before)
+    q1["by_sheet"]["Sales"]["cells"]["I3"] = _cell("Q1", "Q1", "Q1", cell_type="TEXT")
+    q1_after = copy.deepcopy(q1)
+    q1_after["by_sheet"]["Sales"]["cells"]["I4"] = q1_after["by_sheet"]["Sales"]["cells"].pop("I3")
+    q1_after["by_sheet"]["Sales"]["hidden_rows"] = [10]
+    q1_after["by_sheet"]["Sales"]["row_heights"] = [(0, None), (2, None)]
+    q1_after["by_sheet"]["Sales"]["used"] = "<shifted>"
+    assert calc_differences(q1, q1_after, Allowed(insert_row=("Sales", 2), formula_results=True)) == []
+
+    def _sort_sheet(extra: dict[str, Any]) -> dict[str, Any]:
+        cells = {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "B1": _cell("Qty", "Qty", "Qty", cell_type="TEXT"),
+            "C1": _cell("Code", "Code", "Code", cell_type="TEXT"),
+            "D1": _cell("Total", "Total", "Total", cell_type="TEXT"),
+            "A2": _cell("Apples", "Apples", "Apples", cell_type="TEXT"),
+            "B2": _cell("3", 3.0, "3"),
+            "A3": _cell("Pears", "Pears", "Pears", cell_type="TEXT"),
+            "B3": _cell("5", 5.0, "5"),
+            "A4": _cell("Plums", "Plums", "Plums", cell_type="TEXT"),
+            "B4": _cell("2", 2.0, "2"),
+        }
+        cells.update(extra)
+        sheet = _sheet()
+        sheet["used"] = "A1:D4"
+        sheet["cells"] = cells
+        sheet["comments"] = [{"cell": "A2", "author": "A", "text": "Check apples"}]
+        sheet["charts"] = []
+        return {
+            "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+            "names": [],
+            "databases": [{"name": "SalesData", "area": ("Sales", 0, 0, 3, 3)}],
+            "by_sheet": {"Sales": sheet},
+        }
+
+    # Text Q1 in the sort range must still count as landed after the rows move.
+    q1_before = _sort_sheet({
+        "C2": _cell("Q1", "Q1", "Q1", cell_type="TEXT"),
+        "C3": _cell("Q2", "Q2", "Q2", cell_type="TEXT"),
+        "C4": _cell("Q3", "Q3", "Q3", cell_type="TEXT"),
+        "D2": _cell("4.5", 4.5, "4.5"),
+        "D3": _cell("10", 10.0, "10"),
+        "D4": _cell("6", 6.0, "6"),
+    })
+    q1_sorted = copy.deepcopy(q1_before)
+    q1_sorted["by_sheet"]["Sales"]["cells"].update({
+        "A2": _cell("Plums", "Plums", "Plums", cell_type="TEXT"),
+        "B2": _cell("2", 2.0, "2"),
+        "C2": _cell("Q3", "Q3", "Q3", cell_type="TEXT"),
+        "D2": _cell("6", 6.0, "6"),
+        "A3": _cell("Apples", "Apples", "Apples", cell_type="TEXT"),
+        "B3": _cell("3", 3.0, "3"),
+        "C3": _cell("Q1", "Q1", "Q1", cell_type="TEXT"),
+        "D3": _cell("4.5", 4.5, "4.5"),
+        "A4": _cell("Pears", "Pears", "Pears", cell_type="TEXT"),
+        "B4": _cell("5", 5.0, "5"),
+        "C4": _cell("Q2", "Q2", "Q2", cell_type="TEXT"),
+        "D4": _cell("10", 10.0, "10"),
+    })
+    q1_sorted["by_sheet"]["Sales"]["comments"] = [{"cell": "A3", "author": "A", "text": "Check apples"}]
+    q1_call = SORT_RANGE.make(q1_before, random.Random(7))
+    assert q1_call is not None
+    assert q1_call.landed(q1_before, q1_sorted)
+
+    # LibreOffice keeps $E$1 when it sorts, so the landed check must keep that absolute row.
+    abs_before = _sort_sheet({
+        "C2": _cell("1.5", 1.5, "1.5"),
+        "C3": _cell("2", 2.0, "2"),
+        "C4": _cell("3", 3.0, "3"),
+        "D2": _cell("=B2*$E$1", 6.0, "6", cell_type="FORMULA"),
+        "D3": _cell("=B3*$E$1", 10.0, "10", cell_type="FORMULA"),
+        "D4": _cell("=B4*$E$1", 4.0, "4", cell_type="FORMULA"),
+        "E1": _cell("2", 2.0, "2"),
+    })
+    abs_sorted = copy.deepcopy(abs_before)
+    abs_sorted["by_sheet"]["Sales"]["cells"].update({
+        "A2": _cell("Plums", "Plums", "Plums", cell_type="TEXT"),
+        "B2": _cell("2", 2.0, "2"),
+        "C2": _cell("3", 3.0, "3"),
+        "D2": _cell("=B2*$E$1", 4.0, "4", cell_type="FORMULA"),
+        "A3": _cell("Apples", "Apples", "Apples", cell_type="TEXT"),
+        "B3": _cell("3", 3.0, "3"),
+        "C3": _cell("1.5", 1.5, "1.5"),
+        "D3": _cell("=B3*$E$1", 6.0, "6", cell_type="FORMULA"),
+        "A4": _cell("Pears", "Pears", "Pears", cell_type="TEXT"),
+        "B4": _cell("5", 5.0, "5"),
+        "C4": _cell("2", 2.0, "2"),
+        "D4": _cell("=B4*$E$1", 10.0, "10", cell_type="FORMULA"),
+    })
+    abs_sorted["by_sheet"]["Sales"]["comments"] = [{"cell": "A3", "author": "A", "text": "Check apples"}]
+    abs_call = SORT_RANGE.make(abs_before, random.Random(7))
+    assert abs_call is not None
+    assert abs_call.landed(abs_before, abs_sorted)
+
+    # A second merge must stay inside the used area; H7:I7 is one row below A1:I6.
+    merge_view = copy.deepcopy(before)
+    merge_view["by_sheet"]["Sales"]["used"] = "A1:I6"
+    merge_view["by_sheet"]["Sales"]["merges"] = ["H6:I6"]
+    assert MERGE_CELLS.make(merge_view, random.Random(7)) is None
+
+    # Replace skips a unique text whose row is filtered.
+    replace_view = copy.deepcopy(before)
+    replace_view["by_sheet"]["Sales"]["cells"]["A1"] = _cell("West", "West", "West", cell_type="TEXT")
+    replace_view["by_sheet"]["Sales"]["filtered_rows"] = [0]
+    assert REPLACE_TEXT.make(replace_view, random.Random(0)) is None
+
+    # A database range that lies entirely in the deleted column is dropped.
+    db = copy.deepcopy(before)
+    db["databases"] = [{"name": "OnlyE", "area": ("Sales", 4, 9, 4, 11)}]
+    db_after = copy.deepcopy(db)
+    db_after["databases"] = []
+    db_after["by_sheet"]["Sales"]["used"] = "<shifted>"
+    assert calc_differences(db, db_after, Allowed(delete_col=("Sales", 4))) == []

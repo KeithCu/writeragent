@@ -26,6 +26,7 @@ _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
 _PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
 _SAVE_ONLY_SUFFIX = " [saved-only drift]"
 
+
 @dataclass(frozen=True)
 class PlantedFault(Generic[SnapT, AllowT]):
     """One planted fault paired with the action it follows and the check(s) that must catch it."""
@@ -211,6 +212,35 @@ def fault_comment_lost(doc: Any) -> None:
     raise AssertionError("no comment found to remove")
 
 
+def fault_bookmark_lost(doc: Any) -> None:
+    """An existing bookmark is removed (preferring one covering the edited word)."""
+    with UndoLock(doc, hide=True):
+        bm_coll = doc.getBookmarks()
+        names = list(bm_coll.getElementNames())
+        if not names:
+            raise AssertionError("no bookmark found to remove")
+        target = bm_coll.getByName(names[0])
+        for name in names:
+            bm = bm_coll.getByName(name)
+            if _EDITED_WORD_RE.search(bm.getAnchor().getString()) is not None:
+                target = bm
+                break
+        target.getAnchor().getText().removeTextContent(target)
+
+
+def fault_header_picture_lost(doc: Any) -> None:
+    """A picture anchored in the header is removed during a body edit."""
+    with UndoLock(doc, hide=True):
+        gfx_coll = doc.getGraphicObjects()
+        for name in gfx_coll.getElementNames():
+            gfx = gfx_coll.getByName(name)
+            anchor = gfx.getAnchor()
+            if anchor is not None and anchor.getText().getImplementationName() == "SwXHeadFootText":
+                anchor.getText().removeTextContent(gfx)
+                return
+    raise AssertionError("no header picture found to remove")
+
+
 def fault_footnote_text_changes(doc: Any) -> None:
     """A footnote's text changes."""
     with UndoLock(doc, hide=True):
@@ -340,6 +370,11 @@ def run_with_fault(
             ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
         )
 
+
+FAULT_BOOKMARK_LOST = PlantedFault("bookmark_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_bookmark_lost)
+FAULT_HEADER_PICTURE_LOST = PlantedFault(
+    "header_picture_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_header_picture_lost
+)
 
 PLANTED_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
     PlantedFault("edit_taken_back", frozenset({"landed"}), REPLACE_WORD, fault_revert_edit),

@@ -123,6 +123,8 @@ def _used_address(sheet: Any) -> Any:
     cursor.gotoStartOfUsedArea(False)
     cursor.gotoEndOfUsedArea(True)
     addr = cursor.getRangeAddress()
+    # The snapshot reads only this used area, so a merge, bold text or validation
+    # on blank cells beyond it is not seen.
     # A cut used area would make two different sheets compare equal, so refuse it.
     if int(addr.EndColumn) > _USED_COL_CAP or int(addr.EndRow) > _USED_ROW_CAP:
         raise RuntimeError(
@@ -638,6 +640,36 @@ def _map_range_ends(
     return mapped_start, mapped_end
 
 
+def _sub_formula_refs(formula: str, repl: Any) -> str:
+    """Rewrite cell references outside double-quoted strings.
+
+    Calc escapes a quote inside a string by doubling it, so ``""`` stays inside the string.
+    """
+    out: list[str] = []
+    idx = 0
+    length = len(formula)
+    while idx < length:
+        if formula[idx] == '"':
+            end = idx + 1
+            while end < length:
+                if formula[end] == '"':
+                    if end + 1 < length and formula[end + 1] == '"':
+                        end += 2
+                        continue
+                    end += 1
+                    break
+                end += 1
+            out.append(formula[idx:end])
+            idx = end
+            continue
+        end = idx
+        while end < length and formula[end] != '"':
+            end += 1
+        out.append(_FORMULA_REF_RE.sub(repl, formula[idx:end]))
+        idx = end
+    return "".join(out)
+
+
 def _rewrite_formula(
     formula: str,
     formula_sheet: str,
@@ -645,6 +677,7 @@ def _rewrite_formula(
     mapper: Any,
     *,
     deleted_col: int | None = None,
+    keep_absolute_rows: bool = False,
 ) -> str:
     def repl(match: re.Match[str]) -> str:
         token = match.group("ref")
@@ -657,7 +690,8 @@ def _rewrite_formula(
             mapped = mapper(column_to_index(cell.group("col")), int(cell.group("row")) - 1)
             if mapped is None:
                 return _ref_error(prefix, cell.group("row"))
-            return _format_ref(prefix, cell.group("acol"), mapped[0], cell.group("arow"), mapped[1])
+            mapped_row = int(cell.group("row")) - 1 if keep_absolute_rows and cell.group("arow") == "$" else mapped[1]
+            return _format_ref(prefix, cell.group("acol"), mapped[0], cell.group("arow"), mapped_row)
         left_text, right_text = token.split(":", 1)
         left = _parse_one_ref(left_text)
         right = _parse_one_ref(right_text)
@@ -678,12 +712,17 @@ def _rewrite_formula(
         if mapped is None:
             return f"{_ref_error(prefix, left.group('row'))}:{_ref_error(right_prefix, right.group('row'))}"
         (start_col, start_row), (end_col, end_row) = mapped
+        if keep_absolute_rows:
+            if left.group("arow") == "$":
+                start_row = int(left.group("row")) - 1
+            if right.group("arow") == "$":
+                end_row = int(right.group("row")) - 1
         return (
             f"{_format_ref(prefix, left.group('acol'), start_col, left.group('arow'), start_row)}"
             f":{_format_ref(right_prefix, right.group('acol'), end_col, right.group('arow'), end_row)}"
         )
 
-    return _FORMULA_REF_RE.sub(repl, formula)
+    return _sub_formula_refs(formula, repl)
 
 
 def _shift_addr_label(label: str, mapper: Any) -> str | None:
@@ -749,9 +788,11 @@ def _apply_structure(
         if mapped is None:
             continue
         moved = dict(cell)
-        moved["formula"] = _rewrite_formula(str(cell["formula"]), sheet, sheet, mapper, deleted_col=col_at)
-        if "#REF!" in str(moved["formula"]) and "#REF!" not in str(cell["formula"]):
-            moved["error"] = _REF_ERROR
+        # Text such as Q1 looks like a cell reference; only formulas hold refs.
+        if cell["type"] == "FORMULA":
+            moved["formula"] = _rewrite_formula(str(cell["formula"]), sheet, sheet, mapper, deleted_col=col_at)
+            if "#REF!" in str(moved["formula"]) and "#REF!" not in str(cell["formula"]):
+                moved["error"] = _REF_ERROR
         if moved.get("array"):
             moved["array"] = _shift_addr_label(str(moved["array"]), mapper)
         new_cells[format_address(*mapped)] = moved
@@ -807,6 +848,8 @@ def _apply_structure(
         if other_name == sheet:
             continue
         for cell in other["cells"].values():
+            if cell["type"] != "FORMULA":
+                continue
             old_formula = str(cell["formula"])
             cell["formula"] = _rewrite_formula(
                 old_formula, other_name, sheet, mapper, deleted_col=col_at
@@ -850,15 +893,9 @@ def _apply_structure(
         for item in out["names"]
     ]
     out["databases"] = [
-        {
-            **item,
-            "area": (
-                shifted
-                if (shifted := _shift_area(item["area"], sheet, mapper, col_at)) is not None
-                else item["area"]
-            ),
-        }
+        {**item, "area": shifted}
         for item in out["databases"]
+        if (shifted := _shift_area(item["area"], sheet, mapper, col_at)) is not None
     ]
     body["used"] = "<shifted>"
     return out
@@ -901,7 +938,8 @@ def _rename_sheet_in_snap(snap: CalcSnap, old: str, new: str) -> CalcSnap:
     out["by_sheet"][new] = body
     for sheet_name, sheet in out["by_sheet"].items():
         for cell in sheet["cells"].values():
-            cell["formula"] = _rename_token(str(cell["formula"]), old, new)
+            if cell["type"] == "FORMULA":
+                cell["formula"] = _rename_token(str(cell["formula"]), old, new)
         sheet["print_areas"] = [_rename_area(area, old, new) for area in sheet["print_areas"]]
         sheet["charts"] = [
             {**chart, "ranges": [_rename_area(area, old, new) for area in chart["ranges"]]}
@@ -947,7 +985,7 @@ def _deleted_ref(formula: str, formula_sheet: str, deleted: str) -> str:
             return token
         return f"{_ref_error(prefix, left.group('row'))}:{_ref_error(right.group('prefix'), right.group('row'))}"
 
-    return _FORMULA_REF_RE.sub(repl, formula)
+    return _sub_formula_refs(formula, repl)
 
 
 def _delete_sheet_in_snap(snap: CalcSnap, deleted: str) -> CalcSnap:
@@ -962,6 +1000,8 @@ def _delete_sheet_in_snap(snap: CalcSnap, deleted: str) -> CalcSnap:
     out["databases"] = [item for item in out["databases"] if item["area"][0] != deleted]
     for sheet_name, sheet in out["by_sheet"].items():
         for cell in sheet["cells"].values():
+            if cell["type"] != "FORMULA":
+                continue
             old_formula = str(cell["formula"])
             cell["formula"] = _deleted_ref(old_formula, sheet_name, deleted)
             if "#REF!" in str(cell["formula"]) and "#REF!" not in old_formula:
@@ -1676,6 +1716,9 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
 def _make_replace_text(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
     counts: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in _text_cells(view):
+        # LibreOffice replace skips filtered rows (sc/source/core/data/table6.cxx:334, bSkipFiltered).
+        if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
+            continue
         counts.setdefault(text, []).append((sheet, addr))
     unique = [(text, locs[0]) for text, locs in counts.items() if len(locs) == 1 and text.isalpha() and len(text) >= 4]
     if not unique:
@@ -1748,7 +1791,9 @@ def _make_merge(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] |
         return None
     occupied = set(view["by_sheet"]["Sales"]["cells"]) | _merged_addrs(view["by_sheet"]["Sales"]["merges"])
     pair = None
-    for row in range(6, 12):
+    # Merging empty cells does not extend the used area, so a pair below it would not appear in the snapshot.
+    _start, (_end_col, last_row) = parse_range_string(view["by_sheet"]["Sales"]["used"])
+    for row in range(6, min(last_row + 2, 12)):
         left, right = format_address(7, row - 1), format_address(8, row - 1)
         if left not in occupied and right not in occupied:
             pair = (left, right, f"{left}:{right}")
@@ -1831,12 +1876,19 @@ def _make_delete_column(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Al
     )
 
 
-def _row_signature(cells: dict[str, Any], row: int, start_col: int, end_col: int) -> tuple[Any, ...]:
+def _row_signature(cells: dict[str, Any], sheet: str, row: int, start_col: int, end_col: int) -> tuple[Any, ...]:
     parts: list[Any] = []
     for col in range(start_col, end_col + 1):
         cell = cells[format_address(col, row)]
+        formula = str(cell["formula"])
         # Row numbers are stored relative to this cell so a moved formula still matches after a sort.
-        relative = _rewrite_formula(str(cell["formula"]), "s", "s", lambda col_i, r: (col_i, r - row))
+        # Absolute rows stay put, and a text such as Q1 is not a formula.
+        if cell["type"] == "FORMULA":
+            relative = _rewrite_formula(
+                formula, sheet, sheet, lambda col_i, r: (col_i, r - row), keep_absolute_rows=True
+            )
+        else:
+            relative = formula
         parts.extend((relative, cell["shown"], cell["data"], cell["look"]))
     return tuple(parts)
 
@@ -1867,10 +1919,10 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | 
         ):
             return False
         before_rows = sorted(
-            (_row_signature(before_cells, row, start_col, end_col) for row in data_rows),
+            (_row_signature(before_cells, sheet, row, start_col, end_col) for row in data_rows),
             key=repr,
         )
-        after_rows = [_row_signature(after_cells, row, start_col, end_col) for row in data_rows]
+        after_rows = [_row_signature(after_cells, sheet, row, start_col, end_col) for row in data_rows]
         qty_values = [after_cells[format_address(qty_col, row)]["data"] for row in data_rows]
         comments = after["by_sheet"][sheet]["comments"]
         apples_row = next(
