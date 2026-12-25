@@ -4,10 +4,13 @@
 
 ## Layout
 
-- [`tests/edit_checks/core.py`](../../tests/edit_checks/core.py) — App-independent types (`Action`, `Call`, `App`, `Failure`) and `check_edits(ctx, doc, app, actions, seed)`. Free of Writer-only assumptions so Calc and Draw adapters can share the same engine.
-- [`tests/edit_checks/writer.py`](../../tests/edit_checks/writer.py) — `WRITER_APP`, `Allowed(replaced, added, removed, parts)`, false-alarm normalisations built on [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) (`snapshot`, `visible`, `visible_elements`, `differences`) and [`tests/writer/doc_builders.py`](../../tests/writer/doc_builders.py) (`reloaded_as`, `reloaded_as_docx`), plus starter Writer actions.
+- [`tests/edit_checks/core.py`](../../tests/edit_checks/core.py) — App-independent types (`Action`, `Call`, `App`, `Failure`), `check_edits(ctx, doc, app, actions, seed)`, and `classify_known_failures`. Free of Writer-only assumptions so Calc and Draw adapters can share the same engine.
+- [`tests/edit_checks/writer.py`](../../tests/edit_checks/writer.py) — `WRITER_APP` (including lazy `get_content` view preparation), `basic_document(doc)` fixture builder, false-alarm normalisations built on [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) (`snapshot`, `visible`, `visible_elements`, `differences`) and [`tests/writer/doc_builders.py`](../../tests/writer/doc_builders.py) (`reloaded_as`, `reloaded_as_docx`), plus starter Writer actions.
+- [`tests/edit_checks/writer_actions.py`](../../tests/edit_checks/writer_actions.py) — Pure-Python list (`ACTIONS`) of the first 26 Writer edit actions across five areas (`text`, `tables`, `look`, `header_footer`, `notes`) plus `Allowed(replaced, added, removed, parts)`. Each action inspects the current snapshot and returns `None` when no target exists.
 - [`tests/edit_checks/faults.py`](../../tests/edit_checks/faults.py) — Planted post-edit faults simulating buggy tool side effects across every check.
 - [`tests/edit_checks/test_edit_checks_uno.py`](../../tests/edit_checks/test_edit_checks_uno.py) — Native UNO suite running the starter actions, planted faults, and `KNOWN_FAILURES` classification (entries that start passing fail the test until removed).
+- [`tests/edit_checks/test_writer_actions_uno.py`](../../tests/edit_checks/test_writer_actions_uno.py) — CI native UNO suite running every action in `ACTIONS` once on `basic_document(doc)` under all five checks.
+- [`tests/edit_checks/run.py`](../../tests/edit_checks/run.py) — Standalone runner (not used by CI) for replaying sequences (`--actions "set a cell,insert a row"`), running `--each` / `--pairs` (optionally filtered with `--area`), running parallel isolated LibreOffice workers (`--workers N`, `--seed N`, `--out FILE`), and grouping failures with shortest replay commands (`--summary FILE`).
 
 ## The five checks
 

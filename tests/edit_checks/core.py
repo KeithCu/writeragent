@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar
 
@@ -62,6 +62,7 @@ class App(Generic[SnapT, AllowT]):
     save_snapshots: Callable[[Any, Any], dict[str, SnapT]]
     save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
+    prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
 
 
 def _undo_titles(um: Any) -> tuple[str, ...]:
@@ -75,8 +76,10 @@ def check_edits(
     actions: Sequence[Action[SnapT, AllowT]],
     seed: int = 0,
     *,
+    initial_snapshot: SnapT | None = None,
     initial_saved: dict[str, SnapT] | None = None,
     check_save: bool = True,
+    skipped: list[str] | None = None,
 ) -> list[Failure]:
     """Run *actions* in order on *doc* and return every :class:`Failure` without raising.
 
@@ -88,7 +91,7 @@ def check_edits(
     rng = random.Random(seed)
     failures: list[Failure] = []
 
-    current = app.snapshot(doc)
+    current = app.snapshot(doc) if initial_snapshot is None else initial_snapshot
     history: list[SnapT] = [current]
     saved_base = initial_saved
 
@@ -101,8 +104,11 @@ def check_edits(
 
     for action in actions:
         before = current
-        call = action.make(before, rng)
+        view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
+        call = action.make(view, rng)
         if call is None:
+            if skipped is not None:
+                skipped.append(action.name)
             continue
 
         if check_save and saved_base is None:
@@ -201,3 +207,25 @@ def check_edits(
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20])))
 
     return failures
+
+
+def classify_known_failures(
+    ran_actions: Sequence[str],
+    failures: Sequence[Failure],
+    known: Mapping[tuple[str, CheckName], str],
+) -> list[str]:
+    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
+    problems: list[str] = []
+    seen_keys: set[tuple[str, CheckName]] = set()
+    for failure in failures:
+        key = (failure.action, failure.check)
+        seen_keys.add(key)
+        if key not in known:
+            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
+
+    ran_set = set(ran_actions)
+    for key, why in known.items():
+        action_name, check_name = key
+        if action_name in ran_set and key not in seen_keys:
+            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
+    return problems

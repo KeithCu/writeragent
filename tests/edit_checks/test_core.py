@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
-from tests.edit_checks.core import Action, App, Call, check_edits
+from tests.edit_checks.core import Action, App, Call, Failure, check_edits, classify_known_failures
 
 
 class _FakeUndoManager:
@@ -272,3 +272,62 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty_error):
         f_dirty = check_edits(None, doc_dirty, app, [refused_act])
     assert [f.check for f in f_dirty] == ["refused"]
+
+
+def test_check_edits_skipped_prepare_view_initial_snapshot_and_classify() -> None:
+    doc = _FakeDoc(["a", "b"])
+    snap_calls = 0
+    seen_tags: list[str] = []
+
+    def counting_snap(d: _FakeDoc) -> list[str]:
+        nonlocal snap_calls
+        snap_calls += 1
+        return list(d.lines)
+
+    base = _make_fake_app()
+    app = App(
+        doc_type=base.doc_type,
+        snapshot=counting_snap,
+        differences=base.differences,
+        save_snapshots=base.save_snapshots,
+        save_differences=base.save_differences,
+        undo_cleared=base.undo_cleared,
+        prepare_view=lambda _ctx, _doc, snap: [*snap, "view-marker"],
+    )
+
+    def make_needs_view(view: list[str], _rng: Any) -> Call[list[str], int] | None:
+        seen_tags.append(view[-1])
+        return Call(args={"index": 0, "value": "A"}, allowed=1, landed=lambda _b, a: a[0] == "A")
+
+    noop = Action("no_target", "set_line", "lines", make=lambda _v, _r: None)
+    edit = Action("needs_view", "set_line", "lines", make=make_needs_view)
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("e", prior)
+        return {"status": "ok"}
+
+    skipped: list[str] = []
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        failures = check_edits(
+            None,
+            doc,
+            app,
+            [edit, noop],
+            initial_snapshot=["a", "b"],
+            check_save=False,
+            skipped=skipped,
+        )
+    assert failures == []
+    assert skipped == ["no_target"]
+    assert seen_tags == ["view-marker"]
+    # Only after-edit and after-undo snapshots ran (initial_snapshot skipped the pre-edit snapshot).
+    assert snap_calls == 2
+
+    known = {("add a comment", "undo"): "two undo steps"}
+    assert classify_known_failures(["add a comment"], [Failure("undo", "add a comment", "got 2")], known) == []
+    xpass = classify_known_failures(["add a comment"], [], known)
+    assert len(xpass) == 1 and "XPASS" in xpass[0]
+    unexpected = classify_known_failures(["set a cell"], [Failure("save", "set a cell", "lost")], known)
+    assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]
