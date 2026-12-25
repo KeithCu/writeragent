@@ -7,6 +7,7 @@ from plugin.doc.compound_undo import (
     UndoContextLeakError,
     UndoStepOrRollback,
     WriterCompoundUndo,
+    add_undo_action,
     commit_or_rollback,
     undo_titles,
 )
@@ -197,3 +198,20 @@ def test_rollback_at_full_stack_of_same_title_uno(ctx):
         if doc is not None:
             TestingFactory.close_doc(doc)
         _set_undo_steps(ctx, old_steps)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_add_undo_action_survives_abandoned_close_uno(ctx, doc):
+    """Preparing and abandoning a close (OnPrepareUnload) leaves custom undo callbacks active."""
+    calls = []
+    um = doc.getUndoManager()
+    add_undo_action(um, "T", lambda: calls.append("undo"), lambda: calls.append("redo"))
+
+    doc.setModified(False)
+    controller = doc.getCurrentController()
+    assert controller.suspend(True) is True
+    assert controller.suspend(False) is True
+
+    um.undo()
+    assert calls == ["undo"], calls

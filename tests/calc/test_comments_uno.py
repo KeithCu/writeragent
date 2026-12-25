@@ -162,3 +162,32 @@ def test_calc_comment_update_is_one_undo_step_and_keeps_visibility_uno(ctx, doc)
     um.undo()
     assert d4.getAnnotation().getString() == "Original hidden"
     assert d4.getAnnotation().getIsVisible() is False
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_comment_update_undo_after_cell_move_uno(ctx, doc):
+    """Undoing a comment update after moving and un-moving the cell restores the original cell."""
+    sheet = doc.getSheets().getByIndex(0)
+    assert _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "C3", "text": "old"}).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "F9", "text": "other comment"}).get("status") == "ok"
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "C3", "text": "new"})
+    assert res.get("status") == "ok", res
+
+    sheet.moveRange(
+        sheet.getCellByPosition(5, 8).getCellAddress(),
+        sheet.getCellByPosition(2, 2).getRangeAddress(),
+    )
+
+    um.undo()
+    um.undo()
+    assert sheet.getCellByPosition(2, 2).getAnnotation().getString() == "old"
+    assert sheet.getCellByPosition(5, 8).getAnnotation().getString() == "other comment"
+
+    um.redo()
+    assert sheet.getCellByPosition(2, 2).getAnnotation().getString() == "new"
+    assert sheet.getCellByPosition(5, 8).getAnnotation().getString() == "other comment"

@@ -115,13 +115,15 @@ class AddCellComment(ToolCalcCommentBase):
             # author, date, box size/position, fill, and font. Keep setString and record the
             # undo step directly; known limit: if only part of the old text was bold or
             # formatted, Undo brings the text back without that partial formatting.
+            # The undo and redo callbacks look the cell up by position because a held cell proxy
+            # follows a moved cell and does not return when the move is undone.
             cell_ann.setString(text)
             if text != existing_text:
                 add_undo_action(
                     ctx.doc.getUndoManager(),
                     _("WriterAgent: Update cell comment"),
-                    lambda: cell.getAnnotation().setString(existing_text),
-                    lambda: cell.getAnnotation().setString(text),
+                    lambda: sheet.getCellByPosition(col, row).getAnnotation().setString(existing_text),
+                    lambda: sheet.getCellByPosition(col, row).getAnnotation().setString(text),
                 )
         else:
             sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
