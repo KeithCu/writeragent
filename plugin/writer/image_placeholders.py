@@ -617,6 +617,7 @@ def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
     from .html_export import document_to_content  # cycle: html_export -> image_placeholders
 
     try:
+        # Request image data so content read with or without include_images can be compared against one export.
         exported = document_to_content(model, ctx, scope="full", include_images=True)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -1514,9 +1515,10 @@ def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
 def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind = "image") -> bool:
     """True when the edit removed *original*: missing from its container or disposed
     (review off), or Accept All would remove it under a pending tracked deletion (review on).
-    Also walks outwards through enclosing ``SwXTextFrame`` boxes so an object inside a struck
-    text box counts as deleted. Anything else stays in place and must not be duplicated, e.g. a
-    search replace of the text of the paragraph a picture or frame is anchored to.
+    Also walks outwards through enclosing table cells and ``SwXTextFrame`` boxes so an object
+    inside a struck text box (including inside a table in that box) counts as deleted. Anything
+    else stays in place and must not be duplicated, e.g. a search replace of the text of the
+    paragraph a picture or frame is anchored to.
     """
     # Existence is tested before getAnchor() because a deleted fly can remain in its container
     # with a null anchor that crashes SwXFrame::getSwAnchor.
@@ -1539,12 +1541,14 @@ def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind
         if deletions.removes_anchored(original):
             return True
         host = anchor.getText()
-        if host.getImplementationName() != "SwXTextFrame":
+        # SwXCell::getPropertyValue("ParentText") climbs to the text holding the table
+        # (sw/source/core/unocore/unotbl.cxx:1053-1070), handling nested cells inside a box.
+        while host is not None and host.getImplementationName() == "SwXCell":
+            host = host.getPropertyValue("ParentText")
+        if host is None or host.getImplementationName() != "SwXTextFrame":
             break
         original, anchor = host, host.getAnchor()
-    if anchor is None:  # a page-anchored object or box: no deletion strikes it
-        return False
-    if original.getPropertyValue("AnchorType").value != "AT_PARAGRAPH":
+    if anchor is None or original.getPropertyValue("AnchorType").value != "AT_PARAGRAPH":
         return False
     # A table the edit deletes whole takes its cells' objects; no deletion covers the cell text.
     table = uno_read(

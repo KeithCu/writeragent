@@ -787,7 +787,7 @@ def test_capture_frame_wrappers_compares_pictures_by_wrapper_id_and_blank_src():
             assert swapped == edited
 
 
-def test_capture_frame_wrappers_does_not_retry_or_drop_formatting_on_second_export_error():
+def test_capture_frame_wrappers_exports_once_and_keeps_formatting_edit():
     from plugin.writer.image_placeholders import _capture_frame_wrappers
 
     live_html = (
@@ -814,8 +814,6 @@ def test_capture_frame_wrappers_does_not_retry_or_drop_formatting_on_second_expo
 
 
 def test_deleted_by_the_edit_walks_enclosing_text_frames():
-    from types import SimpleNamespace
-
     from plugin.writer import image_placeholders
 
     def _model_recording():
@@ -840,14 +838,29 @@ def test_deleted_by_the_edit_walks_enclosing_text_frames():
         td_cls.return_value.removes_anchored.side_effect = lambda obj: obj is box
         assert image_placeholders._deleted_by_the_edit(_model_recording(), pic, "Logo") is True
 
-    # Picture inside a page-anchored text box (anchor is None) is not struck.
+    # Picture inside a table cell inside a struck text box also counts as deleted.
+    cell = MagicMock()
+    cell.getImplementationName.return_value = "SwXCell"
+    cell.getPropertyValue.side_effect = lambda prop: box if prop == "ParentText" else None
+    pic_in_cell = MagicMock()
+    pic_in_cell.getAnchor.return_value.getText.return_value = cell
+
+    with patch.object(image_placeholders, "TrackedDeletions") as td_cls:
+        td_cls.return_value.removes_anchored.side_effect = lambda obj: obj is box
+        assert image_placeholders._deleted_by_the_edit(_model_recording(), pic_in_cell, "Logo") is True
+
+    # Picture inside a page-anchored text box (anchor is None) exits before AnchorType / table checks.
     page_box = MagicMock()
     page_box.getImplementationName.return_value = "SwXTextFrame"
     page_box.getAnchor.return_value = None
+    page_box.getPropertyValue.side_effect = AssertionError("AnchorType must not be read when anchor is None")
     pic_in_page_box = MagicMock()
     pic_in_page_box.getAnchor.return_value.getText.return_value = page_box
-    pic_in_page_box.getPropertyValue.return_value = SimpleNamespace(value="AS_CHARACTER")
 
-    with patch.object(image_placeholders, "TrackedDeletions") as td_cls:
+    with (
+        patch.object(image_placeholders, "TrackedDeletions") as td_cls,
+        patch.object(image_placeholders, "table_is_all_deleted") as table_deleted,
+    ):
         td_cls.return_value.removes_anchored.return_value = False
         assert image_placeholders._deleted_by_the_edit(_model_recording(), pic_in_page_box, "Logo") is False
+        table_deleted.assert_not_called()

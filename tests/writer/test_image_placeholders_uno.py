@@ -770,15 +770,23 @@ def test_search_edit_outside_textbox_with_embedded_picture_and_caption_uno(ctx: 
 
 
 def _frame_pictures(frame: Any) -> list[Any]:
-    """Return ``TextGraphicObject`` instances anchored inside *frame* in reading order."""
+    """Return ``TextGraphicObject`` instances anchored inside *frame* (including tables) in reading order."""
     pics: list[Any] = []
-    for para in iter_elements(frame.getText().createEnumeration()):
-        for portion in iter_elements(para.createEnumeration()):
-            if portion.getPropertyValue("TextPortionType") != "Frame":
+
+    def _walk(container_text: Any) -> None:
+        for el in iter_elements(container_text.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                for cell_name in el.getCellNames():
+                    _walk(el.getCellByName(cell_name))
                 continue
-            for obj in iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent")):
-                if supports_service(obj, "com.sun.star.text.TextGraphicObject"):
-                    pics.append(obj)
+            for portion in iter_elements(el.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") != "Frame":
+                    continue
+                for obj in iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent")):
+                    if supports_service(obj, "com.sun.star.text.TextGraphicObject"):
+                        pics.append(obj)
+
+    _walk(frame.getText())
     return pics
 
 
@@ -790,7 +798,7 @@ _TEXTBOX_TWO_PICS_FODT = """\
   xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
   office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
   <office:body><office:text>
-    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="6cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="PicA" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame><draw:frame draw:name="PicB" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Two pictures</text:p></draw:text-box></draw:frame>Body paragraph</text:p>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="6cm" svg:height="3cm"><draw:text-box><text:p><draw:frame draw:name="PicA" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame><draw:frame draw:name="PicB" text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p><text:p>Two pictures</text:p></draw:text-box></draw:frame>Body paragraph</text:p>
   </office:text></office:body>
 </office:document>
 """
@@ -889,4 +897,29 @@ def test_recorded_caption_edit_in_textbox_with_embedded_picture_uno(ctx: Any) ->
     """Recorded caption edit in a box with an embedded picture keeps the picture on Accept All and keeps the original on Reject All."""
     _check_recorded_textbox_caption_edit(
         ctx, _TEXTBOX_EMBEDDED_PIC_AND_CAPTION_FODT, "Our logo", "New logo",
+    )
+
+
+_TEXTBOX_TABLE_LINKED_PIC_FODT = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body><office:text>
+    <text:p><draw:frame draw:name="Box" text:anchor-type="paragraph" svg:width="5cm" svg:height="3cm"><draw:text-box><table:table table:name="BoxTbl"><table:table-column/><table:table-row><table:table-cell><text:p><draw:frame draw:name="Logo" text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="file:///nonexistent/missing-logo.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>Cell</text:p></table:table-cell></table:table-row></table:table><text:p>Caption</text:p></draw:text-box></draw:frame>Hello world paragraph</text:p>
+    <text:p>Second paragraph</text:p>
+  </office:text></office:body>
+</office:document>
+"""
+
+
+@native_test
+def test_recorded_caption_edit_in_textbox_with_table_linked_picture_uno(ctx: Any) -> None:
+    """Recorded caption edit in a box holding a table with a linked picture keeps the picture and link on Accept All, and keeps the original on Reject All."""
+    _check_recorded_textbox_caption_edit(
+        ctx, _TEXTBOX_TABLE_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
     )
