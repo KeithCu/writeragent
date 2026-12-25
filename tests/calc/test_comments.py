@@ -109,6 +109,9 @@ def test_cell_comment_list_keeps_formatted_date_string():
 
 def _doc_with_active_sheet(sheet: MagicMock) -> MagicMock:
     doc = mark_calc(MagicMock())
+    doc.isReadonly.return_value = False
+    sheet.isProtected.return_value = False
+    sheet.getCellByPosition.return_value.getSpreadsheet.return_value = sheet
     doc.NamedRanges.hasByName.return_value = False
     sheet.NamedRanges.hasByName.return_value = False
     sheets = doc.getSheets.return_value
@@ -129,6 +132,7 @@ def test_cell_comment_add_updates_lazy_xlsx_note():
     ctx.doc = doc
 
     cell = MagicMock()
+    cell.getSpreadsheet.return_value = sheet
     cell_ann = MagicMock()
     cell_ann.getString.return_value = ""  # empty getString
     shape = MagicMock()
@@ -153,6 +157,7 @@ def test_cell_comment_add_inserts_new_when_no_note():
     ctx.doc = doc
 
     cell = MagicMock()
+    cell.getSpreadsheet.return_value = sheet
     cell_addr = MagicMock()
     cell.getCellAddress.return_value = cell_addr
     cell_ann = MagicMock()
@@ -203,12 +208,15 @@ def test_cell_comment_add_validation_and_resolution():
 
     ctx = MagicMock()
     doc = mark_calc(MagicMock())
+    doc.isReadonly.return_value = False
     ctx.doc = doc
 
     sheet1 = MagicMock()
     sheet1.getName.return_value = "Sheet1"
+    sheet1.isProtected.return_value = False
     data_sheet = MagicMock()
     data_sheet.getName.return_value = "Data Sheet"
+    data_sheet.isProtected.return_value = False
 
     def get_sheet(name):
         if name == "Sheet1":
@@ -234,6 +242,7 @@ def test_cell_comment_add_validation_and_resolution():
 
     # Sheet qualified Sheet1.A10
     cell = MagicMock()
+    cell.getSpreadsheet.return_value = sheet1
     cell.getAnnotation.return_value.getString.return_value = "exists"
     sheet1.getCellByPosition.return_value = cell
     res1 = AddCellComment().execute(ctx, cell="Sheet1.A10", text="note")
@@ -242,6 +251,7 @@ def test_cell_comment_add_validation_and_resolution():
 
     # 'Data Sheet'!B2
     data_cell = MagicMock()
+    data_cell.getSpreadsheet.return_value = data_sheet
     data_cell.getAnnotation.return_value.getString.return_value = "exists"
     data_sheet.getCellByPosition.return_value = data_cell
     res2 = AddCellComment().execute(ctx, cell="'Data Sheet'!B2", text="note")
@@ -328,3 +338,28 @@ def test_cell_comment_delete_not_found_code():
     res = get_tools().get("cell_comment_delete").execute_safe(ctx, cell="B3")
     assert res["status"] == "error"
     assert res["code"] == "COMMENT_NOT_FOUND"
+
+
+def test_cell_comment_protected_sheet_returns_cells_protected():
+    from plugin.app import get_tools
+
+    sheet = MagicMock()
+    sheet.getName.return_value = "Protected"
+    doc = _doc_with_active_sheet(sheet)
+    sheet.isProtected.return_value = True
+    cell = sheet.getCellByPosition.return_value
+    group = MagicMock()
+    group.getPropertyValue.return_value = SimpleNamespace(IsLocked=True, IsHidden=False)
+    cell.getUniqueCellFormatRanges.return_value.getCount.return_value = 1
+    cell.getUniqueCellFormatRanges.return_value.getByIndex.return_value = group
+    ctx = SimpleNamespace(doc=doc)
+
+    res_add = get_tools().get("cell_comment_add").execute_safe(ctx, cell="A1", text="note")
+    assert res_add["status"] == "error"
+    assert res_add["code"] == "CELLS_PROTECTED"
+    sheet.getAnnotations.return_value.insertNew.assert_not_called()
+
+    res_del = get_tools().get("cell_comment_delete").execute_safe(ctx, cell="A1")
+    assert res_del["status"] == "error"
+    assert res_del["code"] == "CELLS_PROTECTED"
+    sheet.getAnnotations.return_value.removeByIndex.assert_not_called()

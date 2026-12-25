@@ -89,3 +89,26 @@ def test_calc_comment_on_named_range_cell(ctx, doc):
         for name in ("NoteCell", "NoteMulti"):
             if named_ranges.hasByName(name):
                 named_ranges.removeByName(name)
+
+
+@native_test
+@with_native_doc("calc")
+def test_calc_comments_refused_on_protected_sheet_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    assert _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "A1", "text": "Keep me"}).get("status") == "ok"
+    sheet.protect("")
+    try:
+        res_add = _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "B1", "text": "Blocked"})
+        assert res_add.get("status") == "error" and res_add.get("code") == "CELLS_PROTECTED", res_add
+
+        res_upd = _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "A1", "text": "Overwritten"})
+        assert res_upd.get("status") == "error" and res_upd.get("code") == "CELLS_PROTECTED", res_upd
+
+        res_del = _execute_calc_tool(doc, ctx, "cell_comment_delete", {"cell": "A1"})
+        assert res_del.get("status") == "error" and res_del.get("code") == "CELLS_PROTECTED", res_del
+
+        listed = _execute_calc_tool(doc, ctx, "cell_comment_list", {})
+        comments = {c["cell"]: c["text"] for c in listed.get("comments", [])}
+        assert comments == {"A1": "Keep me"}, comments
+    finally:
+        sheet.unprotect("")

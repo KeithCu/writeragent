@@ -30,6 +30,7 @@ from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import range_args
 from plugin.calc.cells import opt_color
 from plugin.calc.formula_dialect import make_cell_address, to_api
+from plugin.calc.manipulator import check_editable
 from plugin.doc.visual_helpers import color_param
 
 from com.sun.star.awt import FontWeight
@@ -204,8 +205,12 @@ class AddConditionalFormat(ToolCalcConditionalBase):
                 ),
             )
 
-        # Resolve the target range before creating an inline style so an invalid range leaves no orphan style.
+        # Resolve the target range and check protection before creating an inline
+        # style so an invalid range or protected sheet leaves no orphan style.
+        # ScDocFunc::ReplaceConditionalFormat (sc/source/ui/docshell/docfunc.cxx:5732)
+        # refuses any protected sheet regardless of cell lock.
         cell_range = bridge.resolve_range_or_address(range_str)
+        check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
         ra = cell_range.getRangeAddress()
         addr = make_cell_address(ra.Sheet, ra.StartColumn, ra.StartRow)
 
@@ -275,6 +280,7 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
         index = kwargs.get("rule_index")
 
         cell_range = bridge.resolve_range_or_address(range_str)
+        check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
         formats = cell_range.getPropertyValue("ConditionalFormat")
 
         if index is not None:

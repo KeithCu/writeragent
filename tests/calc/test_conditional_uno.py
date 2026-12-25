@@ -164,3 +164,36 @@ def test_conditional_formatting_inline_style(ctx, doc):
     assert res2.get("style_created") is False
     wa_cf_names = [n for n in cell_styles.getElementNames() if n.startswith("WA CF")]
     assert wa_cf_names == ["WA CF bg #FF0000 bold"]
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_refused_on_protected_sheet_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    res_seed = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "GREATER", "formula1": "5", "style": "Result"},
+    )
+    assert res_seed.get("status") == "ok", res_seed
+
+    sheet.protect("")
+    try:
+        res_add = _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["B1:B3"], "operator": "GREATER", "formula1": "10", "bg_color": "#112233"},
+        )
+        assert res_add.get("status") == "error" and res_add.get("code") == "CELLS_PROTECTED", res_add
+        cell_styles = doc.getStyleFamilies().getByName("CellStyles")
+        assert not cell_styles.hasByName("WA CF bg #112233")
+
+        res_rem = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A3"]})
+        assert res_rem.get("status") == "error" and res_rem.get("code") == "CELLS_PROTECTED", res_rem
+
+        rules = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A3"]}).get("rules", [])
+        assert len(rules) == 1, rules
+    finally:
+        sheet.unprotect("")

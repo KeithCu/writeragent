@@ -302,3 +302,61 @@ def test_named_range_edit_is_one_undo_step_uno(ctx, doc):
         for name in ("UndoOld", "UndoNew"):
             if named_ranges.hasByName(name):
                 named_ranges.removeByName(name)
+
+
+@native_test
+@with_native_doc("calc")
+def test_delete_named_range_used_by_formula_requires_confirm_uno(ctx, doc):
+    named_ranges = doc.NamedRanges
+    sheet = doc.getSheets().getByIndex(0)
+    sn = sheet.getName()
+    for name in ("TaxRate", "ShadowRate"):
+        if named_ranges.hasByName(name):
+            named_ranges.removeByName(name)
+        if sheet.NamedRanges.hasByName(name):
+            sheet.NamedRanges.removeByName(name)
+
+    assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "TaxRate", "content": "0.1"}).get("status") == "ok"
+    sheet.getCellRangeByName("C1").setFormula("=IFERROR(100*TaxRate;0)")
+    sheet.getCellRangeByName("C2").setFormula("=100*TaxRate")
+    doc.calculate()
+    assert sheet.getCellRangeByName("C1").getValue() == 10.0
+
+    try:
+        # Both IFERROR and direct uses are caught, including when AutoCalculate is off.
+        doc.enableAutomaticCalculation(False)
+        try:
+            refused = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "TaxRate"})
+            assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
+            broken = refused.get("details", {}).get("broken_cells", [])
+            assert f"{sn}.C1" in broken and f"{sn}.C2" in broken, refused
+            assert named_ranges.hasByName("TaxRate")
+        finally:
+            doc.enableAutomaticCalculation(True)
+
+        assert sheet.getCellRangeByName("C1").getValue() == 10.0
+        assert sheet.getCellRangeByName("C2").getError() == 0
+
+        # Deleting a sheet-local name that shadows a global one refuses with a rebind message (not #NAME?).
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "ShadowRate", "content": "0.1"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "ShadowRate", "content": "0.5", "scope": sn}
+        ).get("status") == "ok"
+        sheet.getCellRangeByName("C3").setFormula("=100*ShadowRate")
+        doc.calculate()
+        assert sheet.getCellRangeByName("C3").getValue() == 50.0
+        refused_shadow = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "ShadowRate", "scope": sn})
+        assert refused_shadow.get("status") == "error" and refused_shadow.get("code") == "REFS_WOULD_BREAK", refused_shadow
+        assert f"{sn}.C3" in refused_shadow.get("details", {}).get("broken_cells", []), refused_shadow
+        assert sheet.NamedRanges.hasByName("ShadowRate")
+
+        confirmed = _execute_calc_tool(doc, ctx, "named_range_delete", {"name": "TaxRate", "confirm": True})
+        assert confirmed.get("status") == "ok", confirmed
+        assert not named_ranges.hasByName("TaxRate")
+        assert confirmed.get("warnings", [{}])[0].get("code") == "REFS_BROKEN"
+    finally:
+        for name in ("TaxRate", "ShadowRate"):
+            if sheet.NamedRanges.hasByName(name):
+                sheet.NamedRanges.removeByName(name)
+            if named_ranges.hasByName(name):
+                named_ranges.removeByName(name)

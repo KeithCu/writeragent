@@ -36,6 +36,10 @@ def _dp_tables(pivots: dict):
 def _sheet(name: str, pivots: dict | None = None, dp=None):
     sh = MagicMock()
     sh.getName.return_value = name
+    sh.getCellByPosition.return_value.getFormula.return_value = ""
+    sh.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=-1, EndRow=-1
+    )
     dp_obj = dp if dp is not None else _dp_tables(pivots if pivots is not None else {})
     sh.queryInterface.return_value.getDataPilotTables.return_value = dp_obj
     return sh
@@ -126,6 +130,9 @@ def test_pivot_table_create_function_mapping_and_page_filters():
     dp_tables.insertNewByName.side_effect = mock_insert
     dp_tables.hasByName.side_effect = lambda name: inserted and name == "MyPivot"
     dp_tables.getElementNames.side_effect = [(), ("MyPivot",)]
+    dp_tables.getByName.return_value.queryInterface.return_value.getOutputRange.return_value = SimpleNamespace(
+        Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=4
+    )
 
     desc = MagicMock()
     dp_tables.createDataPilotDescriptor.return_value = desc
@@ -578,6 +585,9 @@ def test_pivot_create_range_destination_anchors_top_left():
     dp_tables.insertNewByName.side_effect = mock_insert
     dp_tables.hasByName.side_effect = lambda name: inserted and name == "MyPivot"
     dp_tables.getElementNames.side_effect = [(), ("MyPivot",)]
+    dp_tables.getByName.return_value.queryInterface.return_value.getOutputRange.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=5, StartRow=2, EndColumn=6, EndRow=6
+    )
 
     desc = MagicMock()
     dp_tables.createDataPilotDescriptor.return_value = desc
@@ -673,3 +683,200 @@ def test_pivot_table_create_duplicate_field_is_invalid_param():
     assert res["code"] == "INVALID_PARAM"
     assert "Duplicate field name" in res["message"]
     dp_tables.insertNewByName.assert_not_called()
+
+
+def test_pivot_create_refuses_when_neighbor_blocks_output():
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=3, EndRow=0)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    # Size probe at A6 (past used end E4) yields 2x5; D1 is never inserted at because E1 is occupied.
+    dpt = MagicMock()
+    dpt.getOutputRange.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=5, EndColumn=1, EndRow=9)
+    tbl = MagicMock()
+    tbl.queryInterface.return_value = dpt
+    pivots: dict[str, MagicMock] = {}
+
+    dp_tables = MagicMock()
+    dp_tables.createDataPilotDescriptor.return_value = desc
+    dp_tables.hasByName.side_effect = lambda n: n in pivots
+    dp_tables.getByName.side_effect = lambda n: pivots[n]
+
+    inserted_addrs: list[tuple[int, int]] = []
+
+    def _insert(name, addr, _d):
+        inserted_addrs.append((int(addr.Column), int(addr.Row)))
+        pivots[name] = tbl
+
+    dp_tables.insertNewByName.side_effect = _insert
+
+    dest_sheet = _sheet("Sheet1", dp=dp_tables)
+    dest_sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=4, EndRow=3
+    )
+    # E1 (col 4, row 0) holds blocking content inside D1:E5.
+    dest_sheet.getCellRangeByPosition.return_value.getFormulaArray.return_value = (
+        ("", "BLOCKER"),
+        ("", ""),
+        ("", ""),
+        ("", ""),
+        ("", ""),
+    )
+
+    doc = _doc(dest_sheet)
+    fake_undo = FakeUndoManager()
+    orig_undo = fake_undo.undo
+
+    def _undo_removes():
+        pivots.clear()
+        orig_undo()
+
+    fake_undo.undo = _undo_removes  # type: ignore[method-assign]
+    doc.getUndoManager.return_value = fake_undo
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res = _run(
+            doc,
+            "pivot_table_create",
+            name="BlockedPivot",
+            source_range="A1:B4",
+            destination_cell="D1",
+            data_fields=["Sales"],
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "SPILL_BLOCKED"
+    assert res["details"]["needed_range"] == "D1:E5"
+    assert res["details"]["blocking_cells"] == ["E1"]
+    assert res["details"]["blocking_count"] == 1
+    assert "BlockedPivot" not in pivots
+    assert inserted_addrs == [(0, 5)]
+    assert fake_undo.undone == 1
+
+
+def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up():
+    from plugin.calc.pivot import _measure_pivot_size
+    from plugin.doc.compound_undo import RollbackFailedError
+
+    # _measure_pivot_size must let RollbackFailedError propagate.
+    dp_probe = MagicMock()
+    dp_probe.hasByName.return_value = True
+    sheet_probe = _sheet("Sheet1", dp=dp_probe)
+    sheet_probe.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2
+    )
+    doc_probe = _doc(sheet_probe)
+    doc_probe.getUndoManager.return_value = FakeUndoManager(undo_error=RuntimeError("undo failed"))
+    with pytest.raises(RollbackFailedError):
+        _measure_pivot_size(doc_probe, sheet_probe, dp_probe, "P", 0, MagicMock)
+
+    # insertNewByName raising after inserting leaves no stray table behind.
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=1048574, EndColumn=3, EndRow=1048574)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    pivots: dict[str, MagicMock] = {}
+    dp_overflow = _dp_tables(pivots)
+    dp_overflow.createDataPilotDescriptor.return_value = desc
+
+    def _insert_overflow(name, _addr, _d):
+        pivots[name] = MagicMock()
+        raise RuntimeError("Failed to create pivot table")
+
+    dp_overflow.insertNewByName.side_effect = _insert_overflow
+    doc_overflow = _doc(_sheet("Sheet1", dp=dp_overflow))
+    doc_overflow.getUndoManager.return_value = FakeUndoManager(drop_empty=True)
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res = _run(
+            doc_overflow,
+            "pivot_table_create",
+            name="OverflowPivot",
+            source_range="A1:B4",
+            destination_cell="D1048575",
+            data_fields=["Sales"],
+        )
+
+    assert res["status"] == "error"
+    assert "OverflowPivot" not in pivots
+    dp_overflow.removeByName.assert_called_once_with("OverflowPivot")
+
+
+def test_pivot_create_keeps_pivot_on_undo_context_leak():
+    class _LeakingUndoManager(FakeUndoManager):
+        def leaveUndoContext(self) -> None:
+            raise RuntimeError("leave undo context failed")
+
+    src_range = MagicMock()
+    src_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=1, EndRow=3)
+    cells = [_make_mock_cell("Region"), _make_mock_cell("Sales")]
+    src_range.getCellByPosition.side_effect = lambda col, row: cells[col]
+
+    dest_cell = MagicMock()
+    dest_cell.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=3, EndRow=0)
+
+    desc = MagicMock()
+    f_sales = MagicMock()
+    f_sales.getName.return_value = "Sales"
+    fields = MagicMock()
+    fields.getCount.return_value = 1
+    fields.getByIndex.return_value = f_sales
+    desc.getDataPilotFields.return_value = fields
+
+    dpt = MagicMock()
+    dpt.getOutputRange.return_value = SimpleNamespace(Sheet=0, StartColumn=3, StartRow=0, EndColumn=4, EndRow=4)
+    tbl = MagicMock()
+    tbl.queryInterface.return_value = dpt
+
+    pivots: dict[str, MagicMock] = {}
+    dp_tables = _dp_tables(pivots)
+    dp_tables.createDataPilotDescriptor.return_value = desc
+    dp_tables.insertNewByName.side_effect = lambda name, _addr, _d: pivots.__setitem__(name, tbl)
+
+    dest_sheet = _sheet("Sheet1", dp=dp_tables)
+    doc = _doc(dest_sheet)
+    doc.getUndoManager.return_value = _LeakingUndoManager()
+
+    with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
+        res = _run(
+            doc,
+            "pivot_table_create",
+            name="LeakPivot",
+            source_range="A1:B4",
+            destination_cell="D1",
+            data_fields=["Sales"],
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_CONTEXT_LEAK"
+    assert "LeakPivot" in pivots
+    dp_tables.removeByName.assert_not_called()
