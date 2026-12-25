@@ -8,18 +8,25 @@ from __future__ import annotations
 
 import random
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from plugin.framework.i18n import _
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, Call
 from tests.writer.doc_builders import reloaded_as, reloaded_as_docx
-from tests.writer.roundtrip import differences as roundtrip_differences, snapshot, visible
+from tests.writer.roundtrip import (
+    differences as roundtrip_differences,
+    snapshot,
+    visible,
+    visible_elements,
+)
 
 WriterSnap = dict[str, Any]
 
-# Fields whose rendered presentation depends on layout, pagination, or wall-clock time.
+# Fields whose rendered presentation depends on layout, pagination, document counts, file path, or wall-clock time.
 _DYNAMIC_FIELDS = frozenset({
     "PageNumber",
     "PageCount",
@@ -31,10 +38,20 @@ _DYNAMIC_FIELDS = frozenset({
     "EditTime",
     "GetReference",
     "ReferencePageGet",
+    "CharacterCount",
+    "WordCount",
+    "ParagraphCount",
+    "TableCount",
+    "GraphicObjectCount",
+    "EmbeddedObjectCount",
+    "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
 _LAYOUT_PAGE_PROPS = ("Width", "Height", "IsLandscape", "LeftMargin", "RightMargin", "TopMargin", "BottomMargin")
 _WORD_RE = re.compile(r"[A-Za-z]{4,}")
+_DIGITS_RE = re.compile(r"\d+")
+_LOWER_RE = re.compile(r"[a-z]+")
+_UPPER_RE = re.compile(r"[A-Z]+")
 
 
 @dataclass(frozen=True)
@@ -50,15 +67,26 @@ class Allowed:
 NO_CHANGE = Allowed()
 
 
-def _is_dynamic_field(services: Sequence[str]) -> bool:
+def _is_dynamic_field(services: Sequence[str], kprops: Sequence[tuple[str, Any]] = ()) -> bool:
+    if ("IsFixed", True) in kprops:
+        return False
     return bool(_DYNAMIC_FIELDS.intersection(services))
+
+
+def _list_label_shape(label: str) -> str:
+    """Collapse counter digits and letters to their class so renumbering passes while numbering-type switches fail."""
+    if not label:
+        return ""
+    shape = _DIGITS_RE.sub("1", label)
+    shape = _LOWER_RE.sub("a", shape)
+    return _UPPER_RE.sub("A", shape)
 
 
 def _para_has_dynamic_tokens(raw_runs: Sequence[tuple[Any, ...]]) -> bool:
     for run in raw_runs:
         if run[0] == "Footnote":
             return True
-        if run[0] == "TextField" and _is_dynamic_field(run[1]):
+        if run[0] == "TextField" and _is_dynamic_field(run[1], run[3]):
             return True
     return False
 
@@ -73,7 +101,7 @@ def _rebuilt_para_text(raw_runs: Sequence[tuple[Any, ...]]) -> str:
         elif kind == "Footnote":
             chunks.append("\x00fn\x00")
         elif kind == "TextField":
-            if _is_dynamic_field(run[1]):
+            if _is_dynamic_field(run[1], run[3]):
                 chunks.append(f"\x00field:{','.join(run[1])}\x00")
             else:
                 chunks.append(run[2])
@@ -82,8 +110,12 @@ def _rebuilt_para_text(raw_runs: Sequence[tuple[Any, ...]]) -> str:
     return "".join(chunks).replace("\xa0", " ").rstrip(" \t")
 
 
-def _norm_runs(vis_runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-    """Normalise visible runs: compare dynamic fields by identity, drop shifting footnote labels and comment markers."""
+def _norm_runs(
+    vis_runs: Sequence[tuple[Any, ...]],
+    raw_runs: Sequence[tuple[Any, ...]],
+) -> list[tuple[Any, ...]]:
+    """Normalise visible runs: attach raw field properties, mask dynamic field text, drop footnote labels and comments."""
+    raw_fields = iter(r for r in raw_runs if r[0] == "TextField")
     out: list[tuple[Any, ...]] = []
     for run in vis_runs:
         kind = run[0]
@@ -95,8 +127,9 @@ def _norm_runs(vis_runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
             else:
                 out.append(run)
         elif kind == "TextField":
-            services, shown, kprops = run[1], run[2], run[3]
-            out.append(("TextField", services, None if _is_dynamic_field(services) else shown, kprops))
+            raw_field = next(raw_fields)
+            services, shown, kprops = run[1], run[2], raw_field[3]
+            out.append(("TextField", services, None if _is_dynamic_field(services, kprops) else shown, kprops))
         elif kind == "Footnote":
             out.append(("Footnote", run[2]))
         else:
@@ -141,8 +174,9 @@ def _norm_elements(
 
         para = dict(vis_item)
         para["ParaStyleName"] = raw_item["ParaStyleName"]
+        para["NumberingStyleName"] = raw_item["NumberingStyleName"]
         para["NumberingLevel"] = raw_item["NumberingLevel"]
-        para["ListLabelString"] = bool(raw_item["ListLabelString"])
+        para["ListLabelString"] = _list_label_shape(raw_item["ListLabelString"])
         pdesc, poffset = _clean_page_desc(para.get("PageDescName"), para.get("PageNumberOffset"))
         if is_body_root and idx == 0:
             first_desc = (pdesc, poffset)
@@ -151,7 +185,7 @@ def _norm_elements(
         para["PageNumberOffset"] = poffset
         if _para_has_dynamic_tokens(raw_item["runs"]):
             para["text"] = _rebuilt_para_text(raw_item["runs"])
-        para["runs"] = _norm_runs(vis_item["runs"])
+        para["runs"] = _norm_runs(vis_item["runs"], raw_item["runs"])
         if dedup_anchored:
             para["anchored"] = sorted(set(para["anchored"]), key=repr)
         out.append(para)
@@ -178,13 +212,17 @@ def normalise_raw_snapshot(raw: dict[str, Any], vis: dict[str, Any]) -> WriterSn
         (kind, label, _norm_elements(r_els, v_els)[0])
         for (kind, label, r_els), (_vk, _vl, v_els) in zip(raw["notes"], vis["notes"])
     ]
+    # Project each frame directly from its own raw elements because visible() sorts frames by content.
     frames = sorted(
         (
-            (anchor, _norm_elements(r_els, v_els)[0])
-            for (_name, anchor, r_els), (_va, v_els) in zip(raw["frames"], vis["frames"])
+            (anchor, _norm_elements(r_els, visible_elements(r_els))[0])
+            for _name, anchor, r_els in raw["frames"]
         ),
         key=repr,
     )
+    # Header/footer shapes repeat once per page so non-AT_PAGE shapes are deduplicated; AT_PAGE shapes keep multiplicity.
+    at_page_shapes = [s for s in vis["shapes"] if s[1] == "AT_PAGE"]
+    other_shapes = set(s for s in vis["shapes"] if s[1] != "AT_PAGE")
 
     parts: dict[str, Any] = {
         "header": {
@@ -206,7 +244,7 @@ def normalise_raw_snapshot(raw: dict[str, Any], vis: dict[str, Any]) -> WriterSn
         "frames": frames,
         "graphics": vis["graphics"],
         "embedded": vis["embedded"],
-        "shapes": tuple(sorted(set(vis["shapes"]), key=repr)),
+        "shapes": tuple(sorted([*at_page_shapes, *other_shapes], key=repr)),
         "indexes": vis["indexes"],
         "redlines": raw["redlines"],
     }
@@ -223,12 +261,18 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     return normalise_raw_snapshot(raw, visible(raw))
 
 
-def _comparable_block(block: dict[str, Any]) -> dict[str, Any]:
-    """Strip transient object names (Writer table names do not exist in ``.docx``)."""
+def _comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
+    """Strip transient names (table names, and .docx numbering style names during save checks)."""
     if "cells" not in block:
+        # LibreOffice assigns synthetic WWNumN numbering style names on .docx reload, which can shift if lists change.
+        if for_save and "NumberingStyleName" in block:
+            return {k: v for k, v in block.items() if k != "NumberingStyleName"}
         return block
     out = {k: v for k, v in block.items() if k != "table_name"}
-    out["cells"] = [(cname, cprops, [_comparable_block(e) for e in els]) for cname, cprops, els in block["cells"]]
+    out["cells"] = [
+        (cname, cprops, [_comparable_block(e, for_save=for_save) for e in els])
+        for cname, cprops, els in block["cells"]
+    ]
     return out
 
 
@@ -338,103 +382,122 @@ def writer_save_snapshots(ctx: Any, doc: Any) -> dict[str, WriterSnap]:
     return out
 
 
+def _body_delta(
+    before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]
+) -> tuple[list[Any], list[Any]]:
+    """Removed and added block texts between *before* and *after*, pairing untouched blocks by full content."""
+    b_cmp = [_comparable_block(b, for_save=True) for b in before]
+    a_cmp = [_comparable_block(b, for_save=True) for b in after]
+    pairs = _lcs_pairs(b_cmp, a_cmp)
+    kept_b = {i for i, _j in pairs}
+    kept_a = {j for _i, j in pairs}
+    removed = [_block_text(before[i]) for i in range(len(before)) if i not in kept_b]
+    added = [_block_text(after[j]) for j in range(len(after)) if j not in kept_a]
+    return removed, added
+
+
+def _region_text_set(part: dict[str, Any]) -> set[tuple[Any, ...]]:
+    """Distinct non-empty region block-text tuples, independent of page style names and mirror copies."""
+    out: set[tuple[Any, ...]] = set()
+    for els in part["regions"].values():
+        texts = tuple(_block_text(b) for b in els)
+        if any(t != "" for t in texts):
+            out.add(texts)
+    return out
+
+
+def _note_key(note: tuple[str, str, Sequence[dict[str, Any]]]) -> tuple[str, tuple[Any, ...]]:
+    kind, _lbl, els = note
+    return (
+        kind,
+        tuple(t.lstrip(" \t") if isinstance(t := _block_text(b), str) else t for b in els),
+    )
+
+
+def _notes_delta(
+    before: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+    after: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+) -> tuple[list[tuple[str, tuple[Any, ...]]], list[tuple[str, tuple[Any, ...]]]]:
+    b_cmp = [(kind, [_comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in before]
+    a_cmp = [(kind, [_comparable_block(b, for_save=True) for b in els]) for kind, _lbl, els in after]
+    pairs = _lcs_pairs(b_cmp, a_cmp)
+    kept_b = {i for i, _j in pairs}
+    kept_a = {j for _i, j in pairs}
+    removed = [_note_key(before[i]) for i in range(len(before)) if i not in kept_b]
+    added = [_note_key(after[j]) for j in range(len(after)) if j not in kept_a]
+    return removed, added
+
+
+def _counter_delta(before: Sequence[Any], after: Sequence[Any]) -> tuple[list[Any], list[Any]]:
+    c_before = Counter(before)
+    c_after = Counter(after)
+    removed = sorted((c_before - c_after).elements(), key=repr)
+    added = sorted((c_after - c_before).elements(), key=repr)
+    return removed, added
+
+
 def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
     final_saved: WriterSnap,
 ) -> list[str]:
-    """Compare *final_saved* against open *history* and *initial_saved*."""
+    """Compare the saved-file delta (initial -> final) against the open-document delta (history[0] -> history[-1])."""
     open_0 = history[0]
     open_final = history[-1]
-    origins: list[int | None] = list(range(len(open_0["body"])))
-    for prev, curr in zip(history, history[1:]):
-        prev_cmp = [_comparable_block(b) for b in prev["body"]]
-        curr_cmp = [_comparable_block(b) for b in curr["body"]]
-        next_origins: list[int | None] = [None] * len(curr_cmp)
-        for i, j in _lcs_pairs(prev_cmp, curr_cmp):
-            next_origins[j] = origins[i]
-        origins = next_origins
-
-    init_saved_body = initial_saved["body"]
-    if len(init_saved_body) == len(open_0["body"]):
-        init_map = {i: i for i in range(len(init_saved_body))}
-    else:
-        init_map = dict(
-            _lcs_pairs(
-                [_block_text(b) for b in open_0["body"]],
-                [_block_text(b) for b in init_saved_body],
-            )
-        )
-
     diffs: list[str] = []
-    open_body = open_final["body"]
-    saved_body = final_saved["body"]
-    if len(saved_body) != len(open_body):
-        diffs.append(
-            f"body: length {len(open_body)} -> {len(saved_body)} "
-            f"({[_block_text(b) for b in open_body]!r} -> {[_block_text(b) for b in saved_body]!r})"
-        )
-    else:
-        for j, (open_block, saved_block) in enumerate(zip(open_body, saved_body)):
-            orig_idx = origins[j]
-            if orig_idx is not None and orig_idx in init_map:
-                base_block = init_saved_body[init_map[orig_idx]]
-                diffs.extend(
-                    roundtrip_differences(
-                        {f"body[{j}]": _comparable_block(base_block)},
-                        {f"body[{j}]": _comparable_block(saved_block)},
-                    )
-                )
-            elif _block_text(open_block) != _block_text(saved_block):
-                diffs.append(f"body[{j}].text: {_block_text(open_block)!r} -> {_block_text(saved_block)!r}")
+
+    open_removed, open_added = _body_delta(open_0["body"], open_final["body"])
+    saved_removed, saved_added = _body_delta(initial_saved["body"], final_saved["body"])
+    if open_removed != saved_removed:
+        diffs.extend(roundtrip_differences({"body.removed": open_removed}, {"body.removed": saved_removed}))
+    if open_added != saved_added:
+        diffs.extend(roundtrip_differences({"body.added": open_added}, {"body.added": saved_added}))
 
     for part_name, open_part in open_final["parts"].items():
-        if open_part == open_0["parts"][part_name]:
-            s_init = initial_saved["parts"][part_name]
-            s_final = final_saved["parts"][part_name]
+        open_init_part = open_0["parts"][part_name]
+        s_init = initial_saved["parts"][part_name]
+        s_final = final_saved["parts"][part_name]
+        if open_part == open_init_part:
             if s_init != s_final:
                 diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):
-            open_reg = {k: [_block_text(b) for b in els] for k, els in open_part["regions"].items()}
-            saved_reg = {
-                k: [_block_text(b) for b in els]
-                for k, els in final_saved["parts"][part_name]["regions"].items()
-            }
-            if open_reg != saved_reg:
-                diffs.extend(roundtrip_differences({f"{part_name}.regions": open_reg}, {f"{part_name}.regions": saved_reg}))
+            o0_set, o1_set = _region_text_set(open_init_part), _region_text_set(open_part)
+            s0_set, s1_set = _region_text_set(s_init), _region_text_set(s_final)
+            o_rem, o_add = sorted(o0_set - o1_set, key=repr), sorted(o1_set - o0_set, key=repr)
+            s_rem, s_add = sorted(s0_set - s1_set, key=repr), sorted(s1_set - s0_set, key=repr)
+            if o_rem or o_add or s_rem or s_add:
+                if o_rem != s_rem:
+                    diffs.extend(
+                        roundtrip_differences({f"{part_name}.removed": o_rem}, {f"{part_name}.removed": s_rem})
+                    )
+                if o_add != s_add:
+                    diffs.extend(roundtrip_differences({f"{part_name}.added": o_add}, {f"{part_name}.added": s_add}))
+            elif s_final == s_init:
+                diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
         elif part_name == "comments":
-            saved_comments = final_saved["parts"]["comments"]
-            if open_part != saved_comments:
-                diffs.extend(roundtrip_differences({"comments": open_part}, {"comments": saved_comments}))
+            o_rem, o_add = _counter_delta(open_init_part, open_part)
+            s_rem, s_add = _counter_delta(s_init, s_final)
+            if o_rem != s_rem:
+                diffs.extend(roundtrip_differences({"comments.removed": o_rem}, {"comments.removed": s_rem}))
+            if o_add != s_add:
+                diffs.extend(roundtrip_differences({"comments.added": o_add}, {"comments.added": s_add}))
         elif part_name == "notes":
-            open_notes = [
-                (kind, [t.lstrip(" \t") if isinstance(t := _block_text(b), str) else t for b in els])
-                for kind, _lbl, els in open_part
-            ]
-            saved_notes = [
-                (kind, [t.lstrip(" \t") if isinstance(t := _block_text(b), str) else t for b in els])
-                for kind, _lbl, els in final_saved["parts"]["notes"]
-            ]
-            if open_notes != saved_notes:
-                diffs.extend(roundtrip_differences({"notes": open_notes}, {"notes": saved_notes}))
+            o_rem, o_add = _notes_delta(open_init_part, open_part)
+            s_rem, s_add = _notes_delta(s_init, s_final)
+            if o_rem != s_rem:
+                diffs.extend(roundtrip_differences({"notes.removed": o_rem}, {"notes.removed": s_rem}))
+            if o_add != s_add:
+                diffs.extend(roundtrip_differences({"notes.added": o_add}, {"notes.added": s_add}))
+        else:
+            if s_final == s_init:
+                diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
 
     return diffs
 
 
 def writer_undo_cleared(result: dict[str, Any]) -> bool:
     """True when *result* warns that a Writer page-style mutation cleared the undo stack."""
-    needle = "cleared the document's undo history"
-    for key in ("warning", "message"):
-        val = result.get(key)
-        if isinstance(val, str) and (needle in val or PAGE_STYLE_UNDO_CLEARED_WARNING in val):
-            return True
-    warnings = result.get("warnings")
-    if isinstance(warnings, list):
-        for item in warnings:
-            text = item.get("message", "") if isinstance(item, dict) else str(item)
-            if needle in text or PAGE_STYLE_UNDO_CLEARED_WARNING in text:
-                return True
-    return False
+    return result.get("warning") == _(PAGE_STYLE_UNDO_CLEARED_WARNING)
 
 
 WRITER_APP: App[WriterSnap, Allowed] = App(
@@ -471,16 +534,32 @@ def _unique_word_candidates(view: WriterSnap) -> list[tuple[int, str]]:
     comment_anchors = [anc for _auth, _cnt, _rep, anc, _rng in view["parts"]["comments"] if anc]
     candidates: list[tuple[int, str]] = []
     for idx, block in enumerate(view["body"]):
+        # Skip tables and paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
         if "cells" in block or "\x00" in block["text"]:
             continue
         for match in _WORD_RE.finditer(block["text"]):
             word = match.group(0)
             if sum(text.count(word) for text in all_texts) != 1:
                 continue
+            # Avoid words inside comment anchors so replacing a word does not disturb or drop the comment.
             if any(word in anc or anc in word for anc in comment_anchors):
                 continue
             candidates.append((idx, word))
     return candidates
+
+
+def _expected_replaced_runs(
+    runs: Sequence[tuple[Any, ...]], word: str, replacement: str
+) -> list[tuple[Any, ...]] | None:
+    replaced = False
+    out: list[tuple[Any, ...]] = []
+    for run in runs:
+        if not replaced and run[0] == "text" and word in run[2]:
+            out.append(("text", run[1], run[2].replace(word, replacement, 1)))
+            replaced = True
+        else:
+            out.append(run)
+    return out if replaced else None
 
 
 def _make_replace_word(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -491,12 +570,25 @@ def _make_replace_word(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
     replacement = f"{word}Edited{rng.randrange(100, 999)}"
     expected_text = view["body"][target_idx]["text"].replace(word, replacement, 1)
 
-    def landed(_before: WriterSnap, after: WriterSnap) -> bool:
-        return (
-            target_idx < len(after["body"])
-            and "cells" not in after["body"][target_idx]
-            and after["body"][target_idx]["text"] == expected_text
-        )
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        if target_idx >= len(after["body"]) or "cells" in after["body"][target_idx]:
+            return False
+        before_para = before["body"][target_idx]
+        after_para = after["body"][target_idx]
+        if after_para["text"] != expected_text:
+            return False
+        if {k: v for k, v in before_para.items() if k not in ("text", "runs")} != {
+            k: v for k, v in after_para.items() if k not in ("text", "runs")
+        }:
+            return False
+        expected_runs = _expected_replaced_runs(before_para["runs"], word, replacement)
+        if expected_runs is not None:
+            return after_para["runs"] == expected_runs
+        before_non_text = [r for r in before_para["runs"] if r[0] != "text"]
+        after_non_text = [r for r in after_para["runs"] if r[0] != "text"]
+        before_looks = {r[1] for r in before_para["runs"] if r[0] == "text"}
+        after_looks = {r[1] for r in after_para["runs"] if r[0] == "text"}
+        return before_non_text == after_non_text and after_looks <= before_looks
 
     return Call(
         args={"target": "search", "old_content": word, "content": replacement},
@@ -513,6 +605,7 @@ def _make_add_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
         if "cells" not in block
         and block["text"]
         and "\x00" not in block["text"]
+        # Skip list items because inserting after one inherits list numbering instead of adding a plain paragraph.
         and not block["ListLabelString"]
         and sum(text.count(block["text"]) for text in all_texts) == 1
     ]
@@ -555,14 +648,29 @@ def _make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSna
     cell_name = table_block["cells"][cell_pos][0]
     new_text = f"CellVal {rng.randrange(100, 999)}"
 
-    def landed(_before: WriterSnap, after: WriterSnap) -> bool:
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
         if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
             return False
-        cells = after["body"][table_idx]["cells"]
-        if cell_pos >= len(cells) or cells[cell_pos][0] != cell_name:
+        before_tbl = _comparable_block(before["body"][table_idx])
+        after_tbl = _comparable_block(after["body"][table_idx])
+        b_cells = before_tbl["cells"]
+        a_cells = after_tbl["cells"]
+        if len(b_cells) != len(a_cells) or cell_pos >= len(a_cells) or a_cells[cell_pos][0] != cell_name:
             return False
-        els = cells[cell_pos][2]
-        return len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text
+        if {k: v for k, v in before_tbl.items() if k != "cells"} != {
+            k: v for k, v in after_tbl.items() if k != "cells"
+        }:
+            return False
+        els = a_cells[cell_pos][2]
+        if not (len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text):
+            return False
+        for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
+            if idx == cell_pos:
+                if b_cell[:2] != a_cell[:2]:
+                    return False
+            elif b_cell != a_cell:
+                return False
+        return True
 
     return Call(
         args={"name": table_block["table_name"], "cell": cell_name, "text": new_text},
@@ -576,10 +684,20 @@ def _make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSn
     new_text = f"Updated header {rng.randrange(1000, 9999)}"
     region_key = f"{style}/HeaderText"
 
-    def landed(_before: WriterSnap, after: WriterSnap) -> bool:
-        regions = after["parts"]["header"]["regions"]
-        els = regions.get(region_key)
-        return bool(els) and len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        before_hdr = before["parts"]["header"]
+        after_hdr = after["parts"]["header"]
+        els = after_hdr["regions"].get(region_key)
+        if not (bool(els) and len(els) == 1 and "cells" not in els[0] and els[0]["text"] == new_text):
+            return False
+        if {k: v for k, v in before_hdr["on"].items() if k != style} != {
+            k: v for k, v in after_hdr["on"].items() if k != style
+        }:
+            return False
+        prefix = f"{style}/"
+        return {k: v for k, v in before_hdr["regions"].items() if not k.startswith(prefix)} == {
+            k: v for k, v in after_hdr["regions"].items() if not k.startswith(prefix)
+        }
 
     return Call(
         args={"style": style, "region": "header", "content": f"<p>{new_text}</p>"},
@@ -617,6 +735,7 @@ def _make_refused_call(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
         args={"target": "search", "old_content": missing, "content": "unused"},
         allowed=NO_CHANGE,
         landed=lambda _before, _after: False,
+        expect_refused=True,
     )
 
 

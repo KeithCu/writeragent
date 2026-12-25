@@ -773,13 +773,13 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
     return tuple(sorted(seen.items()))
 
 
-def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for item in elements:
         if "table" in item:
             table: dict[str, Any] = {name: item[name] for name in _VISIBLE_TABLE}
             table["cells"] = [
-                (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, _visible_elements(els))
+                (name, {p: cprops[p] for p in ("BackColor", "VertOrient", *_CELL_BORDERS)}, visible_elements(els))
                 for name, _text, cprops, els in item["cells"]
             ]
             out.append(table)
@@ -805,6 +805,9 @@ def _visible_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         runs.append(("text", look, part))
             elif run[0] == "object":
                 runs.append((run[0], run[1], *run[3:]))
+            elif run[0] == "TextField":
+                # Keep only service names and shown text; hidden field properties stay in raw snapshot().
+                runs.append(run[:3])
             elif run[0] not in _UNSEEN_PORTIONS:
                 runs.append(run)
         while runs and runs[-1][0] == "text" and not runs[-1][2].strip(" \t") and not _MARKS_BLANKS & dict(runs[-1][1]).keys():
@@ -824,10 +827,10 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
     notes and field results stay, because a reader meets them.
     """
     return {
-        "body": _visible_elements(snap["body"]),
-        "notes": [(kind, label, _visible_elements(els)) for kind, label, els in snap["notes"]],
+        "body": visible_elements(snap["body"]),
+        "notes": [(kind, label, visible_elements(els)) for kind, label, els in snap["notes"]],
         "sections": sorted(((shown, cols) for shown, _locked, cols in snap["sections"].values()), key=repr),
-        "frames": sorted(((anchor, _visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
+        "frames": sorted(((anchor, visible_elements(els)) for _name, anchor, els in snap["frames"]), key=repr),
         "graphics": sorted((g[1:] for g in snap["graphics"]), key=repr),
         "embedded": sorted((e[1:] for e in snap["embedded"]), key=repr),
         "shapes": snap["shapes"],
@@ -835,7 +838,7 @@ def visible(snap: dict[str, Any]) -> dict[str, Any]:
         "fields": sorted((shown for _services, shown, _props in snap["fields"]), key=repr),
         "comments": snap["comments"],
         "page_styles": snap["page_styles"],
-        "page_regions": {name: _visible_elements(els) for name, els in snap["page_regions"].items()},
+        "page_regions": {name: visible_elements(els) for name, els in snap["page_regions"].items()},
     }
 
 

@@ -138,6 +138,20 @@ def test_check_edits_catches_landed_and_neighbours_and_save() -> None:
         f2 = check_edits(None, doc2, _make_fake_app(), [_edit_line_action(0, "A", allowed=1)])
     assert [f.check for f in f2] == ["neighbours"]
 
+    # Save still runs even when neighbours already failed, unless check_save=False.
+    doc_both = _FakeDoc(["a", "b"])
+    app_bad_save = _make_fake_app(saved_override={".odt": ["LOST"], ".docx": ["LOST"]})
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=touch_both):
+        f_both = check_edits(None, doc_both, app_bad_save, [_edit_line_action(0, "A", allowed=1)])
+    assert [f.check for f in f_both] == ["neighbours", "save"]
+
+    doc_opt_out = _FakeDoc(["a", "b"])
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=touch_both):
+        f_opt_out = check_edits(
+            None, doc_opt_out, app_bad_save, [_edit_line_action(0, "A", allowed=1)], check_save=False
+        )
+    assert [f.check for f in f_opt_out] == ["neighbours"]
+
     # Save fails when only the saved reload differs.
     doc3 = _FakeDoc(["a", "b"])
 
@@ -201,16 +215,44 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
         name="bad_call",
         tool="set_line",
         area="lines",
-        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False),
+        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
     )
 
-    # Coded error leaving doc untouched passes.
+    # Coded error leaving doc untouched passes when refusal is expected.
     doc_ok = _FakeDoc(["a", "b"])
     with patch(
         "tests.edit_checks.core.TestingFactory.execute_tool",
         return_value={"status": "error", "code": "NOT_FOUND", "message": "missing"},
     ):
         assert check_edits(None, doc_ok, app, [refused_act]) == []
+
+    # An expected refusal that unexpectedly returns ok fails landed.
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        side_effect=lambda d, *_a, **_k: (d.um.push("noop", d.lines), {"status": "ok"})[1],
+    ):
+        f_ok_refused = check_edits(None, doc_ok, app, [refused_act])
+    assert [f.check for f in f_ok_refused] == ["landed"]
+
+    # An unexpected refusal on a normal edit fails landed with code and message, while still checking untouched doc.
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "NEW_REFUSAL", "message": "blocked"},
+    ):
+        f_unexpected = check_edits(None, doc_ok, app, [_edit_line_action(0, "A")])
+    assert [f.check for f in f_unexpected] == ["landed"]
+    assert "NEW_REFUSAL" in f_unexpected[0].details and "blocked" in f_unexpected[0].details
+
+    # Unexpected refusal that also mutates the doc fails both refused and landed.
+    doc_unexpected_dirty = _FakeDoc(["a", "b"])
+
+    def dirty_unexpected(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.lines[0] = "DIRTY"
+        return {"status": "error", "code": "NEW_REFUSAL", "message": "blocked"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty_unexpected):
+        f_unexp_dirty = check_edits(None, doc_unexpected_dirty, app, [_edit_line_action(0, "A")])
+    assert [f.check for f in f_unexp_dirty] == ["refused", "landed"]
 
     # Uncoded TOOL_EXECUTION_ERROR fails refused.
     with patch(

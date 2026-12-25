@@ -35,6 +35,7 @@ class Call(Generic[SnapT, AllowT]):
     args: dict[str, Any]
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
+    expect_refused: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,8 +76,15 @@ def check_edits(
     seed: int = 0,
     *,
     initial_saved: dict[str, SnapT] | None = None,
+    check_save: bool = True,
 ) -> list[Failure]:
-    """Run *actions* in order on *doc* and return every :class:`Failure` without raising."""
+    """Run *actions* in order on *doc* and return every :class:`Failure` without raising.
+
+    In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
+    attributed to the last non-error edit's action name, whichever earlier step caused them.
+    Pass ``check_save=False`` only when a harness (such as planted non-save fault tests)
+    explicitly opts out of export/reload checks.
+    """
     rng = random.Random(seed)
     failures: list[Failure] = []
 
@@ -97,7 +105,7 @@ def check_edits(
         if call is None:
             continue
 
-        if saved_base is None:
+        if check_save and saved_base is None:
             saved_base = app.save_snapshots(ctx, doc)
 
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
@@ -108,8 +116,9 @@ def check_edits(
         if result.get("status") == "error":
             problems: list[str] = []
             code = result.get("code")
+            msg = result.get("message") or result.get("error")
             if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
-                problems.append(f"unexpected error code {code!r}: {result.get('message') or result.get('error')}")
+                problems.append(f"unexpected error code {code!r}: {msg}")
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -118,6 +127,10 @@ def check_edits(
                 undo_broken = True
             if problems:
                 failures.append(Failure("refused", action.name, "\n".join(problems)))
+            if not call.expect_refused:
+                failures.append(
+                    Failure("landed", action.name, f"unexpected refusal (code={code!r}): {msg}")
+                )
             current = after
             titles_before = titles_after
             continue
@@ -162,8 +175,7 @@ def check_edits(
         titles_before = titles_after
 
     if len(history) > 1:
-        open_clean = not any(f.check in ("landed", "neighbours") for f in failures)
-        if open_clean:
+        if check_save:
             assert saved_base is not None
             final_saved = app.save_snapshots(ctx, doc)
             save_problems: list[str] = []

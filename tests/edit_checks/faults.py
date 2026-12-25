@@ -100,6 +100,29 @@ def fault_other_para_loses_style(doc: Any) -> None:
         para.setPropertyValue("ParaStyleName", "Standard")
 
 
+def fault_other_para_list_type_changes(doc: Any) -> None:
+    """Another list's numbering type switches from decimal numbers to uppercase letters."""
+    with UndoLock(doc, hide=True):
+        list_paras = [p for p in _untouched_paragraphs(doc) if str(p.getPropertyValue("NumberingStyleName") or "")]
+        if not list_paras:
+            raise AssertionError("no numbered list paragraphs found")
+        for para in list_paras:
+            para.setPropertyValue("NumberingStyleName", "Numbering ABC")
+
+
+def fault_other_table_cell_wiped(doc: Any) -> None:
+    """A sibling cell inside the edited table is cleared during a single-cell edit."""
+    with UndoLock(doc, hide=True):
+        table = doc.getTextTables().getByIndex(0)
+        for name in table.getCellNames():
+            cell = table.getCellByName(name)
+            text = cell.getString()
+            if text and not text.startswith("CellVal "):
+                cell.setString("")
+                return
+    raise AssertionError("no unedited non-empty sibling cell found")
+
+
 def fault_other_para_text_changes(doc: Any) -> None:
     """Another paragraph's text changes."""
     with UndoLock(doc, hide=True):
@@ -264,6 +287,8 @@ def run_with_fault(
     real_exec = TestingFactory.execute_tool
     armed = False
 
+    check_save = "save" in fault.caught_by
+
     if fault.on_save_only:
         orig_save = app.save_snapshots
 
@@ -289,7 +314,9 @@ def run_with_fault(
             return res
 
         with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=arm_after_exec):
-            return check_edits(ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved)
+            return check_edits(
+                ctx, doc, active_app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+            )
 
     def faulty_exec(target_doc: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         res = real_exec(target_doc, *args, **kwargs)
@@ -297,15 +324,24 @@ def run_with_fault(
         return res
 
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=faulty_exec):
-        return check_edits(ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved)
+        return check_edits(
+            ctx, doc, app, [fault.action], seed=seed, initial_saved=initial_saved, check_save=check_save
+        )
 
 
 PLANTED_FAULTS: tuple[PlantedFault, ...] = (
     PlantedFault("edit_taken_back", frozenset({"landed"}), REPLACE_WORD, fault_revert_edit),
     PlantedFault("wrong_paragraph", frozenset({"landed", "neighbours"}), REPLACE_WORD, fault_wrong_paragraph),
+    PlantedFault("other_table_cell_wiped", frozenset({"landed"}), SET_TABLE_CELL, fault_other_table_cell_wiped),
     PlantedFault("other_para_font_size", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_font_size),
     PlantedFault("other_para_space_below", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_space_below),
     PlantedFault("other_para_loses_style", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_loses_style),
+    PlantedFault(
+        "other_para_list_type_changes",
+        frozenset({"neighbours"}),
+        SET_TABLE_CELL,
+        fault_other_para_list_type_changes,
+    ),
     PlantedFault("other_para_text_changes", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_text_changes),
     PlantedFault("other_para_lost", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_lost),
     PlantedFault("other_para_duplicated", frozenset({"neighbours"}), REPLACE_WORD, fault_other_para_duplicated),
