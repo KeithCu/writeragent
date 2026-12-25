@@ -314,16 +314,20 @@ def _assert_table_structure_matches_saved_size(ctx: Any, doc: Any, doc_type: str
 
     for args, check_desc in (
         ({"action": "insert", "axis": "row", "index": 1}, "insert row"),
+        ({"action": "insert", "axis": "column", "index": 0}, "insert col 0"),
         ({"action": "delete", "axis": "column", "index": 2}, "delete col"),
     ):
         before = tbl.getSize()
         out = json.loads(exec_tool_json(doc, ctx, "table_manage_structure", args, doc_type=doc_type))
         assert out.get("status") == "ok", (check_desc, out)
         live = tbl.getSize()
+        before_ext, live_ext = (
+            (before.Height, live.Height) if args["axis"] == "row" else (before.Width, live.Width)
+        )
         if args["action"] == "insert":
-            assert live.Height > before.Height, (check_desc, before, live)
+            assert live_ext > before_ext, (check_desc, before, live)
         else:
-            assert live.Width < before.Width, (check_desc, before, live)
+            assert live_ext < before_ext, (check_desc, before, live)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
@@ -355,6 +359,22 @@ def test_impress_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any)
     _assert_table_structure_matches_saved_size(
         ctx, doc, "impress", ((".odp", "impress8"), (".pptx", "Impress MS PowerPoint 2007 XML"))
     )
+    default_tbl = json.loads(exec_tool_json(doc, ctx, "table_insert", {"rows": 3, "columns": 3}, doc_type="impress"))
+    assert default_tbl.get("status") == "ok", default_tbl
+    page = doc.getDrawPages().getByIndex(0)
+    tbl = settled_shape(page, default_tbl["index"])
+    appended = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_manage_structure",
+            {"action": "insert", "axis": "column", "index": 3, "name": default_tbl["name"]},
+            doc_type="impress",
+        )
+    )
+    assert appended.get("status") == "ok", appended
+    right = tbl.getPosition().X + tbl.getSize().Width
+    assert right <= page.Width, (right, page.Width)
 
 
 @native_test

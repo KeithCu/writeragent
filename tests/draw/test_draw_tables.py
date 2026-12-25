@@ -13,7 +13,6 @@ from plugin.draw.tables import (
     get_draw_cells,
     insert_draw_table,
     list_draw_tables,
-    manage_draw_structure,
     parse_a1,
     _ensure_table_dims,
 )
@@ -500,67 +499,3 @@ def test_iter_table_shapes_name_reraises_disposed():
     type(shape).Name = property(lambda self: (_ for _ in ()).throw(DisposedException("closed")))
     with pytest.raises(DisposedException):
         iter_table_shapes(_doc_with_table_shape(shape))
-
-
-def test_manage_draw_structure_copies_size_and_syncs_transformation():
-    class _SizedItem:
-        def __init__(self, size: int) -> None:
-            self.size = size
-
-        def getPropertyValue(self, name: str) -> int:
-            assert name == "Size"
-            return self.size
-
-        def setPropertyValue(self, name: str, value: int) -> None:
-            assert name == "Size"
-            self.size = value
-
-    class _SizedBand:
-        def __init__(self, sizes: list[int]) -> None:
-            self.items = [_SizedItem(s) for s in sizes]
-
-        def getCount(self) -> int:
-            return len(self.items)
-
-        def getByIndex(self, idx: int) -> _SizedItem:
-            return self.items[idx]
-
-        def insertByIndex(self, idx: int, count: int) -> None:
-            for offset in range(count):
-                self.items.insert(idx + offset, _SizedItem(0))
-
-        def removeByIndex(self, idx: int, count: int) -> None:
-            del self.items[idx : idx + count]
-
-    class _Model:
-        def __init__(self, rows: list[int], cols: list[int]) -> None:
-            self._rows = _SizedBand(rows)
-            self._cols = _SizedBand(cols)
-
-        def getRows(self) -> _SizedBand:
-            return self._rows
-
-        def getColumns(self) -> _SizedBand:
-            return self._cols
-
-    model = _Model([3000, 3000], [7000, 7000, 7000])
-    # Simulate TableRow::setFastPropertyValue layout cache: first Transformation write
-    # triggers re-layout to the final height, second write commits it.
-    transforms = iter([(21000, 6962), (21000, 9000), (21000, 9000), (21000, 9000)])
-    shape = MagicMock()
-    shape.getPropertyValue.side_effect = lambda name: next(transforms) if name == "Transformation" else None
-
-    doc = MagicMock()
-    assert manage_draw_structure(doc, {"model": model, "shape": shape}, "insert", "row", 1) == (3, 3)
-    assert [r.size for r in model.getRows().items] == [3000, 3000, 3000]
-    assert [c.args for c in shape.setPropertyValue.call_args_list] == [
-        ("Transformation", (21000, 6962)),
-        ("Transformation", (21000, 9000)),
-    ]
-
-    shape.setPropertyValue.reset_mock()
-    del_transforms = iter([(14000, 9000), (14000, 9000)])
-    shape.getPropertyValue.side_effect = lambda name: next(del_transforms) if name == "Transformation" else None
-    assert manage_draw_structure(doc, {"model": model, "shape": shape}, "delete", "column", 2) == (3, 2)
-    assert [c.size for c in model.getColumns().items] == [7000, 7000]
-    assert [c.args for c in shape.setPropertyValue.call_args_list] == [("Transformation", (14000, 9000))]

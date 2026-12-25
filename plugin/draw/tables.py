@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, page_size
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
@@ -274,6 +274,11 @@ def _sync_table_shape_geometry(shape: Any) -> None:
             break
 
 
+def _table_extent(shape: Any, axis_arg: str) -> int:
+    trans = shape.getPropertyValue("Transformation")
+    return round(trans.Line2.Column2 if axis_arg == "row" else trans.Line1.Column1)
+
+
 def manage_draw_structure(
     doc: Any,
     entry: dict[str, Any],
@@ -286,17 +291,27 @@ def manage_draw_structure(
     shape = entry["shape"]
     if action == "insert":
         undo_label = _("WriterAgent: Insert row") if axis_arg == "row" else _("WriterAgent: Insert column")
+        # Group insert and Size write so undo does not leave a second unnamed step.
         with WriterCompoundUndo(doc, undo_label):
+            before = _table_extent(shape, axis_arg)
             edit_table_band(band, action, idx, axis_arg)
-            if band.getCount() > 1:
-                # Match SvxTableController::InsertRows / InsertColumns
-                # (svx/source/table/tablecontroller.cxx:585-596, 694-700): copy the
-                # adjacent band's Size so the new row/column does not stay at 0
-                # (which OOXML export writes as h="0" / w="0").
-                ref_idx = idx - 1 if idx > 0 else 1
-                ref_size = band.getByIndex(ref_idx).getPropertyValue("Size")
-                if ref_size > 0:
-                    band.getByIndex(idx).setPropertyValue("Size", ref_size)
+            # Match SvxTableController::onInsert (svx/source/table/tablecontroller.cxx:523,
+            # 585-596, 694-700): copy the adjacent band's Size so the new row/column does
+            # not stay at 0 (which OOXML export writes as h="0" / w="0"), limited to the
+            # room left on the page while keeping at least LibreOffice's unsized minimum.
+            minimum = max(0, _table_extent(shape, axis_arg) - before)
+            ref_idx = idx - 1 if idx > 0 else 1
+            ref_size = band.getByIndex(ref_idx).getPropertyValue("Size")
+            dims = page_size(doc.getDrawPages().getByIndex(entry["page"]))
+            if dims is not None:
+                pos = shape.getPosition()
+                page_extent, position = (dims[1], pos.Y) if axis_arg == "row" else (dims[0], pos.X)
+                room = page_extent - position - before
+                target_size = max(minimum, min(ref_size, room))
+            else:
+                target_size = max(minimum, ref_size)
+            if target_size > 0:
+                band.getByIndex(idx).setPropertyValue("Size", target_size)
             _sync_table_shape_geometry(shape)
     else:
         edit_table_band(band, action, idx, axis_arg)

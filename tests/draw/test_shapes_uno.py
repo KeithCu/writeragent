@@ -3155,7 +3155,9 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
     rect.setSize(Size(4000, 2500))
     rect.Name = "FillTarget"
 
-    edited = upsert.execute(tctx, action="edit", page=0, name="FillTarget", fill_color="#CC3300")
+    edited = upsert.execute(
+        tctx, action="edit", page=0, name="FillTarget", fill_color="#CC3300", line_color="#0055AA"
+    )
     assert edited.get("status") == "ok", edited
 
     cleared = upsert.execute(
@@ -3179,6 +3181,7 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
             rshapes = [rpage.getByIndex(i) for i in range(rpage.getCount())]
             by_name = {s.Name: s for s in rshapes}
             assert by_name["FillTarget"].getPropertyValue("FillColor") == 0xCC3300
+            assert by_name["FillTarget"].getPropertyValue("LineColor") == 0x0055AA
             assert by_name["NoFillBox"].getPropertyValue("FillStyle") == uno.Enum("com.sun.star.drawing.FillStyle", "NONE")
             assert by_name["ColoredLine"].getPropertyValue("LineColor") == 0x0055AA
         finally:

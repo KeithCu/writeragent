@@ -31,7 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, has_uno_property, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -690,8 +690,7 @@ def _clear_complex_color(shape: Any, prop_name: str) -> None:
     (oox/source/export/drawingml.cxx:DrawingML::WriteSolidFill / WriteOutline) writes
     the stale theme colour unless the complex colour is cleared.
     """
-    info = shape.getPropertySetInfo()
-    if info is not None and info.hasPropertyByName(prop_name) is True:
+    if has_uno_property(shape, prop_name):
         uno.invoke(
             shape,
             "setPropertyValue",
