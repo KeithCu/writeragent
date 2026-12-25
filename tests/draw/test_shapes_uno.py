@@ -3252,11 +3252,17 @@ def test_shape_create_undo_follows_shape_after_fallback_front_slide_insert_uno(c
 
     assert "MovedShape" in _names_on(1)
     assert "MovedShape" not in _names_on(0)
+    count0_after_add = pages.getByIndex(0).getCount()
+    count1_after_add = pages.getByIndex(1).getCount()
 
     um.undo()
+    assert pages.getByIndex(1).getCount() == count1_after_add - 1
+    assert pages.getByIndex(0).getCount() == count0_after_add
     assert "MovedShape" not in _names_on(1)
     assert "MovedShape" not in _names_on(0)
 
     um.redo()
+    assert pages.getByIndex(1).getCount() == count1_after_add
+    assert pages.getByIndex(0).getCount() == count0_after_add
     assert "MovedShape" in _names_on(1)
     assert "MovedShape" not in _names_on(0)
