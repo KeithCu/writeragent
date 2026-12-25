@@ -49,7 +49,7 @@ from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, final
 
 from . import _gates
-from ._gates import CodeTimeout, ExecutionTimeoutError, InterpreterError, truncate_content
+from ._gates import CodeError, CodeTimeout, ExecutionTimeoutError, InterpreterError, truncate_content
 from ._modules import BASE_BUILTIN_MODULES
 from ._validate import _MAX_CACHED_SOURCE_CHARS, TOO_DEEPLY_NESTED, get_hot_entry, rejection_lineno
 from .policy import Policy, SandboxPolicy, active_host, active_policy, applied
@@ -736,7 +736,7 @@ class Runner:
         self._next_look: float | None = None
         self._watchdog: threading.Thread | None = None
         self._guard_sets: OrderedDict[Any, _Guards] = OrderedDict()
-        # A script that ran past its limit on the fallback thread: its future, the seconds to wait for it, its pool.
+        # A script left running on the fallback thread: its future, the seconds to wait for it, its pool.
         self._pending: tuple[Future[Any], float, ThreadPoolExecutor] | None = None
         # What ``drain`` calls once that script has ended.
         self._when_drained: Callable[[], Any] | None = None
@@ -803,14 +803,16 @@ class Runner:
         if it would look too late.
         """
         self._deadline = deadline
-        if self._watchdog is None:
+        # A forked child inherits the slot but not the thread.
+        if self._watchdog is None or not self._watchdog.is_alive():
             # Scripts run outside the LibreOffice process, so there is no UNO object this thread could touch.
             watchdog = threading.Thread(target=self._watch, name="py-time-limit", daemon=True)  # nosemgrep: raw-uno-thread-ban
             watchdog.start()
             # Set after the start, which can fail: a slot holding a thread that never ran would leave every later run unwatched.
             self._watchdog = watchdog
         elif self._next_look is None or self._next_look > deadline:
-            self._changed.notify()
+            # All, because in a forked child the parent's watchdog is still listed as the first waiter.
+            self._changed.notify_all()
 
     def _watch(self) -> None:
         with self._changed:
@@ -821,7 +823,8 @@ class Runner:
                     self.expire()
                     break
                 self._next_look = self._deadline
-                self._changed.wait(self._deadline - now)
+                # A longer wait, such as for an infinite limit, is an OverflowError.
+                self._changed.wait(min(self._deadline - now, threading.TIMEOUT_MAX))
             self._next_look = None
             self._watchdog = None
 
@@ -879,22 +882,28 @@ class Runner:
 
         The thread runs in a copy of the caller's context, so the policy and the embedding application's
         context variables hold there too. It cannot be killed: the deadline check stops Python code, but a
-        blocked C call runs until it returns.
+        blocked C call runs until it returns. A Ctrl-C that ends the wait abandons a script that is still running.
         """
         pool = ThreadPoolExecutor(max_workers=1)
         future: Future[Any] = pool.submit(copy_context().run, func)
-        timed_out = False
+        # The grace has to exceed the usual overrun of a script that does stop, such as a time.sleep slightly
+        # over the limit. With exactly timeout_seconds it would race that script and report it as stuck.
+        left_running = (future, min(max(float(timeout_seconds), 0.0) + 2.0, threading.TIMEOUT_MAX), pool)
         try:
-            return future.result(timeout=timeout_seconds)
+            result = future.result(timeout=min(timeout_seconds, threading.TIMEOUT_MAX))
         except FuturesTimeoutError:
-            timed_out = True
-            # The grace has to exceed the usual overrun of a script that does stop, such as a time.sleep slightly
-            # over the limit. With exactly timeout_seconds it would race that script and report it as stuck.
-            self._pending = (future, max(float(timeout_seconds), 0.0) + 2.0, pool)
+            self._pending = left_running
             raise ExecutionTimeoutError(_limit_message(timeout_seconds) if message is None else message)
-        finally:
-            if not timed_out:
-                pool.shutdown(wait=False, cancel_futures=True)
+        except BaseException:
+            # The script's own exception arrives here too, with the future done.
+            if future.done() or future.cancel():
+                pool.shutdown(wait=False)
+            else:
+                self._pending = left_running
+                self.abandon()
+            raise
+        pool.shutdown(wait=False)
+        return result
 
     def when_drained(self, func: Callable[[], Any]) -> None:
         """Have ``drain`` call *func* once the script left on the fallback thread has ended. Without such a script nothing happens."""
@@ -902,17 +911,15 @@ class Runner:
             self._when_drained = func
 
     def drain(self) -> bool:
-        """Wait for a script that ran past its limit on the fallback thread. True means that it is still running.
+        """Wait for a script left running on the fallback thread. True means that it is still running.
 
         Such a script cannot be stopped, so a worker process should exit. The wait is bounded, and there is
-        none when no script was left behind. When the script has ended, the function given to ``when_drained``
-        is called; it is dropped without a call when the script is still running.
+        none when no script was left behind. A script that is still running stays on record, so a later call
+        waits for it again. The call that finds it ended calls the function given to ``when_drained``.
         """
-        pending, self._pending = self._pending, None
-        when_drained, self._when_drained = self._when_drained, None
-        if pending is None:
+        if self._pending is None:
             return False
-        future, grace, pool = pending
+        future, grace, pool = self._pending
         try:
             # exception(), not result(): the timeout is already the outcome, so the script's own later error is not raised here.
             future.exception(timeout=grace)
@@ -920,6 +927,8 @@ class Runner:
             return True
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        self._pending = None
+        when_drained, self._when_drained = self._when_drained, None
         if when_drained is not None:
             when_drained()
         return False
@@ -1889,6 +1898,9 @@ def evaluate(
     if runner.active and runner.thread_ident != threading.get_ident():
         # Taken for a library of the running script, this one would write its names and value into that script's state.
         raise InterpreterError("Another thread is running a script on this runner. Give each thread its own Runner.")
+    # Before the validation, so that a refused script does not leave the prints of the previous one in the state.
+    printed = _gates.PrintContainer(max_length=max_print_outputs_length)
+    state[_gates._PRINT_OUTPUTS_KEY] = printed
     hot = get_hot_entry(code, authorized_imports, EXTRA_SYNTAX)
     if hot.error is not None:
         raise _rejection(hot.error, code, filename)
@@ -1897,8 +1909,6 @@ def evaluate(
 
     static_tools = {**static_tools, "print": _gates._sandboxed_print}
     guards = runner.guards_for(static_tools, authorized_imports)
-    printed = _gates.PrintContainer(max_length=max_print_outputs_length)
-    state[_gates._PRINT_OUTPUTS_KEY] = printed
 
     names = {**guards.builtins, **custom_tools, **guards.tools}
     if script_builtins is None:
@@ -2026,7 +2036,6 @@ class CompiledPythonExecutor:
         self.runner: Runner = Runner() if runner is None else runner
         self.custom_tools: dict[str, Any] = {}
         self.state: dict[Any, Any] = {"__name__": "__main__"}
-        self.logs: str = ""
         self.max_print_outputs_length: int = (
             _gates.DEFAULT_MAX_LEN_OUTPUT if max_print_outputs_length is None else max_print_outputs_length
         )
@@ -2042,8 +2051,7 @@ class CompiledPythonExecutor:
 
     def __call__(self, code_action: str, filename: str = _gates.USER_CODE_FILE) -> _gates.CodeOutput:
         output = self.evaluate(code_action, self.state, filename)
-        self.logs = _gates.print_outputs_from_state(self.state)
-        return _gates.CodeOutput(output=output, logs=self.logs, is_final_answer=False)
+        return _gates.CodeOutput(output=output, logs=_gates.print_outputs_from_state(self.state), is_final_answer=False)
 
     def send_variables(self, variables: dict[str, Any]) -> None:
         self.state.update(variables)
@@ -2081,10 +2089,21 @@ audit_window: Callable[[Policy], contextlib.AbstractContextManager[None]] | None
 
 @dataclasses.dataclass(frozen=True)
 class Result:
-    """What a run gave: the value of its last statement and what it printed."""
+    """What a run gave: the value of its last statement and what it printed.
+
+    The run's deadline stays armed after the run. Call a function or a method of *value* that the script
+    defined inside ``Executor.time_limited``; outside it, the call fails once that deadline has passed.
+    """
 
     value: Any
     stdout: str
+
+
+def _code_timeout(exc: ExecutionTimeoutError, user_traceback: str) -> CodeTimeout:
+    """The public error for *exc*, which is no ``Exception`` so that a script cannot catch it by accident."""
+    error = CodeTimeout(str(exc))
+    error.user_traceback = user_traceback
+    return error
 
 
 class Executor:
@@ -2094,12 +2113,13 @@ class Executor:
     *interrupt* chooses how a time limit stops a script:
     - ``"none"`` (default): deadline flag checked at loop, function, statement and tool boundaries; leaves ``SIGALRM`` alone and works on any thread.
     - ``"signal"``: arms ``SIGALRM`` on the main thread (falls back to a worker thread elsewhere); requires a whole number of seconds >= 1, otherwise ``run`` raises a plain ``TypeError`` (not ``CodeError``). With ``"signal"``, a *deadline* is checked by the flag only and no alarm is armed for it.
-    - ``"thread"``: runs each call on a worker thread and stops waiting at the limit (*timeout* or *deadline*); a blocked C call may keep running until ``runner.drain()``.
+    - ``"thread"``: runs each call on a worker thread, where a blocked C call cannot be stopped at the limit (*timeout* or *deadline*). By default ``run`` then waits for the script once more, for the same time plus 2 seconds, before it raises ``CodeTimeout``. With ``Runner(drain_on_timeout=False)`` it raises at the limit and the caller calls ``runner.drain()``. Until a script that is still running has ended, the runner refuses the next one.
 
     *deadline* on ``run`` is a ``time.monotonic()`` timestamp that replaces *timeout* for that run.
     *require_audit* refuses construction with ``RuntimeError`` unless ``audit.install()`` has been called.
     A nested or concurrent call to ``run`` on the same executor is refused; run the inner script on
-    a second ``Executor`` that shares ``runner``.
+    a second ``Executor`` that shares ``runner``. The inner script runs on the outer one's time: its own
+    *timeout*, *interrupt* and *deadline* are ignored.
     """
 
     policy: Policy
@@ -2147,7 +2167,11 @@ class Executor:
         filename: str = _gates.USER_CODE_FILE,
         deadline: float | None = None,
     ) -> Result:
-        """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text."""
+        """Run *code* in ``self.state`` under ``self.policy`` and return its value and printed text.
+
+        A failure raises ``CodeError``, also for a ``SystemExit`` in the script, and a passed limit raises
+        ``CodeTimeout``. Other exceptions that are no ``Exception``, such as ``KeyboardInterrupt``, come out unchanged.
+        """
         if not self._run_lock.acquire(blocking=False):
             raise InterpreterError(
                 "This executor is already running a script. Run the inner script on a second Executor that shares its runner."
@@ -2162,30 +2186,48 @@ class Executor:
                 self.state.update(variables)
             opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
             with opened, applied(self.policy):
-                value = evaluate(
-                    code,
-                    static_tools=static_tools,
-                    custom_tools={},
-                    state=self.state,
-                    authorized_imports=[],
-                    max_print_outputs_length=self.max_stdout,
-                    timeout_seconds=None if deadline is not None else self.timeout,
-                    filename=filename,
-                    script_builtins=self._script_builtins,
-                    deadline=deadline,
-                    runner=self.runner,
-                    interrupt=self.interrupt,
-                )
+                try:
+                    value = evaluate(
+                        code,
+                        static_tools=static_tools,
+                        custom_tools={},
+                        state=self.state,
+                        authorized_imports=[],
+                        max_print_outputs_length=self.max_stdout,
+                        timeout_seconds=None if deadline is not None else self.timeout,
+                        filename=filename,
+                        script_builtins=self._script_builtins,
+                        deadline=deadline,
+                        runner=self.runner,
+                        interrupt=self.interrupt,
+                    )
+                except SystemExit as exc:
+                    # As a SystemExit it would end the embedding program. Its text can come from a script's own
+                    # __str__, so it is read under the policy, and a timeout there becomes a CodeTimeout below.
+                    error = CodeError(f"Code execution failed due to: SystemExit: {_safe_str(exc)}")
+                    error.user_traceback = _user_traceback(exc, code)
+                    raise error from None
         except ExecutionTimeoutError as exc:
-            error = CodeTimeout(str(exc))
-            error.user_traceback = exc.user_traceback
-            raise error from None
+            raise _code_timeout(exc, exc.user_traceback) from None
         finally:
             try:
                 stdout = self.stdout = str(self.state.pop(_gates._PRINT_OUTPUTS_KEY, ""))
             finally:
                 self._run_lock.release()
         return Result(value, stdout)
+
+    @contextlib.contextmanager
+    def time_limited(self, seconds: float) -> Generator[None]:
+        """Call a script's functions outside a run, under this executor's policy and for at most *seconds*.
+
+        Past the limit the block raises ``CodeTimeout``. Inside a run on the same runner, that run's deadline applies instead.
+        """
+        opened = contextlib.nullcontext() if audit_window is None else audit_window(self.policy)
+        try:
+            with opened, applied(self.policy), self.runner.time_limited(seconds):
+                yield
+        except ExecutionTimeoutError as exc:
+            raise _code_timeout(exc, _user_traceback(exc, "")) from None
 
 
 # A script holding one of these could change its own policy, authorized imports, or limits.

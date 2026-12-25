@@ -628,11 +628,8 @@ def test_injected_print_sep_end_file_unknown():
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
-    executor('print("a", "b", sep="-")')
-    assert executor.logs.endswith("a-b\n")
-
-    executor('print(1, 2, end="!")')
-    assert executor.logs.endswith("1 2!")
+    assert executor('print("a", "b", sep="-")').logs == "a-b\n"
+    assert executor('print(1, 2, end="!")').logs == "1 2!"
 
     with pytest.raises(InterpreterError) as exc_info:
         executor('print("foo", file="something")')
@@ -653,12 +650,10 @@ def f():
 p = print
 """)
 
-    executor("""
+    assert executor("""
 f()
 p("from p")
-""")
-    assert "from f" in executor.logs
-    assert "from p" in executor.logs
+""").logs == "from f\nfrom p\n"
 
     exec_a = CompiledPythonExecutor(additional_authorized_imports=[])
     exec_a.send_tools({})
@@ -671,9 +666,8 @@ def fn_a():
     exec_b = CompiledPythonExecutor(additional_authorized_imports=[])
     exec_b.send_tools({})
     exec_b.send_variables({"fn_b": fn_obj})
-    exec_b("fn_b()")
-    assert "hello from fn_a" in exec_b.logs
-    assert exec_a.logs == ""
+    assert exec_b("fn_b()").logs == "hello from fn_a\n"
+    assert _gates.print_outputs_from_state(exec_a.state) == ""
 
 
 def test_dotted_import_binding_xml():
@@ -1642,12 +1636,8 @@ def test_print_alias_and_map():
     executor = CompiledPythonExecutor(additional_authorized_imports=[])
     executor.send_tools({})
 
-    executor('p = print\np("alias_output")')
-    assert "alias_output" in executor.logs
-
-    executor('list(map(print, ["map_out1", "map_out2"]))')
-    assert "map_out1" in executor.logs
-    assert "map_out2" in executor.logs
+    assert executor('p = print\np("alias_output")').logs == "alias_output\n"
+    assert executor('list(map(print, ["map_out1", "map_out2"]))').logs == "map_out1\nmap_out2\n"
 
 
 def test_top_level_signals_and_with_cleanup():
@@ -2298,10 +2288,10 @@ def test_bounded_print_container_during_execution():
 for i in range(100):
     print(f"iter={i}")
 """
-    executor(code)
-    assert len(executor.logs) < 200
-    assert "truncated to stay below 80 characters" in executor.logs
-    assert "iter=99" in executor.logs
+    logs = executor(code).logs
+    assert len(logs) < 200
+    assert "truncated to stay below 80 characters" in logs
+    assert "iter=99" in logs
 
 
 def test_cpython_divergences():
