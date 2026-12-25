@@ -31,7 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic, has_uno_property, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -681,23 +681,6 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
-def _clear_complex_color(shape: Any, prop_name: str) -> None:
-    """Clear a theme ComplexColor property so OOXML export writes the updated RGB colour.
-
-    Default Impress shapes inherit theme FillComplexColor and LineComplexColor from
-    the default drawing style (sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates);
-    XColorItem::PutValue keeps them when FillColor or LineColor is set, and OOXML export
-    (oox/source/export/drawingml.cxx:DrawingML::WriteSolidFill / WriteOutline) writes
-    the stale theme colour unless the complex colour is cleared.
-    """
-    if has_uno_property(shape, prop_name):
-        uno.invoke(
-            shape,
-            "setPropertyValue",
-            cast("Any", (prop_name, uno_any("com.sun.star.util.XComplexColor", None))),
-        )
-
-
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -742,7 +725,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
 
                 def _apply_fill_color() -> None:
                     shape.setPropertyValue("LineColor" if is_line else "FillColor", color)
-                    _clear_complex_color(shape, "LineComplexColor" if is_line else "FillComplexColor")
+                    clear_complex_color(shape, "LineComplexColor" if is_line else "FillComplexColor")
 
                 _try(failed_props, "fill_color", _apply_fill_color)
 
@@ -813,7 +796,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
 
             def _apply_line_color() -> None:
                 shape.setPropertyValue("LineColor", color)
-                _clear_complex_color(shape, "LineComplexColor")
+                clear_complex_color(shape, "LineComplexColor")
 
             _try(failed_props, "line_color", _apply_line_color)
 

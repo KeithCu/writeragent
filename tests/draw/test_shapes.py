@@ -1099,8 +1099,8 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
 
     with (
         patch("plugin.draw.shapes._drawing_enum", side_effect=lambda enum_name, member: (enum_name, member)),
-        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
-        patch("plugin.draw.shapes.uno_any", side_effect=lambda t, v: ("any", t, v)),
+        patch("plugin.doc.visual_helpers.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.doc.visual_helpers.uno_any", side_effect=lambda t, v: ("any", t, v)),
     ):
         rect = _make_shape("com.sun.star.drawing.RectangleShape", complex_props=frozenset({"FillComplexColor"}))
         assert _apply_shape_properties(rect, {"fill_color": "#CC3300"}) == []
