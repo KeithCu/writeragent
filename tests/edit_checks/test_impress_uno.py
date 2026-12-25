@@ -13,7 +13,6 @@ from typing import Any
 
 from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.core import CheckName, Failure, check_edits, classify_known_failures, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_ACTIONS,
@@ -33,11 +32,12 @@ from tests.edit_checks.impress import (
     TABLE_DELETE_COL,
     build_basic_draw,
     build_basic_impress,
+    guard_page_comment_mutations,
     impress_differences,
     impress_odp_save_snapshots,
     impress_save_differences,
     impress_snapshot,
-    release_held_shapes,
+    open_draw_doc,
     slide_name_norm,
 )
 from tests.edit_checks.impress_faults import IMPRESS_PLANTED_FAULTS
@@ -226,11 +226,8 @@ def _assert_basic_impress_snapshot(snap: ImpressSnap) -> None:
 @native_test(timeout=120)
 def test_impress_actions_uno(ctx: Any) -> None:
     """All starter Impress edits pass every check (modulo IMPRESS_KNOWN_FAILURES) on the basic document."""
-    with TestingFactory.native_doc(ctx, doc_type="impress") as doc:
-        try:
-            baseline = _run_impress_baseline(ctx, doc)
-        finally:
-            release_held_shapes(doc)
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
+        baseline = _run_impress_baseline(ctx, doc)
 
     _assert_basic_impress_snapshot(baseline.base_open)
     problems = classify_known_failures(baseline.ran_names, baseline.all_failures, IMPRESS_KNOWN_FAILURES)
@@ -240,53 +237,52 @@ def test_impress_actions_uno(ctx: Any) -> None:
 @native_test(timeout=120)
 def test_impress_planted_faults_uno(ctx: Any) -> None:
     """Each Impress planted fault is caught by its expected check, and its base action passes that check cleanly."""
-    with TestingFactory.native_doc(ctx, doc_type="impress") as doc:
-        try:
-            cached = _IMPRESS_CACHE.get(id(ctx))
-            if cached is None:
-                baseline = _run_impress_baseline(ctx, doc)
-                base_saved = baseline.base_saved
-                failures_by_action = baseline.failures_by_action
-                needs_rebuild = baseline.needs_rebuild
-            else:
-                _base_open, base_saved, failures_by_action = cached
-                build_basic_impress(ctx, doc)
-                needs_rebuild = False
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
+        cached = _IMPRESS_CACHE.get(id(ctx))
+        if cached is None:
+            baseline = _run_impress_baseline(ctx, doc)
+            base_saved = baseline.base_saved
+            failures_by_action = baseline.failures_by_action
+            needs_rebuild = baseline.needs_rebuild
+        else:
+            _base_open, base_saved, failures_by_action = cached
+            build_basic_impress(ctx, doc)
+            needs_rebuild = False
 
-            fault_problems: list[str] = []
-            for fault in IMPRESS_PLANTED_FAULTS:
-                base_fails = failures_by_action[fault.action.name]
-                base_unexpected = classify_known_failures([fault.action.name], base_fails, IMPRESS_KNOWN_FAILURES)
-                if base_unexpected:
-                    fault_problems.append(f"{fault.name} base action had unexpected failures:\n" + "\n".join(base_unexpected))
-                    continue
-                base_checks = {f.check for f in base_fails}
-                if base_checks & fault.caught_by:
-                    fault_problems.append(
-                        f"{fault.name} base action {fault.action.name} already failed {sorted(base_checks & fault.caught_by)} without fault"
-                    )
-                    continue
-
-                if needs_rebuild:
-                    build_basic_impress(ctx, doc)
-                else:
-                    doc.getUndoManager().clear()
-                failures = run_with_fault(
-                    ctx,
-                    doc,
-                    IMPRESS_APP,
-                    fault,
-                    seed=_SEED,
-                    initial_saved=base_saved,
+        fault_problems: list[str] = []
+        for fault in IMPRESS_PLANTED_FAULTS:
+            base_fails = failures_by_action[fault.action.name]
+            base_unexpected = classify_known_failures([fault.action.name], base_fails, IMPRESS_KNOWN_FAILURES)
+            if base_unexpected:
+                fault_problems.append(
+                    f"{fault.name} base action had unexpected failures:\n" + "\n".join(base_unexpected)
                 )
-                needs_rebuild = any(f.check in ("undo", "refused") for f in failures)
-                caught = {f.check for f in failures}
-                if not (caught & fault.caught_by):
-                    fault_problems.append(
-                        f"{fault.name}: expected {sorted(fault.caught_by)}, got {sorted(caught)} ({failures!r})"
-                    )
-        finally:
-            release_held_shapes(doc)
+                continue
+            base_checks = {f.check for f in base_fails}
+            if base_checks & fault.caught_by:
+                fault_problems.append(
+                    f"{fault.name} base action {fault.action.name} already failed {sorted(base_checks & fault.caught_by)} without fault"
+                )
+                continue
+
+            if needs_rebuild:
+                build_basic_impress(ctx, doc)
+            else:
+                doc.getUndoManager().clear()
+            failures = run_with_fault(
+                ctx,
+                doc,
+                IMPRESS_APP,
+                fault,
+                seed=_SEED,
+                initial_saved=base_saved,
+            )
+            needs_rebuild = any(f.check in ("undo", "refused") for f in failures)
+            caught = {f.check for f in failures}
+            if not (caught & fault.caught_by):
+                fault_problems.append(
+                    f"{fault.name}: expected {sorted(fault.caught_by)}, got {sorted(caught)} ({failures!r})"
+                )
 
     assert not fault_problems, "Impress planted fault failures:\n" + "\n".join(fault_problems)
 
@@ -294,37 +290,34 @@ def test_impress_planted_faults_uno(ctx: Any) -> None:
 @native_test(timeout=120)
 def test_draw_actions_uno(ctx: Any) -> None:
     """All Draw-supported edits pass every check (modulo DRAW_KNOWN_FAILURES) on a small Draw document."""
-    with TestingFactory.native_doc(ctx, doc_type="draw") as doc:
-        try:
-            build_basic_draw(ctx, doc)
-            base_open = impress_snapshot(doc)
-            base_saved = DRAW_APP.save_snapshots(ctx, doc)
-            all_failures: list[Failure] = []
-            ran_names: list[str] = []
-            needs_rebuild = False
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+        build_basic_draw(ctx, doc)
+        base_open = impress_snapshot(doc)
+        base_saved = DRAW_APP.save_snapshots(ctx, doc)
+        all_failures: list[Failure] = []
+        ran_names: list[str] = []
+        needs_rebuild = False
 
-            for action in DRAW_ACTIONS:
-                if needs_rebuild:
-                    build_basic_draw(ctx, doc)
-                else:
-                    doc.getUndoManager().clear()
-                assert action.make(base_open, random.Random(_SEED)) is not None, (
-                    f"{action.name}.make() returned None on the basic Draw document"
-                )
-                ran_names.append(action.name)
-                act_failures = check_edits(
-                    ctx,
-                    doc,
-                    DRAW_APP,
-                    [action],
-                    seed=_SEED,
-                    initial_saved=base_saved,
-                    check_save=action.name in _DRAW_SAVE_ACTIONS,
-                )
-                all_failures.extend(act_failures)
-                needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
-        finally:
-            release_held_shapes(doc)
+        for action in DRAW_ACTIONS:
+            if needs_rebuild:
+                build_basic_draw(ctx, doc)
+            else:
+                doc.getUndoManager().clear()
+            assert action.make(base_open, random.Random(_SEED)) is not None, (
+                f"{action.name}.make() returned None on the basic Draw document"
+            )
+            ran_names.append(action.name)
+            act_failures = check_edits(
+                ctx,
+                doc,
+                DRAW_APP,
+                [action],
+                seed=_SEED,
+                initial_saved=base_saved,
+                check_save=action.name in _DRAW_SAVE_ACTIONS,
+            )
+            all_failures.extend(act_failures)
+            needs_rebuild = any(f.check in ("undo", "refused") for f in act_failures)
 
     problems = classify_known_failures(ran_names, all_failures, DRAW_KNOWN_FAILURES)
     assert not problems, "Draw edit-check failures:\n" + "\n\n".join(problems)
@@ -551,6 +544,25 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
     f6["slides"][0]["shapes"] = []
     f6["slides"][1]["notes"] = "junk"
     assert impress_save_differences([b, a6], two(), f6) != []
+    # Added shape or added slide losing a key on save must be reported (not skipped as stripped).
+    a_tbl = copy.deepcopy(b)
+    a_tbl["slides"][0]["shapes"].append(
+        _pure_shape(
+            "TableShape",
+            "T",
+            fill_color=None,
+            table={"rows": 1, "cols": 1, "cells": [["A"]], "merged": []},
+            page_index=2,
+        )
+    )
+    f_tbl = copy.deepcopy(a_tbl)
+    del f_tbl["slides"][0]["shapes"][2]["table"]
+    assert impress_save_differences([b, a_tbl], two(), f_tbl) != []
+    a_add_slide = copy.deepcopy(b)
+    a_add_slide["slides"].append(_pure_slide("Added", notes="Keep me"))
+    f_add_slide = copy.deepcopy(a_add_slide)
+    del f_add_slide["slides"][2]["notes"]
+    assert impress_save_differences([b, a_add_slide], two(), f_add_slide) != []
 
     # Tightened landed checks (L1-L4, C1-C5).
     rng = random.Random(0)

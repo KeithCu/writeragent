@@ -13,14 +13,17 @@ import math
 import os
 import random
 import struct
+import sys
 import tempfile
 import threading
 import time
 import zlib
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
+from unittest.mock import patch
 
 import uno
 import unohelper
@@ -28,10 +31,14 @@ from com.sun.star.awt import Point, Size, XCallback
 from com.sun.star.beans import UnknownPropertyException
 
 from plugin.calc.charts import is_chart_clsid
+from plugin.draw import comments as _draw_comments
 from plugin.draw.bridge import notes_text, set_notes_text
 from plugin.draw.layouts import apply_slide_layout, layout_id
+from plugin.framework.blocking_wait import automatic_gc_suspended
+from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import create_property_value, enum_has_more, uno_same
 from plugin.tests.testing_utils import (
+    TestingFactory,
     close_draw_family_doc,
     settle_after_draw_family_close,
 )
@@ -71,12 +78,74 @@ def _run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     heap under repeated rebuilds.
     """
     cb = _VclCallback(fn)
-    poster = ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", ctx)
+    raw_ctx = unwrap_uno(ctx)
+    poster = raw_ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", raw_ctx)
     poster.addCallback(cb, None)
     assert cb.done.wait(timeout=30.0), "AsyncCallback did not fire within 30s"
     if cb.exc is not None:
         raise cb.exc
     return cb.result
+
+
+@contextmanager
+def guard_page_comment_mutations(ctx: Any) -> Iterator[None]:
+    """Run ``plugin.draw.comments._run_page_comment_mutation`` on LibreOffice's VCL main thread.
+
+    When ``page_comment_add`` or ``page_comment_delete`` runs over URP from a native test,
+    ``SdGenericDrawPage::createAndInsertAnnotation`` / ``removeAnnotation``
+    (``sd/source/ui/unoidl/unopage.cxx:2530, 2540``) execute without ``SolarMutexGuard`` and race
+    VCL's ``UpdateTagsHdl``, causing random hangs or aborts. Marshaling only the mutation helper
+    keeps those comment UNO calls under SolarMutex without wrapping ``execute_tool`` (which
+    deadlocks).
+    """
+    orig = _draw_comments._run_page_comment_mutation
+
+    def _on_vcl(doc: Any, mutate: Callable[[], dict[str, Any] | None]) -> dict[str, Any] | None:
+        return _run_on_vcl_main(ctx, lambda: orig(doc, mutate))
+
+    with patch.object(_draw_comments, "_run_page_comment_mutation", _on_vcl):
+        yield
+
+
+@contextmanager
+def open_draw_doc(ctx: Any, doc_type: str) -> Iterator[Any]:
+    """Open a Draw or Impress native doc, closing it on VCL main on POSIX to avoid close-time SalAbort.
+
+    Closing a Draw/Impress document that ran annotation and slide mutations from a URP worker
+    thread intermittently aborts LibreOffice (``SalAbort``, ``soffice_exit=134``). Marshaling
+    ``doc.close(True)`` onto the VCL main thread after draining URP shape proxies serializes
+    ``DrawViewShell`` / ``AnnotationManagerImpl`` teardown with pending VCL events. On Windows,
+    delegates to ``TestingFactory.native_doc`` to keep its leftover-Writer skip logic intact.
+    """
+    if sys.platform == "win32":
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            try:
+                yield doc
+            finally:
+                release_held_shapes(doc)
+        return
+
+    doc = TestingFactory.create_native_doc(ctx, doc_type=doc_type, hidden=True)
+    body_exc: BaseException | None = None
+    try:
+        yield doc
+    except BaseException as exc:
+        body_exc = exc
+        raise
+    finally:
+        release_held_shapes(doc)
+        try:
+            doc.setModified(False)
+            gc.collect()
+            with automatic_gc_suspended():
+                time.sleep(0.15)
+                _run_on_vcl_main(ctx, lambda: doc.close(True))
+        except Exception:
+            if body_exc is None:
+                raise
+        finally:
+            doc = None
+            settle_after_draw_family_close()
 
 
 def _add_comment(ctx: Any, page: Any, author: str, text: str) -> None:
@@ -88,6 +157,7 @@ def _add_comment(ctx: Any, page: Any, author: str, text: str) -> None:
         ann.TextRange.setString(text)
 
     _run_on_vcl_main(ctx, _insert)
+
 
 _SAVE_POS_TOLERANCE = 3
 
@@ -182,7 +252,7 @@ def release_held_shapes(doc: Any) -> None:
     if _HELD_PROXIES.pop(id(doc), None):
         gc.collect()
         # Drain batched ~SvxShape releases on URP TID releasehack (binaryurp/source/bridge.cxx)
-        # before clearing undo or removing slides frees the underlying SdrObjects.
+        # before clearing undo, removing slides, or close(True) frees the underlying SdrObjects.
         time.sleep(0.15)
 
 
@@ -925,7 +995,7 @@ def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -
             if key == "page_index":
                 continue
             # Keys deliberately stripped from saved snapshots (e.g. .pptx slide name/master) are absent from both sb and sa.
-            if key not in sa and (sb is _MISSING or (isinstance(sb, dict) and key not in sb)):
+            if key not in sa and isinstance(sb, dict) and key not in sb:
                 continue
             _save_rule(
                 ob.get(key, _MISSING) if isinstance(ob, dict) else _MISSING,
@@ -1178,9 +1248,14 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     _run_on_vcl_main(ctx, _clear_annotations)
     doc.getUndoManager().clear()
     pages = doc.getDrawPages()
+    page0 = pages.getByIndex(0)
+    # Switch the active view to page0 before removing trailing slides; removing the
+    # currently viewed slide via XDrawPages.remove aborts later close(True) (soffice_exit=134).
+    controller = doc.getCurrentController()
+    if controller is not None:
+        controller.setCurrentPage(page0)
     while int(pages.getCount()) > 1:
         pages.remove(pages.getByIndex(int(pages.getCount()) - 1))
-    page0 = pages.getByIndex(0)
     while int(page0.getCount()) > 0:
         page0.remove(page0.getByIndex(int(page0.getCount()) - 1))
     masters = doc.getMasterPages()
@@ -1808,6 +1883,7 @@ def _make_shape_fill(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap
     if not candidates:
         return None
     s_idx, sh_idx, shp = candidates[0]
+
     def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
         b_fill = before["slides"][s_idx]["shapes"][sh_idx]["fill"]
         a_fill = after["slides"][s_idx]["shapes"][sh_idx]["fill"]
@@ -1851,6 +1927,7 @@ def _make_shape_text(view: ImpressSnap, rng: random.Random) -> Call[ImpressSnap,
         return None
     s_idx, sh_idx, shp = candidates[0]
     new_text = f"Updated label {rng.randrange(100, 999)}"
+
     def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
         b_paras = before["slides"][s_idx]["shapes"][sh_idx].get("text") or []
         a_shp = after["slides"][s_idx]["shapes"][sh_idx]

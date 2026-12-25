@@ -12,17 +12,18 @@ from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.draw.bridge import DrawBridge, set_notes_text
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, get_ctx
 from tests.edit_checks.core import PlantedFault
 from tests.edit_checks.impress import (
     ImpressAllowed,
     ImpressSnap,
-    PAGE_COMMENT_ADD,
     SHAPE_MOVE,
     SHAPE_RENAME,
+    SHAPE_TEXT,
     SLIDE_DELETE,
     SLIDE_SET_NOTES,
     TABLE_SET_CELL,
+    _run_on_vcl_main,
 )
 
 
@@ -106,23 +107,27 @@ def fault_comment_stays_behind_on_move(doc: Any) -> None:
     ``test_impress_allowances_save_jitter_and_action_guards_uno`` in ``test_impress_uno.py`` directly
     verifies that the ``deck_op="move"`` rule catches a comment stranded on its old slide.
     """
-    with UndoLock(doc, hide=True):
-        pages = doc.getDrawPages()
-        src = pages.getByIndex(0)
-        dst = pages.getByIndex(1)
-        aenum = src.createAnnotationEnumeration()
-        anns: list[Any] = []
-        while enum_has_more(aenum):
-            anns.append(aenum.nextElement())
-        if not anns:
-            raise AssertionError("slide 0 has no comment to leave behind")
-        ann = anns[0]
-        author = str(ann.Author or "")
-        text = str(ann.TextRange.getString() or "")
-        src.removeAnnotation(ann)
-        stray = dst.createAndInsertAnnotation()
-        stray.Author = author
-        stray.TextRange.setString(text)
+
+    def _move_comment() -> None:
+        with UndoLock(doc, hide=True):
+            pages = doc.getDrawPages()
+            src = pages.getByIndex(0)
+            dst = pages.getByIndex(1)
+            aenum = src.createAnnotationEnumeration()
+            anns: list[Any] = []
+            while enum_has_more(aenum):
+                anns.append(aenum.nextElement())
+            if not anns:
+                raise AssertionError("slide 0 has no comment to leave behind")
+            ann = anns[0]
+            author = str(ann.Author or "")
+            text = str(ann.TextRange.getString() or "")
+            src.removeAnnotation(ann)
+            stray = dst.createAndInsertAnnotation()
+            stray.Author = author
+            stray.TextRange.setString(text)
+
+    _run_on_vcl_main(get_ctx(), _move_comment)
 
 
 def fault_two_slides_swap(doc: Any) -> None:
@@ -189,15 +194,15 @@ IMPRESS_PLANTED_FAULTS: tuple[PlantedFault[ImpressSnap, ImpressAllowed], ...] = 
     PlantedFault("notes_land_on_next_slide", frozenset({"neighbours"}), SLIDE_SET_NOTES, fault_notes_land_on_next_slide),
     PlantedFault("comment_stays_behind_on_move", frozenset({"neighbours"}), SLIDE_DELETE, fault_comment_stays_behind_on_move),
     PlantedFault("two_slides_swap", frozenset({"neighbours"}), SHAPE_RENAME, fault_two_slides_swap),
-    PlantedFault("hidden_slide_shows", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_hidden_slide_shows),
-    PlantedFault("master_changes", frozenset({"neighbours"}), PAGE_COMMENT_ADD, fault_master_changes),
+    PlantedFault("hidden_slide_shows", frozenset({"neighbours"}), SHAPE_RENAME, fault_hidden_slide_shows),
+    PlantedFault("master_changes", frozenset({"neighbours"}), SHAPE_RENAME, fault_master_changes),
     PlantedFault("other_table_cell_changes", frozenset({"neighbours"}), TABLE_SET_CELL, fault_other_table_cell_changes),
     PlantedFault("group_loses_member", frozenset({"neighbours"}), SHAPE_RENAME, fault_group_loses_member),
-    PlantedFault("undo_cleared", frozenset({"undo"}), PAGE_COMMENT_ADD, fault_undo_cleared),
+    PlantedFault("undo_cleared", frozenset({"undo"}), SHAPE_RENAME, fault_undo_cleared),
     PlantedFault(
         "slide_gone_only_in_saved_file",
         frozenset({"save"}),
-        PAGE_COMMENT_ADD,
+        SHAPE_TEXT,
         fault_slide_gone_only_in_saved_file,
         on_save_only=True,
         restore=_restore_deleted_slide,
