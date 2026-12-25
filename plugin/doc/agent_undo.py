@@ -97,14 +97,19 @@ def undo_last_agent_edit(doc: Any) -> str:
     if current != record.after:
         return _("The document was edited since the last agent edit.")
     try:
+        prev_sorter_page: Any = None
+        restore_sorter: Any = None
         if is_impress(doc):
             # lazy: weight, only Impress needs the draw bridge.
-            from plugin.draw.bridge import show_first_slide_in_sorter
+            from plugin.draw.bridge import restore_slide_in_sorter, show_first_slide_in_sorter
 
-            show_first_slide_in_sorter(doc)
+            prev_sorter_page = show_first_slide_in_sorter(doc)
+            restore_sorter = restore_slide_in_sorter
         um = doc.getUndoManager()
         for _unused in range(record.steps):
             um.undo()
+        if restore_sorter is not None and prev_sorter_page is not None:
+            restore_sorter(doc, prev_sorter_page)
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("agent_undo: undo failed")

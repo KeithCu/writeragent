@@ -624,14 +624,19 @@ def _shape_types(page):
 
 @native_test
 def test_slide_add_is_one_undo_step_uno(ctx):
-    """insert_slide_with_undo records one step, restores deck on undo, and re-adds on redo."""
+    """insert_slide_with_undo records one step, keeps shape selection with activate=False, and round-trips undo/redo."""
     with open_draw_doc(ctx, "impress") as doc:
         pages = doc.getDrawPages()
         _rename(pages.getByIndex(0), "A")
         pages.insertNewByIndex(0)
         _rename(pages.getByIndex(1), "B")
+        marker = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        marker.setPosition(Point(1000, 1000))
+        marker.setSize(Size(2000, 1000))
+        pages.getByIndex(0).add(marker)
         controller = doc.getCurrentController()
         controller.setCurrentPage(pages.getByIndex(0))
+        controller.select(marker)
 
         um = doc.getUndoManager()
         um.clear()
@@ -643,6 +648,8 @@ def test_slide_add_is_one_undo_step_uno(ctx):
         assert _names(pages)[2] == "B"
         assert "TitleTextShape" in _shape_types(pages.getByIndex(1))
         assert uno_same(controller.getCurrentPage(), pages.getByIndex(0))
+        sel = controller.getSelection()
+        assert sel is not None and sel.getCount() == 1 and uno_same(sel.getByIndex(0), marker)
         titles = tuple(um.getAllUndoActionTitles() or ())
         assert len(titles) == 1, titles
 
@@ -795,3 +802,60 @@ def test_slide_set_layout_in_notes_view_leaves_notes_page_uno(ctx, doc):
         if _is_slide_sorter(controller):
             _settle_view_switch(ctx, controller, want_sorter=False)
         process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
+    """Native slide_add resets header/footer, transition, advance, and notes settings copied by CreatePage."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        src = pages.getByIndex(0)
+        assert _exec(
+            doc,
+            ctx,
+            "slide_set_header_footer",
+            {"page": 0, "footer": "Confidential", "page_number_visible": True, "date_time": "2026-12-25"},
+        ).get("status") == "ok"
+        assert _exec(
+            doc,
+            ctx,
+            "slide_set_transition",
+            {"page": 0, "effect": "dissolve", "speed": "slow", "duration": 5, "advance": "auto"},
+        ).get("status") == "ok"
+        src_notes = src.getNotesPage()
+        src_notes.setPropertyValue("HeaderText", "NotesHdr")
+        src_notes.setPropertyValue("FooterText", "NotesFtr")
+        src_notes.setPropertyValue("IsPageNumberVisible", True)
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        added = _exec(doc, ctx, "slide_add", {"layout": "title_only", "activate": False})
+        assert added.get("status") == "ok", added
+        assert pages.getCount() == 2
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+
+        def _assert_fresh(slide):
+            assert slide.getPropertyValue("FooterText") == ""
+            assert slide.getPropertyValue("IsFooterVisible") is True
+            assert slide.getPropertyValue("IsPageNumberVisible") is False
+            assert slide.getPropertyValue("DateTimeText") == ""
+            assert slide.getPropertyValue("DateTimeFormat") == 4
+            assert slide.getPropertyValue("Effect").value == "NONE"
+            assert slide.getPropertyValue("Speed").value == "MEDIUM"
+            assert slide.getPropertyValue("Change") == 0
+            assert slide.getPropertyValue("Duration") == 1
+            assert slide.getPropertyValue("HighResDuration") == 1.0
+            notes = slide.getNotesPage()
+            assert notes.getPropertyValue("HeaderText") == ""
+            assert notes.getPropertyValue("FooterText") == ""
+            assert notes.getPropertyValue("IsPageNumberVisible") is False
+
+        _assert_fresh(pages.getByIndex(1))
+
+        um.undo()
+        assert pages.getCount() == 1
+
+        um.redo()
+        assert pages.getCount() == 2
+        _assert_fresh(pages.getByIndex(1))
