@@ -20,7 +20,7 @@ from typing import Any, Callable, cast
 
 import numpy as np
 
-from plugin.contrib.compiled_python_executor._gates import InterpreterError
+from plugin.contrib.compiled_python_executor import CodeError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
@@ -168,12 +168,12 @@ __all__ = [
 
 def iferror(f: Callable[[], Any], alt: Any) -> Any:
     # NaN and Calc error tokens (#VALUE!, #REF!, …). A float-only check misses the tokens.
-    # Re-raise InterpreterError before the broad catch so sandbox refusals are not hidden.
+    # Re-raise CodeError before the broad catch so sandbox refusals are not hidden.
     val: Any = None
     try:
         val = f()
         failed = is_calc_error(cell_value(val))
-    except InterpreterError:
+    except CodeError:
         raise
     except Exception:
         failed = True
@@ -183,13 +183,13 @@ def iferror(f: Callable[[], Any], alt: Any) -> Any:
 def ifna(f: Callable[[], Any], alt: Any) -> Any:
     # Catches #N/A values and ValueError/TypeError/OverflowError from an #N/A operand
     # (e.g. np.int64 of a NaN or token, text + number, or a date built from INT_MIN).
-    # Same InterpreterError re-raise as iferror; IndexError is not caught because
+    # Same CodeError re-raise as iferror; IndexError is not caught because
     # translated INDEX and lookups use helpers that return error values.
     val: Any = None
     try:
         val = f()
         failed = isna(val)
-    except InterpreterError:
+    except CodeError:
         raise
     except CalcErrorValue as exc:
         if exc.token != "#N/A":
@@ -554,7 +554,7 @@ def iserror_raised(f: Callable[[], Any], kind: str) -> Any:
     """
     try:
         return f()
-    except InterpreterError:
+    except CodeError:
         raise
     except CalcErrorValue as exc:
         na = isna(exc.token)

@@ -176,7 +176,7 @@ Python loads **whole modules**. If a file is imported, the entire file ships in 
 
 Call chain:
 
-`PythonFunction.python()` → `execute_python_addin` → `calc_addin_data` / `payload_codec` → `run_code_in_user_venv` → `PythonWorkerManager` → `venv/worker_harness` → `venv/venv_sandbox` → `CompiledPythonExecutor`
+`PythonFunction.python()` → `execute_python_addin` → `calc_addin_data` / `payload_codec` → `run_code_in_user_venv` → `PythonWorkerManager` → `venv/worker_harness` → `venv/venv_sandbox` → `SandboxExecutor`
 
 Error display: `addin_values.py` uses `framework.errors.format_error_payload` plus a local `format_addin_error_for_display` so `=PY()` does **not** import `plugin.framework.client` (package init is now lazy HTTP/errors only, but the add-in still stays off that package).
 
@@ -253,7 +253,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | File | Role |
 |------|------|
 | [`plugin/scripting/venv/worker_harness.py`](../../plugin/scripting/venv/worker_harness.py) | Child stdin/stdout loop, trusted-action handler, heartbeat and result frames; debug-log lines masked by `log_redaction.RedactingFormatter`, each record opens and closes the file |
-| [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `CompiledPythonExecutor`, user-code sandbox |
+| [`plugin/scripting/venv/venv_sandbox.py`](../../plugin/scripting/venv/venv_sandbox.py) | `SandboxExecutor`, user-code sandbox |
 | [`plugin/scripting/venv/coerce.py`](../../plugin/scripting/venv/coerce.py) | Grid → DataFrame coercion |
 | [`plugin/scripting/venv/__init__.py`](../../plugin/scripting/venv/__init__.py) | Package |
 
@@ -262,7 +262,7 @@ A core OXT must **not** register `prompt_addin.py` / `prompt_function.py`. See [
 | File | Role |
 |------|------|
 | [`plugin/contrib/compiled_python_executor/audit.py`](../../plugin/contrib/compiled_python_executor/audit.py) | Process-wide `sys.addaudithook` backstop (`install()`, `window()`, subinterpreter guards) |
-| [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `Executor`, `Result`, `Runner`, and WriterAgent's `CompiledPythonExecutor` engine |
+| [`plugin/contrib/compiled_python_executor/executor.py`](../../plugin/contrib/compiled_python_executor/executor.py) | `Executor`, `Result`, `Runner`, and WriterAgent's `SandboxExecutor` engine |
 | [`plugin/contrib/compiled_python_executor/_rewrite.py`](../../plugin/contrib/compiled_python_executor/_rewrite.py) | The engine's syntax tree rewriter, which places the guards |
 | [`plugin/contrib/compiled_python_executor/_guards.py`](../../plugin/contrib/compiled_python_executor/_guards.py) | The engine's guards, which check each value that enters a script |
 | [`plugin/contrib/compiled_python_executor/policy.py`](../../plugin/contrib/compiled_python_executor/policy.py) | Blocklists, `SandboxPolicy`, `Host`, and public `Policy` / `Allow` / `Block` rules |
@@ -534,7 +534,7 @@ flowchart TB
 3. **Separate extension id** — `org.extension.librepy` in [`extension-core/`](../extension-core/). Add-in implementation name stays `org.extension.writeragent.PythonFunction` so `=PY()` formulas stay portable.
 4. **`doc_type.py` / `udprops.py` / `text_helpers.py` / `compound_undo.py`** — type detection, document properties, Writer text/path helpers, and compound undo context manager. `document_helpers.py` is WriterAgent-only and **must not re-export** those names.
 5. **`html_import.py` local-imports** — `styles` / `review_authors` stay local; optional `recorded_edit` via `ImportError`. Do not hoist.
-6. **Sandbox slimming** — `CompiledPythonExecutor.send_tools` takes a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
+6. **Sandbox slimming** — `SandboxExecutor.send_tools` takes a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
 7. **`pkgutil.extend_path`** in [`plugin/__init__.py`](../../plugin/__init__.py).
 8. **Slim bootstrap** — [`plugin/main_core.py`](../../plugin/main_core.py); `make build-core` / `deploy-core`. `deploy-core` removes WriterAgent (xor install).
 9. **`plugin.framework.client/__init__.py` is docstring-only** — no re-exports and no eager imports; callers import submodules directly. LibrePy and LibreHarper ship it without `llm_client` (do not import `llm_client` here). Embeddings stay in `plugin.embeddings`.

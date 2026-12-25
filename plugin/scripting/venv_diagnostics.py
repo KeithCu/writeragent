@@ -474,7 +474,7 @@ result = {'v': platform.python_version(), 'arch': platform.machine()}
 
 
 # NOTE for AI agents: _VERSION_PROBE_SCRIPT and _package_probe_script run in a
-# sandboxed CompiledPythonExecutor. Do NOT use dynamic execution primitives like
+# SandboxExecutor. Do NOT use dynamic execution primitives like
 # __import__(), eval(), or exec(). The sandbox rejects them with
 # InterpreterError. Use an explicit import statement inside try/except ImportError.
 # The one-shot subprocess scripts above this note use an explicit import

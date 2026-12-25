@@ -25,7 +25,7 @@ import plugin.scripting.calc_functions as calc
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.venv.calc_functions_util import CalcErrorValue, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
-from plugin.contrib.compiled_python_executor.executor import CompiledPythonExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 from plugin.scripting.venv.to_wire import to_wire
 
 _NAN = object()
@@ -689,7 +689,7 @@ def test_index_and_ifna_sandbox_interpreter_error():
     assert math.isnan(calc.index([1, 2], np.float64("nan")))
     assert calc.ifna(lambda: calc.index([1, 2], 9), "x") == "#REF!"
 
-    executor = CompiledPythonExecutor(additional_authorized_imports=[])
+    executor = SandboxExecutor(additional_authorized_imports=[])
     executor.send_variables({"calc": calc})
     with pytest.raises(InterpreterError):
         executor("calc.ifna(lambda: getattr(1, '__cl' + 'ass__'), 'alt')")

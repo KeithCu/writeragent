@@ -34,6 +34,10 @@ _PLACEHOLDER = f"\0{uuid.uuid4().hex}:"
 # builtins of compiled code, where a script would otherwise find them.
 _HIDDEN_NAMES = frozenset({"__builtins__", "__import__", "__build_class__", "__class__"})
 
+# Names a script may not bind. A function keeps its direct calls of ``super`` when a later cell runs, so the
+# name has to stay what it is.
+_UNBINDABLE_NAMES = frozenset({"__builtins__", "super"})
+
 
 @final
 class _Source:
@@ -61,11 +65,6 @@ class _Source:
 def _source_of(code: types.CodeType) -> _Source | None:
     consts = code.co_consts
     return consts[-1] if consts and type(consts[-1]) is _Source else None
-
-
-def is_script_code(code: types.CodeType) -> bool:
-    """Whether *code* was compiled from a script by this engine."""
-    return _source_of(code) is not None
 
 
 def script_policy(code: types.CodeType) -> SandboxPolicy | Policy | None:
@@ -126,6 +125,16 @@ def _shape(target: ast.expr | None) -> tuple[Any, ...]:
     return shapes
 
 
+def _is_flat_display(value: ast.expr, shape: tuple[Any, ...]) -> bool:
+    """Whether *value* is written as a tuple with one plain part for each plain target of *shape*, as in ``a, b = b, a``."""
+    return (
+        isinstance(value, ast.Tuple)
+        and len(value.elts) == len(shape)
+        and not any(shape)
+        and not any(isinstance(part, ast.Starred) for part in value.elts)
+    )
+
+
 @final
 class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
@@ -181,8 +190,7 @@ class _Rewriter(ast.NodeTransformer):
         return ast.If(self._call("expired", at=at), [ast.Expr(self._call("stop", at=at), **_at(at))], [], **_at(at))
 
     def _refuse_binding(self, name: str | None, node: ast.AST) -> None:
-        # A function keeps its direct calls of ``super`` when a later cell runs, so the name has to stay what it is.
-        if name in ("__builtins__", "super"):
+        if name in _UNBINDABLE_NAMES:
             raise _Refusal(node, f"Cannot assign to name '{name}'")
 
     def _refuse_tool(self, name: str | None, node: ast.AST) -> None:
@@ -286,10 +294,10 @@ class _Rewriter(ast.NodeTransformer):
         return self._call("check", node, at=node) if isinstance(node.ctx, ast.Load) else node
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
-        func = node.func
-        if isinstance(func, ast.Constant) and isinstance(func.value, str) and func.value.startswith(_PLACEHOLDER):
+        if self._is_kept_guard(node):
             self.generic_visit(node)
             return node
+        func = node.func
         node.args = [
             ast.Starred(self._call("items", self.visit(arg.value), self._constant((), arg), at=arg), arg.ctx, **_at(arg))
             if isinstance(arg, ast.Starred)
@@ -345,6 +353,8 @@ class _Rewriter(ast.NodeTransformer):
         node.value = self.visit(node.value)
         shapes = tuple(_shape(target) for target in node.targets)
         node.targets = [self.visit(target) for target in node.targets]
+        if len(shapes) == 1 and _is_flat_display(node.value, shapes[0]):
+            return node  # each part is bound as a plain assignment would bind it, so it needs no further check
         if len(shapes) == 1 and shapes[0]:
             node.value = self._call("unpack", node.value, self._constant(shapes[0], node), at=node.value)
         elif any(shapes):

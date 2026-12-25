@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from plugin.contrib.compiled_python_executor._gates import InterpreterError
+from plugin.contrib.compiled_python_executor import CodeError
 from plugin.scripting.calc_range import CalcRange
 
 from .calc_functions_util import (
@@ -1520,7 +1520,7 @@ def sum_scalar(value: Any, reference: bool = False) -> Any:
     if callable(value):
         try:
             value = value()
-        except InterpreterError:
+        except CodeError:
             raise
         except CalcErrorValue as exc:
             return error_nan(str(exc))
@@ -1829,7 +1829,7 @@ def switch(value: Any, *args: Any) -> Any:
     for i in range(0, len(args) - 1, 2):
         try:
             case = lazy_value(args[i])
-        except InterpreterError:
+        except CodeError:
             raise  # a sandbox refusal is not a formula error
         except Exception:
             # An empty case matches exactly the values 0 and "".

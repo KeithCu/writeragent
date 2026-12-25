@@ -12,7 +12,7 @@ standard-library wrappers that call ``open``, ``subprocess.Popen``, ``socket`` o
 internally reach the OS unless an audit hook watches the underlying events.
 
 The embedding application installs the hook once at startup by calling ``install()``. After that,
-``Executor.run`` opens an audit window automatically (and callers using ``CompiledPythonExecutor``
+``Executor.run`` opens an audit window automatically (and callers using ``SandboxExecutor``
 directly open one with ``window(policy)``). Outside any open window and any script-owned thread,
 the hook is inert.
 
