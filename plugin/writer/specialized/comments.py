@@ -214,10 +214,28 @@ class AddComment(ToolBase):
             parent = _annotation_or_error(ctx.doc, parent_name, comment_added=False)
             if isinstance(parent, dict):
                 return parent
-            try:
-                reply_name = _insert_annotation_reply(ctx.doc, parent, parent_name, content, author)
-            except _ReplyNotRegistered as exc:
-                return _reply_error(str(exc), parent_name, comment_added=False)
+            undo_title = next_agent_edit_undo_title()
+            reply_name = ""
+
+            def mutate_reply() -> dict[str, Any] | None:
+                nonlocal reply_name
+                try:
+                    reply_name = _insert_annotation_reply(ctx.doc, parent, parent_name, content, author)
+                except _ReplyNotRegistered as exc:
+                    return _reply_error(str(exc), parent_name, comment_added=False)
+                return None
+
+            err = commit_or_rollback_mutation(
+                ctx.doc,
+                undo_title,
+                mutate_reply,
+                what="this comment reply",
+                rollback_msg="Failed to add reply; the change was rolled back",
+                parent_name=parent_name,
+                comment_added=False,
+            )
+            if err is not None:
+                return err
             reply: dict[str, Any] = {
                 "status": "ok",
                 "message": "Reply added.",
@@ -262,18 +280,40 @@ class AddComment(ToolBase):
         match_text = found.getText()
         cursor = match_text.createTextCursorByRange(found.getStart())
         cursor.gotoRange(found.getEnd(), True)
-        match_text.insertTextContent(cursor, annotation, True)
-        names_after = _annotation_field_names(doc)
-        if len(names_after) <= len(names_before):
-            return self._tool_error(
-                "Comment insert did not register an annotation.",
-                top_level={
-                    "matched": True,
-                    "comment_added": False,
-                    "anchor_text": anchor_text or search_text,
-                    **mode.result_fields(),
-                },
-            )
+
+        # Spanning insertTextContent records two separate Writer undo steps ("Insert bookmark:
+        # __Annotation__..." and "Apply attributes"); wrap it into one step with a plain title.
+        undo_title = next_agent_edit_undo_title()
+        names_after: list[str] = []
+
+        def mutate_root() -> dict[str, Any] | None:
+            nonlocal names_after
+            match_text.insertTextContent(cursor, annotation, True)
+            names_after = _annotation_field_names(doc)
+            if len(names_after) <= len(names_before):
+                return self._tool_error(
+                    "Comment insert did not register an annotation.",
+                    top_level={
+                        "matched": True,
+                        "comment_added": False,
+                        "anchor_text": anchor_text or search_text,
+                    },
+                )
+            return None
+
+        insert_err = commit_or_rollback_mutation(
+            doc,
+            undo_title,
+            mutate_root,
+            what="this comment insert",
+            rollback_msg="Failed to add comment; the change was rolled back",
+            matched=True,
+            comment_added=False,
+            anchor_text=anchor_text or search_text,
+        )
+        if insert_err is not None:
+            mode.apply_result_fields(insert_err)
+            return insert_err
 
         prior = {n for n in names_before if n}
         new_name = next((n for n in names_after if n and n not in prior), "")
@@ -285,8 +325,8 @@ class AddComment(ToolBase):
             "comment_added": True,
             "anchor_text": anchor_text or search_text,
             "name": _annotation_name(annotation) or new_name,
-            **mode.result_fields(),
         }
+        mode.apply_result_fields(result)
         _flag_comment_write(result, doc, is_recording_changes(doc))
         # LibreOffice keeps the annotation when the insertion under it is rejected.
         if overlapping_redline_authors(doc, [found], "Insert"):
@@ -298,8 +338,8 @@ class CommentDelete(ToolWriterCommentBase):
     """Delete comments by name or author."""
 
     name: str | None = "comment_delete"
-    description: str = "Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW')."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "The 'name' field returned by comment_list."}, "author": {"type": "string", "description": ("Delete ALL comments by this author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').")}}, "required": []}
+    description: str = "Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW')."
+    parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "The 'name' field returned by comment_list."}, "author": {"type": "string", "description": ("Delete ALL comments by this author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').")}}, "required": []}
     is_mutation: bool | None = True
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
@@ -321,28 +361,35 @@ class CommentDelete(ToolWriterCommentBase):
             if parent:
                 children.setdefault(parent, []).append(row)
 
-        selected_ids: set[int] = set()
+        direct_ids: set[int] = set()
+        queue: list[str] = []
+        seen_names: set[str] = set()
 
-        # dispose() removes one field, and ParentName is only the immediate
-        # parent, so the name set has to be the chain.
         if comment_name:
-            queue = [comment_name]
-            seen_names = {comment_name}
+            queue.append(comment_name)
+            seen_names.add(comment_name)
             for field, name, _author in ordered:
                 if name == comment_name:
-                    selected_ids.add(id(field))
-            while queue:
-                curr_name = queue.pop()
-                for child_field, child_name, _author in children.get(curr_name, []):
-                    selected_ids.add(id(child_field))
-                    if child_name and child_name not in seen_names:
-                        seen_names.add(child_name)
-                        queue.append(child_name)
+                    direct_ids.add(id(field))
 
         if author:
-            for field, _name, field_author in ordered:
+            for field, name, field_author in ordered:
                 if field_author == author:
-                    selected_ids.add(id(field))
+                    direct_ids.add(id(field))
+                    if name and name not in seen_names:
+                        seen_names.add(name)
+                        queue.append(name)
+
+        # removeTextContent removes one field, and ParentName links only to the immediate
+        # parent, so walk the descendant chain for both name and author targets.
+        selected_ids = set(direct_ids)
+        while queue:
+            curr_name = queue.pop()
+            for child_field, child_name, _author in children.get(curr_name, []):
+                selected_ids.add(id(child_field))
+                if child_name and child_name not in seen_names:
+                    seen_names.add(child_name)
+                    queue.append(child_name)
 
         to_delete = [field for field, _name, _author in ordered if id(field) in selected_ids]
 
@@ -378,8 +425,24 @@ class CommentDelete(ToolWriterCommentBase):
         if err is not None:
             return err
 
+        other_replies = len(to_delete) - len(direct_ids) if author and not comment_name else 0
         result: dict[str, Any] = {"status": "ok", "deleted": len(to_delete)}
-        if is_recording_changes(doc):
+        if other_replies:
+            own = len(direct_ids)
+            summary = "%d %s and %d %s by someone else" % (
+                own,
+                "comment" if own == 1 else "comments",
+                other_replies,
+                "reply" if other_replies == 1 else "replies",
+            )
+            result["replies_deleted"] = other_replies
+            if is_recording_changes(doc):
+                flag_tracked_delete(result, "%s are" % summary)
+                append_warnings(result, [_(_RECORDED_COMMENT_DELETE_WARNING)])
+            else:
+                result["message"] = "Deleted %s." % summary
+                flag_untracked(result, doc, _(_COMMENT_UNTRACKED_WARNING))
+        elif is_recording_changes(doc):
             flag_tracked_delete(result, "%d comment(s) are" % len(to_delete))
             append_warnings(result, [_(_RECORDED_COMMENT_DELETE_WARNING)])
         else:

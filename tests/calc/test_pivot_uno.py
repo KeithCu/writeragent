@@ -8,6 +8,8 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from com.sun.star.sheet.FormulaResult import ERROR as RESULT_ERROR
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
 
@@ -231,3 +233,231 @@ def test_pivot_create_is_one_undo_step_uno(ctx, doc):
     finally:
         if sheets.hasByName(sn):
             sheets.removeByName(sn)
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_create_refuses_occupied_destination_area_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sn = sheet.getName()
+    res_write = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {
+            "range": "A1:B4",
+            "values": [["Month", "Sales"], ["Jan", "100"], ["Feb", "150"], ["Mar", "200"]],
+        },
+    )
+    assert res_write.get("status") == "ok", res_write
+    sheet.getCellRangeByName("E1").setString("Existing")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_BlockedPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res.get("status") == "error" and res.get("code") == "SPILL_BLOCKED", res
+    assert "E1" in res.get("details", {}).get("blocking_cells", []), res
+    assert res.get("details", {}).get("needed_range", "").startswith("D1:"), res
+    assert not sheet.getDataPilotTables().hasByName("WA_BlockedPivot")
+    assert sheet.getCellRangeByName("E1").getString() == "Existing"
+    assert sheet.getCellRangeByName("D1").getFormula() == ""
+
+    # Sheet overflow must leave no stray pivot table behind, so retrying with the same name succeeds.
+    res_overflow = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OverflowPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1048575",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_overflow.get("status") == "error", res_overflow
+    assert not sheet.getDataPilotTables().hasByName("WA_OverflowPivot")
+
+    res_retry = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OverflowPivot",
+            "source_range": "A1:B4",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "J1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_retry.get("status") == "ok", res_retry
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_create_refuses_source_range_overlap_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheet = sheets.getByIndex(0)
+    sn = sheet.getName()
+    rows = [["Month", "Sales"], ["Jan", "100"], ["Feb", "150"], ["Mar", "200"]]
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": "A1:B4", "values": rows}).get("status") == "ok"
+
+    # Destination inside the empty tail of the source range would count its own output on refresh.
+    res_inside = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_SelfOverlap",
+            "source_range": "A1:B100",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "A50",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_inside.get("status") == "error" and res_inside.get("code") == "SPILL_BLOCKED", res_inside
+    assert not sheet.getDataPilotTables().hasByName("WA_SelfOverlap")
+    assert sheet.getCellRangeByName("A50").getFormula() == ""
+
+    # Destination outside the source range still succeeds with the right totals.
+    res_ok = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_OutsideSource",
+            "source_range": "A1:B100",
+            "source_sheet": sn,
+            "destination_sheet": sn,
+            "destination_cell": "D1",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_ok.get("status") == "ok", res_ok
+    dp = sheet.getDataPilotTables().getByName("WA_OutsideSource")
+    ora = dp.getOutputRange()
+    out_rows = sheet.getCellRangeByPosition(ora.StartColumn, ora.StartRow, ora.EndColumn, ora.EndRow).getDataArray()
+    totals = {str(r[0]): r[1] for r in out_rows if len(r) >= 2}
+    assert totals.get("Feb") == 150.0, totals
+    assert totals.get("Total Result") == 450.0, totals
+
+    # Destination anchored to the left of the source range grows into it and must also be refused.
+    sheets.insertNewByName("PivotShift", sheets.getCount())
+    sheet2 = sheets.getByName("PivotShift")
+    assert (
+        _execute_calc_tool(doc, ctx, "write_range", {"range": "PivotShift.B1:C4", "values": rows}).get("status") == "ok"
+    )
+    res_grow = _execute_calc_tool(
+        doc,
+        ctx,
+        "pivot_table_create",
+        {
+            "name": "WA_GrowOverlap",
+            "source_range": "B1:C100",
+            "source_sheet": "PivotShift",
+            "destination_sheet": "PivotShift",
+            "destination_cell": "A50",
+            "row_fields": ["Month"],
+            "data_fields": ["Sales"],
+        },
+    )
+    assert res_grow.get("status") == "error" and res_grow.get("code") == "SPILL_BLOCKED", res_grow
+    assert not sheet2.getDataPilotTables().hasByName("WA_GrowOverlap")
+    assert sheet2.getCellRangeByName("A50").getFormula() == ""
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_create_ten_times_has_no_output_errors_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sn = sheet.getName()
+    res_write = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {
+            "range": "A1:B6",
+            "values": [
+                ["Month", "Sales"],
+                ["Jan", 100],
+                ["Feb", 150],
+                ["Mar", 200],
+                ["Apr", 250],
+                ["May", 300],
+            ],
+        },
+    )
+    assert res_write.get("status") == "ok", res_write
+
+    dp_tables = sheet.getDataPilotTables()
+    for idx in range(10):
+        pname = f"WA_CleanPivot_{idx}"
+        dest_row = 1 + idx * 10
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "pivot_table_create",
+            {
+                "name": pname,
+                "source_range": "A1:B6",
+                "source_sheet": sn,
+                "destination_sheet": sn,
+                "destination_cell": f"E{dest_row}",
+                "row_fields": ["Month"],
+                "data_fields": ["Sales"],
+            },
+        )
+        assert res.get("status") == "ok", f"create #{idx} failed: {res}"
+        dp = dp_tables.getByName(pname)
+        ora = dp.getOutputRange()
+        first_cell = sheet.getCellByPosition(ora.StartColumn, ora.StartRow)
+        assert first_cell.getError() == 0, f"pivot #{idx} first cell error {first_cell.getError()} ({first_cell.getString()!r})"
+        out_rng = sheet.getCellRangeByPosition(ora.StartColumn, ora.StartRow, ora.EndColumn, ora.EndRow)
+        err_ranges = list(out_rng.queryFormulaCells(RESULT_ERROR).getRangeAddresses())
+        assert not err_ranges, f"pivot #{idx} output had error cells: {out_rng.getDataArray()}"
+
+    # Source containing a formula error triggers the post-insert refresh; releasing the
+    # descriptor before refresh keeps the top-left Filter cell free of #SPILL! (Err:541).
+    sheet.getCellRangeByName("B3").setFormula("=1/0")
+    for idx in range(10):
+        pname = f"WA_ErrSrcPivot_{idx}"
+        dest_row = 1 + idx * 10
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "pivot_table_create",
+            {
+                "name": pname,
+                "source_range": "A1:B6",
+                "source_sheet": sn,
+                "destination_sheet": sn,
+                "destination_cell": f"H{dest_row}",
+                "row_fields": ["Month"],
+                "data_fields": ["Sales"],
+            },
+        )
+        assert res.get("status") == "ok", f"error-source create #{idx} failed: {res}"
+        dp = dp_tables.getByName(pname)
+        ora = dp.getOutputRange()
+        first_cell = sheet.getCellByPosition(ora.StartColumn, ora.StartRow)
+        assert first_cell.getError() == 0, (
+            f"error-source pivot #{idx} first cell error {first_cell.getError()} ({first_cell.getString()!r})"
+        )

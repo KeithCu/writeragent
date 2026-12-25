@@ -189,36 +189,55 @@ def _setup_mock_undo_manager(doc: Any) -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    "specs, kwargs, removed_indices",
+    "specs, kwargs, removed_indices, expected_extra",
     [
         pytest.param(
             [("A", "", "AuthorA"), ("B", "A", "AuthorB"), ("C", "B", "AuthorC"), ("D", "", "AuthorD")],
             {"name": "A"},
             [0, 1, 2],
+            {},
             id="by_name_removes_thread_chain",
         ),
         pytest.param(
             [("A", "", "AuthorA"), ("B", "A", "AuthorB"), ("C", "B", "AuthorC"), ("D", "", "AuthorD")],
             {"name": "B"},
             [1, 2],
+            {},
             id="by_name_removes_subthread_only",
         ),
         pytest.param(
             [("A", "", "AuthorA"), ("", "A", "AuthorBlank"), ("E", "", "AuthorE")],
             {"name": "A"},
             [0, 1],
+            {},
             id="blank_name_reply_removed_and_other_root_stays",
         ),
         pytest.param(
             [("Root", "", "Z"), ("Reply", "Root", "Other")],
             {"author": "Z"},
-            [0],
-            id="by_author_removes_matching_author_only",
+            [0, 1],
+            {"replies_deleted": 1, "message": "Deleted 1 comment and 1 reply by someone else."},
+            id="by_author_cascades_other_author_replies",
+        ),
+        pytest.param(
+            [
+                ("OtherRoot", "", "Other"),
+                ("ZReply", "OtherRoot", "Z"),
+                ("NestedOther", "ZReply", "Bob"),
+                ("ZRoot", "", "Z"),
+                ("ZOwnReply", "ZRoot", "Z"),
+                ("CarolReply", "ZOwnReply", "Carol"),
+            ],
+            {"author": "Z"},
+            [1, 2, 3, 4, 5],
+            {"replies_deleted": 2, "message": "Deleted 3 comments and 2 replies by someone else."},
+            id="by_author_cascades_nested_replies_keeps_parent_root",
         ),
         pytest.param(
             [("A", "", "Other"), ("B", "A", "Z"), ("OtherZ", "", "Z"), ("D", "", "Other")],
             {"name": "A", "author": "Z"},
             [0, 1, 2],
+            {},
             id="name_and_author_union_each_field_once",
         ),
     ],
@@ -227,6 +246,7 @@ def test_delete_comment_thread_selection(
     specs: list[tuple[str, str, str]],
     kwargs: dict[str, str],
     removed_indices: list[int],
+    expected_extra: dict[str, Any],
 ) -> None:
     from plugin.writer.specialized.comments import CommentDelete
 
@@ -241,7 +261,7 @@ def test_delete_comment_thread_selection(
     ctx = MagicMock(doc=doc)
 
     res = CommentDelete().execute(ctx, **kwargs)
-    assert res == {"status": "ok", "deleted": len(removed_indices)}
+    assert res == {"status": "ok", "deleted": len(removed_indices), **expected_extra}
     assert host.removeTextContent.call_args_list == [call(fields[idx]) for idx in removed_indices]
     text_obj.removeTextContent.assert_not_called()
 
@@ -837,3 +857,34 @@ def test_comment_list_start_index_type_stops_at_validator():
         prep = prepare_tool_call(CommentList(), ctx, "comment_list", bad_args)
         assert prep.error is not None
         assert prep.error["code"] == "VALIDATION_ERROR"
+
+
+def test_add_comment_groups_insert_in_undo_context():
+    from plugin.writer.specialized.comments import AddComment
+
+    doc = MagicMock()
+    mgr = _setup_mock_undo_manager(doc)
+    found = MagicMock()
+    found.getString.return_value = "gamma"
+    found.getText.return_value = mtext = MagicMock()
+    doc.findFirst.return_value = found
+    doc.getTextFields.return_value = _fields_that_grow()
+
+    with patch("plugin.writer.specialized.comments._set_annotation_date"):
+        res = AddComment().execute(SimpleNamespace(doc=doc), content="c", search="gamma", occurrence=0, author="WriterAgent")
+    assert res["status"] == "ok", res
+    mgr.enterUndoContext.assert_called_once()
+    title = mgr.enterUndoContext.call_args[0][0]
+    assert title.startswith("WriterAgent edit") and "__Annotation__" not in title
+    mgr.leaveUndoContext.assert_called_once()
+
+    # Locked undo manager refuses before inserting.
+    mgr.reset_mock()
+    mtext.reset_mock()
+    mgr.isLocked.return_value = True
+    doc.getTextFields.return_value = _fields_that_grow()
+    with patch("plugin.writer.specialized.comments._set_annotation_date"):
+        locked = AddComment().execute(SimpleNamespace(doc=doc), content="c", search="gamma", occurrence=0, author="WriterAgent")
+    assert locked["status"] == "error" and locked["code"] == "UNDO_UNAVAILABLE", locked
+    assert locked["comment_added"] is False, locked
+    mtext.insertTextContent.assert_not_called()

@@ -24,7 +24,13 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer import review_authors, write_report
 from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING
-from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
+from plugin.writer.specialized.footnotes import (
+    FootnotesDelete,
+    FootnotesEdit,
+    FootnotesInsert,
+    FootnotesSettingsGet,
+    FootnotesSettingsUpdate,
+)
 from tests.writer.corpus_fixture import field, para, run, write_docx
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -1323,3 +1329,154 @@ def test_footnote_list_shows_checkboxes_and_dropdown_uno(ctx, doc):
         "Pick Yes now",
         "Keep \u2610 new",
     ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_settings_start_at_one_based_and_validates_names_uno(ctx, doc):
+    """StartAt is 1-based in get/update and an unknown property name leaves earlier properties untouched."""
+    doc.getText().setString("Body ")
+    tctx = native_writer_tool_context(doc, ctx)
+
+    initial = FootnotesSettingsGet().execute(tctx, note="footnote")
+    assert initial["status"] == "ok" and initial["settings"]["StartAt"] == 1, initial
+
+    upd1 = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"StartAt": 1})
+    assert upd1["status"] == "ok", upd1
+    ins = FootnotesInsert().execute(tctx, note="footnote", text="First note", insert_after="Body ", occurrence=0)
+    assert ins["status"] == "ok", ins
+    assert _body_text(doc) == "Body 1", repr(_body_text(doc))
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["StartAt"] == 1
+
+    upd5 = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"StartAt": 5})
+    assert upd5["status"] == "ok", upd5
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["StartAt"] == 5
+    assert _body_text(doc) == "Body 5", repr(_body_text(doc))
+
+    bad = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"Prefix": "[", "Nope": 3})
+    assert bad["status"] == "error" and bad.get("code") == "INVALID_PARAM", bad
+    assert bad["updated_properties"] == [], bad
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
+    """Unknown style names fail upfront before any setting changes, naming the style and style_list."""
+    tctx = native_writer_tool_context(doc, ctx)
+    before = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+
+    for prop in ("CharStyleName", "AnchorCharStyleName", "ParaStyleName", "PageStyleName"):
+        res = FootnotesSettingsUpdate().execute(
+            tctx,
+            note="footnote",
+            properties={"Prefix": "[", prop: "No such"},
+        )
+        assert res["status"] == "error", (prop, res)
+        assert res.get("code") == "STYLE_NOT_FOUND", (prop, res)
+        assert res.get("updated_properties") == [], (prop, res)
+        assert "No such" in res["message"], (prop, res)
+        assert "style_list" in res["message"], (prop, res)
+        after = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+        assert after["Prefix"] == before["Prefix"], (prop, after)
+        assert after[prop] == before[prop], (prop, after)
+
+    # Round-tripping the settings dict returned by footnote_get_settings (including "" for unset
+    # styles) with a Prefix change succeeds for both footnote and endnote.
+    for note_kind in ("footnote", "endnote"):
+        got = FootnotesSettingsGet().execute(tctx, note=note_kind)["settings"]
+        roundtrip = FootnotesSettingsUpdate().execute(
+            tctx,
+            note=note_kind,
+            properties={**got, "Prefix": "["},
+        )
+        assert roundtrip["status"] == "ok", (note_kind, roundtrip)
+        assert FootnotesSettingsGet().execute(tctx, note=note_kind)["settings"]["Prefix"] == "["
+        # Reset Prefix so the checks below compare against "".
+        assert FootnotesSettingsUpdate().execute(tctx, note=note_kind, properties={"Prefix": ""})["status"] == "ok"
+
+    # A real style name still updates cleanly and reads back.
+    ok_fn = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"CharStyleName": "Emphasis", "ParaStyleName": "Standard"},
+    )
+    assert ok_fn["status"] == "ok", ok_fn
+    after_fn = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
+    assert after_fn["CharStyleName"] == "Emphasis", after_fn
+    assert after_fn["ParaStyleName"] == "Standard", after_fn
+
+    # Passing "" for a style that is already set is still refused because LibreOffice cannot clear it.
+    bad_clear = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "[", "CharStyleName": ""},
+    )
+    assert bad_clear["status"] == "error" and bad_clear.get("code") == "STYLE_NOT_FOUND", bad_clear
+    assert bad_clear.get("updated_properties") == [], bad_clear
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+    # CharacterStyles "Standard" and "No Character Style" are rejected upfront with a clear message.
+    for root_name in ("Standard", "No Character Style"):
+        bad_std = FootnotesSettingsUpdate().execute(
+            tctx,
+            note="footnote",
+            properties={"Prefix": "[", "CharStyleName": root_name},
+        )
+        assert bad_std["status"] == "error" and bad_std.get("code") == "STYLE_NOT_FOUND", bad_std
+        assert bad_std.get("updated_properties") == [], bad_std
+        assert "root character style" in bad_std["message"] and "style_list" in bad_std["message"], bad_std
+        assert "Did you mean" not in bad_std["message"], bad_std
+        assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""
+
+    # Setting both CharStyleName and AnchorCharStyleName to the same character style causes
+    # LibreOffice to revert CharStyleName; post-write readback catches it and drops it from
+    # updated_properties, whether both are changed together, the reset slot was sent unchanged,
+    # or the reset slot was omitted (in either direction).
+    for note_kind in ("footnote", "endnote"):
+        same_style = FootnotesSettingsUpdate().execute(
+            tctx,
+            note=note_kind,
+            properties={"CharStyleName": "Strong Emphasis", "AnchorCharStyleName": "Strong Emphasis"},
+        )
+        assert same_style["status"] == "error" and same_style.get("code") == "STYLE_NOT_FOUND", (note_kind, same_style)
+        assert same_style.get("updated_properties") == ["AnchorCharStyleName"], (note_kind, same_style)
+        assert "CharStyleName" in same_style["message"] and "did not keep" in same_style["message"], same_style
+        assert "serve only one" in same_style["message"], same_style
+        assert "Did you mean" not in same_style["message"], same_style
+        assert "style_list" in same_style["message"], same_style
+
+    # Sent unchanged: CharStyleName is already "Emphasis", then AnchorCharStyleName is also set to "Emphasis".
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
+        ftctx = native_writer_tool_context(fresh, ctx)
+        assert FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={"CharStyleName": "Emphasis"})["status"] == "ok"
+        sent_unchanged = FootnotesSettingsUpdate().execute(
+            ftctx,
+            note="footnote",
+            properties={"CharStyleName": "Emphasis", "AnchorCharStyleName": "Emphasis"},
+        )
+        assert sent_unchanged["status"] == "error" and sent_unchanged.get("code") == "STYLE_NOT_FOUND", sent_unchanged
+        assert sent_unchanged.get("updated_properties") == ["AnchorCharStyleName"], sent_unchanged
+        assert "CharStyleName" in sent_unchanged["message"] and "did not keep" in sent_unchanged["message"], sent_unchanged
+
+    # Omitted slot in both directions: writing one character style resets the other already-set slot.
+    for first_prop, second_prop in (("CharStyleName", "AnchorCharStyleName"), ("AnchorCharStyleName", "CharStyleName")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as fresh:
+            ftctx = native_writer_tool_context(fresh, ctx)
+            res_first = FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={first_prop: "Emphasis"})
+            assert res_first["status"] == "ok", (first_prop, res_first)
+            omitted = FootnotesSettingsUpdate().execute(ftctx, note="footnote", properties={second_prop: "Emphasis"})
+            assert omitted["status"] == "error" and omitted.get("code") == "STYLE_NOT_FOUND", (first_prop, omitted)
+            assert omitted.get("updated_properties") == [second_prop], (first_prop, omitted)
+            assert first_prop in omitted["message"] and "did not keep" in omitted["message"], (first_prop, omitted)
+
+    # Endnote settings enforce the same upfront check.
+    bad_end = FootnotesSettingsUpdate().execute(
+        tctx,
+        note="endnote",
+        properties={"Suffix": "]", "PageStyleName": "No such"},
+    )
+    assert bad_end["status"] == "error" and bad_end.get("code") == "STYLE_NOT_FOUND", bad_end
+    assert bad_end.get("updated_properties") == [], bad_end
+    assert "No such" in bad_end["message"] and "style_list" in bad_end["message"], bad_end
+    assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]["Suffix"] == ""

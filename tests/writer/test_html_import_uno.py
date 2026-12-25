@@ -813,15 +813,21 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
         _seed(["Intro", "Outro"])
         res = ApplyDocumentContent().execute(tctx, content=[two_tbls], target="search", old_content="Intro", position="after")
         assert res.get("status") == "ok", res
-        assert body_structure(text) == ["Paragraph:Intro", "TextTable", "TextTable", "Paragraph:Outro"]
+        assert body_structure(text) == ["Paragraph:Intro", "TextTable", "Paragraph:", "TextTable", "Paragraph:Outro"]
 
-        # Document already starting with a table: insert at beginning and before/after following para
+        # Document already starting with a table: insert at beginning lands before the existing table.
         _seed([""])
         res = ApplyDocumentContent().execute(tctx, content=[f"{tbl}<p>After</p>"], target="full_document")
         assert res.get("status") == "ok", res
-        res = ApplyDocumentContent().execute(tctx, content=[tbl], target="beginning")
+        res = ApplyDocumentContent().execute(tctx, content=["<table><tr><td>B</td></tr></table>"], target="beginning")
         assert res.get("status") == "ok", res
-        assert body_structure(text) == ["TextTable", "TextTable", "Paragraph:After"], body_structure(text)
+        assert body_structure(text) == ["TextTable", "Paragraph:", "TextTable", "Paragraph:After"], body_structure(text)
+        tbl_cells = [
+            el.getCellByName("A1").getString()
+            for el in iter_elements(text.createEnumeration())
+            if el.supportsService("com.sun.star.text.TextTable")
+        ]
+        assert tbl_cells == ["B", "A"], tbl_cells
 
         # Empty document + table at end: on a 1-paragraph blank doc, SwHTMLParser opens an
         # extra split node before the table; cleanup removes the split node and keeps the user's own.
@@ -6932,7 +6938,8 @@ def test_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc: Any) ->
     res4 = tool.execute(tctx, target="search", old_content="H1\nH2\nH3", content=_LEADING_TABLE_HTML)
     assert res4.get("status") == "ok", res4
     assert doc.getTextTables().hasByName("OldLead")
-    paras = body_paragraphs(text)
+    separator, *paras = body_paragraphs(text)
+    assert separator.getString() == ""  # keeps T apart from OldLead
     assert [p.getString() for p in paras] == ["B", "C", "P4"]
     assert int(paras[0].getPropertyValue("ParaAdjust")) == 3
     assert paras[0].getPropertyValue("ParaLeftMargin") == 2000

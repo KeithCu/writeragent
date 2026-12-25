@@ -246,6 +246,8 @@ def test_footnotes_settings_get():
     settings = MagicMock()
 
     def get_property_value(name):
+        if name == "StartAt":
+            return 0
         return f"value_for_{name}"
 
     settings.getPropertyValue.side_effect = get_property_value
@@ -259,6 +261,7 @@ def test_footnotes_settings_get():
     assert res["status"] == "ok"
     assert res["settings"]["Prefix"] == "value_for_Prefix"
     assert res["settings"]["BeginNotice"] == "value_for_BeginNotice"
+    assert res["settings"]["StartAt"] == 1
 
 def test_footnotes_settings_update():
     doc = MagicMock()
@@ -270,13 +273,13 @@ def test_footnotes_settings_update():
     tool = FootnotesSettingsUpdate()
     ctx = FakeCtx(doc)
 
-    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Suffix": "]"})
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Suffix": "]", "StartAt": 1})
 
     assert res["status"] == "ok"
-    assert "Prefix" in res["updated_properties"]
-    assert "Suffix" in res["updated_properties"]
+    assert res["updated_properties"] == ["Prefix", "Suffix", "StartAt"]
     settings.setPropertyValue.assert_any_call("Prefix", "[")
     settings.setPropertyValue.assert_any_call("Suffix", "]")
+    settings.setPropertyValue.assert_any_call("StartAt", 0)
 
 
 def test_footnotes_disposal_is_document_disposed():
@@ -289,15 +292,47 @@ def test_footnotes_disposal_is_document_disposed():
     assert res["code"] == "DOCUMENT_DISPOSED"
 
 
-def test_footnotes_settings_update_partial_failure():
+def test_footnotes_settings_update_rejects_unknown_name_before_setting():
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+
+    settings = MagicMock()
+    doc.getFootnoteSettings.return_value = settings
+    doc.getEndnoteSettings.return_value = settings
+
+    tool = FootnotesSettingsUpdate()
+    ctx = FakeCtx(doc)
+
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "Nope": 3})
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert res["updated_properties"] == []
+    assert "Nope" in res["message"]
+    settings.setPropertyValue.assert_not_called()
+
+    # Footnote-only setting rejected upfront for endnotes too.
+    res_end = tool.execute(ctx, note="endnote", properties={"Prefix": "[", "BeginNotice": "..."})
+    assert res_end["status"] == "error" and res_end["code"] == "INVALID_PARAM"
+    assert res_end["updated_properties"] == []
+    settings.setPropertyValue.assert_not_called()
+
+    # Invalid StartAt rejected upfront without setting earlier properties.
+    for bad in (0, -1, True):
+        res_bad = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "StartAt": bad})
+        assert res_bad["status"] == "error" and res_bad["code"] == "INVALID_PARAM"
+        assert res_bad["updated_properties"] == []
+        settings.setPropertyValue.assert_not_called()
+
+
+def test_footnotes_settings_update_runtime_value_failure():
     doc = MagicMock()
     doc.supportsService.return_value = True
 
     settings = MagicMock()
 
     def fake_set_property_value(name, val):
-        if name == "BadProp":
-            raise RuntimeError("Unknown property")
+        if name == "ParaStyleName":
+            raise RuntimeError("Unknown style")
 
     settings.setPropertyValue.side_effect = fake_set_property_value
     doc.getFootnoteSettings.return_value = settings
@@ -305,12 +340,77 @@ def test_footnotes_settings_update_partial_failure():
     tool = FootnotesSettingsUpdate()
     ctx = FakeCtx(doc)
 
-    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "BadProp": "invalid"})
+    res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "ParaStyleName": "NoSuchStyle"})
 
     assert res["status"] == "error"
-    assert "Prefix" in res["updated_properties"]
+    assert res["updated_properties"] == ["Prefix"]
     assert "Prefix" in res["message"]
-    assert "BadProp" in res["message"]
+    assert "ParaStyleName" in res["message"]
+
+
+def test_footnotes_settings_update_rejects_unknown_and_unapplied_style_names():
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+
+    families = {}
+    for fam_name, known in (
+        ("CharacterStyles", ["Emphasis", "Footnote Characters"]),
+        ("ParagraphStyles", ["Footnote", "Standard"]),
+        ("PageStyles", ["Endnote", "Standard"]),
+    ):
+        fam = MagicMock()
+        fam.hasByName.side_effect = lambda name, k=known: name in k
+        fam.getElementNames.return_value = tuple(known)
+        fam.getByName.side_effect = lambda name: MagicMock(getName=MagicMock(return_value=name))
+        families[fam_name] = fam
+    doc.getStyleFamilies.return_value.getByName.side_effect = lambda name: families[name]
+
+    settings = MagicMock()
+    doc.getFootnoteSettings.return_value = settings
+    tool = FootnotesSettingsUpdate()
+    ctx = FakeCtx(doc)
+
+    # Unknown style names across all four style properties fail upfront before setting anything.
+    for prop in ("CharStyleName", "AnchorCharStyleName", "ParaStyleName", "PageStyleName"):
+        res = tool.execute(ctx, note="footnote", properties={"Prefix": "[", prop: "No such"})
+        assert res["status"] == "error", res
+        assert res["code"] == "STYLE_NOT_FOUND", res
+        assert res["updated_properties"] == [], res
+        assert "No such" in res["message"], res
+        assert "style_list" in res["message"], res
+        settings.setPropertyValue.assert_not_called()
+
+    # Non-string and blank names are rejected upfront without calling close_style_names ("Did you mean").
+    for bad_val in (123, "", "   "):
+        res_bad = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "CharStyleName": bad_val})
+        assert res_bad["status"] == "error" and res_bad["code"] == "STYLE_NOT_FOUND", res_bad
+        assert "Did you mean" not in res_bad["message"], res_bad
+        assert "style_list" in res_bad["message"], res_bad
+        settings.setPropertyValue.assert_not_called()
+
+    # Root character style names explain the constraint without a misleading "Did you mean".
+    for root_name in ("Standard", "No Character Style"):
+        res_root = tool.execute(ctx, note="footnote", properties={"Prefix": "[", "CharStyleName": root_name})
+        assert res_root["status"] == "error" and res_root["code"] == "STYLE_NOT_FOUND", res_root
+        assert "root character style" in res_root["message"], res_root
+        assert "Did you mean" not in res_root["message"], res_root
+        assert "style_list" in res_root["message"], res_root
+        settings.setPropertyValue.assert_not_called()
+
+    # If LibreOffice silently ignores a style name during setPropertyValue, post-write readback reports
+    # the actual value without saying the style is invalid or suggesting the same name.
+    settings.getPropertyValue.return_value = "Footnote Characters"
+    res_ignored = tool.execute(ctx, note="footnote", properties={"CharStyleName": "Emphasis"})
+    assert res_ignored["status"] == "error", res_ignored
+    assert res_ignored["code"] == "STYLE_NOT_FOUND", res_ignored
+    assert "Emphasis" in res_ignored["message"], res_ignored
+    assert "Footnote Characters" in res_ignored["message"], res_ignored
+    assert "did not keep" in res_ignored["message"], res_ignored
+    assert "serve only one" in res_ignored["message"], res_ignored
+    assert "not a valid" not in res_ignored["message"], res_ignored
+    assert "Did you mean" not in res_ignored["message"], res_ignored
+    assert "style_list" in res_ignored["message"], res_ignored
+    assert res_ignored["updated_properties"] == [], res_ignored
 
 
 def test_footnotes_out_of_range_index():

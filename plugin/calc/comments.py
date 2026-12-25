@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcCommentBase
 from plugin.calc.address_utils import format_address
 from plugin.calc.bridge import CalcBridge
+from plugin.calc.manipulator import check_editable
 from plugin.framework.errors import make_tool_ok
 
 if TYPE_CHECKING:
@@ -102,11 +103,13 @@ class AddCellComment(ToolCalcCommentBase):
             # UnoObjectError (missing sheet) and CalcError (multi-cell name) reach execute_safe.
             return self._tool_error(str(e), code="INVALID_PARAM")
 
+        cell = sheet.getCellByPosition(col, row)
+        check_editable(ctx.doc, cell_range=cell)
         cell_ann, existing_text = _annotation_text(sheet, col, row)
         if existing_text:
             cell_ann.setString(text)
         else:
-            sheet.getAnnotations().insertNew(sheet.getCellByPosition(col, row).getCellAddress(), text)
+            sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
 
         return make_tool_ok(cell=cell_ref, text=text, sheet=sheet.getName())
 
@@ -131,6 +134,7 @@ class DeleteCellComment(ToolCalcCommentBase):
             # UnoObjectError (missing sheet) and CalcError (multi-cell name) reach execute_safe.
             return self._tool_error(str(e), code="INVALID_PARAM")
 
+        check_editable(ctx.doc, cell_range=sheet.getCellByPosition(col, row))
         annotations = sheet.getAnnotations()
         for i in range(annotations.getCount()):
             ann = annotations.getByIndex(i)

@@ -19,20 +19,234 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 
-from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
+from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
+from plugin.framework.i18n import _
+from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import (
+    enum_has_more,
+    execute_dispatch,
+    get_ctx,
+    supports_service,
+    uno,
+    uno_same,
+)
+from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
 
 class PageExchangeRollbackError(RuntimeError):
-    """A page exchange failed and putting its shapes back failed too."""
+    """A slide move or page exchange failed and restoring page contents or slide order failed too."""
+
+
+class SlideMoveUnsupportedError(ToolExecutionError):
+    """Fallback slide exchange refused because a page holds state it cannot copy."""
+
+
+_SLIDE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoSlideView"
+_OUTLINE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoOutlineView"
+
+
+def page_supports_annotations(page: Any) -> bool:
+    """True when *page* exposes the three ``XAnnotationAccess`` methods.
+
+    Live Impress and Draw pages implement ``offapi/com/sun/star/office/XAnnotationAccess.idl``
+    on ``SdGenericDrawPage`` (``sd/source/ui/inc/unopage.hxx``); ``drawing.DrawPage`` does
+    not publish ``XAnnotationAccess`` as a service, so check the methods directly.
+    """
+    return (
+        hasattr(page, "createAnnotationEnumeration")
+        and hasattr(page, "createAndInsertAnnotation")
+        and hasattr(page, "removeAnnotation")
+    )
+
+
+def iter_page_annotations(page: Any) -> list[Any]:
+    """Return annotations on *page* in ``createAnnotationEnumeration`` order."""
+    enum = page.createAnnotationEnumeration()
+    items: list[Any] = []
+    while enum_has_more(enum):
+        items.append(enum.nextElement())
+    return items
+
+
+def _snapshot_annotations(page: Any) -> list[tuple[str, str, Any, str, Any, Any]]:
+    return [
+        (ann.Author, ann.Initials, ann.DateTime, ann.TextRange.getString(), ann.Position, ann.Size)
+        for ann in iter_page_annotations(page)
+    ]
+
+
+def _replace_annotations(page: Any, snapshots: list[tuple[str, str, Any, str, Any, Any]]) -> None:
+    for existing in iter_page_annotations(page):
+        page.removeAnnotation(existing)
+    for author, initials, date_time, text, position, size in snapshots:
+        ann = page.createAndInsertAnnotation()
+        ann.Author = author
+        ann.Initials = initials
+        ann.DateTime = date_time
+        ann.Position = position
+        ann.Size = size
+        # Plain text only via getString/setString; character formatting inside comments is not preserved.
+        ann.TextRange.setString(text)
+
+
+def _page_has_background(page: Any) -> bool:
+    """True when *page* has a custom fill background (``SdDrawPage::getBackground``)."""
+    bg = uno_read(lambda: page.getPropertyValue("Background"), None)
+    if bg is None:
+        return False
+    style = uno_read(lambda: bg.getPropertyValue("FillStyle"), None)
+    if style is not None and str(getattr(style, "value", style)) == "NONE":
+        return False
+    return True
+
+
+def _animation_node_has_effects(node: Any) -> bool:
+    """True when *node* contains at least one non-container animation leaf.
+
+    ``SdPage::getAnimationNode`` lazily creates an empty ``ParallelTimeContainer``
+    and ``MainSequence::createMainSequence`` (``sd/source/core/CustomAnimationEffect.cxx``)
+    appends an empty ``SequenceTimeContainer``, so only non-container leaves count as
+    real animations.
+    """
+    if node is None:
+        return False
+    if hasattr(node, "createEnumeration"):
+        enum = uno_read(lambda: node.createEnumeration(), None)
+        if enum is None:
+            return False
+        while enum_has_more(enum):
+            if _animation_node_has_effects(enum.nextElement()):
+                return True
+        return False
+    return True
+
+
+def _page_has_animations(page: Any) -> bool:
+    if not hasattr(page, "getAnimationNode"):
+        return False
+    root = uno_read(lambda: page.getAnimationNode(), None)
+    return _animation_node_has_effects(root)
+
+
+def _move_commands(from_index: int, to_index: int, count: int) -> list[str]:
+    """Shortest ``.uno:MovePage*`` command sequence moving *from_index* to *to_index*."""
+    if to_index == 0:
+        return [".uno:MovePageFirst"]
+    if to_index == count - 1:
+        return [".uno:MovePageLast"]
+    if to_index > from_index:
+        direct = [".uno:MovePageDown"] * (to_index - from_index)
+        via_last = [".uno:MovePageLast"] + [".uno:MovePageUp"] * (count - 1 - to_index)
+        return via_last if len(via_last) < len(direct) else direct
+    direct = [".uno:MovePageUp"] * (from_index - to_index)
+    via_first = [".uno:MovePageFirst"] + [".uno:MovePageDown"] * to_index
+    return via_first if len(via_first) < len(direct) else direct
+
+
+def _step_target(cur_index: int, cmd: str, count: int) -> int:
+    if cmd == ".uno:MovePageFirst":
+        return 0
+    if cmd == ".uno:MovePageLast":
+        return count - 1
+    if cmd == ".uno:MovePageUp":
+        return cur_index - 1
+    return cur_index + 1
+
+
+def _order_matches(pages: Any, expected: list[Any]) -> bool:
+    if int(pages.getCount()) != len(expected):
+        return False
+    return all(uno_same(pages.getByIndex(i), expected[i]) for i in range(len(expected)))
+
+
+def _sub_controller_impl(controller: Any) -> str:
+    sub = uno_read(lambda: controller.getPropertyValue("SubController"), None)
+    if sub is None:
+        return ""
+    return uno_read(lambda: str(sub.getImplementationName()), "")
+
+
+def _is_slide_sorter(controller: Any) -> bool:
+    return _sub_controller_impl(controller) == _SLIDE_VIEW_IMPL
+
+
+def _impress_view_command(controller: Any) -> str | None:
+    """Return the ``.uno:`` command that restores *controller*'s current Impress view."""
+    impl = _sub_controller_impl(controller)
+    if impl == _SLIDE_VIEW_IMPL:
+        return None
+    if impl == _OUTLINE_VIEW_IMPL:
+        return ".uno:OutlineMode"
+    mode = uno_read(lambda: controller.getPropertyValue("DrawViewMode"), None)
+    mode_name = str(getattr(mode, "value", mode)) if mode is not None else "DRAW"
+    is_master = bool(uno_read(lambda: controller.getPropertyValue("IsMasterPageMode"), False))
+    if mode_name == "HANDOUT":
+        return ".uno:HandoutMode"
+    if mode_name == "NOTES":
+        return ".uno:NotesMasterPage" if is_master else ".uno:NotesMode"
+    return ".uno:SlideMasterPage" if is_master else ".uno:NormalMultiPaneGUI"
+
+
+def _select_slide_for_move(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
+    if not in_sorter:
+        # Hop through another slide and back to page twice. When the pane's
+        # remembered index already matches other, CurrentSlideManager::NotifyCurrentSlideChange
+        # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx) adds other without
+        # clearing the selection, and PageSelector::UpdateCurrentPage
+        # (sd/source/ui/slidesorter/controller/SlsPageSelector.cxx:138-159, 288-315) makes
+        # the first selected slide current (often page), so selecting page once does not clear
+        # it either. Repeating the pair makes the second round clear the selection and leave
+        # only page selected. A move always has at least two slides.
+        other = pages.getByIndex(1 if uno_same(pages.getByIndex(0), page) else 0)
+        for _idx in range(2):
+            controller.setCurrentPage(other)
+            controller.setCurrentPage(page)
+        return
+    controller.setCurrentPage(page)
+    # CurrentSlideManager::SwitchCurrentSlide (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx:126)
+    # returns early when page is already current, leaving any multi-selection intact.
+    # SdUnoSlideView::select clears the selection and selects only the given XDrawPage sequence.
+    if uno is not None and hasattr(controller, "select"):
+        uno.invoke(controller, "select", (uno.Any("[]com.sun.star.drawing.XDrawPage", (page,)),))
+
+
+def _can_pump_for_view_switch() -> bool:
+    return async_drain_guard.get_drain_owner() is None and not vcl_pump_active()
+
+
+def _settle_view_switch(uno_ctx: Any, controller: Any, *, want_sorter: bool) -> bool:
+    """Flush Impress's async ``ChangeRequestQueueProcessor`` view switch.
+
+    ``FrameworkHelper::HandleModeChangeSlot``
+    (``sd/source/ui/framework/tools/FrameworkHelper.cxx:580``) queues the view
+    change via ``Application::PostUserEvent``
+    (``sd/source/ui/framework/configuration/ChangeRequestQueueProcessor.cxx:104``).
+    Pump VCL through the approved chokepoint so the switch finishes before
+    dispatching ``.uno:MovePage*`` or returning (a queued switch left open can
+    abort soffice on document close).
+    """
+    if _is_slide_sorter(controller) == want_sorter:
+        return True
+    force = main.policy is Policy.test_inline
+    for _idx in range(3):
+        if not process_events_to_idle(uno_ctx, rounds=1, force=force):
+            break
+        if _is_slide_sorter(controller) == want_sorter:
+            return True
+    return _is_slide_sorter(controller) == want_sorter
 
 
 class _SingleDrawPageContainer:
@@ -78,12 +292,16 @@ def _draw_page_container(doc: Any) -> Any | None:
 class DrawBridge:
     doc: Any
 
-    def __init__(self, doc: Any) -> None:
+    def __init__(self, doc: Any, ctx: Any = None) -> None:
         self.doc = doc
+        self._ctx: Any = ctx
         pages = _draw_page_container(doc)
         if pages is None:
             raise RuntimeError("Provided document has no draw page (Draw/Impress, Writer, or Calc).")
         self._pages: Any = pages
+
+    def _uno_ctx(self) -> Any | None:
+        return self._ctx if self._ctx is not None else get_ctx()
 
     def get_pages(self) -> Any:
         return self._pages
@@ -149,10 +367,10 @@ class DrawBridge:
         at the end, which hides the off-by-one on the default "add at
         end" path. Choose ``n`` so the landing index is the request. A
         request of 0 on a non-empty deck inserts after page 0 (lands at
-        1) and exchanges with page 0 — the same reorder ``move_slide``
-        uses, because ``InsertSdPage`` cannot create a page at index 0.
-        The returned page is the object that occupies the requested
-        index.
+        1) and moves it to index 0 using the same native-move-then-fallback
+        path as ``move_slide``, because ``InsertSdPage`` cannot create a page
+        at index 0. The returned page is the object that occupies the
+        requested index.
         """
         pages = self.get_pages()
         count = int(pages.getCount())
@@ -224,47 +442,62 @@ class DrawBridge:
             index = 0
         elif index > count:
             index = count
-        exchanging = index == 0 and count > 0
-        # Capture the view before the exchange. Afterwards the object that
-        # was page 0 holds the new slide, so a controller still pointing at
-        # it would show the new slide even when activate is false.
-        previous = self._controller_page() if (not switch and exchanging) else None
-        new_page, landed = self._insert_blank_page(index, count)
-        self._show_inserted_page(landed, switch, previous, exchanged=exchanging and landed == 0)
+        front_insert = index == 0 and count > 0
+        # Capture the view before a front insert. In the fallback exchange the object
+        # that was page 0 holds the new slide, so a controller still pointing at it
+        # would show the new slide even when activate is false.
+        previous = self._controller_page() if (not switch and front_insert) else None
+        new_page, landed, exchanged = self._insert_blank_page(index, count)
+        self._show_inserted_page(landed, switch, previous, exchanged=exchanged and landed == 0)
         return new_page, landed
 
-    def _insert_blank_page(self, index: int, count: int) -> tuple[Any, int]:
-        """Place a new blank page at ``index`` (already clamped to ``0..count``)."""
+    def _insert_blank_page(self, index: int, count: int) -> tuple[Any, int, bool]:
+        """Place a new blank page at ``index`` (already clamped to ``0..count``).
+
+        Returns ``(page, landed_index, used_exchange_fallback)``.
+        """
         pages = self.get_pages()
         if count == 0 or index >= count:
             # insertNewByIndex(count) lands at the end (or the only slot).
-            return pages.insertNewByIndex(count), count
+            return pages.insertNewByIndex(count), count, False
         if index == 0:
-            # Lands at 1. Exchange so the new slide occupies index 0 and the
-            # previous first slide shifts right. The object at index 0 is what
-            # later layout and master writes must touch.
-            pages.insertNewByIndex(0)
-            try:
-                self._exchange_page_contents(pages.getByIndex(0), pages.getByIndex(1))
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                log.exception("create_slide could not place the new page at index 0")
-                if isinstance(exc, PageExchangeRollbackError):
-                    # Shapes may sit on page 1 or the temp page. Removing a page
-                    # here could delete them; report where they are instead.
-                    raise
+            # InsertSdPage inserts after index 0 (lands at 1). Move it to index 0
+            # via LibreOffice's native slide move first so the existing first slide
+            # keeps its comments, background, footer, visibility, and animations;
+            # fall back to swapping page 0 and page 1 when native move is unavailable.
+            # InsertSdPage records no undo (sd/source/ui/unoidl/unomodel.cxx), so hold
+            # back the move's undo step too; otherwise Ctrl+Z moves the new blank slide
+            # back to index 1 instead of removing it.
+            blank = pages.insertNewByIndex(0)
+            with UndoLock(self.doc):
                 try:
-                    pages.remove(pages.getByIndex(1))
-                except Exception as rm_exc:
-                    if is_disposal(rm_exc):
+                    moved = self._try_native_move(1, 0)
+                except PageExchangeRollbackError:
+                    # Native moves relocate whole pages, so blank holds no user content.
+                    self._remove_page_quietly(pages, blank)
+                    raise
+                if moved:
+                    return blank, 0, False
+                try:
+                    self._check_fallback_movable(pages, 0, 1)
+                    self._exchange_page_contents(pages.getByIndex(0), blank)
+                except Exception as exc:
+                    if is_disposal(exc):
                         raise
-                    log.debug("create_slide could not remove the new page: %s", rm_exc)
-                raise RuntimeError("Failed to place the new slide at index 0: %s" % exc) from exc
-            return pages.getByIndex(0), 0
+                    if isinstance(exc, PageExchangeRollbackError):
+                        # Shapes, comments, or page metadata may not be fully restored
+                        # across blank or the temp page; keep the pages so nothing is deleted.
+                        log.exception("create_slide could not place the new page at index 0")
+                        raise
+                    self._remove_page_quietly(pages, blank)
+                    if isinstance(exc, SlideMoveUnsupportedError):
+                        raise
+                    log.exception("create_slide could not place the new page at index 0")
+                    raise RuntimeError("Failed to place the new slide at index 0: %s" % exc) from exc
+            return pages.getByIndex(0), 0, True
         # 0 < index < count: insert after the page that should precede it.
         # insertNewByIndex(index-1) lands at index.
-        return pages.insertNewByIndex(index - 1), index
+        return pages.insertNewByIndex(index - 1), index, False
 
     def _controller_page(self) -> Any | None:
         """Page the view is showing, or None when the controller has none.
@@ -293,30 +526,28 @@ class DrawBridge:
         return find_master(self.doc, name=master_name, index=master_index)
 
     def move_slide(self, from_index: int, to_index: int) -> bool:
-        """Move the page at from_index so it occupies to_index.
+        """Move the page at *from_index* so it occupies *to_index*.
 
-        ``XDrawPages.remove`` disposes the source (``XDrawPages.idl``
-        has no way to put that page back). A replacement blank page
-        that only receives a shallow shape clone keeps position, size,
-        a few properties, and text, and drops ``GroupShape``, graphics,
-        connectors, and charts. A move to index 0 that then calls
-        ``_exchange_page_contents`` returns False with the deck already
-        reordered. ``insertNewByIndex`` only creates a blank page, and
-        ``InsertSdPage`` (``sd/source/ui/unoidl/unomodel.cxx``) inserts
-        after ``min(count-1, nIndex)``, so it cannot create a page at
-        index 0. ``XDrawPageDuplicator.duplicate``
-        (``SdXImpressDocument::duplicate``) clones the whole page,
-        including shapes and notes, and inserts that clone after the
-        source. Removing the source leaves the clone in the source
-        slot. Neighboring slots then swap by moving those cloned shapes
-        (not by constructing new ones) plus page name, layout, master,
-        notes, and transition. An unnamed slide stays unnamed, and
-        LibreOffice keeps numbering it by position. A failed swap puts
-        the shapes back, so
-        the clone is still in the original slot and the other slides
-        are unchanged. If a reverse neighbor swap fails with an ordinary
-        error, this raises PageExchangeRollbackError instead of returning
-        False. False still means every reverse swap completed.
+        First tries LibreOffice's own ``.uno:MovePage{First,Up,Down,Last}``
+        commands (``SlideSorterViewShell`` in
+        ``sd/source/ui/slidesorter/shell/SlideSorterViewShell.cxx``), which
+        move the ``SdPage`` itself and preserve shapes, comments, backgrounds,
+        footers, visibility, notes, transitions, and animations. On Impress,
+        this switches transiently to Slide Sorter (``.uno:DiaMode``) when the
+        current view does not handle the command, then restores the previous
+        view and active page.
+
+        When the native move cannot run (for example headless Draw or a
+        document without a frame), falls back to cloning the source with
+        ``XDrawPageDuplicator.duplicate``, removing the source, and bubbling
+        the clone to *to_index* via neighbor exchanges that carry shapes, page
+        name, layout, master, visibility, footer/date/number settings,
+        transition, speaker notes, and comments. Because the fallback cannot
+        safely copy page ``Background`` objects or ``XAnimationNode`` trees,
+        any affected slide that has them raises ``SlideMoveUnsupportedError``
+        before mutating the deck. When slide contents or slide order cannot be
+        restored after a failure, this raises ``PageExchangeRollbackError``
+        instead of returning False.
         """
         pages = self.get_pages()
         count = pages.getCount()
@@ -324,6 +555,9 @@ class DrawBridge:
             return False
         if from_index == to_index:
             return True
+        if self._try_native_move(from_index, to_index):
+            return True
+        self._check_fallback_movable(pages, from_index, to_index)
         source = pages.getByIndex(from_index)
         try:
             copy = self.doc.duplicate(source)
@@ -360,13 +594,205 @@ class DrawBridge:
         try:
             self._bubble_page(pages, from_index, to_index)
         except Exception as exc:
-            # PageExchangeRollbackError or disposal means shapes may remain on the temp page.
-            # Re-raise those; return False only when rollback completed cleanly.
+            # PageExchangeRollbackError or disposal means shapes, comments, page metadata,
+            # or slide order could not be fully restored. Re-raise those; return False only
+            # when rollback completed cleanly.
             if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
                 raise
             log.debug("move_slide reorder failed: %s", exc)
             return False
         return True
+
+    def _try_native_move(self, from_index: int, to_index: int) -> bool:
+        """Try moving *from_index* to *to_index* via ``.uno:MovePage*`` and verify the result."""
+        uno_ctx = self._uno_ctx()
+        if uno_ctx is None:
+            return False
+        controller = uno_read(lambda: self.doc.getCurrentController(), None)
+        if controller is None or not hasattr(controller, "setCurrentPage"):
+            return False
+        if uno_read(lambda: controller.getFrame(), None) is None:
+            return False
+
+        pages = self.get_pages()
+        source = pages.getByIndex(from_index)
+        prev_page = self._controller_page()
+        in_sorter = _is_slide_sorter(controller)
+
+        try:
+            moved_direct = self._run_move_commands(
+                uno_ctx, controller, pages, source, from_index, to_index, in_sorter=in_sorter
+            )
+        except PageExchangeRollbackError:
+            self._restore_controller_page(controller, prev_page)
+            raise
+        if moved_direct:
+            self._restore_controller_page(controller, prev_page)
+            return True
+
+        # Only Impress has a DiaMode slide sorter view; Draw relies on its left pane.
+        # Skip DiaMode when a VCL drain owner is active because HandleModeChangeSlot
+        # activates SlideSorter asynchronously and we must not nest VCL pumps.
+        if in_sorter or not is_impress(self.doc) or not _can_pump_for_view_switch():
+            self._restore_controller_page(controller, prev_page)
+            return False
+
+        restore_cmd = _impress_view_command(controller)
+        moved = False
+        try:
+            execute_dispatch(uno_ctx, controller, ".uno:DiaMode")
+            if _settle_view_switch(uno_ctx, controller, want_sorter=True):
+                moved = self._run_move_commands(
+                    uno_ctx, controller, pages, source, from_index, to_index, in_sorter=True
+                )
+        except Exception as exc:
+            if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
+                raise
+            log.debug("move_slide native DiaMode dispatch failed: %s", exc)
+        finally:
+            if restore_cmd is not None:
+                try:
+                    execute_dispatch(uno_ctx, controller, restore_cmd)
+                    _settle_view_switch(uno_ctx, controller, want_sorter=False)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.debug("move_slide restore view %s failed: %s", restore_cmd, restore_exc)
+            # CurrentSlideManager switches the main view asynchronously, so restore the page synchronously.
+            self._restore_controller_page(controller, prev_page)
+        return moved
+
+    def _run_move_commands(
+        self,
+        uno_ctx: Any,
+        controller: Any,
+        pages: Any,
+        source: Any,
+        from_index: int,
+        to_index: int,
+        *,
+        in_sorter: bool,
+    ) -> bool:
+        count = int(pages.getCount())
+        initial = [pages.getByIndex(i) for i in range(count)]
+        expected = list(initial)
+        cur = from_index
+        # Group every .uno:MovePage* dispatch of one move into a single Ctrl+Z step
+        # (SdDrawDocument::MovePages in sd/source/core/drawdoc2.cxx records one "Move slides"
+        # step per command). warn=False keeps _insert_blank_page's UndoLock quiet.
+        undo = WriterCompoundUndo(self.doc, _("Move slide"), warn=False)
+        try:
+            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
+            for cmd in _move_commands(from_index, to_index, count):
+                nxt = _step_target(cur, cmd, count)
+                next_order = list(expected)
+                next_order.insert(nxt, next_order.pop(cur))
+                execute_dispatch(uno_ctx, controller, cmd)
+                if not _order_matches(pages, next_order):
+                    if not _order_matches(pages, initial):
+                        if not self._rollback_native_move(
+                            undo, uno_ctx, controller, pages, source, initial, from_index, in_sorter=in_sorter
+                        ):
+                            raise PageExchangeRollbackError(
+                                "Native slide move produced an unexpected order and could not restore "
+                                "the original slide order. The deck may be partially reordered."
+                            )
+                    return False
+                expected = next_order
+                cur = nxt
+        except Exception as exc:
+            if is_disposal(exc) or isinstance(exc, PageExchangeRollbackError):
+                raise
+            log.debug("move_slide native dispatch failed: %s", exc)
+            if not _order_matches(pages, initial):
+                if not self._rollback_native_move(
+                    undo, uno_ctx, controller, pages, source, initial, from_index, in_sorter=in_sorter
+                ):
+                    raise PageExchangeRollbackError(
+                        "Native slide move failed and could not restore the original slide order. "
+                        "The deck may be partially reordered. Original error: %s" % exc
+                    ) from exc
+            return False
+        finally:
+            undo.close()
+        return cur == to_index
+
+    def _rollback_native_move(
+        self,
+        undo: WriterCompoundUndo,
+        uno_ctx: Any,
+        controller: Any,
+        pages: Any,
+        source: Any,
+        initial: list[Any],
+        from_index: int,
+        *,
+        in_sorter: bool,
+    ) -> bool:
+        undo.close()
+        if undo.entered and undo.rollback_if_top() and _order_matches(pages, initial):
+            return True
+        # When the group was not rolled back (for example inside an outer undo group),
+        # the forward move is already on the undo stack, so the reverse move must be
+        # recorded too or a later Ctrl+Z replays only the forward move
+        # (SdrUndoSetPageNum::Undo, svx/source/svdraw/svdundo.cxx). A front insert is
+        # still covered by _insert_blank_page's UndoLock.
+        self._undo_native_move(uno_ctx, controller, pages, source, from_index, in_sorter=in_sorter)
+        return _order_matches(pages, initial)
+
+    def _undo_native_move(
+        self,
+        uno_ctx: Any,
+        controller: Any,
+        pages: Any,
+        source: Any,
+        target_index: int,
+        *,
+        in_sorter: bool,
+    ) -> None:
+        count = int(pages.getCount())
+        actual = -1
+        for i in range(count):
+            if uno_same(pages.getByIndex(i), source):
+                actual = i
+                break
+        if actual < 0 or actual == target_index:
+            return
+        try:
+            _select_slide_for_move(controller, source, pages, in_sorter=in_sorter)
+            for cmd in _move_commands(actual, target_index, count):
+                execute_dispatch(uno_ctx, controller, cmd)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("move_slide undo native move failed: %s", exc)
+
+    def _restore_controller_page(self, controller: Any, page: Any | None) -> None:
+        if page is None:
+            return
+        try:
+            controller.setCurrentPage(page)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("move_slide restore controller page failed: %s", exc)
+
+    def _check_fallback_movable(self, pages: Any, first_index: int, last_index: int) -> None:
+        lo, hi = (first_index, last_index) if first_index <= last_index else (last_index, first_index)
+        for idx in range(lo, hi + 1):
+            page = pages.getByIndex(idx)
+            blockers: list[str] = []
+            if _page_has_background(page):
+                blockers.append("a custom background")
+            if _page_has_animations(page):
+                blockers.append("animations")
+            if blockers:
+                raise SlideMoveUnsupportedError(
+                    "Cannot move slide without LibreOffice's native slide move: "
+                    "slide %d has %s that the fallback cannot carry over. "
+                    "Open the Slide Pane in Normal view (or Page Pane in Draw) and try again."
+                    % (idx, " and ".join(blockers))
+                )
 
     def _bubble_page(self, pages: Any, start: int, dest: int) -> None:
         """Swap *start* with its neighbor until that slot's content is at *dest*.
@@ -505,28 +931,35 @@ class DrawBridge:
             raise
 
     def _swap_page_meta(self, first: Any, second: Any) -> None:
-        """Swap name, layout, master, notes, and transition. Skip props the page does not have."""
-        self._swap_page_names(first, second)
+        """Swap name, layout, master, visibility, footer/date/number, transition, notes, and comments."""
+        steps: tuple[tuple[str, Callable[[Any, Any], None]], ...] = (
+            ("page names", self._swap_page_names),
+            ("page props", self._swap_page_props),
+            ("speaker notes", self._swap_notes),
+            ("comments", self._swap_annotations),
+        )
+        done: list[tuple[str, Callable[[Any, Any], None]]] = []
         try:
-            self._swap_page_props(first, second)
-        except Exception:
-            self._restore_swapped_names(first, second)
+            for label, step in steps:
+                step(first, second)
+                done.append((label, step))
+        except Exception as exc:
+            undo_error: Exception | None = None
+            for label, step in reversed(done):
+                try:
+                    step(first, second)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.exception("move_slide undo %s failed", label)
+                    if undo_error is None:
+                        undo_error = restore_exc
+            if undo_error is not None and not is_disposal(exc):
+                raise PageExchangeRollbackError(
+                    "Slide move could not restore page metadata after a failed swap. "
+                    "The deck may be partially reordered. Original error: %s" % exc
+                ) from undo_error
             raise
-        try:
-            self._swap_notes(first, second)
-        except Exception:
-            try:
-                self._swap_page_props(first, second)
-            except Exception:
-                log.exception("move_slide undo page props failed")
-            self._restore_swapped_names(first, second)
-            raise
-
-    def _restore_swapped_names(self, first: Any, second: Any) -> None:
-        try:
-            self._swap_page_names(first, second)
-        except Exception:
-            log.exception("move_slide restore page names failed")
 
     def _swap_page_names(self, first: Any, second: Any) -> None:
         names = uno_read(lambda: (_own_page_name(first), _own_page_name(second)), None)
@@ -554,10 +987,39 @@ class DrawBridge:
 
     def _swap_page_props(self, first: Any, second: Any) -> None:
         # Background is an SfxItem from the source pool; copying it aborts
-        # soffice. Layout and MasterPage are references this document owns.
-        # Effect/Speed/Duration/Change/TransitionDuration are the transition
-        # fields SetSlideTransition writes; the duplicate already has them.
-        props = ("Layout", "MasterPage", "Effect", "Speed", "Duration", "Change", "TransitionDuration")
+        # soffice (handled before fallback by _check_fallback_movable). Layout
+        # and MasterPage are references this document owns. The remaining keys
+        # are scalar transition, sound, visibility, master-background visibility,
+        # footer, date/time, and slide number properties from
+        # aDrawPagePropertyMap_Impl (sd/source/ui/unoidl/unopage.cxx).
+        # Effect and Speed are omitted: Effect is a second view of Transition*
+        # (sd/source/core/EffectMigration.cxx:167, SetFadeEffect) and Speed is a
+        # rounded view of TransitionDuration (unopage.cxx:714-722, 1072-1077),
+        # so swapping both views would undo the swap and round the duration.
+        # HighResDuration avoids Duration's integer rounding (unopage.cxx:1100-1105).
+        props = (
+            "Layout",
+            "MasterPage",
+            "TransitionType",
+            "TransitionSubtype",
+            "TransitionDirection",
+            "TransitionFadeColor",
+            "HighResDuration",
+            "Change",
+            "TransitionDuration",
+            "Sound",
+            "LoopSound",
+            "Visible",
+            "IsBackgroundVisible",
+            "IsBackgroundObjectsVisible",
+            "IsFooterVisible",
+            "FooterText",
+            "IsPageNumberVisible",
+            "IsDateTimeVisible",
+            "IsDateTimeFixed",
+            "DateTimeText",
+            "DateTimeFormat",
+        )
         applied: list[str] = []
         try:
             for prop in props:
@@ -613,6 +1075,11 @@ class DrawBridge:
         if prop == "MasterPage":
             page.MasterPage = value
         else:
+            # Sound reads as True when the stop-previous-sound flag is set; writing a
+            # non-bool sound ("" or XSoundReference) does not clear that flag
+            # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
+            if prop == "Sound" and not isinstance(value, bool):
+                page.setPropertyValue(prop, False)
             page.setPropertyValue(prop, value)
         if before is not None:
             self._drop_shapes_added_by_prop(page, before)
@@ -671,6 +1138,43 @@ class DrawBridge:
                 if is_disposal(restore_exc):
                     raise
                 log.debug("move_slide restore notes failed", exc_info=True)
+            raise
+
+    def _swap_annotations(self, first: Any, second: Any) -> None:
+        first_ok = page_supports_annotations(first)
+        second_ok = page_supports_annotations(second)
+        if not first_ok and not second_ok:
+            return
+        first_anns = _snapshot_annotations(first) if first_ok else []
+        second_anns = _snapshot_annotations(second) if second_ok else []
+        if not first_anns and not second_anns:
+            return
+        if not first_ok or not second_ok:
+            raise RuntimeError(
+                "move_slide cannot move comments: the neighboring slide does not support annotations"
+            )
+        try:
+            _replace_annotations(first, second_anns)
+            _replace_annotations(second, first_anns)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            restore_error: Exception | None = None
+            for page, saved in ((first, first_anns), (second, second_anns)):
+                try:
+                    _replace_annotations(page, saved)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.exception("move_slide restore annotations failed")
+                    if restore_error is None:
+                        restore_error = restore_exc
+            if restore_error is not None:
+                raise PageExchangeRollbackError(
+                    "Slide move could not restore comments after a failed swap; "
+                    "some comments may be missing. The deck may be partially reordered. "
+                    "Original error: %s" % exc
+                ) from restore_error
             raise
 
     def _remove_page_quietly(self, pages: Any, page: Any) -> None:

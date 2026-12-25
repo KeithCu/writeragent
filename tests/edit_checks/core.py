@@ -65,28 +65,7 @@ class App(Generic[SnapT, AllowT]):
     save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
-
-
-def classify_known_failures(
-    ran_actions: Sequence[str],
-    failures: Sequence[Failure],
-    known: Mapping[tuple[str, CheckName], str],
-) -> list[str]:
-    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
-    problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
-    for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
-
-    ran_set = set(ran_actions)
-    for key, why in known.items():
-        action_name, check_name = key
-        if action_name in ran_set and key not in seen_keys:
-            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
-    return problems
+    prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
 
 
 @dataclass(frozen=True)
@@ -165,7 +144,8 @@ def run_with_fault(
         )
 
 
-def _undo_titles(um: Any) -> tuple[str, ...]:
+def undo_titles(um: Any) -> tuple[str, ...]:
+    """Return the undo stack titles from *um*, newest first."""
     return tuple(um.getAllUndoActionTitles() or ())
 
 
@@ -176,36 +156,46 @@ def check_edits(
     actions: Sequence[Action[SnapT, AllowT]],
     seed: int = 0,
     *,
-    initial_open: SnapT | None = None,
+    initial_snapshot: SnapT | None = None,
     initial_saved: dict[str, SnapT] | None = None,
     check_save: bool = True,
+    skipped: list[str] | None = None,
 ) -> list[Failure]:
     """Run *actions* in order on *doc* and return every :class:`Failure` without raising.
 
     In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
     attributed to the last non-error edit's action name, whichever earlier step caused them.
-    Pass ``initial_open`` when the caller has already snapshotted *doc* in its current state.
-    Pass ``check_save=False`` when a harness opts out of export/reload checks (for example non-save
-    planted faults, or actions a suite chooses not to save-check).
+    Pass ``initial_snapshot`` only when it matches *doc*'s current state, because the final
+    ``undo`` check compares the undone document against it. When ``skipped`` is passed,
+    action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
+    only when a harness (such as planted non-save fault tests, or actions a suite chooses not
+    to save-check) explicitly opts out of export/reload checks.
     """
     rng = random.Random(seed)
     failures: list[Failure] = []
 
-    current = app.snapshot(doc) if initial_open is None else initial_open
+    current = app.snapshot(doc) if initial_snapshot is None else initial_snapshot
     history: list[SnapT] = [current]
     saved_base = initial_saved
 
     um = doc.getUndoManager()
     undo_base = current
-    titles_before = _undo_titles(um)
+    titles_before = undo_titles(um)
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
 
     for action in actions:
         before = current
-        call = action.make(before, rng)
+        view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
+        try:
+            call = action.make(view, rng)
+        except Exception as exc:
+            failures.append(Failure("landed", action.name, f"action.make raised {type(exc).__name__}: {exc}"))
+            continue
         if call is None:
+            if skipped is not None:
+                skipped.append(action.name)
             continue
 
         if check_save and saved_base is None:
@@ -214,7 +204,7 @@ def check_edits(
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
         after = app.snapshot(doc)
-        titles_after = _undo_titles(um)
+        titles_after = undo_titles(um)
 
         if result.get("status") == "error":
             problems: list[str] = []
@@ -314,3 +304,25 @@ def check_edits(
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20])))
 
     return failures
+
+
+def classify_known_failures(
+    ran_actions: Sequence[str],
+    failures: Sequence[Failure],
+    known: Mapping[tuple[str, CheckName], str],
+) -> list[str]:
+    """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
+    problems: list[str] = []
+    seen_keys: set[tuple[str, CheckName]] = set()
+    for failure in failures:
+        key = (failure.action, failure.check)
+        seen_keys.add(key)
+        if key not in known:
+            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
+
+    ran_set = set(ran_actions)
+    for key, why in known.items():
+        action_name, check_name = key
+        if action_name in ran_set and key not in seen_keys:
+            problems.append(f"{action_name} [{check_name}]: XPASS (remove known failure: {why})")
+    return problems

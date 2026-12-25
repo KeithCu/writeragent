@@ -274,7 +274,7 @@ def _run_impress_actions(
             active_app,
             [action],
             seed=_SEED,
-            initial_open=snap_for_make,
+            initial_snapshot=snap_for_make,
             initial_saved=init_saved,
             check_save=check_save,
         )

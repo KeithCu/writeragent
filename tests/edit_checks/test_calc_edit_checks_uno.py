@@ -209,7 +209,7 @@ def _ensure_baseline(
             CALC_APP,
             [action],
             seed=_SEED,
-            initial_open=snap_for_make,
+            initial_snapshot=snap_for_make,
             initial_saved=init_saved,
             check_save=action.name in _CALC_SAVE_ACTIONS,
         )

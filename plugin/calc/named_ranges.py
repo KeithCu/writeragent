@@ -33,6 +33,7 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, is_agent_visible_sheet
 from plugin.calc.calc_utils import range_args
 from plugin.calc.formula_dialect import make_cell_address, to_api
+from plugin.calc.manipulator import SheetRefs, confirm_or_refuse_delete, refs_to_named_range
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.errors import ToolExecutionError, make_tool_ok, name_miss_details, uno_read
 from plugin.framework.i18n import _
@@ -428,20 +429,73 @@ class NamedRangeDelete(ToolCalcRangeBase):
     """Delete an existing named range from the workbook or specific sheet."""
 
     name: str | None = "named_range_delete"
-    description: str = "Deletes an existing named range from global or sheet-specific scope."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "Name of the range to delete."}, "scope": {"type": "string", "description": "Omit to resolve like named_range_get_info (active sheet shadows a same-spelled global name). 'global' or a sheet name forces that container."}}, "required": ["name"]}
+    description: str = (
+        "Deletes an existing named range from global or sheet-specific scope. "
+        "Refused (nothing deleted) when formulas or named ranges would turn into #NAME? unless confirm=true."
+    )
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Name of the range to delete."},
+            "scope": {
+                "type": "string",
+                "description": "Omit to resolve like named_range_get_info (active sheet shadows a same-spelled global name). 'global' or a sheet name forces that container.",
+            },
+            "confirm": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Set true to delete even when formulas or named ranges would turn into #NAME?. "
+                    "When false, such a delete is refused and nothing changes."
+                ),
+            },
+        },
+        "required": ["name"],
+    }
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         name = kwargs["name"].strip()
         scope = kwargs.get("scope")
+        confirm = kwargs.get("confirm", False) is True
 
         doc = ctx.doc
-        container, effective_scope, _sheet, nr = _resolve_named_range_target(doc, name, scope)
+        container, effective_scope, sheet_obj, nr = _resolve_named_range_target(doc, name, scope)
+        nr_name = str(nr.getName())
+        target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
+        broken, broken_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
+        # Deleting a sheet-local name that shadows a global one silently rebinds formulas
+        # to the global name instead of turning them into #NAME?.
+        shadows_global = sheet_obj is not None and bool(doc.NamedRanges.hasByName(nr_name))
 
-        container.removeByName(nr.getName())
-        log.info("Named range deleted: [%s] %s", effective_scope, name)
-        return make_tool_ok(message=f"Named range '{name}' deleted successfully from scope '{effective_scope}'.")
+        def _mutate() -> dict[str, Any]:
+            container.removeByName(nr_name)
+            log.info("Named range deleted: [%s] %s", effective_scope, name)
+            return {"message": f"Named range '{name}' deleted successfully from scope '{effective_scope}'."}
+
+        def _would_break(what: str) -> str:
+            if shadows_global:
+                return (
+                    f"Deleting sheet-local named range '{nr_name}' would rebind {what} "
+                    f"to the global name '{nr_name}' or turn them into #NAME?."
+                )
+            return f"Deleting named range '{nr_name}' would turn {what} into #NAME?."
+
+        def _now_broken(what: str) -> str:
+            if shadows_global:
+                return f"{what} now refer to the global name '{nr_name}' or show #NAME?. One Ctrl+Z undoes the deletion."
+            return f"{what} now show #NAME?. One Ctrl+Z undoes the deletion."
+
+        result = confirm_or_refuse_delete(
+            tool_name="named_range_delete",
+            confirm=confirm,
+            mutate=_mutate,
+            refs=SheetRefs(broken, broken_names),
+            would_break_msg=_would_break,
+            now_broken_msg=_now_broken,
+            extra_details={"name": nr_name, "scope": effective_scope},
+        )
+        return make_tool_ok(**result)
 
 
 class NamedRangeCreateFromTitles(ToolCalcRangeBase):

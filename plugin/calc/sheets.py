@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
+from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 
 log = logging.getLogger(__name__)
@@ -204,22 +205,101 @@ class DeleteSheet(ToolCalcSheetBase):
     """Delete an existing sheet."""
 
     name: str | None = "sheet_delete"
-    description: str = "Deletes an existing sheet by name."
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"sheet": {"type": "string", "description": "Name of the sheet to delete"}}, "required": ["sheet"]}
+    description: str = (
+        "Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, "
+        "or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true."
+    )
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "sheet": {"type": "string", "description": "Name of the sheet to delete"},
+            "confirm": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Set true to delete even when formulas, named ranges, charts, or pivot tables would break "
+                    "(#REF!, #NAME?, or ranges silently retargeted to another sheet). "
+                    "When false, such a delete is refused and nothing changes."
+                ),
+            },
+        },
+        "required": ["sheet"],
+    }
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         sheet_name = kwargs["sheet"]
+        confirm = kwargs.get("confirm", False) is True
 
         doc = ctx.doc
-        _user_sheet(doc, sheet_name, "delete")
+        sheet = _user_sheet(doc, sheet_name, "delete")
+        # Calc looks sheets up case-insensitively; use the real tab name so the
+        # visibility check below cannot count this sheet as a second visible tab.
+        sheet_name = str(sheet.getName())
         sheets = doc.getSheets()
-        visible_names = filter_agent_sheet_names(sheets.getElementNames())
-        if len(visible_names) <= 1:
+        agent_names = filter_agent_sheet_names(sheets.getElementNames())
+        if len(agent_names) <= 1:
             return self._tool_error("Cannot delete the only sheet in the document.", code="INVALID_PARAM")
-        sheets.removeByName(sheet_name)
-        log.info("Sheet deleted: %s", sheet_name)
-        return make_tool_ok(message=f"Sheet '{sheet_name}' deleted.")
+        if sheet.getPropertyValue("IsVisible"):
+            other_visible = [
+                name for name in agent_names if name != sheet_name and sheets.getByName(name).getPropertyValue("IsVisible")
+            ]
+            if not other_visible:
+                hidden = [name for name in agent_names if name != sheet_name]
+                return self._tool_error(
+                    f"Cannot delete the only visible sheet in the document (hidden: {', '.join(hidden)}).",
+                    code="INVALID_PARAM",
+                )
+
+        target_idx = int(sheet.getRangeAddress().Sheet)
+        refs = refs_to_sheet(doc, target_idx, sheet_name)
+
+        def _mutate() -> dict[str, Any]:
+            sheets.removeByName(sheet_name)
+            log.info("Sheet deleted: %s", sheet_name)
+            return {"message": f"Sheet '{sheet_name}' deleted."}
+
+        def _would_break(what: str) -> str:
+            notes: list[str] = []
+            if refs.cells or refs.names:
+                notes.append("Formulas and named ranges would break.")
+            if refs.charts:
+                notes.append("LibreOffice moves these charts to another sheet's cells.")
+            if refs.pivots:
+                notes.append(
+                    "LibreOffice moves these pivot tables' sources to another sheet's cells on the next refresh."
+                )
+            return f"Deleting sheet '{sheet_name}' affects {what}. " + " ".join(notes)
+
+        def _now_broken(what: str) -> str:
+            notes: list[str] = []
+            if refs.cells or refs.names:
+                notes.append(
+                    "Formulas and named ranges are now broken; Ctrl+Z restores the deleted sheet, "
+                    "but formulas on other sheets may keep #REF!."
+                )
+            if refs.charts:
+                notes.append("These charts now show another sheet's cells; Ctrl+Z restores them.")
+            if refs.pivots:
+                notes.append(
+                    "These pivot tables keep their numbers until the next refresh, then read another "
+                    "sheet's cells; Ctrl+Z may not restore their source."
+                )
+            return f"{what}. " + " ".join(notes)
+
+        # ScUndoDeleteTab::Undo (sc/source/ui/undo/undotab.cxx:384) restores the
+        # deleted sheet, but formulas on other sheets keep #REF! when another sheet
+        # follows the deleted one, so references are pre-scanned before deletion.
+        result = confirm_or_refuse_delete(
+            tool_name="sheet_delete",
+            confirm=confirm,
+            mutate=_mutate,
+            refs=refs,
+            would_break_msg=_would_break,
+            now_broken_msg=_now_broken,
+            extra_details={"sheet": sheet_name},
+        )
+        return make_tool_ok(**result)
 
 
 class ProtectSheet(ToolCalcSheetBase):

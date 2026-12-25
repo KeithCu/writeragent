@@ -91,12 +91,13 @@ The `getFootnoteSettings()` and `getEndnoteSettings()` methods return an `XPrope
 Key Properties:
 - `Prefix` (string): Text before the footnote symbol.
 - `Suffix` (string): Text after the footnote symbol.
-- `StartAt` (short): The first number for automatic numbering.
+- `StartAt` (short): 0-based offset (`m_nFootnoteOffset`, `sw/source/core/unocore/unosett.cxx` `WID_START_AT`), so `0` displays as `1` and `1` displays as `2`. The `footnote_get_settings` and `footnote_update_settings` tools expose `StartAt` as 1-based (the displayed first note number) and convert at the UNO boundary.
 - `NumberingType` (short): Specifies the numbering style (e.g., Arabic, Roman).
 - `CharStyleName` (string): Character style for the note symbol.
 - `AnchorCharStyleName` (string): Character style for the note anchor in the text.
 - `PageStyleName` (string): Page style for the page containing note texts.
 - `ParaStyleName` (string): Paragraph style for the note text.
+  (Writer's `SwXFootnoteProperties` / `SwXEndnoteProperties` silently ignore unknown style names in `sw/source/core/unocore/unosett.cxx`; `footnote_update_settings` skips unchanged style values so `footnote_get_settings` dicts round-trip, validates changed names against `getStyleFamilies()` before writing any setting, rejects the root character style for `CharStyleName`/`AnchorCharStyleName`, and reads back every changed style and any already-set character style after all writes finish, returning `STYLE_NOT_FOUND` naming the style and `style_list` if a style is not found or not kept.)
 - `BeginNotice` (string): Text at the restart of the note text after a page break (footnotes only).
 - `EndNotice` (string): Text at the end of a note part before a page break (footnotes only).
 - `PositionEndOfDoc` (boolean): If TRUE, footnote text is shown at the end of the document (footnotes only).
@@ -107,7 +108,7 @@ Example of updating settings:
 settings = doc.getFootnoteSettings()
 settings.setPropertyValue("Prefix", "[")
 settings.setPropertyValue("Suffix", "]")
-settings.setPropertyValue("StartAt", 1)
+settings.setPropertyValue("StartAt", 0)  # 0-based offset: first note shows 1
 ```
 
 ## Exceptions and Edge Cases

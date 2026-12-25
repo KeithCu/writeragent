@@ -5,6 +5,7 @@
 """Unit tests for Calc cell manipulator helpers (no soffice)."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,9 +19,12 @@ from plugin.calc.manipulator import (
     delimited_text_message,
     parse_json_array_string,
     _ref_named_ranges,
+    _tokens_reference_sheet,
+    _tokens_use_named_range,
     _write_report,
     looks_numeric_text,
     parse_then_by,
+    refs_to_sheet,
 )
 from plugin.tests.testing_utils import DisposedException
 
@@ -1534,7 +1538,7 @@ def test_delete_structure_failed_rollback_keeps_refs_details():
     assert "undo broke" in str(exc_info.value)
 
 
-def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
+def test_ref_named_ranges_scans_global_and_all_sheet_scopes():
     class _FakeNamedRanges:
         def __init__(self, entries: dict[str, str]) -> None:
             self._entries = entries
@@ -1562,7 +1566,103 @@ def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
         getSheets=lambda: sheets,
     )
 
-    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD")}
+    assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD"), ("_Hidden", "H_BAD")}
+
+
+def test_merge_cells_refuses_single_cell():
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0
+    )
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with pytest.raises(CalcError) as exc_info:
+        CellManipulator(bridge).merge_cells("A1")
+    assert exc_info.value.code == "INVALID_PARAM"
+    assert "at least two cells" in exc_info.value.message
+    cell_range.merge.assert_not_called()
+
+
+def test_tokens_reference_sheet_handles_single_2d_3d_db_area_and_deleted():
+    class SingleReference:
+        def __init__(self, sheet: int = 0, rel: int = 0, flags: int = 0) -> None:
+            self.Sheet = sheet
+            self.RelativeSheet = rel
+            self.Flags = flags
+
+    class ComplexReference:
+        def __init__(self, r1: SingleReference, r2: SingleReference) -> None:
+            self.Reference1 = r1
+            self.Reference2 = r2
+
+    class NameToken:
+        def __init__(self, sheet: int, index: int = 1) -> None:
+            self.Sheet = sheet
+            self.Index = index
+
+    def _tok(data, opcode: int = 0):
+        return SimpleNamespace(Data=data, OpCode=opcode)
+
+    oc_name, oc_db = 18, 19
+    # Absolute single ref to tab 1
+    assert _tokens_reference_sheet([_tok(SingleReference(sheet=1))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is True
+    # Relative single ref from tab 2 to tab 1 (RelativeSheet = -1, SHEET_RELATIVE = 16)
+    assert _tokens_reference_sheet([_tok(SingleReference(rel=-1, flags=16))], 2, 1, oc_name=oc_name, oc_db_area=oc_db) is True
+    # Any already-deleted ref flag (COLUMN_DELETED=2, ROW_DELETED=8, SHEET_DELETED=32) is ignored
+    for dead_flag in (2, 8, 32):
+        assert _tokens_reference_sheet([_tok(SingleReference(sheet=1, flags=dead_flag))], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
+    # One dead ref plus one live ref to target_tab still matches
+    assert _tokens_reference_sheet(
+        [_tok(SingleReference(sheet=1, flags=32)), _tok(SingleReference(sheet=1))],
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
+    ) is True
+    # 2-D range on tab 1 breaks; 3-D range spanning tab 0..tab 2 shrinks instead of breaking
+    assert _tokens_reference_sheet(
+        [_tok(ComplexReference(SingleReference(sheet=1), SingleReference(sheet=1)))],
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
+    ) is True
+    assert _tokens_reference_sheet(
+        [_tok(ComplexReference(SingleReference(sheet=0), SingleReference(sheet=2)))],
+        0,
+        1,
+        oc_name=oc_name,
+        oc_db_area=oc_db,
+    ) is False
+    # Sheet-local NameToken on target_tab matches only with oc_name
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=1), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is True
+    assert _tokens_reference_sheet([_tok(NameToken(sheet=-1), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db) is False
+    # Database range token carries Sheet = -1 and matches via oc_db_area + db_tokens
+    assert _tokens_reference_sheet(
+        [_tok(NameToken(sheet=-1, index=3), oc_db)], 0, 1, oc_name=oc_name, oc_db_area=oc_db, db_tokens={3}
+    ) is True
+    assert _tokens_reference_sheet(
+        [_tok(NameToken(sheet=-1, index=3), oc_name)], 0, 1, oc_name=oc_name, oc_db_area=oc_db, db_tokens={3}
+    ) is False
+    # Defined-name scan requires oc_name so a DB_AREA with the same Index/Sheet does not match
+    assert _tokens_use_named_range([_tok(NameToken(sheet=-1, index=1), oc_name)], oc_name, 1, -1) is True
+    assert _tokens_use_named_range([_tok(NameToken(sheet=-1, index=1), oc_db)], oc_name, 1, -1) is False
+
+
+def test_check_editable_allow_unlocked_false_refuses_protected_sheet():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Locked"
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value = sheet
+
+    with pytest.raises(CalcError) as exc_info:
+        check_editable(doc, cell_range=cell_range, allow_unlocked=False)
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    cell_range.getUniqueCellFormatRanges.assert_not_called()
 
 
 class _FakeDialects:
@@ -2274,3 +2374,78 @@ def test_check_editable_refuses_readonly_and_protected_sheet():
         assert range_exc.value.code == "CELLS_PROTECTED"
         assert "Summary" in str(range_exc.value)
         assert "sheet_protect" in str(range_exc.value)
+
+
+def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
+    def _named_coll(items: dict[str, Any]) -> MagicMock:
+        coll = MagicMock()
+        coll.getElementNames.return_value = tuple(items.keys())
+        coll.getByName.side_effect = lambda name: items[name]
+        return coll
+
+    # Chart 1: matched via getRanges()
+    ch_direct = MagicMock()
+    ch_direct.getRanges.return_value = (SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2),)
+    ch_direct.getEmbeddedObject.return_value = None
+
+    # Chart 2: empty getRanges(), matched via getUsedRangeRepresentations() with quoted/semicolon sheet name
+    ch_sep = MagicMock()
+    ch_sep.getRanges.return_value = ()
+    emb_sep = MagicMock()
+    emb_sep.hasInternalDataProvider.return_value = False
+    emb_sep.getUsedRangeRepresentations.return_value = ("$Sheet1.$A$1:$A$3;$'O''Brien;1'.$B$1:$B$3",)
+    ch_sep.getEmbeddedObject.return_value = emb_sep
+
+    # Chart 3: internal data provider must not match
+    ch_internal = MagicMock()
+    ch_internal.getRanges.return_value = ()
+    emb_internal = MagicMock()
+    emb_internal.hasInternalDataProvider.return_value = True
+    emb_internal.getUsedRangeRepresentations.return_value = ("$'O''Brien;1'.$A$1",)
+    ch_internal.getEmbeddedObject.return_value = emb_internal
+
+    # Pivot 1: sheet source on target sheet
+    dp_target = MagicMock()
+    dp_target.getSourceRange.return_value = SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=2)
+
+    # Pivot 2: missing named source (returns zero CellRangeAddress on Sheet 0 with no service/import props)
+    dp_missing_name = MagicMock()
+    dp_missing_name.getSourceRange.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0
+    )
+    dp_missing_name.getPropertyValue.return_value = ""
+
+    sheet0 = MagicMock()
+    sheet0.getName.return_value = "Sheet1"
+    sheet0.NamedRanges = _named_coll({})
+    sheet0.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    sheet0.getCharts.return_value = _named_coll(
+        {"DirectChart": ch_direct, "SeparateSeries": ch_sep, "InternalChart": ch_internal}
+    )
+    sheet0.getDataPilotTables.return_value = _named_coll({"SrcPivot": dp_target, "MissingNamePivot": dp_missing_name})
+
+    sheet1 = MagicMock()
+    sheet1.getName.return_value = "O'Brien;1"
+    sheet1.NamedRanges = _named_coll({})
+    sheet1.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    sheet1.getCharts.return_value = _named_coll({})
+    sheet1.getDataPilotTables.return_value = _named_coll({"MissingNamePivot": dp_missing_name})
+
+    sheets = MagicMock()
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = lambda idx: [sheet0, sheet1][idx]
+
+    doc = MagicMock()
+    doc.getSheets.return_value = sheets
+    doc.DatabaseRanges = _named_coll({})
+    doc.NamedRanges = _named_coll({})
+
+    refs = refs_to_sheet(doc, 1, "O'Brien;1")
+    assert refs.cells == []
+    assert refs.names == []
+    assert refs.charts == [("Sheet1", "DirectChart"), ("Sheet1", "SeparateSeries")]
+    assert refs.pivots == [("Sheet1", "SrcPivot")]
+
+    # Deleting Sheet 0 must not flag a pivot whose named source no longer exists.
+    refs0 = refs_to_sheet(doc, 0, "Sheet1")
+    assert refs0.pivots == []

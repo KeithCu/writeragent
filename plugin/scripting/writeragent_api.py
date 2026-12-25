@@ -142,6 +142,9 @@ def _raise_keyed_failure(res: Any, name: str, list_call: Callable[[], Any]) -> N
     absence via list_call before raising KeyError; otherwise they raise the
     original tool failure.
     """
+    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).
+    if isinstance(res, dict) and res.get("code") == "REFS_WOULD_BREAK":
+        raise _tool_failure(res)
     try:
         missing = _find_item(list_call(), name) is None
     except RuntimeError:
@@ -554,7 +557,7 @@ TOOL_METHODS = {   'apply_content': ('writer', 'apply_content'),
     'sheet_clear_filter': ('sheet', 'clear_filter'),
     'sheet_copy': ('sheet', 'copy'),
     'sheet_create': ('sheet', 'create'),
-    'sheet_delete': ('sheet', '__delitem__'),
+    'sheet_delete': ('sheet', 'delete'),
     'sheet_get_filter': ('sheet', 'get_filter'),
     'sheet_hide': ('sheet', 'hide'),
     'sheet_list': ('sheet', '__iter__'),
@@ -1004,11 +1007,11 @@ class _CommentProxy:
         return _result(call_host_tool("comment_check_stop"))
 
     def delete(self, *, name: str | None = None, author: str | None = None) -> _Item:
-        """Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
+        """Delete comments by name or author. Use name to delete a specific comment and its replies. Use author to delete ALL comments by that author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
 
         Args:
             name (optional): The 'name' field returned by comment_list.
-            author (optional): Delete ALL comments by this author (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
+            author (optional): Delete ALL comments by this author and their replies (e.g. 'MCP-BATCH', 'MCP-WORKFLOW').
         """
         return _result(call_host_tool("comment_delete", name=name, author=author))
 
@@ -1287,7 +1290,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_edit", note=note, index=index, text=text, label=label))
 
     def get_settings(self, note: str) -> _Item:
-        """Gets the current formatting and numbering settings for footnotes or endnotes. These include prefix, suffix, starting number, and styles.
+        """Gets the current formatting and numbering settings for footnotes or endnotes. These include prefix, suffix, starting number (StartAt is the 1-based number shown on the first note), and styles.
 
         Args:
             note (required): Whether to get settings for footnotes or endnotes. One of: footnote, endnote.
@@ -1316,11 +1319,11 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_list", note=note))
 
     def update_settings(self, note: str, properties: dict[str, Any]) -> _Item:
-        """Updates the formatting and numbering settings for footnotes or endnotes. You can specify which properties to change (e.g., Prefix, Suffix, StartAt, NumberingType).
+        """Updates the formatting and numbering settings for footnotes or endnotes. You can specify which properties to change (e.g., Prefix, Suffix, StartAt, NumberingType). StartAt is the 1-based number shown on the first note (1 starts numbering at 1).
 
         Args:
             note (required): Whether to update settings for footnotes or endnotes. One of: footnote, endnote.
-            properties (required): A dictionary of properties to update (e.g., {'Prefix': '[', 'Suffix': ']'}).
+            properties (required): A dictionary of properties to update (e.g., {'Prefix': '[', 'Suffix': ']', 'StartAt': 1}). StartAt is 1-based (the displayed first note number).
         """
         return _result(call_host_tool("footnote_update_settings", note=note, properties=properties))
 
@@ -1534,10 +1537,10 @@ class _ImageProxy:
         return _result(call_host_tool("image_generate", prompt=prompt, source_image=source_image, aspect_ratio=aspect_ratio, base_size=base_size, width=width, height=height, image_model=image_model))
 
     def get(self, *, image: str | None = None, selection: bool | None = None, page: int | None = None, sheet_index: int | None = None) -> _Item:
-        """Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name from shape_get_tree on Draw/Impress, or get_content / get_sheet_summary / image_list on Writer/Calc> for an embedded picture; selection=true for the image currently selected; or page=<n> to render that whole PAGE as an image (Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= here when you need to see the rendered page. Returns the picture itself, not a description. b64 is stripped from normal reads, so use this when you actually need to look. Pass at most one of image, selection, or page.
+        """Return an image so you can SEE it (vision-capable models). One of: image=<the graphic's name from shape_get_tree or image_list on Draw/Impress, or get_content / get_sheet_summary / image_list on Writer/Calc> for an embedded picture; selection=true for the image currently selected; or page=<n> to render that whole PAGE as an image (Writer/Draw/Impress layout). On Draw/Impress, shape_get_tree is the shape tree — use page= here when you need to see the rendered page. Returns the picture itself, not a description. b64 is stripped from normal reads, so use this when you actually need to look. Pass at most one of image, selection, or page.
 
         Args:
-            image (optional): Name of the embedded graphic to fetch (from shape_get_tree on Draw/Impress, or document reads / image_list).
+            image (optional): Name of the embedded graphic to fetch (from shape_get_tree or image_list on Draw/Impress, or document reads / image_list).
             selection (optional): If true, fetch the currently selected image instead of naming one.
             page (optional): 0-based page/slide index (the user's page 2 is page=1). Renders that whole page layout as an image (Writer/Draw/Impress only).
             sheet_index (optional): Optional 0-based sheet index on Calc when fetching by image name (disambiguates duplicate names).
@@ -1872,14 +1875,15 @@ class _NamedRangeProxy:
         """
         return _result(call_host_tool("named_range_create_from_titles", range=range_name, border=border, scope=scope))
 
-    def delete(self, name: str, *, scope: str | None = None) -> _Item:
-        """Deletes an existing named range from global or sheet-specific scope.
+    def delete(self, name: str, *, scope: str | None = None, confirm: bool = False) -> _Item:
+        """Deletes an existing named range from global or sheet-specific scope. Refused (nothing deleted) when formulas or named ranges would turn into #NAME? unless confirm=true.
 
         Args:
             name (required): Name of the range to delete.
             scope (optional): Omit to resolve like named_range_get_info (active sheet shadows a same-spelled global name). 'global' or a sheet name forces that container.
+            confirm (optional): Set true to delete even when formulas or named ranges would turn into #NAME?. When false, such a delete is refused and nothing changes.
         """
-        return _result(call_host_tool("named_range_delete", name=name, scope=scope))
+        return _result(call_host_tool("named_range_delete", name=name, scope=scope, confirm=confirm))
 
     def edit(self, name: str, *, new_name: str | None = None, content: str | None = None, scope: str | None = None, base_cell: str | None = None, flags: builtins.list[str] | None = None) -> _Item:
         """Modifies an existing named range: rename, update formula/range content, change base reference position, or update flags.
@@ -2209,7 +2213,7 @@ class _PivotTableProxy:
         Args:
             name (required): Name of the pivot table to delete.
 
-        Collection form: ``del wa.pivot_table[name]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (sheet); filter the items in Python.
+        Collection form: ``del wa.pivot_table[name]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (sheet).
         """
         name = _require_str_key(name)
         _check_keyed(call_host_tool("pivot_table_delete", name=name), name, lambda: call_host_tool("pivot_table_list"))
@@ -2524,7 +2528,7 @@ class _ShapeProxy:
             transparency (optional): Fill transparency in percent (0 opaque, 100 invisible).
             line_color (optional): Line border color.
             line_width (optional): Line width, 1/100 mm.
-            line_style (optional): Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; those properties may still be stored on the shape, but no outline is drawn). Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20). One of: solid, none.
+            line_style (optional): Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the stroke/outline even when line_color or line_width is passed (those properties may still be stored on the shape, but no outline is drawn). Without line_style, line_color and line_width turn on a solid outline only when the shape has none, leaving existing dashed outlines dashed. Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20). One of: solid, none.
             line_transparency (optional): Line transparency in percent (0 opaque, 100 invisible).
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.
@@ -2594,6 +2598,15 @@ class _SheetProxy:
             position (optional): Sheet position (0-based). Appended to end if not specified.
         """
         return _result(call_host_tool("sheet_create", sheet=sheet, position=position))
+
+    def delete(self, sheet: str, *, confirm: bool = False) -> _Item:
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true.
+
+        Args:
+            sheet (required): Name of the sheet to delete.
+            confirm (optional): Set true to delete even when formulas, named ranges, charts, or pivot tables would break (#REF!, #NAME?, or ranges silently retargeted to another sheet). When false, such a delete is refused and nothing changes.
+        """
+        return _result(call_host_tool("sheet_delete", sheet=sheet, confirm=confirm))
 
     def get_filter(self, range_name: list[str]) -> _Item:
         """Return active filter criteria and has_header for a range, or empty if none.
@@ -2673,12 +2686,12 @@ class _SheetProxy:
         return item
 
     def __delitem__(self, sheet: str) -> None:
-        """Deletes an existing sheet by name.
+        """Deletes an existing sheet by name. Refused (nothing deleted) when deleting the only visible sheet, or when formulas, named ranges, charts, or pivot tables on other sheets would break unless confirm=true.
 
         Args:
             sheet (required): Name of the sheet to delete.
 
-        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code.
+        Collection form: ``del wa.sheet[sheet]``. Deletes in one host RPC (plus one list call on error to tell a missing name from other failures); missing names raise KeyError and other tool errors raise RuntimeError with .code. The collection form passes no optional arguments (confirm); use ``wa.sheet.delete(sheet, confirm=True)`` to pass them.
         """
         sheet = _require_str_key(sheet)
         _check_keyed(call_host_tool("sheet_delete", sheet=sheet), sheet, lambda: call_host_tool("sheet_list"))
