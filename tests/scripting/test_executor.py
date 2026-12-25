@@ -1391,11 +1391,9 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
 
     # Abandoned check happens before state/script_builtins are touched.
     runner = Runner()
-    # A future that nobody completes stands for a script that is still running.
-    runner._pending = (concurrent.futures.Future(), 0.0, concurrent.futures.ThreadPoolExecutor(1))
     sentinel_builtins = {"keep": 1}
     sentinel_state: dict[Any, Any] = {"existing": 2}
-    with pytest.raises(InterpreterError, match="still running"):
+    with patch.object(runner, "still_running", return_value=True), pytest.raises(InterpreterError, match="still running"):
         engine.evaluate("x = 1", {}, {}, sentinel_state, [], script_builtins=sentinel_builtins, runner=runner)
     assert sentinel_builtins == {"keep": 1}
     assert sentinel_state == {"existing": 2}
@@ -1926,27 +1924,51 @@ def test_script_interrupted_before_it_began_still_refuses_the_next(monkeypatch: 
                 with pytest.raises(KeyboardInterrupt):
                     ex.run("1")
             with pytest.raises(CodeError, match="still running"):
-                ex.run("2")
+                ex.run("2", variables={"y": 2})
+            assert "y" not in ex.state
     finally:
         release.set()
         assert ex.runner.drain() is False
     assert ex.run("3").value == 3
 
 
-def test_when_drained_runs_before_the_next_script() -> None:
+def test_when_drained_runs_before_the_next_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also before that script's *variables* are set and its audit window opens, which would block file access of the cleanup."""
     release = threading.Event()
     ex = Executor(
         functions={"block": functools.partial(release.wait, 10)}, timeout=0.05, interrupt="thread", runner=Runner(drain_on_timeout=False)
     )
-    with pytest.raises(CodeTimeout):
-        ex.run("block()")
-    ex.runner.when_drained(lambda: ex.state.update(x="restored"))
-    pending = ex.runner._pending
-    assert pending is not None
-    release.set()
-    concurrent.futures.wait([pending[0]])
-    ex.timeout = 60
-    assert ex.run("x").value == "restored"
+    window_open = False
+    cleaned_in_window: list[bool] = []
+
+    @contextlib.contextmanager
+    def window(_policy: Policy) -> typing.Generator[None]:
+        nonlocal window_open
+        window_open = True
+        try:
+            yield
+        finally:
+            window_open = False
+
+    def clean_up() -> None:
+        cleaned_in_window.append(window_open)
+        ex.state.update(x="restored", y="restored")
+
+    monkeypatch.setattr(engine, "audit_window", window)
+    try:
+        with pytest.raises(CodeTimeout):
+            ex.run("block()")
+        ex.runner.when_drained(clean_up)
+        pending = ex.runner._pending
+        assert pending is not None
+        release.set()
+        concurrent.futures.wait([pending[0]])
+        ex.timeout = 60
+        assert ex.run("x, y", variables={"y": "from the caller"}).value == ("restored", "from the caller")
+    finally:
+        release.set()
+        assert ex.runner.drain() is False
+    assert cleaned_in_window == [False]
 
 
 def test_returned_function_runs_in_time_limited_after_the_deadline() -> None:

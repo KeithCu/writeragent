@@ -1881,6 +1881,9 @@ def _repeat_alarm(runner: Runner) -> None:
 _EXIT_ERROR = "_exit_error"
 
 
+_STILL_RUNNING = "An earlier script ran past its time limit and is still running. Try again when it has stopped."
+
+
 def evaluate(
     code: str,
     static_tools: dict[str, Any],
@@ -1904,7 +1907,7 @@ def evaluate(
     if runner.still_running():
         # A refused script must not leave the prints of the previous one in the state.
         state.pop(_gates._PRINT_OUTPUTS_KEY, None)
-        raise InterpreterError("An earlier script ran past its time limit and is still running. Try again when it has stopped.")
+        raise InterpreterError(_STILL_RUNNING)
     if runner.active and runner.thread_ident != threading.get_ident():
         # Taken for a library of the running script, this one would write its names, prints and value into that script's state.
         raise InterpreterError("Another thread is running a script on this runner. Give each thread its own Runner.")
@@ -2200,6 +2203,10 @@ class Executor:
                 "This executor is already running a script. Run the inner script on a second Executor that shares its runner."
             )
         try:
+            # ``evaluate`` asks this too, but there the ``when_drained`` function of an ended script would overwrite
+            # *variables*, and the audit window of this run would block its file access.
+            if self.runner.still_running():
+                raise InterpreterError(_STILL_RUNNING)
             static_tools: dict[str, Any] = {
                 **_gates.BASE_PYTHON_TOOLS,
                 **({"open": open} if self.policy.files else {}),
