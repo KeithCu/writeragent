@@ -901,7 +901,9 @@ class _Guards:
 
         def stop() -> NoReturn:
             handled = sys.exc_info()[1]
-            if isinstance(handled, ExecutionTimeoutError):
+            # Not isinstance: for another type it reads ``handled.__class__``, and a ``__getattribute__`` of the script
+            # would run into this deadline check again, without end.
+            if handled is not None and issubclass(type(handled), ExecutionTimeoutError):
                 # A ``finally`` runs. A new error here would chain to this one, and CPython walks the whole chain on every raise.
                 raise handled
             raise ExecutionTimeoutError(run.limit_message)

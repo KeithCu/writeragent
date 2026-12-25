@@ -545,6 +545,9 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     '    absence via list_call before raising KeyError; otherwise they raise the',
     '    original tool failure.',
     '    """',
+    '    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).',
+    '    if isinstance(res, dict) and res.get("code") == "REFS_WOULD_BREAK":',
+    '        raise _tool_failure(res)',
     '    try:',
     '        missing = _find_item(list_call(), name) is None',
     '    except RuntimeError:',
@@ -751,13 +754,16 @@ class CollectionPlan(NamedTuple):
     get_tool: "ToolBase | None"
     delete_tool: "ToolBase"
     key: ParamRecord
+    emit_delete_method: bool = False
 
     def dunder(self, tool: "ToolBase") -> str | None:
         if tool is self.list_tool:
             return "__iter__"
         if tool is self.get_tool:
             return "__getitem__"
-        if tool is self.delete_tool:
+        # With confirm, help must show the delete method since del cannot pass it;
+        # _collection_lines still emits __delitem__.
+        if tool is self.delete_tool and not self.emit_delete_method:
             return "__delitem__"
         return None
 
@@ -780,13 +786,15 @@ def collection_plan(namespace: str, tool_list: list[tuple[str, "ToolBase"]]) -> 
             f"collection namespace {namespace!r} list tool {list_tool.name!r} must not have a paging parameter"
         )
 
-    del_req = [p for p in _collect_params(delete_tool) if p.required]
+    del_params = _collect_params(delete_tool)
+    del_req = [p for p in del_params if p.required]
     if len(del_req) != 1 or del_req[0].annotation != "str":
         raise ValueError(
             f"collection namespace {namespace!r} delete tool {delete_tool.name!r} "
             "must have exactly one required str parameter"
         )
     key = del_req[0]
+    emit_delete_method = any(not p.required and p.schema_key == "confirm" for p in del_params)
 
     get_tool = by_method.get("get")
     get_info_tool = by_method.get("get_info")
@@ -801,7 +809,13 @@ def collection_plan(namespace: str, tool_list: list[tuple[str, "ToolBase"]]) -> 
                 f"required parameters must be [{key.schema_key!r}]"
             )
 
-    return CollectionPlan(list_tool=list_tool, get_tool=get_tool, delete_tool=delete_tool, key=key)
+    return CollectionPlan(
+        list_tool=list_tool,
+        get_tool=get_tool,
+        delete_tool=delete_tool,
+        key=key,
+        emit_delete_method=emit_delete_method,
+    )
 
 
 def paging_start_param(namespace: str, tool_list: list[tuple[str, "ToolBase"]]) -> ParamRecord | None:
@@ -840,6 +854,8 @@ def _collection_doc(
     list_tool_name: str,
     dropped_optionals: list[str],
     has_get: bool,
+    *,
+    has_delete_method: bool = False,
 ) -> str:
     form = {
         "iter": f"for item in wa.{ns}",
@@ -872,7 +888,16 @@ def _collection_doc(
         )
     if dropped_optionals:
         joined = ", ".join(dropped_optionals)
-        detail += f" The collection form passes no optional arguments ({joined}); filter the items in Python."
+        if kind == "delitem":
+            if has_delete_method:
+                detail += (
+                    f" The collection form passes no optional arguments ({joined}); "
+                    f"use ``wa.{ns}.delete({key_name}, confirm=True)`` to pass them."
+                )
+            else:
+                detail += f" The collection form passes no optional arguments ({joined})."
+        else:
+            detail += f" The collection form passes no optional arguments ({joined}); filter the items in Python."
     return detail
 
 
@@ -945,7 +970,15 @@ def _collection_lines(ns: str, plan: CollectionPlan) -> list[str]:
     lines.append(f"    def __delitem__(self, {key_name}: str) -> None:")
     del_doc = _with_collection_doc(
         _method_doc_lines(plan.delete_tool, params=[key]),
-        _collection_doc("delitem", ns, key_name, list_name, dropped_del, plan.get_tool is not None),
+        _collection_doc(
+            "delitem",
+            ns,
+            key_name,
+            list_name,
+            dropped_del,
+            plan.get_tool is not None,
+            has_delete_method=plan.emit_delete_method,
+        ),
     )
     _append_docstring(lines, del_doc)
     lines.append(f"        {key_name} = _require_str_key({key_name})")

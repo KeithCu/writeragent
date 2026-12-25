@@ -422,7 +422,7 @@ def _reset_value_cell(
         report.note_formatting(write_report.FORMATTING_RESET)
 
 
-def _edited_match_index(doc: Any, params: EditParams, ranges: list[Any]) -> int:
+def _edited_match_index(params: EditParams, ranges: list[Any], deletions: TrackedDeletions) -> int:
     """Index in *ranges* of the one match a call without ``all_matches`` edits.
 
     An ``old_content`` copied as an HTML block names a paragraph, so it takes the first match that
@@ -431,7 +431,6 @@ def _edited_match_index(doc: Any, params: EditParams, ranges: list[Any]) -> int:
     if params.occurrence is not None:
         return params.occurrence
     if params.old_is_block and not params.all_matches:
-        deletions = TrackedDeletions(doc)
         for index, found in enumerate(ranges):
             if fills_paragraphs(found, deletions):
                 return index
@@ -460,13 +459,16 @@ def _search_match_lock(
     *,
     recorded: bool,
     expected_block_count: int | None,
+    deletions: TrackedDeletions,
 ) -> edit_locks.EditLock | None:
     """Return the lock that stops a search edit of one match, or None.
 
     While recording, an HTML match over a note refuses only when content carries
     the note's read link markup, as with Track Changes off, and refuses an
     uncarried inline or character-anchored text frame because Accept All of the
-    struck match would delete it. Plain-text matches go to
+    struck match would delete it. An HTML literal match refuses, recorded or not,
+    when content edits the text inside a field span, because the import rebuilds
+    the field and drops that text. Plain-text matches go to
     ``record_preserve_replace``, which keeps inline/character-anchored frames in
     place, strikes a note whose number the new text drops, and refuses at write
     time one whose number it keeps but would strike. ``_edit_search`` and the
@@ -486,6 +488,12 @@ def _search_match_lock(
         return None
     if params.use_preserve:
         return None
+    # A literal old_content holds the field's current text, so different text in the carried span is
+    # an edit. A regex does not show what the caller read, so a stale time or page number could look like one.
+    if not params.regex and (
+        field_lock := edit_locks.field_text_lock(doc, found, params.content, deletions)
+    ) is not None:
+        return field_lock
     if recorded:
         # Track Changes off already refuses the same HTML match via range_replace_lock;
         # surgical plain-text replaces (use_preserve) return above and keep frames in place.
@@ -1273,9 +1281,9 @@ class ApplyDocumentContent(ToolBase):
             reraise_if_disposed(e)
             log.exception("apply_content dry_run search failed")
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
-        edit_idx = _edited_match_index(ctx.doc, params, ranges)
-        labeler = match_location.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
+        edit_idx = _edited_match_index(params, ranges, deletions)
+        labeler = match_location.LocationLabeler(ctx.doc)
         recorded = edit_is_recorded(ctx.doc)
         replacing_preview = params.position == "replace"
         refuse_unrecorded = replacing_preview and not recorded
@@ -1290,16 +1298,29 @@ class ApplyDocumentContent(ToolBase):
         def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
             """Per range, the error code the edit refuses it with, or None.
 
-            The first refusal wins: pending deletions and other authors' insertions (Track Changes
-            off), another author's pending Format change (any replace), protection, then objects an
-            unrecorded HTML replace would destroy, or, while recording, a footnote or endnote under
-            HTML content that carries its read note link markup.
+            The first refusal wins, in the order the edit checks them: pending deletions and other
+            authors' insertions (Track Changes off), protection, an HTML literal match whose content
+            edits the text inside a field span, then objects an unrecorded HTML replace would destroy,
+            or, while recording, a footnote or endnote under HTML content that carries its read note
+            link markup. Another author's pending Format change (any replace) comes last.
             """
             codes: list[str | None] = (
                 replace_refusals.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
                 if refuse_unrecorded
                 else [None] * len(found_ranges)
             )
+            for idx, found in enumerate(found_ranges):
+                if codes[idx] is None and (
+                    lock := _search_match_lock(
+                        ctx.doc,
+                        found,
+                        params,
+                        recorded=recorded,
+                        expected_block_count=expected_block_count,
+                        deletions=deletions,
+                    )
+                ) is not None:
+                    codes[idx] = lock.code
             if replacing_preview:
                 kept_fmt, _refusal, _own = replace_refusals.format_change_check(
                     ctx.doc, found_ranges, skip_crossing=True
@@ -1309,17 +1330,6 @@ class ApplyDocumentContent(ToolBase):
                     code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
                     for r, code in zip(found_ranges, codes)
                 ]
-            for idx, found in enumerate(found_ranges):
-                if codes[idx] is None and (
-                    lock := _search_match_lock(
-                        ctx.doc,
-                        found,
-                        params,
-                        recorded=recorded,
-                        expected_block_count=expected_block_count,
-                    )
-                ) is not None:
-                    codes[idx] = lock.code
             return codes
 
         # occurrence is the index into the same body, table, and frame ranges the
@@ -1985,22 +1995,22 @@ class ApplyDocumentContent(ToolBase):
                 params,
                 old_text=html_import_styles.decode_complete_character_references(params.old_text),
             )
-        # Crossing matches are refused only when the edit is not recorded, whether found literally or
-        # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
-        # inserting beside a match leaves it untouched.
-        deletions = TrackedDeletions(doc) if params.position == "replace" and not recorded else None
-        first = _edited_match_index(doc, params, ranges)
+        replacing = params.position == "replace"
+        deletions = TrackedDeletions(doc)
+        first = _edited_match_index(params, ranges, deletions)
         picked = ranges if params.all_matches else ranges[first : first + 1]
         # A match that crosses a deletion, overlaps another author's pending insertion (when
         # unrecorded), sits in protected or linked content, or, while recording, holds a footnote
         # or endnote under HTML content that carries its read note link markup is not edited.
         # all_matches skips it and edits the rest; a single match is refused with its reason.
+        # Crossing matches are refused only when the edit is not recorded, whether found literally or
+        # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
+        # inserting beside a match leaves it untouched.
         refusals = (
             replace_refusals.unrecorded_replace_refusals(doc, deletions, picked)
-            if deletions is not None
+            if replacing and not recorded
             else [None] * len(picked)
         )
-        replacing = params.position == "replace"
         all_matches_block_count = _all_matches_block_count(
             params, unrecorded_replace=replacing and not recorded
         )
@@ -2017,6 +2027,7 @@ class ApplyDocumentContent(ToolBase):
                     params,
                     recorded=recorded,
                     expected_block_count=all_matches_block_count,
+                    deletions=deletions,
                 )
             ) is not None:
                 locks.append(lock)

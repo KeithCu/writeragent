@@ -696,3 +696,166 @@ def test_html_edit_with_a_field_still_places_it_uno(ctx: Any, doc: Any) -> None:
         fields = list(iter_elements(doc.getTextFields().createEnumeration()))
         assert [textfield_service_name(f) for f in fields] == ["com.sun.star.text.textfield.PageNumber"] * count, args
         assert "WA-FIELD" not in doc.getText().getString()
+
+
+def _fixed_date_field(doc: Any, month: int, day: int) -> Any:
+    """Return a new fixed 2024 date field shown like ``24 December 2024``."""
+    field = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    field.setPropertyValue("IsFixed", True)
+    field.setPropertyValue("IsDate", True)
+    when: Any = uno.createUnoStruct("com.sun.star.util.DateTime")
+    when.Year, when.Month, when.Day = 2024, month, day
+    field.setPropertyValue("DateTimeValue", when)
+    formats = doc.getNumberFormats()
+    locale: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
+    locale.Language, locale.Country = "en", "US"
+    key = formats.queryKey("D MMMM YYYY", locale, False)
+    field.setPropertyValue("NumberFormat", key if key != -1 else formats.addNew("D MMMM YYYY", locale))
+    return field
+
+
+def _shown_dates(doc: Any) -> list[str]:
+    return [
+        f.getPresentation(False)
+        for f in iter_elements(doc.getTextFields().createEnumeration())
+        if textfield_service_name(f) == "com.sun.star.text.textfield.DateTime"
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_html_edit_inside_date_field_text_is_refused_uno(ctx: Any, doc: Any) -> None:
+    """Editing a date field's shown text refuses, while an unedited span, a changed date attribute, and a new field still write."""
+    tctx = native_writer_tool_context(doc, ctx)
+    old = "Dated on 24 December 2024 ok"
+
+    def _seed() -> str:
+        """Fill the document and return the date paragraph's HTML as a read shows it."""
+        doc.setPropertyValue("RecordChanges", False)
+        seed_styled_body(doc, [("Standard", "Intro."), ("Standard", "Dated on  ok")])
+        text = doc.getText()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+        cur.goRight(len("Dated on "), False)
+        text.insertTextContent(cur, _fixed_date_field(doc, 12, 24), False)
+        assert body_paragraphs(text)[1].getString() == old
+        read = GetDocumentContent().execute(tctx)
+        span = block_span_for(str(read["content"]), "Dated on")
+        assert span is not None and ">24 December 2024</span>" in span[2], read
+        return span[2]
+
+    with review_mode("off"):
+        for recording in (False, True):
+            for extra in ({}, {"all_matches": True}, {"old_content": "html"}, {"dry_run": True}):
+                block = _seed()
+                args: dict[str, Any] = {"old_content": old, **extra}
+                if args["old_content"] == "html":
+                    args["old_content"] = block
+                doc.setPropertyValue("RecordChanges", recording)
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", content=block.replace(">24 December", ">24 March"), **args
+                )
+                label = (recording, extra, res)
+                if "dry_run" in extra:
+                    assert res["replaceable"][0]["edit_refused"] == "OBJECT_IN_REPLACE_RANGE", label
+                else:
+                    assert res["status"] == "error", label
+                    assert res["code"] == "OBJECT_IN_REPLACE_RANGE", label
+                    assert "24 December 2024" in res["message"], label
+                assert _shown_dates(doc) == ["24 December 2024"], label
+                assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Intro.", old], label
+                assert not doc.getRedlines().createEnumeration().hasMoreElements(), label
+
+            for before, after, dates in (
+                ("Dated on", "Signed on", ["24 December 2024"]),
+                ("2024-12-24T", "2024-03-24T", ["24 March 2024"]),
+                ('en-US">24 December', 'de-DE">24 Dezember', ["24 Dezember 2024"]),
+                (" ok</p>", ' ok, page <span title="page-number">7</span></p>', ["24 December 2024"]),
+            ):
+                block = _seed()
+                assert before in block, block
+                doc.setPropertyValue("RecordChanges", recording)
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content=old, content=block.replace(before, after)
+                )
+                assert res["status"] == "ok", (recording, after, res)
+                accept_all_changes(doc, ctx)
+                assert _shown_dates(doc) == dates, (recording, after)
+    doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_html_field_text_check_ignores_struck_date_uno(ctx: Any, doc: Any) -> None:
+    """A date struck by a tracked deletion neither hides an edit to the live date nor blocks a new date field."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    def _seed(replacement: Any) -> str:
+        """Strike 24 December, insert *replacement* after it, and return the paragraph as a read shows it."""
+        accept_all_changes(doc, ctx)
+        doc.setPropertyValue("RecordChanges", False)
+        seed_styled_body(doc, [("Standard", "Intro."), ("Standard", "Dated on  ok")])
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+        cur.goRight(len("Dated on "), False)
+        text.insertTextContent(cur, _fixed_date_field(doc, 12, 24), False)
+        struck = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+        struck.goRight(len("Dated on "), False)
+        struck.goRight(1, True)
+        doc.setPropertyValue("RecordChanges", True)
+        after = struck.getEnd()
+        struck.setString("")
+        if isinstance(replacement, str):
+            text.insertString(after, replacement, False)
+        else:
+            text.insertTextContent(after, replacement, False)
+        span = block_span_for(str(GetDocumentContent().execute(tctx)["content"]), "Dated on")
+        assert span is not None and "December" not in span[2], span
+        return span[2]
+
+    with review_mode("off"):
+        block = _seed(_fixed_date_field(doc, 3, 24))
+        assert ">24 March 2024</span>" in block, block
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content=block, content=block.replace(">24 March", ">24 December")
+        )
+        assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", res
+        assert "'24 March 2024' is inside" in res["message"], res
+
+        block = _seed("a day")
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content=block,
+            content=block.replace("a day", '<span title="date">today</span>'),
+        )
+        assert res["status"] == "ok", res
+        accept_all_changes(doc, ctx)
+        assert len(_shown_dates(doc)) == 1, _shown_dates(doc)
+    doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_html_field_text_refusal_names_attributes_that_work_uno(ctx: Any, doc: Any) -> None:
+    """Following the refusal's data-fixed / data-content advice makes the field show the new text."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.getDocumentProperties().Title = "Old name"
+    doc.getDocumentProperties().Subject = "Old name"
+    with review_mode("off"):
+        for service, title in (("docinfo.Title", "title"), ("docinfo.Subject", "subject"), ("Author", "author-name")):
+            seed_styled_body(doc, [("Standard", "Intro."), ("Standard", "Signed ")])
+            field = doc.createInstance(f"com.sun.star.text.textfield.{service}")
+            if service == "Author":
+                field.setPropertyValue("FullName", True)
+                field.setPropertyValue("IsFixed", True)
+                field.setPropertyValue("Content", "Old name")
+            text = doc.getText()
+            text.insertTextContent(text.getEnd(), field, False)
+            doc.getTextFields().refresh()
+            old = body_paragraphs(text)[1].getString()
+            assert old == "Signed Old name", (title, old)
+            sent = f'<p>Signed <span title="{title}">New name</span></p>'
+            res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=sent)
+            assert res["status"] == "error" and 'data-content="the new text"' in res["message"], (title, res)
+            sent = sent.replace(">New", ' data-fixed="true" data-content="New name">New')
+            res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=sent)
+            assert res["status"] == "ok", (title, res)
+            assert body_paragraphs(text)[1].getString() == "Signed New name", title

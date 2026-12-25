@@ -24,7 +24,13 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer import review_authors, write_report
 from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING
-from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
+from plugin.writer.specialized.footnotes import (
+    FootnotesDelete,
+    FootnotesEdit,
+    FootnotesInsert,
+    FootnotesSettingsGet,
+    FootnotesSettingsUpdate,
+)
 from tests.writer.corpus_fixture import field, para, run, write_docx
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -1323,3 +1329,31 @@ def test_footnote_list_shows_checkboxes_and_dropdown_uno(ctx, doc):
         "Pick Yes now",
         "Keep \u2610 new",
     ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_settings_start_at_one_based_and_validates_names_uno(ctx, doc):
+    """StartAt is 1-based in get/update and an unknown property name leaves earlier properties untouched."""
+    doc.getText().setString("Body ")
+    tctx = native_writer_tool_context(doc, ctx)
+
+    initial = FootnotesSettingsGet().execute(tctx, note="footnote")
+    assert initial["status"] == "ok" and initial["settings"]["StartAt"] == 1, initial
+
+    upd1 = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"StartAt": 1})
+    assert upd1["status"] == "ok", upd1
+    ins = FootnotesInsert().execute(tctx, note="footnote", text="First note", insert_after="Body ", occurrence=0)
+    assert ins["status"] == "ok", ins
+    assert _body_text(doc) == "Body 1", repr(_body_text(doc))
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["StartAt"] == 1
+
+    upd5 = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"StartAt": 5})
+    assert upd5["status"] == "ok", upd5
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["StartAt"] == 5
+    assert _body_text(doc) == "Body 5", repr(_body_text(doc))
+
+    bad = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties={"Prefix": "[", "Nope": 3})
+    assert bad["status"] == "error" and bad.get("code") == "INVALID_PARAM", bad
+    assert bad["updated_properties"] == [], bad
+    assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]["Prefix"] == ""

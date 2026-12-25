@@ -419,3 +419,182 @@ def test_linked_insert_while_recording_puts_the_caret_back_uno(ctx, doc):
     ok, msg = resolve_change_at_cursor(doc, ctx, False, token=token)
     assert ok, msg
     assert _graphic_count(doc) == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_images_get_unique_names_and_unnamed_are_usable_uno(ctx, doc):
+    """Inserted slide pictures get unique names; pre-existing unnamed ones remain usable."""
+    from plugin.writer.images.images import ImageDelete, ImageInsert, ImageList, ImageReplace, ImageSetProperties
+
+    logo = logo_32_path()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+
+    ins1 = ImageInsert().execute(tctx, path=logo, width_mm=20, height_mm=20, target="body", style="Standard")
+    ins2 = ImageInsert().execute(tctx, path=logo, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert ins1.get("status") == "ok" and ins1.get("image_name"), ins1
+    assert ins2.get("status") == "ok" and ins2.get("image_name"), ins2
+    name1, name2 = ins1["image_name"], ins2["image_name"]
+    assert name1 != name2
+
+    page = doc.getDrawPages().getByIndex(0)
+    preexisting = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    page.add(preexisting)
+    assert preexisting.getName() == ""
+
+    listed = ImageList().execute(tctx)
+    assert listed.get("status") == "ok", listed
+    names = [img["name"] for img in listed["images"]]
+    assert len(names) == 3
+    assert all(names) and len(set(names)) == 3, names
+    assert name1 in names and name2 in names
+    pre_name = next(n for n in names if n not in (name1, name2))
+    # image_list stores the name it reports, so the name keeps pointing at this picture.
+    assert preexisting.getName() == pre_name
+
+    set_res = ImageSetProperties().execute(tctx, name=name1, width_mm=30)
+    assert set_res.get("status") == "ok", set_res
+    rep_res = ImageReplace().execute(tctx, name=name2, path=logo, width_mm=25)
+    assert rep_res.get("status") == "ok", rep_res
+    pre_set = ImageSetProperties().execute(tctx, name=pre_name, width_mm=15)
+    assert pre_set.get("status") == "ok", pre_set
+
+    # Delete the unnamed picture before the named ones to confirm it works directly.
+    del_pre = ImageDelete().execute(tctx, name=pre_name)
+    assert del_pre.get("status") == "ok", del_pre
+    del1 = ImageDelete().execute(tctx, name=name1)
+    assert del1.get("status") == "ok", del1
+    del2 = ImageDelete().execute(tctx, name=name2)
+    assert del2.get("status") == "ok", del2
+    assert ImageList().execute(tctx)["count"] == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_delete_first_two_unnamed_keeps_third_uno(ctx, doc):
+    """Deleting two unnamed pictures from one listing keeps the third picture's listed name."""
+    from plugin.writer.images.images import ImageDelete, ImageList
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    page = doc.getDrawPages().getByIndex(0)
+    for title in ("A", "B", "C"):
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        page.add(pic)
+        pic.setPropertyValue("Title", title)
+
+    listed = ImageList().execute(tctx)["images"]
+    names = [img["name"] for img in listed]
+    assert len(names) == 3 and all(names) and len(set(names)) == 3, listed
+    assert ImageDelete().execute(tctx, name=names[0]).get("status") == "ok"
+    assert ImageDelete().execute(tctx, name=names[1]).get("status") == "ok"
+
+    remaining = ImageList().execute(tctx)["images"]
+    assert [(img["name"], img["title"]) for img in remaining] == [(names[2], "C")]
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_insert_does_not_collide_with_unnamed_and_keeps_undo_clean_uno(ctx, doc):
+    """A listed name never collides with an inserted picture's name, and embedded insert adds no undo step."""
+    from plugin.writer.images.images import ImageDelete, ImageInsert, ImageList
+
+    logo = logo_32_path()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    pages = doc.getDrawPages()
+    pages.insertNewByIndex(0)
+    old = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    pages.getByIndex(1).add(old)
+    old.setPropertyValue("Title", "OLD")
+
+    listed_before = ImageList().execute(tctx)["images"]
+    old_name = listed_before[0]["name"]
+    assert old_name == "Picture 1", listed_before
+    assert old.getName() == old_name
+
+    um = doc.getUndoManager()
+    undo_before = list(um.getAllUndoActionTitles())
+    ins = ImageInsert().execute(tctx, path=logo, page=0, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert ins.get("status") == "ok", ins
+    assert ins["image_name"] != old_name, ins
+    assert list(um.getAllUndoActionTitles()) == undo_before
+
+    assert ImageDelete().execute(tctx, name=old_name).get("status") == "ok"
+    remaining = ImageList().execute(tctx)["images"]
+    assert [img["name"] for img in remaining] == [ins["image_name"]]
+    assert all(img["title"] != "OLD" for img in remaining)
+
+
+def _unnamed_pictures(doc, page, titles):
+    pics = []
+    for title in titles:
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        page.add(pic)
+        pic.setPropertyValue("Title", title)
+        pics.append(pic)
+    return pics
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_listed_names_survive_shape_and_slide_edits_uno(ctx, doc):
+    """A name from image_list still means the same picture after shape_delete, z-order and slide changes."""
+    from plugin.draw.shapes import DeleteShape, UpsertShape
+    from plugin.writer.images.images import ImageList
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    pages = doc.getDrawPages()
+    page = pages.getByIndex(0)
+    while page.getCount():
+        page.remove(page.getByIndex(0))
+    _unnamed_pictures(doc, page, "ABC")
+
+    um = doc.getUndoManager()
+    undo_before = list(um.getAllUndoActionTitles())
+    doc.setModified(False)
+    listed = {img["title"]: img["name"] for img in ImageList().execute(tctx)["images"]}
+    assert len(set(listed.values())) == 3 and all(listed.values()), listed
+    assert not doc.isModified()
+    assert list(um.getAllUndoActionTitles()) == undo_before
+
+    assert UpsertShape().execute(tctx, action="edit", page=0, index=1, z="front")["status"] == "ok"
+    assert DeleteShape().execute(tctx, page=0, index=0)["status"] == "ok"
+    pages.insertNewByIndex(0)
+    _unnamed_pictures(doc, pages.getByIndex(1), "D")
+    after = {img["title"]: img["name"] for img in ImageList().execute(tctx)["images"]}
+    assert (after["B"], after["C"]) == (listed["B"], listed["C"]), (listed, after)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_picture_names_skip_other_shapes_uno(ctx, doc):
+    """Listed and inserted picture names never repeat the Name of another shape, grouped or not."""
+    from plugin.draw.shapes import GroupShapes
+    from plugin.writer.images.images import ImageInsert, ImageList
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    page = doc.getDrawPages().getByIndex(0)
+    while page.getCount():
+        page.remove(page.getByIndex(0))
+    for name in ("Picture 1", "Other", "Picture 2"):
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page.add(rect)
+        rect.setName(name)
+    assert GroupShapes().execute(tctx, page=0, indices=[0, 1])["status"] == "ok"
+    _unnamed_pictures(doc, page, "A")
+
+    assert [img["name"] for img in ImageList().execute(tctx)["images"]] == ["Picture 3"]
+    ins = ImageInsert().execute(tctx, path=logo_32_path(), page=0, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert ins.get("image_name") == "Picture 4", ins
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_refused_insert_leaves_names_alone_uno(ctx, doc):
+    """image_insert with a missing page changes nothing on the existing pictures."""
+    from plugin.writer.images.images import ImageInsert
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="impress")
+    (pic,) = _unnamed_pictures(doc, doc.getDrawPages().getByIndex(0), "A")
+    res = ImageInsert().execute(tctx, path=logo_32_path(), page=999, width_mm=20, height_mm=20, target="body", style="Standard")
+    assert res.get("code") == "INVALID_PARAM", res
+    assert pic.getName() == ""

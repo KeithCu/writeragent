@@ -288,10 +288,11 @@ def target_cursors(
     cs = search_options.explicit_case_sensitive(kwargs.get("case_sensitive"))
     occ = kwargs.get("occurrence")
     many = bool(kwargs.get("all_matches")) or occ is not None
-    ranges, mode = search_find.find_literal_ranges(
+    ranges, mode = search_find.find_replaceable_ranges(
         ctx.doc,
         s,
-        case_sensitive=cs,
+        False,
+        cs,
         limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
     )
     if not ranges:
