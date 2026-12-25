@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.run import (
     SequenceRecord,
     format_record_line,
@@ -130,15 +131,36 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
     assert 'worker | insert a row | 1x | python tests/edit_checks/run.py --actions "insert a row" --seed 2' in summary
     assert "not_run | 1 sequence(s) not run" in summary
 
-    # Interrupt during run_workers still writes completed + not_run records to --out.
+    # Timeout or worker error already recorded on the last sequence: everything after it is not_run (no second blame).
+    for check_kind, rc in (("timeout", 124), ("worker", 1)):
+        stopped = [
+            SequenceRecord(
+                names=["set a cell"],
+                failures=[{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}],
+                seconds=1.0,
+                skipped=[],
+                seed=2,
+            )
+        ]
+        after_stop = reconcile_worker_results(seqs, buckets, [stopped], [rc], seed=2, interrupted=False)
+        assert len(after_stop) == 3
+        assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
+        assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
+        assert after_stop[2].names == ["delete a row"] and not after_stop[2].failures and after_stop[2].not_run is True
+
+    # Interrupt during run_workers still writes completed + not_run records to --out and cleans up worker tempdirs.
     out_file = tmp_path / "interrupted.jsonl"
 
-    def fake_run_workers(specs: list[object], **_kw: object) -> object:
-        # Write one completed record to worker 1's --worker-out before interrupting.
-        cmd = getattr(specs[0], "cmd")
-        w_out = Path(cmd[cmd.index("--worker-out") + 1])
-        write_jsonl(w_out, done)
-        raise KeyboardInterrupt
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> object:
+        # Write one completed record to worker 1's --worker-out and run cleanup like real run_workers before interrupting.
+        try:
+            w_out = Path(specs[0].cmd[specs[0].cmd.index("--worker-out") + 1])
+            write_jsonl(w_out, done)
+            raise KeyboardInterrupt
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
 
     with (
         patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
@@ -154,6 +176,57 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
     assert saved[1].names == ["insert a row"] and saved[1].not_run
     assert saved[2].names == ["delete a row"] and saved[2].not_run
     assert "2 not run" in format_summary(saved)
+
+
+def test_signal_killed_worker_keeps_log_dir_and_reports_nonzero_rc(tmp_path: Path) -> None:
+    seqs = [["set a cell"], ["insert a row"], ["delete a row"], ["insert a column"]]
+    log_dir = tmp_path / "worker-logs"
+    log_dir.mkdir()
+    worker2_log = log_dir / "worker-2.log"
+    worker2_log.write_text("segfault trace\n", encoding="utf-8")
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], Path]:
+        try:
+            # Worker 1 finishes cleanly; worker 2 dies with SIGSEGV (-11) after its first record.
+            w1_out = Path(specs[0].cmd[specs[0].cmd.index("--worker-out") + 1])
+            w2_out = Path(specs[1].cmd[specs[1].cmd.index("--worker-out") + 1])
+            write_jsonl(
+                w1_out,
+                [
+                    SequenceRecord(names=["set a cell"], failures=[], seconds=0.4, skipped=[], seed=0),
+                    SequenceRecord(names=["delete a row"], failures=[], seconds=0.4, skipped=[], seed=0),
+                ],
+            )
+            write_jsonl(
+                w2_out,
+                [SequenceRecord(names=["insert a row"], failures=[], seconds=0.4, skipped=[], seed=0)],
+            )
+            return (
+                [
+                    WorkerResult(index=1, files=[], returncode=0, log_path=log_dir / "worker-1.log"),
+                    WorkerResult(index=2, files=[], returncode=-11, log_path=worker2_log),
+                ],
+                log_dir,
+            )
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    with (
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+        patch("tests.edit_checks.run.uno_parallel.report_worker_results") as report_mock,
+    ):
+        records, worker_rc = run_sequences(seqs, seed=0, workers=2, lo_python="/fake/python")
+
+    assert worker_rc == -11
+    assert log_dir.is_dir() and worker2_log.is_file()
+    report_mock.assert_called_once()
+    assert len(records) == 4
+    assert records[3].names == ["insert a column"]
+    assert records[3].failures[0]["check"] == "worker"
+    assert "-11" in records[3].failures[0]["details"]
 
 
 def test_group_failures_picks_shortest_replay_and_summary_cli(

@@ -240,7 +240,10 @@ def reconcile_worker_results(
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
-        if not interrupted:
+        last_recorded_stop = bool(done) and any(
+            fail["check"] in ("timeout", "worker") for fail in done[-1].failures
+        )
+        if not interrupted and not last_recorded_stop:
             crashed = remaining[0]
             crash_rec = SequenceRecord(
                 names=list(crashed),
@@ -378,7 +381,21 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     seq_actions: list[Action[WriterSnap, Allowed]] = [ACTIONS_BY_NAME[name] for name in seq_names]
                     step_skipped: list[str] = []
                     t0 = time.monotonic()
+
+                    def _write_record(rec_failures: list[dict[str, str]]) -> None:
+                        rec = SequenceRecord(
+                            names=seq_names,
+                            failures=rec_failures,
+                            seconds=time.monotonic() - t0,
+                            skipped=step_skipped,
+                            seed=seed,
+                        )
+                        handle.write(rec.to_json_line() + "\n")
+                        handle.flush()
+
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
+                    raised: Exception | None = None
+                    failures: list[Any] = []
                     try:
                         if idx > 0:
                             basic_document(doc)
@@ -393,74 +410,34 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                             skipped=step_skipped,
                         )
                     except Exception as exc:
-                        fired = watchdog.disarm()
-                        elapsed = time.monotonic() - t0
-                        if fired:
-                            timed_out = True
-                            rec = SequenceRecord(
-                                names=seq_names,
-                                failures=[
-                                    {
-                                        "check": "timeout",
-                                        "action": seq_names[-1],
-                                        "details": watchdog.timeout_message(),
-                                    }
-                                ],
-                                seconds=elapsed,
-                                skipped=step_skipped,
-                                seed=seed,
-                            )
-                            handle.write(rec.to_json_line() + "\n")
-                            handle.flush()
-                            break
-                        rec = SequenceRecord(
-                            names=seq_names,
-                            failures=[
-                                {
-                                    "check": "worker",
-                                    "action": seq_names[-1],
-                                    "details": f"{type(exc).__name__}: {exc}",
-                                }
-                            ],
-                            seconds=elapsed,
-                            skipped=step_skipped,
-                            seed=seed,
-                        )
-                        handle.write(rec.to_json_line() + "\n")
-                        handle.flush()
-                        return 1
+                        raised = exc
                     fired = watchdog.disarm()
-                    elapsed = time.monotonic() - t0
                     if fired:
                         timed_out = True
-                        rec = SequenceRecord(
-                            names=seq_names,
-                            failures=[
+                        _write_record(
+                            [
                                 {
                                     "check": "timeout",
                                     "action": seq_names[-1],
-                                    "details": watchdog.timeout_message(),
+                                    "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
                                 }
-                            ],
-                            seconds=elapsed,
-                            skipped=step_skipped,
-                            seed=seed,
+                            ]
                         )
-                        handle.write(rec.to_json_line() + "\n")
-                        handle.flush()
                         break
-                    rec = SequenceRecord(
-                        names=seq_names,
-                        failures=[
-                            {"check": f.check, "action": f.action, "details": f.details}
-                            for f in failures
-                        ],
-                        seconds=elapsed,
-                        skipped=step_skipped,
-                        seed=seed,
+                    if raised is not None:
+                        _write_record(
+                            [
+                                {
+                                    "check": "worker",
+                                    "action": seq_names[-1],
+                                    "details": f"{type(raised).__name__}: {raised}",
+                                }
+                            ]
+                        )
+                        return 1
+                    _write_record(
+                        [{"check": f.check, "action": f.action, "details": f.details} for f in failures]
                     )
-                    handle.write(rec.to_json_line() + "\n")
-                    handle.flush()
     finally:
         if keeper is not None and not timed_out:
             try:
@@ -541,7 +518,7 @@ def run_sequences(
             interrupted = True
             raise
 
-        worker_rc = max((res.returncode for res in worker_results), default=0)
+        worker_rc = next((res.returncode for res in worker_results if res.returncode != 0), 0)
         if worker_rc == 0 and log_dir is not None:
             shutil.rmtree(log_dir, ignore_errors=True)
         elif worker_rc != 0:

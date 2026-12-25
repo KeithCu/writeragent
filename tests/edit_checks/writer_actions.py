@@ -109,18 +109,23 @@ def _bookmark_texts(view: WriterSnap) -> list[str]:
 
 
 def _protected_char_spans(para_text: str, anchors: Sequence[str]) -> list[tuple[int, int]]:
-    """Character ``(start, end)`` spans where any anchor text occurs in *para_text*."""
+    """Character ``(start, end)`` spans where any anchor line fragment occurs in *para_text*.
+
+    Splitting on ``\\n`` protects comments and range bookmarks that span multiple paragraphs;
+    a one-letter anchor fragment only trims candidate targets conservatively.
+    """
     spans: list[tuple[int, int]] = []
     for anchor in anchors:
-        if not anchor:
-            continue
-        start = 0
-        while True:
-            pos = para_text.find(anchor, start)
-            if pos < 0:
-                break
-            spans.append((pos, pos + len(anchor)))
-            start = pos + 1
+        for part in anchor.split("\n"):
+            if not part:
+                continue
+            start = 0
+            while True:
+                pos = para_text.find(part, start)
+                if pos < 0:
+                    break
+                spans.append((pos, pos + len(part)))
+                start = pos + 1
     return spans
 
 
@@ -337,6 +342,11 @@ def _body_tables(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
         for idx, block in enumerate(view["body"])
         if "cells" in block and block["cells"] and block.get("table_name")
     ]
+
+
+def _grid_body_tables(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
+    """Body tables whose cells form a rectangular grid; merged/split tables are skipped because row/col landed compares grids."""
+    return [(idx, block) for idx, block in _body_tables(view) if _table_cell_grid(block) is not None]
 
 
 def _plain_cell_texts(table_block: dict[str, Any]) -> list[str]:
@@ -800,7 +810,7 @@ def make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
 
 
 def _make_insert_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    tables = _body_tables(view)
+    tables = _grid_body_tables(view)
     if not tables:
         return None
     table_idx, table_block = rng.choice(tables)
@@ -841,7 +851,7 @@ def _deletable_bands(table_block: dict[str, Any], axis: str) -> list[int]:
 
 def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     choices: list[tuple[int, dict[str, Any], int]] = []
-    for table_idx, table_block in _body_tables(view):
+    for table_idx, table_block in _grid_body_tables(view):
         for row_idx in _deletable_bands(table_block, "row"):
             choices.append((table_idx, table_block, row_idx))
     if not choices:
@@ -865,7 +875,7 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
 
 
 def _make_insert_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    tables = _body_tables(view)
+    tables = _grid_body_tables(view)
     if not tables:
         return None
     table_idx, table_block = rng.choice(tables)
@@ -894,7 +904,7 @@ def _make_insert_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
 
 def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     choices: list[tuple[int, dict[str, Any], int]] = []
-    for table_idx, table_block in _body_tables(view):
+    for table_idx, table_block in _grid_body_tables(view):
         for col_idx in _deletable_bands(table_block, "column"):
             choices.append((table_idx, table_block, col_idx))
     if not choices:

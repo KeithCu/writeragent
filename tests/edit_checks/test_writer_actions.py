@@ -201,6 +201,34 @@ def test_protected_spans_check_character_ranges_not_substrings() -> None:
     words = [word for _idx, word in unique_word_candidates(doc)]
     assert words == ["Confidentiality", "today"]
 
+    # A comment spanning two paragraphs protects words inside it and both paragraphs from rewrite/delete.
+    multi_doc = _snap(
+        [
+            _para("Standard widget billing applies each quarter."),
+            _para("Secondary inspection follows delivery."),
+        ],
+        comments=[("Al", "note", False, "widget billing applies each quarter.\nSecondary", True)],
+    )
+    multi_doc["get_content"] = lambda: {
+        "status": "ok",
+        "content": "<p>Standard widget billing applies each quarter.</p><p>Secondary inspection follows delivery.</p>",
+    }
+    multi_words = [word for _idx, word in unique_word_candidates(multi_doc)]
+    assert multi_words == ["Standard", "inspection", "follows", "delivery"]
+    assert ACTIONS_BY_NAME["rewrite one paragraph"].make(multi_doc, random.Random(0)) is None
+    assert ACTIONS_BY_NAME["delete a paragraph"].make(multi_doc, random.Random(0)) is None
+
+
+def test_merged_table_skips_row_column_actions_but_allows_cell_and_delete() -> None:
+    # A1:B1 merged leaves cells A1, A2, B2 (missing B1), so _table_cell_grid returns None.
+    merged = _table("BudgetTable", 2, 2, [("A1", [_para("Top")]), ("A2", [_para("Left")]), ("B2", [_para("Right")])])
+    doc = _snap([merged])
+    rng = random.Random(0)
+    for name in ("insert a row", "delete a row", "insert a column", "delete a column"):
+        assert ACTIONS_BY_NAME[name].make(doc, rng) is None, f"{name} should skip merged table"
+    for name in ("set a cell", "insert a table in a cell", "delete the table"):
+        assert ACTIONS_BY_NAME[name].make(doc, rng) is not None, f"{name} should still target merged table"
+
 
 def test_rewrite_paragraph_handles_bold_picture_bookmark_comments_and_errors() -> None:
     # Bold word preserved on rewrite; dropping bold fails landed.
