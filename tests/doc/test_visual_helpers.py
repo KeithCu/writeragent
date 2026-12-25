@@ -603,23 +603,12 @@ def test_clear_complex_color_paths() -> None:
     assert cell._properties["CellBackgroundComplexColor"] is blank_cc
     assert len(disposed) == 2
 
-    # Missing properties (older LibreOffice): no-op and no probe shape created.
+    # Missing properties (e.g. page styles): no-op and no probe shape created.
     doc.reset_mock()
     old_cell = FakePropertyObject({"CharColor": 0})
     visual_helpers.clear_complex_color(old_cell, "CharComplexColor", doc=doc)
     doc.createInstance.assert_not_called()
     assert old_cell.set_calls == []
-
-    # Probe missing FillComplexColor: disposes probe and leaves target untouched.
-    old_probe = FakePropertyObject({})
-    old_disposed: list[bool] = []
-    old_probe.dispose = lambda: old_disposed.append(True)  # type: ignore[attr-defined]
-    doc.createInstance.return_value = old_probe
-    cell_before = object()
-    cell2 = FakePropertyObject({"CharComplexColor": cell_before})
-    visual_helpers.clear_complex_color(cell2, "CharComplexColor", doc=doc)
-    assert old_disposed == [True]
-    assert cell2._properties["CharComplexColor"] is cell_before
 
 
 class _RemovablePage:

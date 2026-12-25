@@ -2053,3 +2053,28 @@ def test_theme_color_cleared_for_word_and_heading_style_docx_uno(ctx):
             assert word_after.getPropertyValue("CharColor") == 0x4472C4
         finally:
             TestingFactory.close_doc(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_format_text_full_document_over_1000_nodes_keeps_color_uno(ctx, doc):
+    """Batching CharColor and CharColorTheme avoids GetCursorAttr's 1000-node black reset."""
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    # SwXText::setString splits on CR into real SwTextNode paragraphs (LF makes line breaks in one node).
+    text.setString("\r".join(f"P{i}" for i in range(1001)))
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = StyleFormatText().execute(
+        tool_ctx,
+        target="full_document",
+        properties={"CharColor": "#CC3300"},
+    )
+    assert res["status"] == "ok", res
+
+    paras = body_paragraphs(text)
+    assert len(paras) == 1001
+    for para in (paras[0], paras[-1]):
+        cur = text.createTextCursorByRange(para)
+        assert cur.getPropertyValue("CharColor") == 0xCC3300
+        assert cur.getPropertyValue("CharColorTheme") == -1

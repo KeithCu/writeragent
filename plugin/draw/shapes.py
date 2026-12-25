@@ -871,7 +871,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
             for prop_name, ok in char_res.items():
                 if not ok:
                     failed_props.append(prop_name)
-            if text_color not in (None, "") and char_res.get("CharColor"):
+            if char_res.get("CharColor"):
                 _apply_shape_text_color(shape, text_color)
 
         _try(failed_props, "text_properties", _apply_text_properties)

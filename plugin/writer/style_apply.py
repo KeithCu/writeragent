@@ -30,7 +30,6 @@ if TYPE_CHECKING:
 
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.doc.undo import commit_or_rollback_mutation
-from plugin.doc.visual_helpers import clear_complex_color
 from plugin.doc.text_helpers import (
     PROPERTY_READONLY,
     TrackedDeletions,
@@ -751,10 +750,14 @@ class StyleFormatText(ToolWriterStyleBase):
                 for k, v in ({**reset_values, **updates} if char_tracked else updates).items()
                 if k != "ParaBackColor"
             }
-            set_cursor_properties(cursor, pre_updates)
-            # style_format_text accepts any cursor property, so an explicit CharColorTheme must win.
+            # style_format_text accepts any cursor property, so an explicit CharColorTheme
+            # must win. Fold CharColorTheme = -1 into the same setPropertyValues batch so
+            # both PutValue calls share one SvxColorItem: a second call on a >=1000-node
+            # range hits SwUnoCursorHelper::GetCursorAttr's ClearItem cutoff
+            # (sw/source/core/unocore/unoobj2.cxx:310-324) and overwrites CharColor with black.
             if "CharColor" in updates and "CharColorTheme" not in updates:
-                clear_complex_color(cursor, "CharComplexColor")
+                pre_updates["CharColorTheme"] = -1
+            set_cursor_properties(cursor, pre_updates)
             if "ParaBackColor" in updates:
                 for para in touched_paragraphs(cursor):
                     set_paragraph_background(para, updates["ParaBackColor"])

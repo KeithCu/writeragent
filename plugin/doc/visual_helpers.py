@@ -187,7 +187,7 @@ def has_uno_property(obj: Any, name: str) -> bool:
     return False
 
 
-def _blank_complex_color(doc: Any) -> Any | None:
+def _blank_complex_color(doc: Any) -> Any:
     """Return an empty ``XComplexColor`` owned by *doc*'s LibreOffice process.
 
     ``SvxColorItem::PutValue`` (``editeng/source/items/textitem.cxx:1748``) and
@@ -200,8 +200,6 @@ def _blank_complex_color(doc: Any) -> Any | None:
     """
     probe = doc.createInstance("com.sun.star.drawing.RectangleShape")
     try:
-        if not has_uno_property(probe, "FillComplexColor"):
-            return None
         return probe.getPropertyValue("FillComplexColor")
     finally:
         probe.dispose()
@@ -227,9 +225,7 @@ def clear_complex_color(target: Any, prop_name: str, *, doc: Any = None) -> None
     if not has_uno_property(target, prop_name):
         return
     if doc is not None:
-        blank = _blank_complex_color(doc)
-        if blank is not None:
-            target.setPropertyValue(prop_name, blank)
+        target.setPropertyValue(prop_name, _blank_complex_color(doc))
         return
     uno.invoke(
         target,

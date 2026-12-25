@@ -3518,3 +3518,40 @@ def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
     assert ("red", 0xFF0000) in runs, runs
     assert ("green", 0x00FF00) in runs, runs
     assert doc.getRedlines().getCount() == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_text_color_recolours_plain_multi_run_text_uno(ctx, doc):
+    """Editing text_color on an Impress shape recolours runs that carry their own plain RGB colour."""
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    page.add(shape)
+    shape.setSize(Size(6000, 2000))
+    shape.Name = "TwoColorBox"
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", page=0, name="TwoColorBox", text_color="#0000FF")
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            if por.getString():
+                runs.append((por.getString(), por.getPropertyValue("CharColor")))
+    assert runs, "expected text runs in shape"
+    assert all(color == 0x0000FF for _s, color in runs), runs
