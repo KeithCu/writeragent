@@ -1288,7 +1288,7 @@ _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 _LEADING_LIST_RE = re.compile(
     r"(?:\s|<!--(?:(?!-->)[\s\S])*-->"
     r"|</?(?:div|section|article|main|aside|nav|header|footer|blockquote|center|figure|form|address|span|font|a|b|i|u|em|strong)\b[^>]*>)*"
-    r"<(?:ul|ol|menu|dir|li)(?=[\s/>])",
+    r"<(?:ul|ol|menu|li)(?=[\s/>])",
     re.IGNORECASE,
 )
 _LIST_ITEM_TAG_RE = re.compile(r"<li(?=[\s/>])", re.IGNORECASE)
