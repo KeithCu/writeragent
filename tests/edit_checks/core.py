@@ -10,7 +10,7 @@ import random
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Generic, Literal, TypeVar
 from unittest.mock import patch
 
@@ -55,6 +55,7 @@ class Call(Generic[SnapT, AllowT]):
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
     expect_undo: bool = True
+    skip_save_formats: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class AppTarget(Generic[SnapT, AllowT]):
     known_failures: Mapping[tuple[str, CheckName], str]
     open_doc: Callable[[Any], AbstractContextManager[tuple[Any, Callable[[], None]]]]
     known_failures_for_version: Callable[[tuple[int, ...]], Mapping[tuple[str, CheckName], str]] | None = None
+    setup_before: Mapping[str, Sequence[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
 
     def known_for_version(self, lo_ver: tuple[int, ...] = ()) -> Mapping[tuple[str, CheckName], str]:
         """Return known failures for *lo_ver* when available, falling back to version-independent entries."""
@@ -234,6 +236,7 @@ def check_edits(
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
+    skip_formats: set[str] = set()
 
     for action in actions:
         before = current
@@ -299,6 +302,8 @@ def check_edits(
 
         history.append(after)
         last_edit_action = action.name
+        # Skip a format when any executed edit skips it: the unedited copy in that format already contains the edit's result.
+        skip_formats |= call.skip_save_formats
 
         if app.undo_cleared(result):
             undo_base = after
@@ -344,10 +349,12 @@ def check_edits(
             final_saved = app.save_snapshots(ctx, doc)
             save_problems: list[str] = []
             for fmt, init_snap in saved_base.items():
-                for diff in app.save_differences(history, init_snap, final_saved[fmt]):
+                if fmt in skip_formats:
+                    continue
+                for diff in app.save_differences(history, init_snap, final_saved[fmt])[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
-                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20]), chain=True))
+                failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None

@@ -31,6 +31,7 @@ from tests.edit_checks.calc import (
     merged_addrs,
     occupied_addrs,
     open_basic_calc,
+    pivot_header_cells,
     qualify,
     row_signature,
     sales_data,
@@ -614,13 +615,18 @@ def _make_replace_regex(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
 
 
 def _make_replace_all_sheets(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    pivot_headers = pivot_header_cells(view)
     by_text: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
         if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
             continue
         if text.isalpha() and len(text) >= 4:
             by_text.setdefault(text, []).append((sheet, addr))
-    multi = [(txt, locs) for txt, locs in by_text.items() if len({s for s, _a in locs}) >= 2]
+    multi = [
+        (txt, locs)
+        for txt, locs in by_text.items()
+        if len({s for s, _a in locs}) >= 2 and not any(loc in pivot_headers for loc in locs)
+    ]
     if not multi:
         return None
     text, locs = multi[0]
@@ -742,7 +748,11 @@ def _spec_size_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
 
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
-        return look["CharHeight"] == size and look["CharColor"] == rgb
+        return (
+            look["CharHeight"] == size
+            and look["CharColor"] == rgb
+            and look.get("CharColorTheme", -1) == -1
+        )
 
     return Call(
         args={"range": [qualify(sheet, addr)], "font_size": size, "font_color": color},
@@ -765,7 +775,11 @@ def _spec_background(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
 
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
         look = after["by_sheet"][sheet]["cells"][addr]["look"]
-        return look["CellBackColor"] == rgb and look["IsCellBackgroundTransparent"] is False
+        return (
+            look["CellBackColor"] == rgb
+            and look.get("CellBackColorTheme", -1) == -1
+            and look["IsCellBackgroundTransparent"] is False
+        )
 
     return Call(
         args={"range": [qualify(sheet, addr)], "bg_color": color},
@@ -952,7 +966,9 @@ def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allo
             and look["CharPosture"] == "ITALIC"
             and look["CharHeight"] == size
             and look["CharColor"] == _hex_to_rgb(fg)
+            and look.get("CharColorTheme", -1) == -1
             and look["CellBackColor"] == _hex_to_rgb(bg)
+            and look.get("CellBackColorTheme", -1) == -1
             and look["HoriJustify"] == "RIGHT"
             and look["IsTextWrapped"] is True
             and look["number_format"] == "0.00"
@@ -973,6 +989,91 @@ def _spec_style_multi(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allo
             "number_format": "0.00",
         },
         allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_font_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    cands = [
+        (s, a)
+        for s, sheet in view["by_sheet"].items()
+        for a, cell in sheet["cells"].items()
+        if cell["look"].get("CharColorTheme", -1) >= 4
+    ]
+    if not cands:
+        return None
+    sheet, addr = rng.choice(cands)
+    color = "#CC3300"
+    rgb = _hex_to_rgb(color)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        look = after["by_sheet"][sheet]["cells"][addr]["look"]
+        return look["CharColor"] == rgb and look.get("CharColorTheme", -1) == -1
+
+    return Call(
+        args={"range": [qualify(sheet, addr)], "font_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_fill_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    cands = [
+        (s, a)
+        for s, sheet in view["by_sheet"].items()
+        for a, cell in sheet["cells"].items()
+        if cell["look"].get("CellBackColorTheme", -1) >= 0
+    ]
+    if not cands:
+        return None
+    sheet, addr = rng.choice(cands)
+    color = "#009933"
+    rgb = _hex_to_rgb(color)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        look = after["by_sheet"][sheet]["cells"][addr]["look"]
+        return (
+            look["CellBackColor"] == rgb
+            and look.get("CellBackColorTheme", -1) == -1
+            and look["IsCellBackgroundTransparent"] is False
+        )
+
+    return Call(
+        args={"range": [qualify(sheet, addr)], "bg_color": color},
+        allowed=Allowed(look=frozenset({(sheet, addr)})),
+        landed=landed,
+    )
+
+
+def _spec_themed_range_color(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    # Target cells must share one font theme (here Default style's theme color 1 on Sales.C3:D4,
+    # outside Sales.B2:B4's conditional format): ScCellRangesBase::SetOnePropertyValue
+    # (sc/source/ui/unoobj/cellsuno.cxx:2115-2117) calls ClearInvalidItems() on the merged pattern,
+    # and lcl_MergeDeep (sc/source/core/data/attarray.cxx:924-953) invalidates differing items, so
+    # a mixed-color range drops the theme link on its own.
+    sales = view["by_sheet"].get("Sales")
+    if sales is None:
+        return None
+    cells = sales["cells"]
+    target_addrs = ("C3", "D3", "C4", "D4")
+    if not all(addr in cells for addr in target_addrs):
+        return None
+    themes = {cells[addr]["look"].get("CharColorTheme", -1) for addr in target_addrs}
+    if len(themes) != 1 or next(iter(themes)) < 0:
+        return None
+    fg = "#CC3300"
+    fg_rgb = _hex_to_rgb(fg)
+
+    def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+        for addr in target_addrs:
+            look = after["by_sheet"]["Sales"]["cells"][addr]["look"]
+            if look["CharColor"] != fg_rgb or look.get("CharColorTheme", -1) != -1:
+                return False
+        return True
+
+    return Call(
+        args={"range": ["Sales.C3:D4"], "font_color": fg},
+        allowed=Allowed(look=frozenset(("Sales", addr) for addr in target_addrs)),
         landed=landed,
     )
 
@@ -1405,7 +1506,8 @@ def _make_sheet_switch_action(name: str, *, back_to_first: bool) -> Action[CalcS
             if active == target:
                 return None
         else:
-            target = next((s for s in visible if s != active), None)
+            # Pick a non-first visible sheet so a following sheet_switch_back still has visible[0] to return to.
+            target = next((s for s in visible[1:] if s != active), None)
             if target is None:
                 return None
         return Call(
@@ -1646,6 +1748,8 @@ def _make_pivot_refresh(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
                 args={"name": pname, "sheet": sheet},
                 allowed=Allowed(pivots=frozenset({(sheet, pname)})),
                 landed=landed,
+                # An .xlsx file refreshes pivot tables on open, so unedited and edited .xlsx copies match.
+                skip_save_formats=frozenset({".xlsx"}),
             )
     return None
 
@@ -1739,6 +1843,9 @@ SET_COL_WIDTH = _make_style_action("set_col_width", _spec_col_width)
 SET_ROW_HEIGHT = _make_style_action("set_row_height", _spec_row_height)
 SET_AUTOFIT = _make_style_action("set_autofit", _spec_autofit)
 SET_STYLE_MULTI = _make_style_action("set_style_multi", _spec_style_multi)
+SET_THEMED_FONT_COLOR = _make_style_action("set_themed_font_color", _spec_themed_font_color)
+SET_THEMED_FILL_COLOR = _make_style_action("set_themed_fill_color", _spec_themed_fill_color)
+SET_THEMED_RANGE_COLOR = _make_style_action("set_themed_range_color", _spec_themed_range_color)
 
 CF_ADD_VALUE = _make_cf_add_action(
     "cf_add_value",
@@ -1875,6 +1982,9 @@ CALC_EXTRA_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     SET_ROW_HEIGHT,
     SET_AUTOFIT,
     SET_STYLE_MULTI,
+    SET_THEMED_FONT_COLOR,
+    SET_THEMED_FILL_COLOR,
+    SET_THEMED_RANGE_COLOR,
     CF_ADD_VALUE,
     CF_ADD_FORMULA,
     CF_ADD_DUPLICATES,
@@ -1924,16 +2034,22 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("insert_html_other_sheet", "neighbours"): "insert_html selects the target cell on another sheet and leaves active_sheet changed",
     ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans and .xlsx reloads Arial",
     ("set_borders_all", "undo"): "set_style border_mode='all' does not restore cleared borders on undo",
-    ("set_borders_all", "save"): "set_style border width 49 quantizes to 26 (thin) on .xlsx export/reload",
     ("set_borders_outline", "undo"): "set_style border_mode='outline' does not restore cleared borders on undo",
     ("set_borders_inner", "undo"): "set_style border_mode='inner' does not restore cleared borders on undo",
     ("set_borders_none", "undo"): "set_style border_mode='none' does not restore removed borders on undo",
+    ("set_size_color", "landed"): "WA-THEME-COLORS",
+    ("set_style_multi", "landed"): "WA-THEME-COLORS",
+    ("set_themed_font_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_font_color", "save"): "WA-THEME-COLORS",
+    ("set_themed_fill_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_fill_color", "save"): "WA-THEME-COLORS",
+    ("set_themed_range_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_range_color", "save"): "WA-THEME-COLORS",
     ("cf_add_partial_overlap", "undo"): "conditional_formatting_add on part of an older rule's range leaves the split range on undo",
     ("cf_remove_one", "undo"): "conditional_formatting_remove by rule_index clears the conditional format entry on undo",
     ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",
     ("delete_row_refused", "refused"): "delete_structure held-back rollback on another sheet leaves active_sheet switched",
     ("name_edit_rename", "neighbours"): "named_range_edit rename does not update formulas referencing the renamed name",
-    ("pivot_create_plain", "save"): "pivot_table_create data field name reloads as 'Sum - <field>' in .xlsx",
     ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
     ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
@@ -1950,8 +2066,8 @@ CALC_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
     "cf_remove_one": (
         ("conditional_formatting_add", {"range": ["Sales.B2:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"}),
     ),
-    "sheet_unhide": (("sheet_hide", {"sheet": "Costs", "visible": False}),),
-    "sheet_unprotect": (("sheet_protect", {"sheet": "Costs", "protect": True}),),
+    "sheet_unhide": (("sheet_create", {"sheet": "Spare"}), ("sheet_hide", {"sheet": "Spare", "visible": False})),
+    "sheet_unprotect": (("sheet_create", {"sheet": "Locked"}), ("sheet_protect", {"sheet": "Locked", "protect": True})),
     "sheet_switch_back": (("sheet_switch", {"sheet": "Costs"}),),
     "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
     "pivot_refresh": (("write_range", {"range": ["Sales.A4"], "values": "Pears"}),),
@@ -1963,4 +2079,5 @@ CALC_TARGET: AppTarget[CalcSnap, Allowed] = AppTarget(
     actions=ALL_CALC_ACTIONS,
     known_failures=CALC_KNOWN_FAILURES,
     open_doc=open_basic_calc,
+    setup_before=CALC_SETUP_BEFORE,
 )

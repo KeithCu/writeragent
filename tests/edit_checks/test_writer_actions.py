@@ -20,6 +20,7 @@ from tests.edit_checks.writer_actions import (
     Allowed,
     unique_word_candidates,
 )
+from tests.writer.roundtrip import ACCENT1_RGB, THEME_ACCENT1
 
 
 def _para(
@@ -83,6 +84,13 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
         "embedded": [],
         "shapes": (),
         "indexes": 0,
+        "styles": {
+            "ParagraphStyles": {},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
         "redlines": 0,
     }
     parts.update(part_overrides)
@@ -123,6 +131,8 @@ def test_targetless_actions_return_none() -> None:
         "delete the table",
         "apply a paragraph style",
         "format a word directly",
+        "format a themed word directly",
+        "update a themed style color",
         "change one word in the footer",
         "add a footnote",
         "add a comment",
@@ -619,6 +629,50 @@ def test_format_word_directly_rejects_whole_paragraph_formatting() -> None:
     assert call.landed(plain, _snap([_para("Crimson banner here", runs=exact_runs)]))
 
 
+def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    doc = _snap(
+        [
+            _para("Charter Heading", style="Heading 1", runs=[("text", themed_look, "Charter Heading")]),
+            _para(
+                "The studio delivers",
+                runs=[("text", (), "The "), ("text", themed_look, "studio"), ("text", (), " delivers")],
+            ),
+        ],
+        styles={
+            "ParagraphStyles": {"Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1}},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
+    )
+
+    word_call = ACTIONS_BY_NAME["format a themed word directly"].make(doc, random.Random(0))
+    assert word_call is not None
+    assert word_call.args["old_content"] == "studio"
+    leftover_word = copy.deepcopy(doc)
+    leftover_word["body"][1]["runs"][1] = ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1)), "studio")
+    assert not word_call.landed(doc, leftover_word)
+    fixed_word = copy.deepcopy(doc)
+    fixed_word["body"][1]["runs"][1] = ("text", (("CharColor", 0xC00000),), "studio")
+    assert word_call.landed(doc, fixed_word)
+
+    style_call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
+    assert style_call is not None
+    assert style_call.args["style"] == "Heading 1"
+    leftover_style = copy.deepcopy(doc)
+    leftover_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["CharColor"] = 0xC00000
+    leftover_style["body"][0]["runs"] = [
+        ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1)), "Charter Heading")
+    ]
+    assert not style_call.landed(doc, leftover_style)
+    fixed_style = copy.deepcopy(doc)
+    fixed_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": 0xC00000, "CharColorTheme": -1}
+    fixed_style["body"][0]["runs"] = [("text", (("CharColor", 0xC00000),), "Charter Heading")]
+    assert style_call.landed(doc, fixed_style)
+
+
 def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
     doc = _snap(
         [
@@ -691,3 +745,193 @@ def test_add_paragraph_start_and_end_reuse_empty_edge_paragraph() -> None:
     end_non_empty = ACTIONS_BY_NAME["add a paragraph at the end"].make(non_empty, random.Random(0))
     assert start_non_empty is not None and start_non_empty.allowed == Allowed(added=1)
     assert end_non_empty is not None and end_non_empty.allowed == Allowed(added=1)
+
+
+def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_style_color() -> None:
+    """Apply a paragraph style tolerates merged runs, inherited-or-direct-black colours, and catches lost colour/links."""
+    before_runs = [
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 100.0)), "Alpha "),
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharWeight", 150.0)), "bold"),
+        ("text", (("CharColor", 0x333333), ("CharFontName", "Arial"), ("CharPosture", "ITALIC")), " italic"),
+    ]
+    doc = _snap(
+        [_para("Alpha bold italic", style="Text body", runs=before_runs)],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    call = ACTIONS_BY_NAME["apply a paragraph style"].make(doc, random.Random(0))
+    assert call is not None
+    assert call.args["style"] == "Heading 2"
+
+    # Whole-paragraph font cleared and direct bold aligned with Heading 2 -> runs merge while direct color stays.
+    merged_after = _snap(
+        [
+            _para(
+                "Alpha bold italic",
+                style="Heading 2",
+                runs=[
+                    ("text", (("CharColor", 0x333333), ("CharFontName", "Liberation Sans"), ("CharWeight", 150.0)), "Alpha bold"),
+                    (
+                        "text",
+                        (("CharColor", 0x333333), ("CharFontName", "Liberation Sans"), ("CharPosture", "ITALIC"), ("CharWeight", 150.0)),
+                        " italic",
+                    ),
+                ],
+            )
+        ],
+        styles=doc["parts"]["styles"],
+    )
+    assert call.landed(doc, merged_after)
+
+    # Dropping direct CharColor still fails.
+    dropped_color = _snap(
+        [_para("Alpha bold italic", style="Heading 2", runs=[("text", (("CharColor", 0x2F5496),), "Alpha bold italic")])],
+        styles=doc["parts"]["styles"],
+    )
+    assert not call.landed(doc, dropped_color)
+
+    # Direct black (dropped from visible runs just like automatic colour) stays black when a blue style is applied,
+    # while inherited colour turns blue; both pass, and an unrelated colour still fails.
+    black_doc = _snap(
+        [_para("Payment due soon", style="Text body", runs=[("text", (("CharFontName", "Arial"),), "Payment due soon")])],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    black_call = ACTIONS_BY_NAME["apply a paragraph style"].make(black_doc, random.Random(0))
+    assert black_call is not None
+    direct_black_kept = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    inherited_turned_blue = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (("CharColor", 0x2F5496),), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    wrong_green = _snap(
+        [_para("Payment due soon", style="Heading 2", runs=[("text", (("CharColor", 0x00AA00),), "Payment due soon")])],
+        styles=black_doc["parts"]["styles"],
+    )
+    assert black_call.landed(black_doc, direct_black_kept)
+    assert black_call.landed(black_doc, inherited_turned_blue)
+    assert not black_call.landed(black_doc, wrong_green)
+
+    # Inherited paragraph color follows the target style while a single direct colored word stays.
+    inherited_doc = _snap(
+        [
+            _para(
+                "Plain crimson end",
+                style="Text body",
+                runs=[
+                    ("text", (("CharFontName", "Arial"),), "Plain "),
+                    ("text", (("CharColor", 0xC00000), ("CharFontName", "Arial")), "crimson"),
+                    ("text", (("CharFontName", "Arial"),), " end"),
+                ],
+            )
+        ],
+        styles={"ParagraphStyles": {"Text body": {"CharColor": -1}, "Heading 2": {"CharColor": 0x2F5496}}},
+    )
+    inh_call = ACTIONS_BY_NAME["apply a paragraph style"].make(inherited_doc, random.Random(0))
+    assert inh_call is not None
+    inh_after = _snap(
+        [
+            _para(
+                "Plain crimson end",
+                style="Heading 2",
+                runs=[
+                    ("text", (("CharColor", 0x2F5496),), "Plain "),
+                    ("text", (("CharColor", 0xC00000),), "crimson"),
+                    ("text", (("CharColor", 0x2F5496),), " end"),
+                ],
+            )
+        ],
+        styles=inherited_doc["parts"]["styles"],
+    )
+    assert inh_call.landed(inherited_doc, inh_after)
+
+    # Hyperlink split across two fonts merges cleanly after clearing CharFontName, and dropping it still fails.
+    link_doc = _snap(
+        [
+            _para(
+                "See portal guide now",
+                style="Text body",
+                runs=[
+                    ("text", (), "See "),
+                    ("text", (("CharFontName", "Arial"), ("HyperLinkURL", "https://example.com")), "portal "),
+                    ("text", (("CharFontName", "Calibri"), ("HyperLinkURL", "https://example.com")), "guide"),
+                    ("text", (), " now"),
+                ],
+            )
+        ],
+    )
+    link_call = ACTIONS_BY_NAME["apply a paragraph style"].make(link_doc, random.Random(0))
+    assert link_call is not None
+    link_merged = _snap(
+        [
+            _para(
+                "See portal guide now",
+                style="Heading 2",
+                runs=[
+                    ("text", (), "See "),
+                    ("text", (("HyperLinkURL", "https://example.com"),), "portal guide"),
+                    ("text", (), " now"),
+                ],
+            )
+        ]
+    )
+    assert link_call.landed(link_doc, link_merged)
+    link_dropped = _snap([_para("See portal guide now", style="Heading 2")])
+    assert not link_call.landed(link_doc, link_dropped)
+
+    # A hyperlink moved to another identical substring in the same paragraph must fail.
+    moved_doc = _snap(
+        [
+            _para(
+                "abab",
+                style="Text body",
+                runs=[
+                    ("text", (("CharFontName", "Arial"), ("HyperLinkURL", "https://example.com")), "a"),
+                    ("text", (("CharFontName", "Calibri"), ("HyperLinkURL", "https://example.com")), "b"),
+                    ("text", (), "ab"),
+                ],
+            )
+        ]
+    )
+    moved_call = ACTIONS_BY_NAME["apply a paragraph style"].make(moved_doc, random.Random(0))
+    assert moved_call is not None
+    moved_after = _snap(
+        [
+            _para(
+                "abab",
+                style="Heading 2",
+                runs=[
+                    ("text", (), "ab"),
+                    ("text", (("HyperLinkURL", "https://example.com"),), "ab"),
+                ],
+            )
+        ]
+    )
+    assert not moved_call.landed(moved_doc, moved_after)
+
+    # A trailing underlined blank dropped by the new style must not fail the link check.
+    trailing_doc = _snap(
+        [
+            _para(
+                "Governing law",
+                style="Text body",
+                runs=[
+                    ("text", (("CharUnderline", 1),), "Governing law"),
+                    ("text", (("CharUnderline", 1),), " "),
+                ],
+            )
+        ]
+    )
+    trailing_call = ACTIONS_BY_NAME["apply a paragraph style"].make(trailing_doc, random.Random(0))
+    assert trailing_call is not None
+    trailing_after = _snap(
+        [
+            _para(
+                "Governing law",
+                style="Heading 2",
+                runs=[("text", (), "Governing law")],
+            )
+        ]
+    )
+    assert trailing_call.landed(trailing_doc, trailing_after)

@@ -41,7 +41,12 @@ NO_CHANGE = Allowed()
 
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("format a themed word directly", "landed"): "WA-THEME-COLORS",
+    ("format a themed word directly", "save"): "WA-THEME-COLORS",
+    ("update a themed style color", "landed"): "WA-THEME-COLORS",
+    ("update a themed style color", "save"): "WA-THEME-COLORS",
+}
 
 
 def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
@@ -284,6 +289,8 @@ def _expected_formatted_runs(
                 raw_out.append(("text", run[1], pre))
             new_look = dict(run[1])
             new_look.update(updates)
+            if "CharColor" in updates:
+                new_look.pop("CharColorTheme", None)
             raw_out.append(("text", tuple(sorted(new_look.items())), word))
             if post:
                 raw_out.append(("text", run[1], post))
@@ -1114,6 +1121,28 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 # --- Look actions -----------------------------------------------------------
 
 
+def _visible_style_color(val: Any) -> int | None:
+    """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
+    return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
+
+
+def _nonspace_char_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[Any]:
+    """Per-non-whitespace-character *prop* value across text runs (``None`` when unset).
+
+    Blanks are left out because a trailing blank appears in the snapshot only while underlined,
+    struck out, or shaded (``tests/writer/roundtrip.py``), so a style change can add or remove it.
+    """
+    values: list[Any] = []
+    for run in runs:
+        if run[0] != "text":
+            continue
+        val = dict(run[1]).get(prop)
+        for ch in run[2]:
+            if not ch.isspace():
+                values.append(val)
+    return values
+
+
 def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     candidates: list[tuple[int, dict[str, Any], str]] = []
     for idx, block in _plain_unique_paragraphs(
@@ -1144,11 +1173,27 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
         after_text_from_runs = "".join(r[2] for r in after_para["runs"] if r[0] == "text")
         if after_text_from_runs != para_text:
             return False
-        # Direct hyperlinks and explicit colors on runs survive apply_style(clear_direct="style_props").
-        for prop in ("HyperLinkURL", "CharColor"):
-            before_marked = [(r[2], dict(r[1])[prop]) for r in before_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            after_marked = [(r[2], dict(r[1])[prop]) for r in after_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            if before_marked != after_marked:
+        # Default clear_direct="style_props" clears only font name and size, so links and direct colour
+        # must survive. Adjacent runs may merge when cleared fonts or the new style's bold/italic align.
+        if _nonspace_char_prop(before_para["runs"], "HyperLinkURL") != _nonspace_char_prop(
+            after_para["runs"], "HyperLinkURL"
+        ):
+            return False
+        para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
+        old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
+        new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
+        before_colors = _nonspace_char_prop(before_para["runs"], "CharColor")
+        after_colors = _nonspace_char_prop(after_para["runs"], "CharColor")
+        if len(before_colors) != len(after_colors):
+            return False
+        # _visible_look (tests/writer/roundtrip.py) drops black and automatic colour alike, so direct black
+        # looks inherited; accept either the unchanged colour or the new style's colour where before matches
+        # the old style's colour, and keep every other character strict.
+        for b_col, a_col in zip(before_colors, after_colors):
+            if b_col == old_style_color:
+                if a_col not in (b_col, new_style_color):
+                    return False
+            elif a_col != b_col:
                 return False
         return True
 
@@ -1169,7 +1214,8 @@ _FORMAT_COLOR_INT = 0xC00000
 
 
 def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    candidates: list[tuple[int, str]] = []
+    plain_candidates: list[tuple[int, str]] = []
+    themed_candidates: list[tuple[int, str]] = []
     for idx, word in unique_word_candidates(view):
         runs = view["body"][idx]["runs"]
         already = any(
@@ -1179,8 +1225,14 @@ def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[Wri
             and dict(run[1]).get("CharColor") == _FORMAT_COLOR_INT
             for run in runs
         )
-        if not already:
-            candidates.append((idx, word))
+        if already:
+            continue
+        is_themed = any(run[0] == "text" and word in run[2] and "CharColorTheme" in dict(run[1]) for run in runs)
+        if is_themed:
+            themed_candidates.append((idx, word))
+        else:
+            plain_candidates.append((idx, word))
+    candidates = plain_candidates or themed_candidates
     if not candidates:
         return None
     target_idx, word = rng.choice(candidates)
@@ -1203,6 +1255,100 @@ def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[Wri
             "properties": {"CharWeight": 150, "CharColor": _FORMAT_COLOR_HEX},
         },
         allowed=Allowed(replaced=1),
+        landed=landed,
+    )
+
+
+def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    body_candidates: list[tuple[int, str]] = []
+    heading_candidates: list[tuple[int, str]] = []
+    for idx, word in unique_word_candidates(view):
+        block = view["body"][idx]
+        runs = block["runs"]
+        has_theme = any(
+            run[0] == "text"
+            and word in run[2]
+            and "CharColorTheme" in dict(run[1])
+            and dict(run[1]).get("CharColor") != _FORMAT_COLOR_INT
+            for run in runs
+        )
+        if not has_theme:
+            continue
+        if str(block.get("ParaStyleName", "")).startswith("Heading"):
+            heading_candidates.append((idx, word))
+        else:
+            body_candidates.append((idx, word))
+    candidates = body_candidates or heading_candidates
+    if not candidates:
+        return None
+    target_idx, word = rng.choice(candidates)
+    updates = {"CharColor": _FORMAT_COLOR_INT}
+
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
+            return False
+        before_para = before["body"][target_idx]
+        after_para = after["body"][target_idx]
+        if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+            return False
+        expected_runs = _expected_formatted_runs(before_para["runs"], word, updates)
+        return expected_runs is not None and after_para["runs"] == expected_runs
+
+    return Call(
+        args={
+            "target": "search",
+            "old_content": word,
+            "properties": {"CharColor": _FORMAT_COLOR_HEX},
+        },
+        allowed=Allowed(replaced=1),
+        landed=landed,
+    )
+
+
+def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    para_styles = view["parts"]["styles"]["ParagraphStyles"]
+    candidates = [
+        name
+        for name, props in sorted(para_styles.items())
+        if props.get("CharColorTheme", -1) not in (None, -1)
+        and props.get("CharColor") != _FORMAT_COLOR_INT
+    ]
+    if not candidates:
+        return None
+    style_name = rng.choice(candidates)
+    affected_idxs = [
+        idx
+        for idx, block in enumerate(view["body"])
+        if "cells" not in block and block.get("ParaStyleName") == style_name
+    ]
+
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
+        if after_style is None:
+            return False
+        if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
+            return False
+        for idx in affected_idxs:
+            if idx >= len(after["body"]) or "cells" in after["body"][idx]:
+                return False
+            before_para = before["body"][idx]
+            after_para = after["body"][idx]
+            if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+                return False
+            for run in after_para["runs"]:
+                if run[0] == "text" and run[2].strip():
+                    look = dict(run[1])
+                    if look.get("CharColor") != _FORMAT_COLOR_INT or "CharColorTheme" in look:
+                        return False
+        return True
+
+    return Call(
+        args={
+            "style": style_name,
+            "family": "ParagraphStyles",
+            "property_updates": {"CharColor": _FORMAT_COLOR_HEX},
+        },
+        allowed=Allowed(replaced=len(affected_idxs), parts=frozenset({"styles"})),
         landed=landed,
     )
 
@@ -1438,6 +1584,8 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [
     # Look
     Action("apply a paragraph style", "apply_style", "look", _make_apply_paragraph_style),
     Action("format a word directly", "style_format_text", "look", _make_format_word_directly),
+    Action("format a themed word directly", "style_format_text", "look", _make_format_themed_word_directly),
+    Action("update a themed style color", "style_update", "look", _make_update_themed_style_color),
     # Header and footer
     Action("set the header text", "page_set_header_footer_text", "header_footer", make_set_header_text),
     Action("put a table in the header", "page_set_header_footer_text", "header_footer", _make_put_table_in_header),
