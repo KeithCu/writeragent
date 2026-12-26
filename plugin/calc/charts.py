@@ -206,18 +206,21 @@ def _start_writer_chart(doc: Any, chart_obj: Any) -> None:
 
     A chart from a Word file can be 0.01 mm off the size of its frame. Once the chart is
     running, every save and Undo then sets the frame size again, which adds a "Change style"
-    step that Undo cannot get past. Giving the frame the chart's size first, off the undo
-    stack and without marking the document modified, stops that.
+    step that Undo cannot get past. Giving the frame the chart's size stops that. Starting and
+    sizing the chart can add the same step through a later layout of its frame, so both happen
+    off the undo stack, followed by that layout, and a read leaves the modified flag as it was.
     """
-    if _chart_document_from_host(chart_obj) is None:
-        return
-    area = chart_obj.ExtendedControlOverEmbeddedObject.getVisualAreaSize(1)  # 1 = embed.Aspects.MSOLE_CONTENT
-    size = chart_obj.Size
-    if not 0 < max(abs(area.Width - size.Width), abs(area.Height - size.Height)) <= _CHART_SIZE_ROUNDING:
-        return
     modified = doc.isModified()
     with UndoLock(doc):
-        chart_obj.Size = area
+        if _chart_document_from_host(chart_obj) is not None:
+            area = chart_obj.ExtendedControlOverEmbeddedObject.getVisualAreaSize(1)  # 1 = embed.Aspects.MSOLE_CONTENT
+            size = chart_obj.Size
+            if 0 < max(abs(area.Width - size.Width), abs(area.Height - size.Height)) <= _CHART_SIZE_ROUNDING:
+                chart_obj.Size = area
+            # Reading the view cursor's page lays the document out now. Left to idle time, the
+            # layout resizes the started chart with undo recording on (SwOleClient::ViewChanged,
+            # sw/source/uibase/uiview/swcli.cxx).
+            doc.getCurrentController().getViewCursor().getPage()
     if not modified:
         doc.setModified(False)
 
