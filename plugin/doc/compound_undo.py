@@ -19,6 +19,7 @@ import itertools
 import logging
 import threading
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 import unohelper
 from com.sun.star.document import XUndoAction
@@ -36,10 +37,10 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import get_runtime_uid
-from plugin.framework.uno_listeners import BaseCloseListener, BaseDocumentEventListener
+from plugin.framework.uno_listeners import BaseCloseListener
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -210,7 +211,7 @@ _UNDO_ACTION_REGISTRIES_LOCK = threading.Lock()
 _UNDO_ACTION_REGISTRIES: dict[str, _DocumentUndoRegistry] = {}
 
 
-class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
+class _DocumentUndoRegistry(BaseCloseListener):
     """Per-document holder that releases Python undo-action callbacks before document teardown.
 
     When LibreOffice destroys a C++ ``UndoActionWrapper`` (on ``SfxUndoManager::Clear`` or
@@ -220,11 +221,11 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
     thread drops the last reference to a shape proxy (``SvxShape::~SvxShape``,
     ``svx/source/unodraw/unoshape.cxx``) during document teardown, heap corruption aborts soffice.
     Holding strong references here keeps ``pyunoGCThread`` from dropping the last ref on ``clear()``,
-    and releasing callbacks synchronously at ``OnUnload`` (after a UI close is confirmed, from
-    ``SfxBaseController::dispose`` in ``sfx2/source/view/sfxbasecontroller.cxx:906``, before the
-    model is disposed) and ``XCloseListener.notifyClosing`` (programmatic ``close(True)`` /
-    ``dispose()``, before ``SfxBaseModel::dispose``) frees the proxies while the document is still
-    intact.
+    and releasing callbacks synchronously at ``XCloseListener.notifyClosing`` (which both UI and
+    programmatic closes reach before ``SfxBaseModel::dispose``) frees the proxies while the document
+    is still intact. ``OnPrepareUnload`` is not used because ``SfxObjectShell::PrepareClose``
+    (``sfx2/source/doc/objxtor.cxx``) fires it before the save prompt, and a cancelled close must
+    leave Undo working.
     """
 
     _uid: str
@@ -248,13 +249,6 @@ class _DocumentUndoRegistry(BaseDocumentEventListener, BaseCloseListener):
         for action in actions:
             action.release()
 
-    def on_document_event(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
-        if Event.EventName == "OnUnload":
-            # OnPrepareUnload is not used because it fires before the save dialog
-            # (SfxObjectShell::PrepareClose, sfx2/source/doc/objxtor.cxx:578), which the user
-            # can cancel. The registry stays registered here because notifyClosing unregisters it.
-            self.release_actions(unregister=False)
-
     def on_notify_closing(self, Source: Any) -> None:  # noqa: N803 -- UNO signature
         self.release_actions(unregister=True)
 
@@ -273,7 +267,6 @@ def _ensure_undo_registry(doc: Any) -> _DocumentUndoRegistry | None:
         reg = _DocumentUndoRegistry(uid)
         _UNDO_ACTION_REGISTRIES[uid] = reg
     try:
-        doc.addDocumentEventListener(reg)
         doc.addCloseListener(reg)
     except Exception as exc:
         with _UNDO_ACTION_REGISTRIES_LOCK:
@@ -318,6 +311,76 @@ def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Ca
         reg = _ensure_undo_registry(doc)
         if reg is not None:
             reg.track(action)
+
+
+def add_shape_insert_undo(um: Any, title: str, shape: Any) -> None:
+    """Add one undo entry for a shape insert, which ``SvxDrawPage::add`` does not record
+    (svx/source/unodraw/unopage.cxx).
+
+    Undo reads the shape's page and z-order when it runs: a front slide insert can move the
+    shape to another page object, and ``SvxDrawPage::remove`` ignores a shape on another page.
+    Redo puts the shape back at that page and z-order, because ``add`` always appends on top.
+    """
+    slot: list[Any] = []
+
+    def undo() -> None:
+        page = shape.getParent()
+        slot[:] = (page, shape.getPropertyValue("ZOrder"))
+        page.remove(shape)
+
+    def redo() -> None:
+        page, z_order = slot
+        page.add(shape)
+        shape.setPropertyValue("ZOrder", z_order)
+
+    add_undo_action(um, title, undo, redo)
+
+
+_MISSING_PROP = object()
+
+
+def _write_properties(target: Any, pairs: tuple[tuple[str, Any], ...]) -> None:
+    for name, value in pairs:
+        target.setPropertyValue(name, value)
+
+
+def edit_with_property_undo(
+    doc: Any,
+    title: str,
+    target: Any,
+    names: Sequence[str],
+    edit: Callable[[], Any],
+) -> Any:
+    """Run *edit* and add one undo entry restoring any changed *names* on *target*.
+
+    Snapshots *names* before and after *edit* so undo and redo only write properties
+    whose value actually changed. Adds nothing when *edit* raises, no property changed,
+    or *doc* has no unlocked undo manager.
+    """
+    um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None) if doc is not None else None
+    if um is None or is_undo_locked(um):
+        return edit()
+    before = {name: uno_read(partial(target.getPropertyValue, name), _MISSING_PROP) for name in names}
+    result = edit()
+    undo_pairs: list[tuple[str, Any]] = []
+    redo_pairs: list[tuple[str, Any]] = []
+    for name in names:
+        old = before[name]
+        if old is _MISSING_PROP:
+            continue
+        new = uno_read(partial(target.getPropertyValue, name), _MISSING_PROP)
+        if new is _MISSING_PROP or new == old:
+            continue
+        undo_pairs.append((name, old))
+        redo_pairs.append((name, new))
+    if undo_pairs:
+        add_undo_action(
+            um,
+            title,
+            partial(_write_properties, target, tuple(undo_pairs)),
+            partial(_write_properties, target, tuple(redo_pairs)),
+        )
+    return result
 
 
 def undo_titles(doc: Any) -> tuple[str, ...] | None:

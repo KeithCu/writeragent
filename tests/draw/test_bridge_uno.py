@@ -11,9 +11,13 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
 
+from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch
+from plugin.framework.uno_context import execute_dispatch, uno_same
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
+from tests.edit_checks.impress import open_draw_doc
 
 
 def _exec(doc, ctx, name, args):
@@ -612,3 +616,246 @@ def test_slide_move_native_rollback_restores_deck_and_undo_stack(ctx, doc):
     assert um.isUndoPossible()
     um.undo()
     assert _names(pages) == ["A", "B", "C", "D"]
+
+
+def _shape_types(page):
+    return [str(page.getByIndex(i).getShapeType()).rsplit(".", 1)[-1] for i in range(page.getCount())]
+
+
+@native_test
+def test_slide_add_is_one_undo_step_uno(ctx):
+    """insert_slide_with_undo records one step, keeps shape selection with activate=False, and round-trips undo/redo."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        _rename(pages.getByIndex(0), "A")
+        pages.insertNewByIndex(0)
+        _rename(pages.getByIndex(1), "B")
+        marker = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        marker.setPosition(Point(1000, 1000))
+        marker.setSize(Size(2000, 1000))
+        pages.getByIndex(0).add(marker)
+        controller = doc.getCurrentController()
+        controller.setCurrentPage(pages.getByIndex(0))
+        controller.select(marker)
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        added = _exec(doc, ctx, "slide_add", {"page": 1, "layout": "title_only", "activate": False})
+        assert added.get("status") == "ok", added
+        assert pages.getCount() == 3
+        assert _names(pages)[0] == "A"
+        assert _names(pages)[2] == "B"
+        assert "TitleTextShape" in _shape_types(pages.getByIndex(1))
+        assert uno_same(controller.getCurrentPage(), pages.getByIndex(0))
+        sel = controller.getSelection()
+        assert sel is not None and sel.getCount() == 1 and uno_same(sel.getByIndex(0), marker)
+        titles = tuple(um.getAllUndoActionTitles() or ())
+        assert len(titles) == 1, titles
+
+        um.undo()
+        assert _names(pages) == ["A", "B"]
+
+        um.redo()
+        assert pages.getCount() == 3
+        assert _names(pages)[0] == "A"
+        assert _names(pages)[2] == "B"
+        assert "TitleTextShape" in _shape_types(pages.getByIndex(1))
+
+
+@native_test
+def test_slide_add_survives_native_edits_through_undo_redo_uno(ctx):
+    """Native edits on an added slide survive undo x2 and redo x2 without losing the page."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        _rename(pages.getByIndex(0), "Base")
+        um = doc.getUndoManager()
+        um.clear()
+
+        added = _exec(doc, ctx, "slide_add", {"layout": "title_only"})
+        assert added.get("status") == "ok", added
+        assert pages.getCount() == 2
+        new_page = pages.getByIndex(1)
+        assert new_page.getCount() >= 1
+        placeholder = new_page.getByIndex(0)
+        placeholder.Name = "RenamedTitle"
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 2
+
+        um.undo()
+        um.undo()
+        assert _names(pages) == ["Base"]
+
+        um.redo()
+        um.redo()
+        assert pages.getCount() == 2
+        assert pages.getByIndex(1).getByIndex(0).Name == "RenamedTitle"
+
+
+@native_test
+def test_slide_duplicate_is_one_undo_step_uno(ctx):
+    """duplicate_slide_with_undo records one step and round-trips through undo and redo."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        _rename(pages.getByIndex(0), "A")
+        pages.insertNewByIndex(0)
+        _rename(pages.getByIndex(1), "B")
+        box = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        box.setPosition(Point(1000, 1000))
+        box.setSize(Size(2000, 1000))
+        pages.getByIndex(0).add(box)
+        box.setString("BoxA")
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        dup = _exec(doc, ctx, "slide_duplicate", {"page": 0, "activate": True})
+        assert dup.get("status") == "ok", dup
+        assert pages.getCount() == 3
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+        assert any(s.getString() == "BoxA" for s in settled_shapes(pages.getByIndex(1)))
+
+        um.undo()
+        assert _names(pages) == ["A", "B"]
+
+        um.redo()
+        assert pages.getCount() == 3
+        assert any(s.getString() == "BoxA" for s in settled_shapes(pages.getByIndex(1)))
+
+
+@native_test
+def test_slide_duplicate_one_slide_deck_uno(ctx):
+    """_select_only_slide handles a one-slide deck for duplicate_slide_with_undo."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        assert pages.getCount() == 1
+        box = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        box.setPosition(Point(1000, 1000))
+        box.setSize(Size(2000, 1000))
+        pages.getByIndex(0).add(box)
+        box.setString("SoloBox")
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        dup = _exec(doc, ctx, "slide_duplicate", {"page": 0, "activate": True})
+        assert dup.get("status") == "ok", dup
+        assert pages.getCount() == 2
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+        assert any(s.getString() == "SoloBox" for s in settled_shapes(pages.getByIndex(1)))
+
+        um.undo()
+        assert pages.getCount() == 1
+
+        um.redo()
+        assert pages.getCount() == 2
+        assert any(s.getString() == "SoloBox" for s in settled_shapes(pages.getByIndex(1)))
+
+
+@native_test
+def test_slide_set_layout_undo_restores_layout_and_placeholders_uno(ctx):
+    """assign_layout_with_undo records one step that restores layout id and placeholders."""
+    with open_draw_doc(ctx, "impress") as doc:
+        added = _exec(doc, ctx, "slide_add", {"layout": "text"})
+        assert added.get("status") == "ok", added
+        idx = added["active_page_index"]
+        page = doc.getDrawPages().getByIndex(idx)
+        assert page.Layout == 1
+        assert _shape_types(page) == ["TitleTextShape", "OutlinerShape"]
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        res = _exec(doc, ctx, "slide_set_layout", {"page": idx, "layout": "two_column_text"})
+        assert res.get("status") == "ok", res
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+        assert page.Layout == 3
+        assert _shape_types(page) == ["TitleTextShape", "OutlinerShape", "OutlinerShape"]
+
+        um.undo()
+        assert page.Layout == 1
+        assert _shape_types(page) == ["TitleTextShape", "OutlinerShape"]
+
+        um.redo()
+        assert page.Layout == 3
+        assert _shape_types(page) == ["TitleTextShape", "OutlinerShape", "OutlinerShape"]
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_set_layout_in_notes_view_leaves_notes_page_uno(ctx, doc):
+    """In Notes view, _shows_slides skips .uno:AssignLayout so the notes page keeps layout 21."""
+    controller = doc.getCurrentController()
+    page = doc.getDrawPages().getByIndex(0)
+    try:
+        execute_dispatch(ctx, controller, ".uno:NotesMode")
+        process_events_to_idle(ctx, rounds=2, force=True)
+        mode = controller.getPropertyValue("DrawViewMode")
+        assert str(getattr(mode, "value", mode)) == "NOTES"
+        assert page.getNotesPage().Layout == 21
+
+        res = _exec(doc, ctx, "slide_set_layout", {"page": 0, "layout": "title_only"})
+        assert res.get("status") == "ok", res
+        assert page.Layout == 19
+        assert page.getNotesPage().Layout == 21
+    finally:
+        execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
+        if _is_slide_sorter(controller):
+            _settle_view_switch(ctx, controller, want_sorter=False)
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
+def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
+    """Native slide_add resets header/footer, transition, advance, and notes settings copied by CreatePage."""
+    with open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        src = pages.getByIndex(0)
+        assert _exec(
+            doc,
+            ctx,
+            "slide_set_header_footer",
+            {"page": 0, "footer": "Confidential", "page_number_visible": True, "date_time": "2026-12-25"},
+        ).get("status") == "ok"
+        assert _exec(
+            doc,
+            ctx,
+            "slide_set_transition",
+            {"page": 0, "effect": "dissolve", "speed": "slow", "duration": 5, "advance": "auto"},
+        ).get("status") == "ok"
+        src_notes = src.getNotesPage()
+        src_notes.setPropertyValue("HeaderText", "NotesHdr")
+        src_notes.setPropertyValue("FooterText", "NotesFtr")
+        src_notes.setPropertyValue("IsPageNumberVisible", True)
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        added = _exec(doc, ctx, "slide_add", {"layout": "title_only", "activate": False})
+        assert added.get("status") == "ok", added
+        assert pages.getCount() == 2
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+
+        def _assert_fresh(slide):
+            assert slide.getPropertyValue("FooterText") == ""
+            assert slide.getPropertyValue("IsFooterVisible") is True
+            assert slide.getPropertyValue("IsPageNumberVisible") is False
+            assert slide.getPropertyValue("DateTimeText") == ""
+            assert slide.getPropertyValue("DateTimeFormat") == 4
+            assert slide.getPropertyValue("Effect").value == "NONE"
+            assert slide.getPropertyValue("Speed").value == "MEDIUM"
+            assert slide.getPropertyValue("Change") == 0
+            assert slide.getPropertyValue("Duration") == 1
+            assert slide.getPropertyValue("HighResDuration") == 1.0
+            notes = slide.getNotesPage()
+            assert notes.getPropertyValue("HeaderText") == ""
+            assert notes.getPropertyValue("FooterText") == ""
+            assert notes.getPropertyValue("IsPageNumberVisible") is False
+
+        _assert_fresh(pages.getByIndex(1))
+
+        um.undo()
+        assert pages.getCount() == 1
+
+        um.redo()
+        assert pages.getCount() == 2
+        _assert_fresh(pages.getByIndex(1))

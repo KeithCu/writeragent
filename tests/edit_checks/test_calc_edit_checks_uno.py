@@ -69,7 +69,6 @@ _COSTS_BORDER_LINES = tuple(
 
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
-    ("write_text_007", "undo"): ("by_sheet.Sales.cells.H1: '<absent>' -> {'formula': '',",),
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
     ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
@@ -79,9 +78,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         for addr in ("J3", "K3", "J4", "K4")
     ),
     ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_all", "save"): tuple(
-        f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
-    ),
     ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
@@ -93,10 +89,8 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         "by_sheet.Sales.cells.E2.",
         "by_sheet.Costs.cells.D1.",
     ),
-    ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
-    ("sheet_copy", "neighbours"): ("by_sheet.CostsCopy.cells.C1.", "by_sheet.CostsCopy.cells.D1."),
     ("sheet_delete", "undo"): (
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",

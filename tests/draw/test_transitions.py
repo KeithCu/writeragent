@@ -73,6 +73,7 @@ def test_set_slide_layout_uses_shared_helper():
     page.Layout = 20
     with patch("plugin.draw.transitions.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        bridge_cls.return_value.assign_layout_with_undo.return_value = False
         out = SetSlideLayout().execute(ctx, layout="text", page=0)
     assert out["status"] == "ok"
     assert out["layout"] == "text"
@@ -84,10 +85,26 @@ def test_set_slide_layout_none_alias():
     page = MagicMock()
     with patch("plugin.draw.transitions.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        bridge_cls.return_value.assign_layout_with_undo.return_value = False
         out = SetSlideLayout().execute(ctx, layout="none", page=0)
     assert out["status"] == "ok"
     assert out["layout"] == "blank"
     assert page.Layout == 20
+
+
+def test_set_slide_layout_skips_property_write_when_dispatch_applied():
+    ctx = MagicMock()
+    page = MagicMock()
+    page.Layout = 20
+    with (
+        patch("plugin.draw.transitions.DrawBridge") as bridge_cls,
+        patch("plugin.draw.transitions.apply_slide_layout") as apply_mock,
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        bridge_cls.return_value.assign_layout_with_undo.return_value = True
+        out = SetSlideLayout().execute(ctx, layout="text", page=0)
+    assert out == {"status": "ok", "page": 0, "layout": "text"}
+    apply_mock.assert_not_called()
 
 
 def test_get_slide_layout_labels_autolayout_not_powerpoint_ids():
@@ -272,6 +289,7 @@ def test_set_slide_layout_uses_ctx_active_page_index():
     page.Layout = 20
     with patch("plugin.draw.transitions.DrawBridge") as bridge_cls:
         bridge_cls.return_value.resolve_page.return_value = (page, 1)
+        bridge_cls.return_value.assign_layout_with_undo.return_value = False
         out = SetSlideLayout().execute(ctx, layout="text")
     assert out["page"] == 1
     assert page.Layout == 1

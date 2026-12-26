@@ -1094,7 +1094,7 @@ between two tests.”
 `test-uno-soak` is not in default CI. Invoke it from a CI note or a
 workflow_dispatch job when hunting this flake.
 
-## Process exit after a clean pass
+## Process exit after the summary
 
 After every suite reports and the runner prints `"total_passed": N` with
 zero failures, `python -m plugin.testing_runner` calls `os._exit(0)`
@@ -1104,12 +1104,16 @@ turn a green Ubuntu `test-uno` into make Error 134 (GHA 35527291175).
 `os._exit(0)` skips atexit and GC of UNO proxies. A clean headless pass
 stops its own soffice (killing its whole process group if it ignores
 SIGTERM for 5 s) and deletes every throwaway profile it created; a
-failing run keeps both and prints `OFFICE PROFILE kept for debugging`,
-and `--user-profile` is left untouched. `lo-kill` reaps whatever is
-left. A failing summary still raises `SystemExit(1)` so real test
-failures stay visible. Unit tests: `test_exit_after_summary_*` in
-`tests/framework/test_testing_runner.py`, and `test_clean_exit_*` and
-`test_failed_exit_keeps_profile_and_names_it` in
+failing headless run stops its own soffice too (including when a test
+file fails to import) while keeping the throwaway profiles on disk and
+printing `OFFICE PROFILE kept for debugging`. `--user-profile` is left
+untouched on both paths. `lo-kill` reaps whatever is left. A failing
+summary still raises `SystemExit(1)` so real test failures stay visible.
+Unit tests: `test_exit_after_summary_*` in
+`tests/framework/test_testing_runner.py`, and
+`test_clean_exit_stops_office_and_removes_every_profile`,
+`test_failed_exit_stops_office_and_keeps_profile`, and
+`test_exit_leaves_user_profile_office_running` in
 `tests/scripts/test_testing_runner_cli.py`.
 
 A `*_uno.py` module that raises on import or exec (such as `ImportError`, `SyntaxError`, or any other `Exception`) is recorded as one suite with `failed: 1`, and `main()` returns 1. `SKIP_NATIVE_RUN_ALL` is still not a failure. Unit test: `test_uno_module_import_error_fails_the_run`.

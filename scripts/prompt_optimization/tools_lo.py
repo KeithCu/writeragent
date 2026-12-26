@@ -19,6 +19,7 @@ The warm-child pipe lock (``WarmChild._io_lock``) still serializes a whole scrip
 """
 from __future__ import annotations
 
+import gc
 import glob
 import json
 import os
@@ -243,6 +244,34 @@ def _ensure_lo_python_path() -> None:
             sys.path.append(p)
 
 
+def _close_doc(doc: Any, kind: str) -> None:
+    """Close a document over URP without racing async releasehack proxy teardown."""
+    # Lazy: host boundary; unit tests import tools_lo before plugin is on sys.path.
+    from plugin.doc.compound_undo import release_document_undo_actions
+    from plugin.framework.blocking_wait import automatic_gc_suspended
+
+    try:
+        release_document_undo_actions(doc)
+    except Exception:
+        pass
+    if kind in ("draw", "impress", "calc"):
+        gc.collect()
+        # Pause automatic GC across the settle and close(True) so URP async releases on
+        # TID "releasehack" (binaryurp/source/bridge.cxx:Bridge::makeReleaseCall) finish
+        # ~SvxShape before SdrModel's SfxItemPool is destroyed.
+        with automatic_gc_suspended():
+            time.sleep(0.15)
+            try:
+                doc.close(True)
+            except Exception:
+                pass
+    else:
+        try:
+            doc.close(True)
+        except Exception:
+            pass
+
+
 class LOBackend:
     @classmethod
     def start(cls):
@@ -393,11 +422,8 @@ class LOBackend:
     @classmethod
     def _cleanup(cls):
         global _lo_proc
-        for doc in list(_lo_docs.values()):
-            try:
-                doc.close(True)
-            except Exception:
-                pass
+        for tid, doc in list(_lo_docs.items()):
+            _close_doc(doc, _lo_kinds.get(tid, "writer"))
         _lo_docs.clear()
         _lo_kinds.clear()
         try:
@@ -437,11 +463,13 @@ class LOBackend:
             return cls.call(cls.reset_document, kind)
         tid = _caller_tid()
         old = _lo_docs.pop(tid, None)
+        old_kind = _lo_kinds.pop(tid, "writer")
         if old is not None:
-            try:
-                old.close(True)
-            except Exception:
-                pass
+            _close_doc(old, old_kind)
+            old = None
+            if old_kind in ("draw", "impress", "calc"):
+                gc.collect()
+                time.sleep(0.15)
         doc = cls._create_factory(kind)
         _lo_docs[tid] = doc
         _lo_kinds[tid] = kind

@@ -91,12 +91,13 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
 
 
 def test_no_action_accepts_an_unchanged_document() -> None:
-    for action in ACTIONS:
-        before = sample_writer_snapshot_for(action.name)
-        call = action.make(before, random.Random(7))
-        if call is None or call.expect_refused:
-            continue
-        assert call.landed(before, before) is False, action.name
+    for seed in range(20):
+        for action in ACTIONS:
+            before = sample_writer_snapshot_for(action.name)
+            call = action.make(before, random.Random(seed))
+            if call is None or call.expect_refused:
+                continue
+            assert call.landed(before, before) is False, f"{action.name} seed {seed}"
 
 
 def test_actions_registry_names_and_areas_are_unique() -> None:

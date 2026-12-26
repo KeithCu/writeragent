@@ -979,6 +979,84 @@ def draw_save_snapshots(ctx: Any, doc: Any) -> dict[str, ImpressSnap]:
 
 
 _MISSING = object()
+_SPEED_TO_DURATION: dict[str, float] = {"SLOW": 3.0, "MEDIUM": 2.0, "FAST": 1.0}
+_PPTX_STANDARD_TRANSITION_DURATIONS: frozenset[float] = frozenset({0.5, 0.75, 1.0})
+# ODP skips AUTOLAYOUT_ORG (5) (xmloff/source/draw/sdxmlexp.cxx:220); PPTX maps both
+# AUTOLAYOUT_ORG (5) and AUTOLAYOUT_TITLE_6CONTENT (34) to blank (20)
+# (sd/source/filter/eppt/pptx-epptooxml.cxx:252,281).
+_ODP_BLANK_LAYOUTS: frozenset[int] = frozenset({5})
+_PPTX_BLANK_LAYOUTS: frozenset[int] = frozenset({5, 34})
+
+
+def _normalize_saved_slide(
+    oa: dict[str, Any],
+    sb: Any,
+    sa: dict[str, Any],
+    *,
+    is_pptx: bool,
+) -> dict[str, Any]:
+    """Return a copy of *sa* with narrow format-limit normalizations applied against *oa*/*sb*."""
+    out = dict(sa)
+    blank_layouts = _PPTX_BLANK_LAYOUTS if is_pptx else _ODP_BLANK_LAYOUTS
+    if out.get("layout") == 20 and oa.get("layout") in blank_layouts:
+        out["layout"] = oa["layout"]
+
+    oa_tr = oa.get("transition")
+    sa_tr_raw = out.get("transition")
+    if isinstance(oa_tr, dict) and isinstance(sa_tr_raw, dict):
+        sa_tr = dict(sa_tr_raw)
+        sb_tr = sb.get("transition") if isinstance(sb, dict) else None
+        # Both ODP (xmloff/source/draw/sdpropls.cxx:1964) and PPTX (pptx-epptooxml.cxx:1235)
+        # export auto-advance Duration only when Change == 1 (automatic advance).
+        if oa_tr.get("Change") != 1 and isinstance(sb_tr, dict) and sa_tr.get("Duration") == sb_tr.get("Duration"):
+            sa_tr["Duration"] = oa_tr["Duration"]
+        if oa_tr.get("Effect") == "NONE":
+            if not is_pptx:
+                # ODP omits smil:dur when TransitionType == 0 (xmloff/source/draw/animationexport.cxx:579)
+                # and reloads TransitionDuration from the coarse Speed bucket.
+                if (
+                    sa_tr.get("Speed") == oa_tr.get("Speed")
+                    and sa_tr.get("TransitionDuration") == _SPEED_TO_DURATION.get(str(sa_tr.get("Speed")))
+                ):
+                    sa_tr["TransitionDuration"] = oa_tr["TransitionDuration"]
+            elif (
+                isinstance(sb_tr, dict)
+                and oa_tr.get("TransitionDuration") in _PPTX_STANDARD_TRANSITION_DURATIONS
+                and sa_tr.get("Speed") == sb_tr.get("Speed")
+                and sa_tr.get("TransitionDuration") == sb_tr.get("TransitionDuration")
+            ):
+                # PPTX omits <p:transition> when Effect == NONE and duration is a standard MS value
+                # (sd/source/filter/eppt/pptx-epptooxml.cxx:1201-1206,1228).
+                sa_tr["Speed"] = oa_tr["Speed"]
+                sa_tr["TransitionDuration"] = oa_tr["TransitionDuration"]
+        out["transition"] = sa_tr
+
+    oa_hf = oa.get("header_footer")
+    sa_hf_raw = out.get("header_footer")
+    if is_pptx and isinstance(oa_hf, dict) and isinstance(sa_hf_raw, dict):
+        sa_hf = dict(sa_hf_raw)
+        # PPTX exports a fixed date as a plain text run in <p:ph type="dt"/> (pptx-epptooxml.cxx:2646-2658),
+        # which LibreOffice reloads as a slide DateTimeShape rather than slide DateTimeText
+        # (oox/source/ppt/pptshape.cxx:292-322). Lift that shape's text back so the date is still verified.
+        if (
+            oa_hf.get("IsDateTimeVisible") is True
+            and oa_hf.get("IsDateTimeFixed") is True
+            and oa_hf.get("DateTimeText")
+            and sa_hf.get("DateTimeText") == ""
+        ):
+            oa_dt_count = sum(1 for shp in oa.get("shapes", ()) if shp.get("type") == "DateTimeShape")
+            sa_shapes = list(out.get("shapes", ()))
+            sa_dt_indices = [i for i, shp in enumerate(sa_shapes) if shp.get("type") == "DateTimeShape"]
+            if len(sa_dt_indices) == oa_dt_count + 1:
+                dt_idx = sa_dt_indices[-1]
+                dt_text = shape_plain_text(sa_shapes[dt_idx]).strip()
+                if dt_text:
+                    sa_hf["DateTimeText"] = dt_text
+                    sa_hf["IsDateTimeVisible"] = True
+                    out["shapes"] = [s for i, s in enumerate(sa_shapes) if i != dt_idx]
+        out["header_footer"] = sa_hf
+
+    return out
 
 
 def _coords_close(a: Any, b: Any, tol: int = _SAVE_POS_TOLERANCE) -> bool:
@@ -1097,6 +1175,7 @@ def _save_diff_slide(
     is_pptx: bool,
     out: list[str],
 ) -> None:
+    sa = _normalize_saved_slide(oa, sb, sa, is_pptx=is_pptx)
     if ob is _MISSING:
         if is_pptx:
             # New placeholders in .pptx get synthetic names and defaults, so compare slide text instead of shapes.

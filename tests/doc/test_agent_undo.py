@@ -102,3 +102,42 @@ def test_unreadable_titles_record_nothing():
         au.record_agent_turn_before(doc)
         au.record_agent_turn_after(doc)
         assert au.undo_last_agent_edit(doc) == "There is no agent edit to undo."
+
+
+def test_undo_restores_slide_sorter_page_when_undo_fails():
+    prev_page = object()
+    doc = MagicMock()
+    um = FakeUndoManager(titles=["Old"], undo_error=RuntimeError("undo boom"))
+    doc.getUndoManager.return_value = um
+    with (
+        _with_doc_key(doc, "impress-undo-fail"),
+        patch("plugin.doc.agent_undo.is_impress", return_value=True),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page) as show_first,
+        patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
+    ):
+        au.record_agent_turn_before(doc)
+        um.titles = ["Agent", "Old"]
+        au.record_agent_turn_after(doc)
+        msg = au.undo_last_agent_edit(doc)
+        assert msg == "Could not undo the last agent edit."
+        show_first.assert_called_once_with(doc)
+        restore_sorter.assert_called_once_with(doc, prev_page)
+        au.clear_agent_undo_record(doc)
+
+
+def test_undo_succeeds_and_clears_record_when_sorter_restore_raises():
+    prev_page = object()
+    doc = _doc(["Old"])
+    with (
+        _with_doc_key(doc, "impress-restore-fail"),
+        patch("plugin.doc.agent_undo.is_impress", return_value=True),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
+        patch("plugin.draw.bridge.restore_slide_in_sorter", side_effect=RuntimeError("restore boom")) as restore_sorter,
+    ):
+        au.record_agent_turn_before(doc)
+        doc.getUndoManager.return_value.titles = ["Agent", "Old"]
+        au.record_agent_turn_after(doc)
+        msg = au.undo_last_agent_edit(doc)
+        assert msg.startswith("Undid the last agent edit")
+        restore_sorter.assert_called_once_with(doc, prev_page)
+        assert au.undo_last_agent_edit(doc) == "There is no agent edit to undo."

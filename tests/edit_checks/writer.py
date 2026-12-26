@@ -28,20 +28,19 @@ from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call
+from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, KNOWN_FAILURES
 from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
 from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
-    add_comment,
-    add_range_bookmark,
     body_elements,
     body_paragraphs,
-    clear_bookmarks,
     insert_named_table,
     reloaded_as,
     reloaded_as_docx,
     seed_styled_body,
+    wipe_writer_doc,
 )
 from tests.writer.roundtrip import (
     comment_fields_by_name,
@@ -628,8 +627,36 @@ def normalise_raw_snapshot(
         "document": raw["document"],
         "redlines": raw["redlines"],
     }
+    # ContentIndex creates both "<name>" and "<name>_Head" (for its title) in doc.getTextSections().
+    index_section_names = {
+        sname
+        for name, _svc in raw.get("indexes", ())
+        for sname in (name, f"{name}_Head")
+    }
+
+    def _raw_block_section(item: dict[str, Any]) -> str | None:
+        sec_name: str | None = None
+        if "table" in item:
+            for _cname, _ctext, _cprops, cell_els in item["cells"]:
+                for cell_el in cell_els:
+                    if "table" not in cell_el and cell_el.get("section"):
+                        sec_name = cell_el["section"]
+                        break
+                if sec_name:
+                    break
+        else:
+            sec_name = item.get("section")
+        if sec_name and sec_name in index_section_names:
+            return "<index>"
+        return sec_name
+
+    body_sections = tuple(_raw_block_section(item) for item in raw["body"])
+    index_section_count = sum(1 for sname in raw["sections"] if sname in index_section_names)
+
     return {
         "body": body,
+        "body_sections": body_sections,
+        "index_section_count": index_section_count,
         "first_page_style": first_style,
         "parts": parts,
         "anchor_blocks": anchor_blocks,
@@ -1651,181 +1678,10 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 # --- Basic Writer document fixture ------------------------------------------
 
 
-def _drop_user_styles(doc: Any) -> None:
-    """Remove user-defined styles left by style_create, style_clone, or style_import."""
-    families = doc.getStyleFamilies()
-    for family_name in _STYLE_FAMILIES:
-        family = families.getByName(family_name)
-        for name in list(family.getElementNames()):
-            style = family.getByName(name)
-            if style.isUserDefined():
-                family.removeByName(name)
-
-
-def wipe_writer_doc(doc: Any) -> None:
-    """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, draw shapes, embedded objects, user styles, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections are not cleared)."""
-    annotations: list[Any] = []
-    fenum = doc.getTextFields().createEnumeration()
-    while enum_has_more(fenum):
-        fld = fenum.nextElement()
-        if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-            annotations.append(fld)
-    for fld in annotations:
-        fld.getAnchor().getText().removeTextContent(fld)
-
-    for notes in (doc.getFootnotes(), doc.getEndnotes()):
-        while notes.getCount() > 0:
-            notes.getByIndex(0).dispose()
-
-    clear_bookmarks(doc)
-
-    for collection in (doc.getGraphicObjects(), doc.getTextFrames(), doc.getTextTables(), doc.getEmbeddedObjects()):
-        while collection.getCount() > 0:
-            collection.getByIndex(0).dispose()
-
-    page = doc.getDrawPage()
-    while page.getCount() > 0:
-        shape = page.getByIndex(0)
-        if shape is not None:
-            page.remove(shape)
-        else:
-            break
-
-    # Built-in look stays: SwXStyle::setPropertiesToDefault calls ResetFormatAttr
-    # (sw/source/core/unocore/unostyle.cxx:2752), which drops the attribute instead of
-    # restoring LibreOffice's default, so Heading 1 would lose bold and Emphasis italic.
-    _drop_user_styles(doc)
-
-    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-    for flag, region_prop in (("HeaderIsOn", "HeaderText"), ("FooterIsOn", "FooterText")):
-        if page_style.getPropertyValue(flag) is True:
-            region = page_style.getPropertyValue(region_prop)
-            reg_cur = region.createTextCursor()
-            reg_cur.gotoStart(False)
-            reg_cur.gotoEnd(True)
-            reg_cur.setString("")
-
-    text = doc.getText()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setString("")
-    cur.setPropertyValue("NumberingStyleName", "")
-    for prop in (
-        "ParaBottomMargin",
-        "CharWeight",
-        "CharHeight",
-        "CharColor",
-        "HyperLinkURL",
-        "BreakType",
-        "PageDescName",
-        "PageNumberOffset",
-    ):
-        cur.setPropertyToDefault(prop)
-
-
-def _select_phrase(text_obj: Any, para: Any, phrase: str) -> Any:
-    start = para.getString().index(phrase)
-    cur = text_obj.createTextCursorByRange(para.getStart())
-    cur.goRight(start, False)
-    cur.goRight(len(phrase), True)
-    return cur
-
-
 def basic_document(doc: Any) -> None:
-    """Populate *doc* with short, unique elements covering all Writer edit actions.
-
-    Includes headings, paragraphs (bold word, hyperlink, repeated word for replace-all),
-    bulleted and numbered lists, two tables with text between them, a header and a footer
-    with a page number, a footnote, a comment, a bookmark, and an embedded picture.
-    """
-    wipe_writer_doc(doc)
-    seed_styled_body(
-        doc,
-        [
-            ("Heading 1", "Quarterly Project Charter"),
-            ("Text body", "The studio delivers crimson hardware on schedule."),
-            ("Text body", "Review the portal guide before launch."),
-            ("Text body", "Standard widget billing applies each quarter."),
-            ("Text body", "Secondary widget inspection follows delivery."),
-            ("Text body", "Confidentiality survives termination of this charter."),
-            ("Text body", "Payment terms follow standard invoicing."),
-            ("Text body", "Archive marker anchor stays intact."),
-            ("Text body", "Diagram preview accompanies this section."),
-            ("Heading 2", "Milestones and Schedules"),
-            ("Standard", "Alpha bullet scope"),
-            ("Standard", "Bravo bullet scope"),
-            ("Standard", "First numbered phase"),
-            ("Standard", "Second numbered phase"),
-            ("Text body", "Transition paragraph between both tables."),
-            ("Text body", "Closing summary for final approval."),
-        ],
-    )
+    """Populate *doc* from BASIC_RECIPE, then add the extra tables and objects remaining actions need."""
+    build_recipe(doc, BASIC_RECIPE)
     text = doc.getText()
-    paras = body_paragraphs(text)
-
-    # Bold word ("crimson") in paragraph 1.
-    _select_phrase(text, paras[1], "crimson").setPropertyValue("CharWeight", 150.0)
-
-    # Hyperlink ("portal guide") in paragraph 2.
-    _select_phrase(text, paras[2], "portal guide").setPropertyValue("HyperLinkURL", "https://example.com/portal")
-
-    # Range comment on paragraph 5.
-    add_comment(doc, _select_phrase(text, paras[5], "survives termination"), "Alice", "Verify duration")
-
-    # Footnote on paragraph 6.
-    footnote = doc.createInstance("com.sun.star.text.Footnote")
-    text.insertTextContent(paras[6].getEnd(), footnote, False)
-    footnote.getText().setString("Net thirty days from receipt.")
-
-    # Range bookmark on paragraph 7.
-    bm_cur = _select_phrase(text, paras[7], "marker anchor")
-    add_range_bookmark(doc, text, bm_cur.getStart(), bm_cur.getEnd(), "MarkerAnchor")
-
-    # Picture anchored to paragraph 8.
-    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
-    pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
-    pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
-    pic.setSize(Size(1200, 1200))
-    text.insertTextContent(paras[8].getEnd(), pic, False)
-    pic.setName("CharterLogo")
-
-    # Bulleted list on paragraphs 10 and 11; numbered list on paragraphs 12 and 13.
-    for list_para in (paras[10], paras[11]):
-        list_para.setPropertyValue("NumberingStyleName", "List 1")
-    for list_para in (paras[12], paras[13]):
-        list_para.setPropertyValue("NumberingStyleName", "Numbering 123")
-
-    # Two 2x2 tables with paragraph 14 between them.
-    insert_named_table(
-        doc,
-        "ScheduleTable",
-        2,
-        2,
-        {"A1": "Task", "B1": "Owner", "A2": "Design", "B2": "Nora"},
-        at=paras[14].getStart(),
-    )
-    insert_named_table(
-        doc,
-        "BudgetTable",
-        2,
-        2,
-        {"A1": "Item", "B1": "Cost", "A2": "Hosting", "B2": "Fifty"},
-        at=paras[15].getStart(),
-    )
-
-    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-    if page_style.getPropertyValue("HeaderIsOn") is not True:
-        page_style.setPropertyValue("HeaderIsOn", True)
-    page_style.getPropertyValue("HeaderText").setString("Charter Header Banner")
-
-    if page_style.getPropertyValue("FooterIsOn") is not True:
-        page_style.setPropertyValue("FooterIsOn", True)
-    footer_text = page_style.getPropertyValue("FooterText")
-    footer_text.setString("Charter Footer Notice — Page ")
-    page_num = doc.createInstance("com.sun.star.text.textfield.PageNumber")
-    footer_text.insertTextContent(footer_text.getEnd(), page_num, False)
-
     # Extra tables and objects the remaining actions need. Keep them after the job-1 body
     # so first-job targets stay put; a trailing non-empty paragraph keeps end-inserts adding a block.
     host = insert_named_table(doc, "NestHost", 1, 1, {"A1": "HostWord"})
@@ -1964,11 +1820,6 @@ def writer_fixture_key(action_name: str | None) -> str:
     if action_name and action_name in _FIXTURE_BY_ACTION:
         return action_name
     return ""
-
-
-def writer_uses_basic_fixture(action_name: str) -> bool:
-    """True when *action_name* runs on ``basic_document`` rather than a small per-action fixture."""
-    return writer_fixture_key(action_name) == ""
 
 
 @contextmanager

@@ -244,3 +244,17 @@ def test_read_sheet_cells_anchors_at_a1_and_reads_formulas() -> None:
     cursor.gotoEndOfUsedArea.assert_called_once_with(False)
     assert grid == [["", "", ""], ["", 2.0, ""], ["", "", 6.0]]
     assert formulas == {"C3": "=B2*3"}
+
+
+def test_close_doc_releases_undo_actions_before_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    doc = MagicMock(name="draw_doc")
+    doc.close.side_effect = lambda _deliver: events.append("close")
+    monkeypatch.setattr(
+        "plugin.doc.compound_undo.release_document_undo_actions",
+        lambda target: events.append("release") if target is doc else None,
+    )
+    monkeypatch.setattr(tl.time, "sleep", lambda _s: events.append("sleep"))
+
+    tl._close_doc(doc, "draw")
+    assert events == ["release", "sleep", "close"]

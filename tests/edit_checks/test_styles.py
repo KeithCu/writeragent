@@ -154,7 +154,7 @@ def test_whole_doc_text_body_allows_outline_headings_to_drop_numbering() -> None
     before["body"][0]["NumberingLevel"] = 0
     before["body"][9]["NumberingStyleName"] = "Outline"
     before["body"][9]["NumberingLevel"] = 1
-    call = ACTIONS_BY_NAME["apply a paragraph style to the whole document"].make(before, random.Random(5))
+    call = ACTIONS_BY_NAME["apply Text body to the whole document"].make(before, random.Random(5))
     assert call is not None
     assert call.args["style"] == "Text body"
     after = _apply_para_style(before, "Text body")
@@ -226,8 +226,51 @@ def test_update_paragraph_style_rejects_lost_parent_and_weight() -> None:
     assert call is not None
     after = copy.deepcopy(before)
     color = int(call.args["property_updates"]["CharColor"][1:], 16)
+    old = before["parts"]["styles"]["ParagraphStyles"]["Heading 1"]
+    after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {**old, "CharColor": color}
+    heading = after["body"][0]
+    heading["runs"] = [("text", (("CharColor", color),), heading["text"])]
+    assert call.landed(before, after) is True
     after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": color, "CharWeight": 100.0}
     assert call.landed(before, after) is False
+
+
+def test_whole_doc_style_accepts_merged_bold_run() -> None:
+    before = sample_writer_snapshot()
+    crimson = next(b for b in before["body"] if "cells" not in b and "crimson" in b["text"])
+    pre, post = crimson["text"].split("crimson", 1)
+    crimson["runs"] = [
+        ("text", (), pre),
+        ("text", (("CharWeight", 150.0),), "crimson"),
+        ("text", (), post),
+    ]
+    call = ACTIONS_BY_NAME["apply a paragraph style to the whole document"].make(before, random.Random(3))
+    assert call is not None
+    after = _apply_para_style(before, call.args["style"])
+    merged = next(b for b in after["body"] if "cells" not in b and "crimson" in b["text"])
+    merged["runs"] = [("text", (("CharWeight", 150.0),), merged["text"])]
+    assert call.landed(before, after) is True
+    lost = copy.deepcopy(after)
+    lost_para = next(b for b in lost["body"] if "cells" not in b and "crimson" in b["text"])
+    lost_para["runs"] = [("text", (), lost_para["text"])]
+    assert call.landed(before, lost) is False
+
+
+def test_whole_doc_style_allows_title_to_lose_heading_colour() -> None:
+    before = sample_writer_snapshot()
+    color = 0x1F4E79
+    before["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["CharColor"] = color
+    before["body"][0]["runs"] = [("text", (("CharColor", color),), before["body"][0]["text"])]
+    call = ACTIONS_BY_NAME["apply a paragraph style to the whole document"].make(before, random.Random(3))
+    assert call is not None
+    after = _apply_para_style(before, call.args["style"])
+    after["body"][0]["runs"] = [("text", (), after["body"][0]["text"])]
+    assert call.landed(before, after) is True
+    kept = copy.deepcopy(after)
+    kept["body"][0]["runs"] = [("text", (("CharColor", color),), kept["body"][0]["text"])]
+    after_wrong = copy.deepcopy(after)
+    after_wrong["body"][1]["runs"] = [("text", (("CharColor", 0xC00000),), after_wrong["body"][1]["text"])]
+    assert call.landed(before, after_wrong) is False
 
 
 def test_overwrite_import_rejects_missing_imported_style_and_lost_parent() -> None:

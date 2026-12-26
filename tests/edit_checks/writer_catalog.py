@@ -21,9 +21,29 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [*FIRST_ACTIONS, *TEXT_ACTIONS, *TA
 
 LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
 
-# Remaining text, table, and style actions stay on the runner so the CI suite stays short.
+# Six remaining tools run in CI without the save check; the rest stay on the runner.
+CI_SAVE_SKIP: frozenset[str] = frozenset(
+    {
+        "merge a block of cells",
+        "split a cell into rows",
+        "update a paragraph style",
+        "clone a paragraph style",
+        "create a paragraph style",
+        "import only missing styles",
+    }
+)
+CI_FRESH_DOC: frozenset[str] = frozenset(
+    {
+        "update a paragraph style",
+        "clone a paragraph style",
+        "create a paragraph style",
+        "import only missing styles",
+    }
+)
 RUNNER_ONLY: frozenset[str] = frozenset(
-    action.name for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
+    action.name
+    for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
+    if action.name not in CI_SAVE_SKIP
 )
 CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [action for action in ACTIONS if action.name not in RUNNER_ONLY]
 
@@ -35,6 +55,8 @@ __all__ = [
     "ACTIONS_BY_NAME",
     "AREAS",
     "CI_ACTIONS",
+    "CI_FRESH_DOC",
+    "CI_SAVE_SKIP",
     "KNOWN_FAILURES",
     "LEFT_OUT",
     "RUNNER_ONLY",

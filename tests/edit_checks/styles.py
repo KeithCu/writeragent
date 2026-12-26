@@ -17,7 +17,6 @@ from tests.edit_checks.writer_helpers import (
     expected_formatted_runs,
     para_unchanged_except,
     plain_unique_paragraphs,
-    run_look,
     select_phrase,
     style_users,
     unique_word_candidates,
@@ -84,12 +83,23 @@ def _text_unchanged(before: WriterSnap, after: WriterSnap) -> bool:
     return True
 
 
-def _run_marks(para: dict[str, Any], prop: str) -> list[tuple[Any, Any]]:
-    return [(r[2], dict(r[1])[prop]) for r in para["runs"] if r[0] == "text" and prop in dict(r[1])]
-
-
 def _non_text_runs(para: dict[str, Any]) -> list[Any]:
     return [r for r in para["runs"] if r[0] != "text"]
+
+
+def _char_props(para: dict[str, Any], prop: str) -> list[Any]:
+    """Per-character values of *prop* from text runs. Spaces keep a slot so indexes stay aligned."""
+    out: list[Any] = []
+    for run in para.get("runs", []):
+        if run[0] != "text":
+            continue
+        value = dict(run[1]).get(prop)
+        out.extend(value for _c in run[2])
+    return out
+
+
+def _para_text(para: dict[str, Any]) -> str:
+    return "".join(run[2] for run in para.get("runs", []) if run[0] == "text")
 
 
 # apply_style rewrites these from the new paragraph style; every other paragraph key must stay.
@@ -108,8 +118,21 @@ _STYLE_APPLY_MAY_CHANGE = frozenset(
 )
 
 
-def _styled_para_landed(before_para: dict[str, Any], after_para: dict[str, Any], style: str) -> bool:
-    """True when *after_para* took *style* and kept text, marks, and non-text runs."""
+def _styled_para_landed(
+    before_para: dict[str, Any],
+    after_para: dict[str, Any],
+    style: str,
+    catalog: dict[str, Any],
+    *,
+    clear_direct: bool = False,
+) -> bool:
+    """True when *after_para* took *style* and kept text, marks, and non-text runs.
+
+    Marks are compared per character against *before_para*. Spaces are skipped because
+    their runs do not record colour, italics, or weight. A colour that matches the old
+    paragraph style may go away with that style. Direct bold on a style that is not bold
+    must stay, unless *clear_direct* asked the tool to drop it.
+    """
     if after_para.get("ParaStyleName") != style:
         return False
     # Heading 2 and Heading 3 apply Outline numbering, so list fields can change.
@@ -127,9 +150,30 @@ def _styled_para_landed(before_para: dict[str, Any], after_para: dict[str, Any],
             continue
         if before_para.get(key) != after_para.get(key):
             return False
+    text = _para_text(before_para)
+    if text != _para_text(after_para):
+        return False
+    old_style = catalog.get(before_para.get("ParaStyleName")) or {}
     for prop in ("HyperLinkURL", "CharColor", "CharPosture"):
-        if _run_marks(before_para, prop) != _run_marks(after_para, prop):
+        before_vals = _char_props(before_para, prop)
+        after_vals = _char_props(after_para, prop)
+        if len(before_vals) != len(text) or len(after_vals) != len(text):
             return False
+        for char, before_val, after_val in zip(text, before_vals, after_vals):
+            if char.isspace():
+                continue
+            if prop == "CharColor" and before_val is not None and before_val == old_style.get("CharColor"):
+                continue
+            if before_val != after_val:
+                return False
+    if not clear_direct and (old_style.get("CharWeight") or 100) < 150:
+        before_weight = _char_props(before_para, "CharWeight")
+        after_weight = _char_props(after_para, "CharWeight")
+        if len(before_weight) != len(text) or len(after_weight) != len(text):
+            return False
+        for char, before_val, after_val in zip(text, before_weight, after_weight):
+            if not char.isspace() and (before_val or 100) >= 150 and (after_val or 100) < 150:
+                return False
     if _non_text_runs(before_para) != _non_text_runs(after_para):
         return False
     return para_unchanged_except(before_para, after_para, _STYLE_APPLY_MAY_CHANGE)
@@ -141,6 +185,8 @@ def _apply_para(
     *,
     clear_direct: str | None = None,
     prepare: Callable[[WriterSnap, random.Random], tuple[int, str] | None],
+    style_choices: tuple[str, ...] | None = None,
+    force_style: str | None = None,
 ) -> Action[WriterSnap, Allowed]:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         picked = prepare(view, rng)
@@ -148,7 +194,17 @@ def _apply_para(
             return None
         idx, phrase = picked
         # Text body is not bold, so a leftover direct bold on crimson stays visible.
-        style = "Text body" if clear_direct is not None else rng.choice(_PARA_STYLES)
+        if force_style is not None:
+            style = force_style
+        elif clear_direct is not None:
+            style = "Text body"
+        else:
+            pool = style_choices or _PARA_STYLES
+            if target != "full_document":
+                current = view["body"][idx].get("ParaStyleName") if idx < len(view["body"]) else None
+                different = tuple(name for name in pool if name != current)
+                pool = different or pool
+            style = rng.choice(pool)
         args: dict[str, Any] = {"style": style, "family": "ParagraphStyles", "target": target}
         if target == "search":
             args["old_content"] = phrase
@@ -160,6 +216,8 @@ def _apply_para(
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if not _text_unchanged(before, after):
                 return False
+            catalog = before.get("parts", {}).get("styles", {}).get("ParagraphStyles", {})
+            skip_bold = clear_direct is not None
             if target == "full_document":
                 if len(before["body"]) != len(after["body"]):
                     return False
@@ -171,7 +229,7 @@ def _apply_para(
                     if len(b_paras) != len(a_paras):
                         return False
                     for b_para, a_para in zip(b_paras, a_paras):
-                        if not _styled_para_landed(b_para, a_para, style):
+                        if not _styled_para_landed(b_para, a_para, style, catalog, clear_direct=skip_bold):
                             return False
                 text_paras = [
                     para
@@ -181,13 +239,12 @@ def _apply_para(
                 ]
                 if len({para.get("ParaAdjust") for para in text_paras}) != 1:
                     return False
-                crimson = next((para for para in text_paras if "crimson" in para["text"]), None)
-                if crimson is None or run_look(crimson, "crimson").get("CharWeight") not in (150, 150.0):
-                    return False
                 return True
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
-            if not _styled_para_landed(before["body"][idx], after["body"][idx], style):
+            if not _styled_para_landed(
+                before["body"][idx], after["body"][idx], style, catalog, clear_direct=skip_bold
+            ):
                 return False
             if clear_direct == "all":
                 looks = [dict(run[1]) for run in after["body"][idx]["runs"] if run[0] == "text"]
@@ -367,6 +424,31 @@ def _para_adjust_is(block: dict[str, Any], name: str) -> bool:
     return got in (wanted, name, name.upper())
 
 
+def _style_update_color_landed(
+    before_para: dict[str, Any],
+    after_para: dict[str, Any],
+    old_style_color: Any,
+    new_color: int,
+) -> bool:
+    """New style colour lands on text that had the old style colour (or none); other colours stay."""
+    text = _para_text(before_para)
+    if text != _para_text(after_para):
+        return False
+    before_vals = _char_props(before_para, "CharColor")
+    after_vals = _char_props(after_para, "CharColor")
+    if len(before_vals) != len(text) or len(after_vals) != len(text):
+        return False
+    for char, before_val, after_val in zip(text, before_vals, after_vals):
+        if char.isspace():
+            continue
+        if before_val is None or before_val == old_style_color:
+            if after_val != new_color:
+                return False
+        elif after_val != before_val:
+            return False
+    return True
+
+
 def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         styles = view.get("parts", {}).get("styles")
@@ -411,14 +493,13 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
             elif after_styles != {**old_entry, "CharColor": color_int}:
                 return False
             if family == "ParagraphStyles":
+                old_color = old_entry.get("CharColor")
                 for idx, block in enumerate(before["body"]):
                     if "cells" in block:
                         continue
                     if idx in users:
-                        if kind != "parent" and not any(
-                            dict(run[1]).get("CharColor") == color_int
-                            for run in after["body"][idx]["runs"]
-                            if run[0] == "text"
+                        if kind != "parent" and not _style_update_color_landed(
+                            block, after["body"][idx], old_color, color_int
                         ):
                             return False
                     elif comparable_block(block) != comparable_block(after["body"][idx]):
@@ -615,6 +696,13 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         "apply a paragraph style to the whole document",
         "full_document",
         prepare=lambda view, _rng: (0, "") if view["body"] else None,
+        style_choices=("Heading 2", "Heading 3"),
+    ),
+    _apply_para(
+        "apply Text body to the whole document",
+        "full_document",
+        prepare=lambda view, _rng: (0, "") if view["body"] else None,
+        force_style="Text body",
     ),
     _apply_para(
         "apply a paragraph style and clear direct formatting",

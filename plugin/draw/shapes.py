@@ -30,10 +30,10 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
-from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
+from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
@@ -1173,7 +1173,7 @@ class UpsertShape(_AnyDocumentShapeTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
-            return _execute_upsert_shape(ctx, **kwargs)
+            return _execute_upsert_shape(ctx, create_undo_title=_("WriterAgent: Shape"), **kwargs)
 
 
 def _execute_upsert_shape(
@@ -1181,6 +1181,7 @@ def _execute_upsert_shape(
     *,
     taken_names: set[str] | None = None,
     invalidate: bool = True,
+    create_undo_title: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run one create or edit.
@@ -1327,6 +1328,8 @@ def _execute_upsert_shape(
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
         flag_untracked(result, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+        if create_undo_title is not None and is_draw(ctx.doc):
+            add_shape_insert_undo(ctx.doc.getUndoManager(), create_undo_title, shape)
         return result
 
     if action == "edit":

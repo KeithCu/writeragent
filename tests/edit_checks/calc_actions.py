@@ -31,6 +31,7 @@ from tests.edit_checks.calc import (
     merged_addrs,
     occupied_addrs,
     open_basic_calc,
+    pivot_header_cells,
     qualify,
     row_signature,
     sales_data,
@@ -614,13 +615,18 @@ def _make_replace_regex(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
 
 
 def _make_replace_all_sheets(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    pivot_headers = pivot_header_cells(view)
     by_text: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
         if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
             continue
         if text.isalpha() and len(text) >= 4:
             by_text.setdefault(text, []).append((sheet, addr))
-    multi = [(txt, locs) for txt, locs in by_text.items() if len({s for s, _a in locs}) >= 2]
+    multi = [
+        (txt, locs)
+        for txt, locs in by_text.items()
+        if len({s for s, _a in locs}) >= 2 and not any(loc in pivot_headers for loc in locs)
+    ]
     if not multi:
         return None
     text, locs = multi[0]
@@ -1405,7 +1411,8 @@ def _make_sheet_switch_action(name: str, *, back_to_first: bool) -> Action[CalcS
             if active == target:
                 return None
         else:
-            target = next((s for s in visible if s != active), None)
+            # Pick a non-first visible sheet so a following sheet_switch_back still has visible[0] to return to.
+            target = next((s for s in visible[1:] if s != active), None)
             if target is None:
                 return None
         return Call(
@@ -1646,6 +1653,8 @@ def _make_pivot_refresh(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
                 args={"name": pname, "sheet": sheet},
                 allowed=Allowed(pivots=frozenset({(sheet, pname)})),
                 landed=landed,
+                # An .xlsx file refreshes pivot tables on open, so unedited and edited .xlsx copies match.
+                skip_save_formats=frozenset({".xlsx"}),
             )
     return None
 
@@ -1919,13 +1928,11 @@ ALL_CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = CALC_ACTIONS + CALC_EX
 # Known Calc product failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO test and runner.py; any entry that starts passing fails until removed.
 CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("write_text_007", "undo"): "write_range of '007 leaves text format '@' on the cell after undo",
     ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
     ("write_formatted_strings", "undo"): "write_range of '1,234'/'50%' over formatted cells leaves '@' number format after undo",
     ("insert_html_other_sheet", "neighbours"): "insert_html selects the target cell on another sheet and leaves active_sheet changed",
     ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans and .xlsx reloads Arial",
     ("set_borders_all", "undo"): "set_style border_mode='all' does not restore cleared borders on undo",
-    ("set_borders_all", "save"): "set_style border width 49 quantizes to 26 (thin) on .xlsx export/reload",
     ("set_borders_outline", "undo"): "set_style border_mode='outline' does not restore cleared borders on undo",
     ("set_borders_inner", "undo"): "set_style border_mode='inner' does not restore cleared borders on undo",
     ("set_borders_none", "undo"): "set_style border_mode='none' does not restore removed borders on undo",
@@ -1934,10 +1941,8 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",
     ("delete_row_refused", "refused"): "delete_structure held-back rollback on another sheet leaves active_sheet switched",
     ("name_edit_rename", "neighbours"): "named_range_edit rename does not update formulas referencing the renamed name",
-    ("pivot_create_plain", "save"): "pivot_table_create data field name reloads as 'Sum - <field>' in .xlsx",
     ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
     ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
-    ("sheet_copy", "neighbours"): "sheet_copy shifts relative sheet refs, so Costs.C1 =Sales.E1 becomes =Summary.E1",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }
 
@@ -1952,8 +1957,8 @@ CALC_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
     "cf_remove_one": (
         ("conditional_formatting_add", {"range": ["Sales.B2:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"}),
     ),
-    "sheet_unhide": (("sheet_hide", {"sheet": "Costs", "visible": False}),),
-    "sheet_unprotect": (("sheet_protect", {"sheet": "Costs", "protect": True}),),
+    "sheet_unhide": (("sheet_create", {"sheet": "Spare"}), ("sheet_hide", {"sheet": "Spare", "visible": False})),
+    "sheet_unprotect": (("sheet_create", {"sheet": "Locked"}), ("sheet_protect", {"sheet": "Locked", "protect": True})),
     "sheet_switch_back": (("sheet_switch", {"sheet": "Costs"}),),
     "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
     "pivot_refresh": (("write_range", {"range": ["Sales.A4"], "values": "Pears"}),),
@@ -1965,4 +1970,5 @@ CALC_TARGET: AppTarget[CalcSnap, Allowed] = AppTarget(
     actions=ALL_CALC_ACTIONS,
     known_failures=CALC_KNOWN_FAILURES,
     open_doc=open_basic_calc,
+    setup_before=CALC_SETUP_BEFORE,
 )

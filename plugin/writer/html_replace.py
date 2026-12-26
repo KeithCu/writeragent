@@ -19,13 +19,15 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence, cast
 
+import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.text_helpers import (
+    cell_paragraphs,
     imported_span,
     insert_start_anchor,
     iter_elements,
@@ -35,7 +37,7 @@ from plugin.doc.text_helpers import (
     uniform_language,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import supports_service, uno_any, uno_same
 from . import (
     field_restore,
     host_para_props,
@@ -53,11 +55,19 @@ from .bookmark_restore import (
     recorded_range_bookmarks,
     struck_bookmark_names,
 )
-from .edit_locks import inventory_range_objects, sections_at
+from .edit_locks import (
+    HORI_FULL,
+    PARA_ADJUST_LEFT,
+    PARA_ADJUST_START,
+    TD_PARA_STYLE,
+    inventory_range_objects,
+    sections_at,
+    table_has_formatting,
+)
 from .math.html_math_segment import html_fragment_contains_mixed_math
 from .math.math_mml_export import read_starmath
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
-from .range_copy import is_graphic, region_shapes, shape_name
+from .range_copy import is_graphic, region_shapes, shape_name, writer_cell_position
 from .record_changes import deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
 
@@ -725,6 +735,459 @@ def _merge_empty_paragraph_forward(cursor: Any) -> None:
         cursor.setString("")
 
 
+# Table, row, and cell look properties preserved across untracked header/footer rewrites
+# when the new HTML keeps the same table shape (see SwUnoPropertyMapProvider::GetTablePropertyMap,
+# PROPERTY_MAP_TEXT_TABLE_ROW, and PROPERTY_MAP_TABLE_CELL in sw/source/core/unocore/unomap*.cxx).
+_TABLE_LOOK_PROPS = (
+    "CollapsingBorders",
+    "ShadowFormat",
+    "KeepTogether",
+    "Split",
+    "HeaderRowCount",
+    "BackColor",
+    "BackTransparent",
+    "HoriOrient",
+    "TopMargin",
+    "BottomMargin",
+    "LeftMargin",
+    "RightMargin",
+    "Width",
+)
+_ROW_LOOK_PROPS = ("BackColor", "BackTransparent", "SizeType", "Height", "IsSplitAllowed")
+_BG_PROPS = frozenset(("BackColor", "BackTransparent"))
+_BORDER_LINE_PROPS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
+_HORI_CENTER = 2  # text::HoriOrientation::CENTER (StarWriter HTML import default is LEFT=3)
+_CELL_VERT_IMPORT_DEFAULT = 2  # text::VertOrientation::CENTER (StarWriter HTML import default)
+_CELL_LOOK_PROPS = (
+    "BackColor",
+    "BackTransparent",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+    "LeftBorderDistance",
+    "RightBorderDistance",
+    "VertOrient",
+    "WritingMode",
+    "IsProtected",
+)
+
+
+class _RowLook(NamedTuple):
+    props: dict[str, Any]
+    separators: tuple[Any, ...]
+
+
+class _CellParaLook(NamedTuple):
+    text: str
+    style: str
+    adjust: int
+
+
+class _CellLook(NamedTuple):
+    props: dict[str, Any]
+    paras: tuple[_CellParaLook, ...]
+
+
+class _TableLook(NamedTuple):
+    name: str
+    rows: int
+    cols: int
+    cell_names: tuple[str, ...]
+    formatted: bool
+    has_nested_table: bool
+    has_value_or_formula: bool
+    template_name: str
+    table_border2: Any
+    table_border_distances: Any
+    props: dict[str, Any]
+    is_width_relative: bool
+    relative_width: int
+    separators: tuple[Any, ...]
+    row_looks: tuple[_RowLook, ...]
+    cell_looks: dict[str, _CellLook]
+
+
+def _snapshot_table_look(tbl: Any) -> _TableLook:
+    """Capture visual and layout properties of *tbl* before an untracked header/footer clear deletes it."""
+    rows_obj = tbl.getRows()
+    row_count = int(rows_obj.getCount())
+    col_count = int(tbl.getColumns().getCount())
+    cell_names = tuple(tbl.getCellNames())
+    row_looks: list[_RowLook] = []
+    for idx in range(row_count):
+        row = rows_obj.getByIndex(idx)
+        row_looks.append(
+            _RowLook(
+                props={prop: row.getPropertyValue(prop) for prop in _ROW_LOOK_PROPS},
+                separators=tuple(row.getPropertyValue("TableColumnSeparators") or ()),
+            )
+        )
+    has_nested_table = False
+    has_value_or_formula = False
+    cell_looks: dict[str, _CellLook] = {}
+    for cell_name in cell_names:
+        cell = tbl.getCellByName(cell_name)
+        if cell.getType().value in ("VALUE", "FORMULA"):
+            has_value_or_formula = True
+        paras: list[_CellParaLook] = []
+        for el in iter_elements(cell.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                has_nested_table = True
+            elif supports_service(el, "com.sun.star.text.Paragraph"):
+                paras.append(
+                    _CellParaLook(
+                        text=str(el.getString()),
+                        style=str(el.getPropertyValue("ParaStyleName") or ""),
+                        adjust=int(el.getPropertyValue("ParaAdjust")),
+                    )
+                )
+        cell_looks[cell_name] = _CellLook(
+            props={prop: cell.getPropertyValue(prop) for prop in _CELL_LOOK_PROPS},
+            paras=tuple(paras),
+        )
+    return _TableLook(
+        name=str(tbl.getName() or ""),
+        rows=row_count,
+        cols=col_count,
+        cell_names=cell_names,
+        formatted=table_has_formatting(tbl) or _table_has_visible_border(tbl, cell_names),
+        has_nested_table=has_nested_table,
+        has_value_or_formula=has_value_or_formula,
+        template_name=str(tbl.getPropertyValue("TableTemplateName") or ""),
+        table_border2=tbl.getPropertyValue("TableBorder2"),
+        table_border_distances=tbl.getPropertyValue("TableBorderDistances"),
+        props={prop: tbl.getPropertyValue(prop) for prop in _TABLE_LOOK_PROPS},
+        is_width_relative=bool(tbl.getPropertyValue("IsWidthRelative")),
+        relative_width=int(tbl.getPropertyValue("RelativeWidth") or 0),
+        separators=tuple(tbl.getPropertyValue("TableColumnSeparators") or ()),
+        row_looks=tuple(row_looks),
+        cell_looks=cell_looks,
+    )
+
+
+def _line_is_visible(line: Any) -> bool:
+    """Return True when a UNO ``BorderLine2`` struct has a visible stroke."""
+    return line is not None and (int(line.OuterLineWidth) > 0 or int(line.InnerLineWidth) > 0)
+
+
+def _table_has_visible_border(tbl: Any, cell_names: Sequence[str]) -> bool:
+    """Return True when any cell of *tbl* has a visible border line."""
+    for cell_name in cell_names:
+        cell = tbl.getCellByName(cell_name)
+        for prop in _BORDER_LINE_PROPS:
+            if _line_is_visible(cell.getPropertyValue(prop)):
+                return True
+    return False
+
+
+def _set_table_column_separators(target: Any, seps: Sequence[Any]) -> None:
+    """Write ``TableColumnSeparators`` as a typed UNO sequence.
+
+    ``lcl_SetTableSeparators`` (``sw/source/core/unocore/unotbl.cxx``) uses
+    ``o3tl::tryAccess<uno::Sequence<text::TableColumnSeparator>>`` and silently
+    drops the untyped ``[]any`` that a plain Python tuple produces.
+
+    ``lcl_ProcessBoxSet`` (``sw/source/core/table/swtable.cxx:750-753``) truncates
+    each separator delta toward zero in integer twips, which can leave a separator
+    short on every rewrite at any table width. When a read-back differs from the
+    requested positions, one second pass nudged by 1 relative unit closes that
+    rounding gap.
+    """
+    typed = tuple(seps)
+    uno.invoke(
+        target,
+        "setPropertyValue",
+        cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", typed))),
+    )
+    actual = target.getPropertyValue("TableColumnSeparators")
+    if not actual or len(actual) != len(typed):
+        return
+    adjusted = []
+    changed = False
+    for idx, (want, got) in enumerate(zip(typed, actual)):
+        pos = int(want.Position)
+        got_pos = int(got.Position)
+        if got_pos != pos:
+            step = 1 if got_pos < pos else -1
+            lo = int(typed[idx - 1].Position) + 1 if idx > 0 else 1
+            hi = int(typed[idx + 1].Position) - 1 if idx + 1 < len(typed) else 9999
+            cand = pos + step
+            if lo <= cand <= hi:
+                pos = cand
+                changed = True
+        sep: Any = uno.createUnoStruct("com.sun.star.text.TableColumnSeparator")
+        sep.Position = pos
+        sep.IsVisible = bool(want.IsVisible)
+        adjusted.append(sep)
+    if changed:
+        uno.invoke(
+            target,
+            "setPropertyValue",
+            cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", tuple(adjusted)))),
+        )
+
+
+def _pair_cell_paragraph_indices(new_texts: Sequence[str], old_texts: Sequence[str]) -> list[int]:
+    """Map each new cell paragraph index to the old paragraph whose style and alignment it inherits.
+
+    Trailing paragraphs whose text is unchanged keep their own look, so a line added or removed
+    above them does not shift it. Every other paragraph takes the look at its position, or the
+    last old one past the end.
+    """
+    if not old_texts:
+        return []
+    tail = 0
+    limit = min(len(new_texts), len(old_texts))
+    while tail < limit and new_texts[-1 - tail] == old_texts[-1 - tail]:
+        tail += 1
+    tail_start = len(new_texts) - tail
+    tail_shift = len(old_texts) - len(new_texts)
+    last_old = len(old_texts) - 1
+    return [
+        idx + tail_shift if idx >= tail_start else min(idx, last_old)
+        for idx in range(len(new_texts))
+    ]
+
+
+def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
+    """Restore *look* onto a newly imported table with matching rows, columns, and cell names.
+
+    Decides per property group so explicit HTML requests win over the old look:
+    - table, row, and cell backgrounds stay when the new ``BackColor`` is not ``-1`` (a table
+      colour also suppresses old row/cell fills; a row colour suppresses old fills in that row);
+    - borders are restored with the old look first, then saved imported borders are overlaid last
+      (all four sides of every cell when the import drew a full grid — visible left, right, and
+      bottom on every cell plus visible top on the first row, as ``border='1'`` produces —
+      otherwise only the visible sides so untouched sides keep their old borders; in tables
+      without merged cells whose borders collapse, a requested line also replaces the old line
+      on the neighbouring cell's side of the same edge);
+    - width stays when the new table has ``IsWidthRelative`` true (skipping ``Width``,
+      ``RelativeWidth``, and ``HoriOrient=FULL`` so a relative width is not forced full-width);
+    - ``HoriOrient`` stays when ``2`` (CENTER), ``HeaderRowCount`` stays when ``> 0`` (``<thead>``),
+      cell ``VertOrient`` stays when not ``2`` (HTML import default), and cell ``ParaAdjust`` stays
+      when the new paragraph is neither left (0) nor start (5).
+    """
+    keep_new_table_bg = int(tbl.getPropertyValue("BackColor")) != -1
+    keep_new_width = bool(tbl.getPropertyValue("IsWidthRelative"))
+    keep_new_hori_orient = int(tbl.getPropertyValue("HoriOrient")) == _HORI_CENTER
+    keep_new_header_rows = int(tbl.getPropertyValue("HeaderRowCount") or 0) > 0
+    rows_obj = tbl.getRows()
+    new_row_bgs = [
+        int(rows_obj.getByIndex(idx).getPropertyValue("BackColor"))
+        for idx in range(len(look.row_looks))
+    ]
+    colored_rows = {idx for idx, bg in enumerate(new_row_bgs) if bg != -1}
+    cell_rows: dict[str, int] = {}
+    names_by_pos: dict[tuple[int, int], str] = {}
+    new_cell_bgs: dict[str, int] = {}
+    new_cell_vert_orients: dict[str, int] = {}
+    new_cell_borders: dict[str, dict[str, Any]] = {}
+    for cell_name in look.cell_names:
+        cell = tbl.getCellByName(cell_name)
+        pos = writer_cell_position(cell_name)
+        if pos is not None:
+            cell_rows[cell_name] = pos[1]
+            names_by_pos[pos] = cell_name
+        new_cell_bgs[cell_name] = int(cell.getPropertyValue("BackColor"))
+        new_cell_vert_orients[cell_name] = int(cell.getPropertyValue("VertOrient"))
+        new_cell_borders[cell_name] = {
+            prop: cell.getPropertyValue(prop) for prop in _BORDER_LINE_PROPS
+        }
+    # An empty imported border side is not a request to remove a line, so writing empty
+    # sides on a partial edit would wipe old lines when the HTML only adds one. Write all
+    # four sides only when the import drew a full grid — left, right, and bottom on every
+    # cell plus top on row 0 (HTMLTable::FixFrameFormat in sw/source/filter/html/htmltab.cxx
+    # stores each shared horizontal edge on the upper cell, leaving lower rows' TopBorder
+    # empty for border='1'). Otherwise write only visible sides, plus an empty side whose
+    # neighbour across that shared edge drew a visible line in an unmerged table with
+    # CollapsingBorders: SwTabFramePainter (sw/source/core/layout/paintfrm.cxx) paints only
+    # collapsing-border tables and would otherwise paint the stronger old line over the new
+    # one. With separate borders each cell paints its own lines
+    # (SwFrame::PaintSwFrameShadowAndBorder), so the old line stays. Merged tables skip the
+    # neighbour pass because cell names do not identify which cells share an edge.
+    full_border_grid = bool(look.cell_names) and all(
+        _line_is_visible(sides["LeftBorder"])
+        and _line_is_visible(sides["RightBorder"])
+        and _line_is_visible(sides["BottomBorder"])
+        and (cell_rows.get(cell_name, 0) > 0 or _line_is_visible(sides["TopBorder"]))
+        for cell_name, sides in new_cell_borders.items()
+    )
+    unmerged = len(names_by_pos) == len(look.cell_names) == look.rows * look.cols
+    redrawn_edges = (
+        {
+            (cell_name, side)
+            for (col, row), cell_name in names_by_pos.items()
+            for side, neighbour, opposite in (
+                ("TopBorder", (col, row - 1), "BottomBorder"),
+                ("BottomBorder", (col, row + 1), "TopBorder"),
+                ("LeftBorder", (col - 1, row), "RightBorder"),
+                ("RightBorder", (col + 1, row), "LeftBorder"),
+            )
+            if neighbour in names_by_pos
+            and _line_is_visible(new_cell_borders[names_by_pos[neighbour]][opposite])
+        }
+        if unmerged and look.props["CollapsingBorders"]
+        else set()
+    )
+    apply_template = bool(look.template_name)
+    if apply_template:
+        tbl.setPropertyValue("TableTemplateName", look.template_name)
+    # Apply TableBorder2 before width and column separators: SwDoc::SetTabBorders runs
+    # SwHTMLTableLayout::BordersChanged (sw/source/core/docnode/ndtbl1.cxx), which recomputes
+    # and overwrites Width and TableColumnSeparators on an HTML-imported table.
+    if look.table_border2 is not None:
+        tbl.setPropertyValue("TableBorder2", look.table_border2)
+    if look.table_border_distances is not None:
+        tbl.setPropertyValue("TableBorderDistances", look.table_border_distances)
+    for prop, val in look.props.items():
+        if keep_new_table_bg and prop in _BG_PROPS:
+            continue
+        if keep_new_header_rows and prop == "HeaderRowCount":
+            continue
+        if prop == "HoriOrient" and (keep_new_hori_orient or (keep_new_width and val == HORI_FULL)):
+            # HoriOrientation::FULL spans the full page width in SwTabFrame::Format
+            # (sw/source/core/layout/tabfrm.cxx:3836), overriding a requested relative width.
+            continue
+        if keep_new_width and prop == "Width":
+            continue
+        tbl.setPropertyValue(prop, val)
+    # lcl_SetSpecialProperty (sw/source/core/unocore/unotbl.cxx) resets WidthPercent to 0 on
+    # Width and rejects IsWidthRelative=True while WidthPercent is 0, so write RelativeWidth last.
+    if not keep_new_width and look.is_width_relative and look.relative_width:
+        tbl.setPropertyValue("RelativeWidth", look.relative_width)
+    if look.separators:
+        _set_table_column_separators(tbl, look.separators)
+    else:
+        for idx, row_look in enumerate(look.row_looks):
+            if row_look.separators:
+                _set_table_column_separators(rows_obj.getByIndex(idx), row_look.separators)
+    for idx, row_look in enumerate(look.row_looks):
+        row = rows_obj.getByIndex(idx)
+        skip_row_bg = keep_new_table_bg or idx in colored_rows
+        for prop, val in row_look.props.items():
+            if skip_row_bg and prop in _BG_PROPS:
+                continue
+            row.setPropertyValue(prop, val)
+    for cell_name, cell_look in look.cell_looks.items():
+        cell = tbl.getCellByName(cell_name)
+        new_cell_bg = new_cell_bgs[cell_name]
+        keep_new_cell_bg = new_cell_bg != -1
+        in_colored_row = cell_rows.get(cell_name) in colored_rows
+        skip_cell_bg = keep_new_table_bg or in_colored_row or keep_new_cell_bg
+        new_vert = new_cell_vert_orients[cell_name]
+        keep_new_vert = new_vert != _CELL_VERT_IMPORT_DEFAULT
+        for prop, val in cell_look.props.items():
+            if prop == "IsProtected":
+                continue
+            if skip_cell_bg and prop in _BG_PROPS:
+                continue
+            if keep_new_vert and prop == "VertOrient":
+                continue
+            cell.setPropertyValue(prop, val)
+        if apply_template:
+            if keep_new_cell_bg and int(cell.getPropertyValue("BackColor")) != new_cell_bg:
+                cell.setPropertyValue("BackColor", new_cell_bg)
+                cell.setPropertyValue("BackTransparent", False)
+            elif (keep_new_table_bg or in_colored_row) and not keep_new_cell_bg and int(cell.getPropertyValue("BackColor")) != -1:
+                cell.setPropertyValue("BackColor", -1)
+                cell.setPropertyValue("BackTransparent", True)
+            if keep_new_vert and int(cell.getPropertyValue("VertOrient")) != new_vert:
+                cell.setPropertyValue("VertOrient", new_vert)
+        for bprop, line in new_cell_borders[cell_name].items():
+            if full_border_grid or (cell_name, bprop) in redrawn_edges or _line_is_visible(line):
+                cell.setPropertyValue(bprop, line)
+        new_paras = cell_paragraphs(cell)
+        old_indices = _pair_cell_paragraph_indices(
+            [str(p.getString()) for p in new_paras],
+            [p.text for p in cell_look.paras],
+        )
+        for para, old_idx in zip(new_paras, old_indices):
+            old_para = cell_look.paras[old_idx]
+            new_adjust = para.getPropertyValue("ParaAdjust")
+            requested_adjust = new_adjust not in (PARA_ADJUST_LEFT, PARA_ADJUST_START)
+            if old_para.style and old_para.style != TD_PARA_STYLE and para.getPropertyValue("ParaStyleName") == TD_PARA_STYLE:
+                apply_paragraph_style_preserving_direct_char(model, para, old_para.style)
+            if requested_adjust:
+                if para.getPropertyValue("ParaAdjust") != new_adjust:
+                    para.setPropertyValue("ParaAdjust", new_adjust)
+            elif para.getPropertyValue("ParaAdjust") != old_para.adjust:
+                para.setPropertyValue("ParaAdjust", old_para.adjust)
+        cell.setPropertyValue("IsProtected", cell_look.props["IsProtected"])
+
+
+def _refuse_unpreservable_tables(looks: Sequence[_TableLook]) -> None:
+    """Raise ``OBJECT_IN_REPLACE_RANGE`` for header/footer tables with nested tables or value/formula cells."""
+    if not looks:
+        return
+    parts: list[str] = []
+    for look in looks:
+        reasons: list[str] = []
+        if look.has_nested_table:
+            reasons.append("a nested table")
+        if look.has_value_or_formula:
+            reasons.append("value or formula cells")
+        label = f"table {look.name!r}" if look.name else "a table"
+        parts.append(f"{label} ({' and '.join(reasons)})")
+    raise ToolExecutionError(
+        f"Cannot replace this header or footer because it contains {', '.join(parts)}, "
+        "which HTML write-back would drop; nothing was changed. "
+        "Use page_replace_header_footer_text to edit text outside tables, table tools to edit "
+        "cells, or pass content='' to clear the region.",
+        code="OBJECT_IN_REPLACE_RANGE",
+    )
+
+
+def _refuse_unmatched_formatted_tables(looks: Sequence[_TableLook]) -> None:
+    """Raise ``OBJECT_IN_REPLACE_RANGE`` when any formatted header/footer table cannot keep its look."""
+    if not looks:
+        return
+    labels = ", ".join(
+        f"formatted table {look.name!r}" if look.name else "formatted table"
+        for look in looks
+    )
+    raise ToolExecutionError(
+        f"Cannot replace this header or footer because it contains {labels}, whose formatting "
+        "cannot be preserved when the table count or shape changes; nothing was changed. "
+        "Keep the same table rows and columns in the HTML, use table_manage_structure to add or "
+        "remove rows and columns, use page_replace_header_footer_text to change text while "
+        "keeping the look, or pass content='' to clear the region.",
+        code="OBJECT_IN_REPLACE_RANGE",
+    )
+
+
+def _restore_header_table_looks(
+    model: Any,
+    tables_obj: Any,
+    old_looks: Sequence[_TableLook],
+    pairs: Sequence[tuple[str, str]],
+    existing_names: frozenset[str],
+) -> None:
+    """Restore old table looks onto matching imported tables, or refuse if a formatted table cannot match."""
+    if len(pairs) != len(old_looks):
+        _refuse_unmatched_formatted_tables([look for look in old_looks if look.formatted])
+        return
+    to_restore: list[tuple[Any, _TableLook]] = []
+    unmatched_formatted: list[_TableLook] = []
+    for (new_name, _old_name), old_look in zip(pairs, old_looks):
+        new_tbl = tables_obj.getByName(new_name)
+        same_shape = (
+            int(new_tbl.getRows().getCount()) == old_look.rows
+            and int(new_tbl.getColumns().getCount()) == old_look.cols
+            and tuple(new_tbl.getCellNames()) == old_look.cell_names
+        )
+        if same_shape:
+            to_restore.append((new_tbl, old_look))
+        elif old_look.formatted:
+            unmatched_formatted.append(old_look)
+    _refuse_unmatched_formatted_tables(unmatched_formatted)
+    for new_tbl, old_look in to_restore:
+        _apply_table_look(model, new_tbl, old_look)
+    html_import.restore_table_names(tables_obj, pairs, existing_names)
+
+
 def replace_xtext_with_html(
     text_obj: Any, html: str, *, model: Any
 ) -> write_report.WriteReport:
@@ -741,6 +1204,14 @@ def replace_xtext_with_html(
     Watermarks, frames and drawing shapes that *html* cannot hold stay in the region. When one
     would be lost, the write is undone and raises ``OBJECT_IN_REPLACE_RANGE``. Blank *html*
     clears them too and names them in ``WriteReport.removed_shapes``.
+
+    With Track Changes off, each table whose row/column shape matches the old table at the same
+    position keeps its old look per property group while honouring new HTML requests for
+    backgrounds, visible borders, relative ``%`` widths, table centring, non-left cell alignment,
+    top/bottom cell ``valign``, and repeating ``<thead>`` headers. Tables with a nested table or
+    value/formula cells are refused before clearing, and changing the count or shape of a
+    formatted or visibly bordered table (except on blank *html*) is undone and raises
+    ``OBJECT_IN_REPLACE_RANGE``.
 
     The clear and import are protected by a document undo context: any
     failure rolls back to the previous state, preserving graphics and fields.
@@ -791,11 +1262,29 @@ def replace_xtext_with_html(
         duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
     )
     title = next_agent_edit_undo_title()
+    has_table = "<table" in prepared.lower()
+    old_table_looks = (
+        [
+            _snapshot_table_look(el)
+            for el in iter_elements(text_obj.createEnumeration())
+            if supports_service(el, "com.sun.star.text.TextTable")
+        ]
+        if not recording and not clearing
+        else []
+    )
+    _refuse_unpreservable_tables(
+        [look for look in old_table_looks if look.has_nested_table or look.has_value_or_formula]
+    )
+    if old_table_looks and not has_table:
+        _refuse_unmatched_formatted_tables([look for look in old_table_looks if look.formatted])
 
     def mutate() -> None:
         hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
-        has_table = "<table" in prepared.lower()
-        old_table_names = html_import.range_table_names(text_obj) if has_table else []
+        old_table_names = (
+            [look.name for look in old_table_looks]
+            if not recording
+            else html_import.range_table_names(text_obj)
+        ) if has_table else []
         cursor, leftover, old_style, guard = _clear_region(
             model, text_obj, reset_style=bool(prepared.strip()), keep_shapes=bool(uncarried and not clearing)
         )
@@ -817,13 +1306,11 @@ def replace_xtext_with_html(
             html_import.raise_if_no_table_added(
                 tables_after - tables_before if tables_after is not None else None
             )
+        pairs: list[tuple[str, str]] = []
         if tables_obj is not None:
-            html_import.restore_struck_cell_styles(
-                model,
-                tables_obj,
-                html_import.imported_table_pairs(text_obj, old_table_names, existing_table_names),
-                existing_table_names,
-            )
+            pairs = html_import.imported_table_pairs(text_obj, old_table_names, existing_table_names)
+            if recording:
+                html_import.restore_struck_cell_styles(model, tables_obj, pairs, existing_table_names)
         if has_table:
             with record_changes.record_changes(model, False):
                 html_import.drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
@@ -858,6 +1345,10 @@ def replace_xtext_with_html(
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
+        if tables_obj is not None and not recording and old_table_looks:
+            # Run after finish_html_import so cell paragraph pairing compares the final text:
+            # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
+            _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():

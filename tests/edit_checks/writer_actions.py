@@ -44,6 +44,8 @@ from tests.edit_checks.writer_helpers import (
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("set a formula cell", "undo"): "undo of table_set_cell on a formula cell does not restore the formula; LibreOffice sw_setString resets it without undo",
     ("apply a paragraph style to the whole document", "undo"): "undo of full_document apply_style changes NumberingLevel on five list paragraphs (one 1 to 0, four 0 to 2)",
+    ("apply Text body to the whole document", "save"): ".docx save after full_document Text body drops the milestones heading _toc bookmark and the closing-summary paragraph",
+    ("apply Text body to the whole document", "undo"): "undo of full_document Text body changes NumberingLevel on a list paragraph (1 to 0)",
     ("create a paragraph style", "undo"): "style_create records two undo steps (create, then change)",
     ("create a character style", "undo"): "style_create records two undo steps (create, then change)",
     ("create a conditional paragraph style", "undo"): "style_create of a conditional style records three undo steps",
