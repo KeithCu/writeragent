@@ -7,14 +7,20 @@ import base64
 import contextlib
 import os
 import tempfile
+import zipfile
 
 import uno  # noqa: F401
+import unohelper
+from com.sun.star.util import XRefreshListener
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework import config
+from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer import review_authors, write_report
+from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
@@ -27,6 +33,7 @@ from plugin.writer.specialized.tables import (
     TableSplitCell,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.table_nesting import host_paragraphs
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -39,6 +46,7 @@ from tests.writer.doc_builders import (
     recording_as,
     reject_all_changes,
     reloaded_as,
+    reloaded_as_docx,
     strike_substring,
 )
 from com.sun.star.awt.FontSlant import ITALIC
@@ -4145,3 +4153,575 @@ def test_table_set_cell_nested_host_blank_line_keeps_formatting_and_idempotence_
         if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
     ] == [("Net ", 100.0), ("30", 150.0), (" days", 100.0)]
     assert TableGetCells().execute(tool_ctx, name="BlankHost")["cells"]["A1"] == "Terms\n\nNet 30 days"
+
+
+class _RefreshSpy(unohelper.Base, XRefreshListener):
+    """Counts XRefreshable.refresh() notifications on TextFields."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def refreshed(self, _event) -> None:
+        self.count += 1
+
+    def disposing(self, _event) -> None:
+        pass
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
+    """Editing a cell updates dependent table formulas in the doc, get_content and .docx, and one Undo restores both."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc,
+        "Totals",
+        5,
+        2,
+        {
+            "A1": "Item", "B1": "Amount",
+            "A2": "Alpha", "B2": "10",
+            "A3": "Beta", "B3": "20",
+            "A4": "Gamma", "B4": "30",
+            "A5": "Total",
+        },
+    )
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    # 1. table_set_cell updates B5 in the open doc, get_content, and saved .docx; one Undo restores both.
+    res_set = TableSetCell().execute(tool_ctx, name="Totals", cell="B2", text="77")
+    assert res_set["status"] == "ok", res_set
+    assert tbl.getCellByName("B5").getString() == "127"
+    content_after_set = GetDocumentContent().execute(tool_ctx, scope="full")["content"]
+    assert "127" in content_after_set
+    assert "60" not in content_after_set
+    with reloaded_as_docx(ctx, doc) as docx_doc:
+        docx_tbl = docx_doc.getTextTables().getByIndex(0)
+        assert docx_tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    assert (undo_titles(doc) or ()) == ()
+
+    # 2. apply_content(target='search') updates B5 in the open doc, get_content, and saved .docx; one Undo restores both.
+    res_search = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="10", content="77"
+    )
+    assert res_search["status"] == "ok", res_search
+    assert tbl.getCellByName("B5").getString() == "127"
+    content_after_search = GetDocumentContent().execute(tool_ctx, scope="full")["content"]
+    assert "127" in content_after_search
+    assert "60" not in content_after_search
+    with reloaded_as_docx(ctx, doc) as docx_doc:
+        docx_tbl = docx_doc.getTextTables().getByIndex(0)
+        assert docx_tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    assert (undo_titles(doc) or ()) == ()
+    um.redo()
+    assert tbl.getCellByName("B2").getString() == "77"
+    assert tbl.getCellByName("B5").getString() == "127"
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 2b. apply_content(target='search', all_matches=True) updates B5, undoes and redoes cleanly.
+    res_all = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="10", content="77", all_matches=True
+    )
+    assert res_all["status"] == "ok", res_all
+    assert tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    um.redo()
+    assert tbl.getCellByName("B2").getString() == "77"
+    assert tbl.getCellByName("B5").getString() == "127"
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 2c. No-op search and all_matches edits (exact and lenient) leave the undo stack and Redo untouched.
+    for old_text, new_text in (("Alpha", "Alpha"), ("alpha", "alpha")):
+        for kw in ({}, {"all_matches": True}):
+            um.clear()
+            tbl.getCellByName("A3").setString("Beta2")
+            um.undo()
+            assert (undo_titles(doc) or ()) == ()
+            assert um.isRedoPossible() is True
+            res_noop = ApplyDocumentContent().execute(
+                tool_ctx, target="search", old_content=old_text, content=new_text, **kw
+            )
+            assert res_noop["status"] == "ok", res_noop
+            assert (undo_titles(doc) or ()) == (), undo_titles(doc)
+            assert um.isRedoPossible() is True
+
+    # 3. apply_content(target='selection') inside a cell updates B5 and undoes cleanly.
+    vc = doc.getCurrentController().getViewCursor()
+    b3 = tbl.getCellByName("B3")
+    cur_b3 = b3.createTextCursor()
+    cur_b3.gotoStart(False)
+    cur_b3.gotoEnd(True)
+    vc.gotoRange(cur_b3.getStart(), False)
+    vc.gotoRange(cur_b3.getEnd(), True)
+    res_sel = ApplyDocumentContent().execute(tool_ctx, target="selection", content="50")
+    assert res_sel["status"] == "ok", res_sel
+    assert tbl.getCellByName("B5").getString() == "90"
+    um.undo()
+    assert tbl.getCellByName("B3").getString() == "20"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 4. apply_content with start_anchor/end_anchor inside a cell updates B5.
+    res_anchor = ApplyDocumentContent().execute(
+        tool_ctx, target="search", start_anchor="3", end_anchor="0", content="40"
+    )
+    assert res_anchor["status"] == "ok", res_anchor
+    assert tbl.getCellByName("B5").getString() == "70"
+    um.undo()
+    assert tbl.getCellByName("B4").getString() == "30"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 5. table_insert into an empty cell does not refresh and corrupt the outer formula.
+    res_clear = TableSetCell().execute(tool_ctx, name="Totals", cell="B2", text="")
+    assert res_clear["status"] == "ok", res_clear
+    assert tbl.getCellByName("B5").getString() == "50"
+    res_nested = TableInsert().execute(
+        tool_ctx, parent="Totals", cell="B2", rows=1, columns=1, data=[["5"]]
+    )
+    assert res_nested["status"] == "ok", res_nested
+    assert tbl.getCellByName("B5").getString() == "50"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_without_formulas_does_not_refresh_unfixed_date_field_uno(ctx, doc):
+    """Editing a formula-free table does not refresh an unfixed DateTime field."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    text = doc.getText()
+
+    dt_field = doc.createInstance("com.sun.star.text.TextField.DateTime")
+    dt_field.setPropertyValue("IsDate", True)
+    dt_field.setPropertyValue("IsFixed", False)
+    text.insertTextContent(text.getEnd(), dt_field, False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+
+    tbl = insert_named_table(doc, "PlainTbl", 2, 2, {"A1": "Item", "B1": "10", "A2": "Other", "B2": "20"})
+    date_para = body_paragraphs(text)[0]
+    date_before = date_para.getString()
+    assert date_before, "DateTime field should render a date"
+
+    fields = doc.getTextFields()
+    spy = _RefreshSpy()
+    fields.addRefreshListener(spy)
+    try:
+        res_set = TableSetCell().execute(tool_ctx, name="PlainTbl", cell="B1", text="77")
+        assert res_set["status"] == "ok", res_set
+        res_search = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="77", content="88"
+        )
+        assert res_search["status"] == "ok", res_search
+
+        assert spy.count == 0
+        assert date_para.getString() == date_before
+        assert dt_field.getPropertyValue("IsFixed") is False
+
+        # Once a table formula exists, editing a cell does trigger TextFields.refresh().
+        tbl.getCellByName("B2").setFormula("=<B1>")
+        res_with_formula = TableSetCell().execute(tool_ctx, name="PlainTbl", cell="B1", text="99")
+        assert res_with_formula["status"] == "ok", res_with_formula
+        assert spy.count == 1
+        assert tbl.getCellByName("B2").getString() == "99"
+    finally:
+        fields.removeRefreshListener(spy)
+
+
+def _write_word_formula_docx(path: str) -> None:
+    """Create a minimal .docx with a Word ``=SUM(ABOVE)`` total and a second table to edit."""
+    def _run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    def _cell(inner: str) -> str:
+        return f'<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>{inner}</w:p></w:tc>'
+
+    fld = (
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> =SUM(ABOVE) \\# "$#,##0.00" </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        + _run("$1,500.50")
+        + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+    grid = '<w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>'
+    fee_rows = "".join(
+        f"<w:tr>{_cell(_run(a))}{_cell(b)}</w:tr>"
+        for a, b in (
+            ("Fee", _run("USD 1,200.00")),
+            ("Tax", _run("USD 300.50")),
+            ("Total", fld),
+        )
+    )
+    party_row = f"<w:tr>{_cell(_run('Party'))}{_cell(_run('Supplier'))}</w:tr>"
+    body = f"<w:p>{_run('Contract')}</w:p><w:tbl>{grid}{fee_rows}</w:tbl><w:p/><w:tbl>{grid}{party_row}</w:tbl><w:p/>"
+    ct = "http://schemas.openxmlformats.org/package/2006/"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            f'<?xml version="1.0"?><Types xmlns="{ct}content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            f'<?xml version="1.0"?><Relationships xmlns="{ct}relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>',
+        )
+
+
+@native_test
+def test_word_docx_table_formula_untouched_by_cell_edits_uno(ctx):
+    """Cell edits and refused edits do not recalculate Word TableFormula fields."""
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    fd, path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    try:
+        _write_word_formula_docx(path)
+        wdoc = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+            total_cell = wdoc.getTextTables().getByIndex(0).getCellByName("B3")
+            assert total_cell.getString() == "$1,500.50"
+
+            res_edit = ApplyDocumentContent().execute(
+                tool_ctx, target="search", old_content="Supplier", content="Vendor"
+            )
+            assert res_edit["status"] == "ok", res_edit
+            assert total_cell.getString() == "$1,500.50"
+            with reloaded_as_docx(ctx, wdoc) as saved:
+                assert saved.getTextTables().getByIndex(0).getCellByName("B3").getString() == "$1,500.50"
+            wdoc.getUndoManager().undo()
+            assert total_cell.getString() == "$1,500.50"
+
+            res_refused = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content="Supplier",
+                content="<table><tr><td>a</td></tr></table>",
+            )
+            assert res_refused["status"] == "error", res_refused
+            assert total_cell.getString() == "$1,500.50"
+        finally:
+            TestingFactory.close_doc(wdoc)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_recording_and_later_undo_redlines_uno(ctx, doc):
+    """Recorded cell edits keep the total intact on Reject All, and later Undo/Redo adds no redline."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    prev_mode = config.get_config("doc.agent_edit_review_mode")
+
+    try:
+        # 1. Recorded edits (user Track Changes and review mode 'record') keep '60' after Reject All.
+        for idx, (mode, tool) in enumerate(
+            (("off", "set_cell"), ("off", "search"), ("record", "set_cell"), ("record", "search")),
+            1,
+        ):
+            tbl = insert_named_table(
+                doc,
+                f"Rec{idx}",
+                5,
+                2,
+                {"B2": "10", "B3": "20", "B4": "30"},
+            )
+            tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+            config.save({"doc.agent_edit_review_mode": mode})
+            try:
+                def _run(tname: str = f"Rec{idx}", kind: str = tool) -> dict:
+                    if kind == "set_cell":
+                        return TableSetCell().execute(tool_ctx, name=tname, cell="B2", text="77")
+                    return ApplyDocumentContent().execute(
+                        tool_ctx, target="search", old_content="10", content="77"
+                    )
+
+                if mode == "off":
+                    with recording_as(doc, ctx, "Bob"):
+                        res = _run()
+                else:
+                    res = _run()
+                assert res["status"] == "ok", res
+            finally:
+                config.save({"doc.agent_edit_review_mode": "off"})
+            reject_all_changes(doc, ctx)
+            assert tbl.getCellByName("B2").getString() == "10"
+            assert tbl.getCellByName("B5").getString() == "60"
+            tbl.dispose()
+
+        # 2. Unrecorded edit followed by Undo and Redo while Track Changes is on adds no redline.
+        tbl2 = insert_named_table(doc, "LaterTC", 5, 2, {"B2": "10", "B3": "20", "B4": "30"})
+        tbl2.getCellByName("B5").setFormula("sum <B2:B4>")
+        um.clear()
+        res2 = TableSetCell().execute(tool_ctx, name="LaterTC", cell="B2", text="77")
+        assert res2["status"] == "ok", res2
+        assert tbl2.getCellByName("B5").getString() == "127"
+
+        with recording_as(doc, ctx, "Bob"):
+            um.undo()
+            assert tbl2.getCellByName("B2").getString() == "10"
+            assert tbl2.getCellByName("B5").getString() == "60"
+            assert len(list_redlines(doc)) == 0
+            assert is_recording_changes(doc) is True
+
+            um.redo()
+            assert tbl2.getCellByName("B2").getString() == "77"
+            assert tbl2.getCellByName("B5").getString() == "127"
+            assert len(list_redlines(doc)) == 0
+            assert is_recording_changes(doc) is True
+        tbl2.dispose()
+    finally:
+        config.save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_selection_number_cell_updates_total_and_odt_uno(ctx, doc):
+    """apply_content(target='selection') on a VALUE cell updates B5, keeps the new value on .odt reload, and undoes in one step."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "NumSel", 5, 2, {"A2": "Alpha", "A5": "Total"})
+    for cell_name, num in (("B2", 10), ("B3", 20), ("B4", 30)):
+        tbl.getCellByName(cell_name).setValue(num)
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    assert tbl.getCellByName("B2").getType().value == "VALUE"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    um = doc.getUndoManager()
+    um.clear()
+    vc = doc.getCurrentController().getViewCursor()
+    b2 = tbl.getCellByName("B2")
+    cur = b2.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    vc.gotoRange(cur.getStart(), False)
+    vc.gotoRange(cur.getEnd(), True)
+
+    res = ApplyDocumentContent().execute(tool_ctx, target="selection", content="77")
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("B2").getString() == "77"
+    assert tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
+        odt_tbl = odt_doc.getTextTables().getByIndex(0)
+        assert odt_tbl.getCellByName("B2").getString() == "77"
+        assert odt_tbl.getCellByName("B5").getString() == "127"
+
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    um.redo()
+    assert tbl.getCellByName("B2").getString() == "77"
+    assert tbl.getCellByName("B5").getString() == "127"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, doc):
+    """Formatting-only selection edit keeps a formula cell intact; text-changing reset warns."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "SelFmt", 5, 2, {"A2": "Alpha", "A5": "Total"})
+    for cell_name, num in (("B2", 10), ("B3", 20), ("B4", 30)):
+        tbl.getCellByName(cell_name).setValue(num)
+    b5 = tbl.getCellByName("B5")
+    b5.setFormula("sum <B2:B4>")
+    assert b5.getString() == "60"
+
+    vc = doc.getCurrentController().getViewCursor()
+
+    # 1. Selecting the total and making it bold keeps the formula and adds no reset warning.
+    cur_b5 = b5.createTextCursor()
+    cur_b5.gotoStart(False)
+    cur_b5.gotoEnd(True)
+    vc.gotoRange(cur_b5.getStart(), False)
+    vc.gotoRange(cur_b5.getEnd(), True)
+    res_bold = ApplyDocumentContent().execute(tool_ctx, target="selection", content="<b>60</b>")
+    assert res_bold["status"] == "ok", res_bold
+    assert write_report.CELL_RESET_WARNING not in res_bold["message"]
+    b5_runs = [
+        (p.getString(), float(p.getPropertyValue("CharWeight")))
+        for para in iter_elements(b5.createEnumeration())
+        for p in iter_elements(para.createEnumeration())
+        if p.getString()
+    ]
+    assert b5_runs == [("60", 150.0)], b5_runs
+    assert b5.getType().value == "FORMULA"
+    assert b5.getFormula() == "sum <B2:B4>"
+
+    res_set = TableSetCell().execute(tool_ctx, name="SelFmt", cell="B2", text="77")
+    assert res_set["status"] == "ok", res_set
+    assert b5.getString() == "127"
+
+    # 2. Caret insert into a number cell with mixed formatting resets the cell and reports CELL_RESET_WARNING.
+    b3 = tbl.getCellByName("B3")
+    cur_first = b3.createTextCursor()
+    cur_first.gotoStart(False)
+    cur_first.goRight(1, True)
+    cur_first.setPropertyValue("CharWeight", 150.0)
+    cur_end = b3.createTextCursor()
+    cur_end.gotoEnd(False)
+    vc.gotoRange(cur_end.getStart(), False)
+    res_net = ApplyDocumentContent().execute(tool_ctx, target="selection", content=" net")
+    assert res_net["status"] == "ok", res_net
+    assert write_report.CELL_RESET_WARNING in res_net["message"], res_net["message"]
+    assert b3.getString() == "20 net"
+    assert b3.getType().value == "TEXT"
+
+    # Plain text cell selection edit carries no reset warning.
+    a2 = tbl.getCellByName("A2")
+    cur_a2 = a2.createTextCursor()
+    cur_a2.gotoEnd(False)
+    vc.gotoRange(cur_a2.getStart(), False)
+    res_plain = ApplyDocumentContent().execute(tool_ctx, target="selection", content="!")
+    assert res_plain["status"] == "ok", res_plain
+    assert write_report.CELL_RESET_WARNING not in res_plain["message"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, doc):
+    """Refused untracked cell edits leave the undo stack, Redo, and fields untouched."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc,
+        "RefusedTotals",
+        5,
+        2,
+        {
+            "A1": "Item", "B1": "Amount",
+            "A2": "Alpha", "B2": "10",
+            "A3": "Beta", "B3": "20",
+            "A4": "Gamma", "B4": "30",
+            "A5": "Total",
+        },
+    )
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # A2: another author's pending insertion.
+    a2 = tbl.getCellByName("A2")
+    with recording_as(doc, ctx, author="Alice"):
+        cur = a2.createTextCursor()
+        cur.gotoEnd(False)
+        a2.insertString(cur, " note", False)
+
+    # A4: comment inside the word "Gamma".
+    a4 = tbl.getCellByName("A4")
+    c_cur = a4.createTextCursor()
+    c_cur.gotoStart(False)
+    c_cur.goRight(2, False)
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.Content = "review note"
+    a4.insertTextContent(c_cur, ann, False)
+
+    # A1: cell hosting a nested table.
+    a1 = tbl.getCellByName("A1")
+    insert_named_table(doc, "Inner", 1, 1, {"A1": "inner"}, at=a1.getEnd())
+
+    um = doc.getUndoManager()
+    fields = doc.getTextFields()
+    spy = _RefreshSpy()
+    fields.addRefreshListener(spy)
+
+    def _prime_redo() -> None:
+        um.clear()
+        tbl.getCellByName("A3").setString("Beta2")
+        um.undo()
+        assert (undo_titles(doc) or ()) == ()
+        assert um.isRedoPossible() is True
+
+    def _assert_refused(res: dict, code: str) -> None:
+        assert res["status"] == "error", res
+        assert res["code"] == code, res
+        assert (undo_titles(doc) or ()) == (), undo_titles(doc)
+        assert um.isRedoPossible() is True
+        assert spy.count == 0
+
+    try:
+        with _review_mode(doc, "off"):
+            # 1. table_set_cell over Alice's pending insertion.
+            _prime_redo()
+            _assert_refused(
+                TableSetCell().execute_safe(
+                    tool_ctx, name="RefusedTotals", cell="A2", text="Alpha changed"
+                ),
+                "MATCH_IN_PENDING_INSERTION",
+            )
+
+            # 2. table_set_cell and plain search over a comment inside changed words.
+            _prime_redo()
+            _assert_refused(
+                TableSetCell().execute_safe(
+                    tool_ctx, name="RefusedTotals", cell="A4", text="Delta"
+                ),
+                "OBJECT_IN_REPLACE_RANGE",
+            )
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Gamma", content="Delta"
+                ),
+                "OBJECT_IN_REPLACE_RANGE",
+            )
+
+            # 3. Plain search, HTML search, and selection edit in a cell hosting a nested table.
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Item", content="Heading"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Item", content="<b>Heading</b>"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
+            _prime_redo()
+            vc = doc.getCurrentController().getViewCursor()
+            sel_cur = a1.createTextCursor()
+            sel_cur.gotoStart(False)
+            sel_cur.goRight(len("Item"), True)
+            vc.gotoRange(sel_cur.getStart(), False)
+            vc.gotoRange(sel_cur.getEnd(), True)
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="selection", content="<b>Heading</b>"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
+    finally:
+        fields.removeRefreshListener(spy)

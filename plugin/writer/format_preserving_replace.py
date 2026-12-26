@@ -1161,6 +1161,7 @@ def _replace_untracked_multi_para(
     parsed_paras: list[_ParsedPara],
     new_text: str,
     deleted_notes: list[str] | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> list[Any]:
     """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects.
 
@@ -1178,6 +1179,8 @@ def _replace_untracked_multi_para(
             if (label := _kept_object_label(p, allow_notes)) is not None:
                 raise _object_in_replace_error(label)
         raise_if_breaks_dropped([p.para for p in parsed_paras[1:]])
+        if before_write is not None:
+            before_write()
         if deleted_notes is not None:
             deleted_notes.extend(_note_labels(_note_portions(parsed_paras)))
         text.createTextCursorByRange(target_range).setString("")
@@ -1209,6 +1212,8 @@ def _replace_untracked_multi_para(
         # The caller deletes the returned portions and re-plans with deleted_notes=None;
         # include notes in deleted paragraphs here too so the second pass does not refuse them.
         return doomed + gone
+    if before_write is not None:
+        before_write()
     if deleted_notes is not None:
         deleted_notes.extend(_note_labels(gone))
 
@@ -1678,6 +1683,7 @@ def _replace_untracked(
     *,
     deleted_notes: list[str] | None = None,
     remapped: list[Any] | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> None:
     """Replace *old_text* with *new_text* in *target_range* without Track Changes.
 
@@ -1704,6 +1710,8 @@ def _replace_untracked(
     if not old_text and not has_fields:
         # getString() omits checkboxes and drop-downs, so a field-only range skips this
         # shortcut and lets _plan_paragraph_edits refuse text written at the field.
+        if before_write is not None:
+            before_write()
         cursor = text.createTextCursorByRange(target_range.getStart())
         text.insertString(cursor, new_text, False)
         return
@@ -1728,10 +1736,14 @@ def _replace_untracked(
         doomed: list[Any] | None = [] if deleted_notes is not None else None
         plan = _plan_paragraph_edits(only, new_text, doomed)
         if not doomed:
+            if before_write is not None:
+                before_write()
             _apply_para_plan(text, plan)
             return
     else:
-        doomed = _replace_untracked_multi_para(text, target_range, parsed_paras, new_text, deleted_notes)
+        doomed = _replace_untracked_multi_para(
+            text, target_range, parsed_paras, new_text, deleted_notes, before_write=before_write
+        )
 
     if deleted_notes is None or not doomed:
         return
@@ -1750,6 +1762,8 @@ def _replace_untracked(
                 old_label = old_text[start : start + (b.end - b.start)]
                 kept_notes.append((start, old_label, b.portion.getPropertyValue("Footnote")))
         para_offset += len(p.text) + 1
+    if before_write is not None:
+        before_write()
     deleted_notes.extend(_note_labels(doomed))
     for portion in doomed:
         text.createTextCursorByRange(portion).setString("")
@@ -1769,6 +1783,7 @@ def replace_preserving_format(
     across_bookmarks: bool = False,
     remapped: list[Any] | None = None,
     allow_host_cell: bool = False,
+    before_write: Callable[[], None] | None = None,
 ) -> bool:
     """Replace text in *target_range* with *new_text* run by run, preserving formatting.
 
@@ -1821,6 +1836,8 @@ def replace_preserving_format(
     sub-edits it has checked to touch bookmarks safely.
     *remapped*, used only with Track Changes off, collects the range when the untracked write moves
     run formatting (``_moves_run_formatting``).
+    *before_write*, used only with Track Changes off, is called once after planning and right
+    before the first mutation (not when unchanged or refused before writing).
     """
     # Use the range's OWN text object, not the document body. When target_range
     # lives inside a table cell, model.getText() (the body) is the wrong XText and
@@ -1871,6 +1888,12 @@ def replace_preserving_format(
                 )
         else:
             _replace_untracked(
-                text, target_range, old_text, new_text, deleted_notes=deleted_notes, remapped=remapped
+                text,
+                target_range,
+                old_text,
+                new_text,
+                deleted_notes=deleted_notes,
+                remapped=remapped,
+                before_write=before_write,
             )
     return True
