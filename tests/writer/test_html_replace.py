@@ -145,7 +145,7 @@ def test_replace_xtext_with_html_applies_and_reports_data_lo_attrs():
     )
     with patch(
         "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
+        side_effect=lambda cursor, prepared, **kw: imported.append(prepared) or [],
     ), patch(
         "plugin.writer.html_import_styles.apply_block_lo_styles", return_value=["font-weight"],
     ) as apply_styles:
@@ -167,7 +167,7 @@ def test_replace_xtext_with_html_preserves_tex_backslashes_and_expands_prose():
     html = r"<p>Rate $\nu$ \(\tau\) a\nb</p>"
     with patch(
         "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
+        side_effect=lambda cursor, prepared, **kw: imported.append(prepared) or [],
     ):
         html_replace.replace_xtext_with_html(text, html, model=_undo_model())
 
@@ -457,7 +457,7 @@ def _capture_replace_xtext(html: str) -> tuple[str, list[html_ruby.ImportRubySpa
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
-        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s) or []),
         patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
     ):
@@ -475,7 +475,7 @@ def _capture_insert_mixed(html: str) -> tuple[str, list[html_ruby.ImportRubySpan
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
-        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s) or []),
         patch.object(html_import_mod, "drop_empty_paragraph_before_table"),
         patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch.object(html_import_mod, "place_formulas", return_value=[]),

@@ -1282,6 +1282,14 @@ def _open_copy_under_watchdog(
     return doc, err_reason, exc_out, fired, crashed
 
 
+def _bridge_lost(exc: BaseException) -> bool:
+    """True when *exc* says the UNO bridge is gone.
+
+    The test document helpers re-raise a lost bridge as a ``RuntimeError`` with the UNO error as its cause.
+    """
+    return is_disposal(exc) or (exc.__cause__ is not None and is_disposal(exc.__cause__))
+
+
 @dataclass(frozen=True)
 class _Attempt:
     """What one run of one sequence gave."""
@@ -1409,15 +1417,13 @@ def run_files_in_session(
             if recycle:
                 _recycle_office()
 
-        def _close_doc_watched(target_doc: Any) -> None:
+        def _close_doc_watched(target_doc: Any) -> bool:
+            """Close *target_doc* and return True when LibreOffice has to be started again."""
             if target_doc is None:
-                return
+                return False
             close_wd = watchdog_fn(f"edit-checks:close:{orig_path.name}", float(timeout))
-            try:
-                _safe_close_doc(target_doc, close_fn)
-            finally:
-                if close_wd.disarm() or (is_office_dead is not None and is_office_dead()):
-                    _recycle_office()
+            _safe_close_doc(target_doc, close_fn)
+            return close_wd.disarm() or (is_office_dead is not None and is_office_dead())
 
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
         doc: Any = None
@@ -1521,7 +1527,8 @@ def run_files_in_session(
             if snap_exc is not None:
                 snap_crashed = is_disposal(snap_exc) or (is_office_dead is not None and is_office_dead())
                 if not snap_crashed:
-                    _close_doc_watched(doc)
+                    if _close_doc_watched(doc):
+                        _recycle_office()
                 doc = None
                 first_seq = sequences[0]
                 _emit_file(
@@ -1556,7 +1563,8 @@ def run_files_in_session(
             def _attempt(seq_names: list[str], seq_seed: int) -> _Attempt:
                 nonlocal doc, need_fresh
                 if need_fresh:
-                    _close_doc_watched(doc)
+                    if _close_doc_watched(doc):
+                        _recycle_office()
                     doc = None
                     doc, reopen_err, reopen_exc, reopen_fired, reopen_crashed = _open_copy_under_watchdog(
                         ctx,
@@ -1661,6 +1669,18 @@ def run_files_in_session(
                     doc.getUndoManager().clear()
                 return _Attempt(found, step_skipped)
 
+            def _attempt_and_close(seq_names: list[str], seq_seed: int) -> _Attempt:
+                """Run one --chains attempt and close its document, so a loss while closing counts against this chain."""
+                nonlocal doc
+                result = _attempt(seq_names, seq_seed)
+                lost = _close_doc_watched(doc)
+                doc = None
+                if not lost:
+                    return result
+                detail = "LibreOffice exited or hung while closing"
+                failure = {"check": "worker", "action": seq_names[-1], "details": detail}
+                return replace(result, failures=[*result.failures, failure], fatal=True)
+
             for seq_idx, (seq_names, seq_seed) in enumerate(zip(sequences, seeds)):
                 t0 = time.monotonic()
                 stop: _Attempt | None = None
@@ -1671,7 +1691,7 @@ def run_files_in_session(
                     stop = result if result.stop else None
                 else:
                     found, step_skipped, flaky, restart = _confirm_chain(
-                        functools.partial(_attempt, seq_names, seq_seed)
+                        functools.partial(_attempt_and_close, seq_names, seq_seed)
                     )
                 _emit_file(
                     seq_names,
@@ -1690,7 +1710,8 @@ def run_files_in_session(
                     _stop_file(rest, recycle=stop.fatal, file_size=file_size, tags=file_tags)
                     break
         finally:
-            _close_doc_watched(doc)
+            if _close_doc_watched(doc):
+                _recycle_office()
             shutil.rmtree(work_dir, ignore_errors=True)
 
     return records, ctx
@@ -1801,7 +1822,7 @@ def _attempt_chain(
             except Exception as exc:
                 # A close that fails must not replace the result of the chain. A disposed bridge
                 # means LibreOffice is going down, even if its process has not exited yet.
-                close_disposed = is_disposal(exc)
+                close_disposed = _bridge_lost(exc)
                 log.warning("document close failed after a chain", exc_info=True)
     except Exception as exc:
         raised = exc
@@ -1815,7 +1836,7 @@ def _attempt_chain(
     if raised is not None:
         detail = _format_exception_details(raised, raised_tb)
         return _Attempt(
-            [{"check": "worker", "action": names[-1], "details": detail}], skipped, fatal=is_disposal(raised) or dead
+            [{"check": "worker", "action": names[-1], "details": detail}], skipped, fatal=_bridge_lost(raised) or dead
         )
     found = [_failure_to_dict(f) for f in failures]
     if dead:

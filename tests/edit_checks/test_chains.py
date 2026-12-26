@@ -359,18 +359,73 @@ def test_timeout_is_written_before_libreoffice_is_started_again() -> None:
     assert [f["check"] for f in json.loads(out.getvalue())["failures"]] == ["timeout"]
 
 
-def test_a_disposed_document_close_is_a_crash_of_that_chain() -> None:
-    @contextmanager
-    def open_then_abort(_ctx: Any) -> Iterator[tuple[_Doc, Any]]:
-        yield _Doc(), lambda: None
-        raise DisposedException("close aborted", None)
+def _wrapped_disposal() -> RuntimeError:
+    """The form in which the test document helpers raise a lost bridge."""
+    error = RuntimeError("Binary URP bridge disposed during call")
+    error.__cause__ = DisposedException("Binary URP bridge disposed during call", None)
+    return error
 
+
+@pytest.mark.parametrize("stage", ["open", "close"])
+def test_a_lost_bridge_on_open_or_close_is_a_crash_of_that_chain(stage: str) -> None:
+    @contextmanager
+    def open_doc(_ctx: Any) -> Iterator[tuple[_Doc, Any]]:
+        if stage == "open":
+            raise _wrapped_disposal()
+        yield _Doc(), lambda: None
+        raise _wrapped_disposal()
+
+    restarts: list[int] = []
     with (
-        patch.dict("tests.edit_checks.run.TARGETS", {"calc": replace(_FAKE_TARGET, open_doc=open_then_abort)}),
+        patch.dict("tests.edit_checks.run.TARGETS", {"calc": replace(_FAKE_TARGET, open_doc=open_doc)}),
         patch.object(TestingFactory, "execute_tool", side_effect=_execute({})),
     ):
         [record] = run_chains_in_session(
-            MagicMock(), [(["alpha"], None, 1)], app="calc", lo_version_getter=lambda _ctx: (26, 8)
+            MagicMock(),
+            [(["alpha"], None, 1)],
+            app="calc",
+            lo_version_getter=lambda _ctx: (26, 8),
+            restart_office=lambda: restarts.append(1),
         )
 
     assert [f["check"] for f in record.failures] == ["worker"]
+    assert restarts == [1]
+
+
+def test_files_mode_chain_that_loses_libreoffice_while_closing_fails(tmp_path: Path) -> None:
+    path = tmp_path / "a.docx"
+    path.write_bytes(b"x")
+    dead: list[bool] = []
+    closes: list[int] = []
+    restarts: list[int] = []
+
+    def close(_doc: Any) -> None:
+        closes.append(1)
+        if len(closes) == 1:
+            dead.append(True)
+            raise DisposedException("Binary URP bridge disposed during call", None)
+
+    def restart() -> None:
+        dead.clear()
+        restarts.append(1)
+
+    writer_target = replace(_FAKE_TARGET, app=replace(_FAKE_APP, doc_type="writer"))
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": writer_target}),
+        patch("tests.edit_checks.run.snapshot_tags", return_value=()),
+        patch.object(TestingFactory, "execute_tool", side_effect=_execute({})),
+    ):
+        records, _ctx = run_files_in_session(
+            MagicMock(),
+            [path],
+            [["alpha"], ["bravo"]],
+            chain_seeds=[1, 2],
+            lo_version_getter=lambda _ctx: (26, 8),
+            restart_office=restart,
+            is_office_dead=lambda: bool(dead),
+            open_file=lambda _ctx, _path: (_Doc(), ""),
+            close_doc=close,
+        )
+
+    assert [[f["check"] for f in r.failures] for r in records] == [["worker"], []]
+    assert restarts == [1]

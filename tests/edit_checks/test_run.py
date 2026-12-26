@@ -139,9 +139,9 @@ def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
     assert loaded[3].not_run is True
 
     assert format_record_line(loaded[0]).startswith("PASS  set a cell, insert a row")
-    skip_line = format_record_line(loaded[1])
-    assert skip_line.startswith("PASS  delete the table, set a cell")
-    assert "skipped by rule: set a cell" in skip_line
+    partly_skipped_line = format_record_line(loaded[1])
+    assert partly_skipped_line.startswith("PASS  delete the table, set a cell")
+    assert "skipped by rule: set a cell" in partly_skipped_line
     fail_line = format_record_line(loaded[2])
     assert fail_line.startswith("FAIL  add a comment")
     assert "[undo] add a comment: expected 1 undo step, got 2" in fail_line
