@@ -4543,3 +4543,65 @@ def test_table_formula_selection_number_cell_updates_total_and_odt_uno(ctx, doc)
     um.redo()
     assert tbl.getCellByName("B2").getString() == "77"
     assert tbl.getCellByName("B5").getString() == "127"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, doc):
+    """Formatting-only selection edit keeps a formula cell intact; text-changing reset warns."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "SelFmt", 5, 2, {"A2": "Alpha", "A5": "Total"})
+    for cell_name, num in (("B2", 10), ("B3", 20), ("B4", 30)):
+        tbl.getCellByName(cell_name).setValue(num)
+    b5 = tbl.getCellByName("B5")
+    b5.setFormula("sum <B2:B4>")
+    assert b5.getString() == "60"
+
+    vc = doc.getCurrentController().getViewCursor()
+
+    # 1. Selecting the total and making it bold keeps the formula and adds no reset warning.
+    cur_b5 = b5.createTextCursor()
+    cur_b5.gotoStart(False)
+    cur_b5.gotoEnd(True)
+    vc.gotoRange(cur_b5.getStart(), False)
+    vc.gotoRange(cur_b5.getEnd(), True)
+    res_bold = ApplyDocumentContent().execute(tool_ctx, target="selection", content="<b>60</b>")
+    assert res_bold["status"] == "ok", res_bold
+    assert write_report.CELL_RESET_WARNING not in res_bold["message"]
+    b5_runs = [
+        (p.getString(), float(p.getPropertyValue("CharWeight")))
+        for para in iter_elements(b5.createEnumeration())
+        for p in iter_elements(para.createEnumeration())
+        if p.getString()
+    ]
+    assert b5_runs == [("60", 150.0)], b5_runs
+    assert b5.getType().value == "FORMULA"
+    assert b5.getFormula() == "sum <B2:B4>"
+
+    res_set = TableSetCell().execute(tool_ctx, name="SelFmt", cell="B2", text="77")
+    assert res_set["status"] == "ok", res_set
+    assert b5.getString() == "127"
+
+    # 2. Caret insert into a number cell with mixed formatting resets the cell and reports CELL_RESET_WARNING.
+    b3 = tbl.getCellByName("B3")
+    cur_first = b3.createTextCursor()
+    cur_first.gotoStart(False)
+    cur_first.goRight(1, True)
+    cur_first.setPropertyValue("CharWeight", 150.0)
+    cur_end = b3.createTextCursor()
+    cur_end.gotoEnd(False)
+    vc.gotoRange(cur_end.getStart(), False)
+    res_net = ApplyDocumentContent().execute(tool_ctx, target="selection", content=" net")
+    assert res_net["status"] == "ok", res_net
+    assert write_report.CELL_RESET_WARNING in res_net["message"], res_net["message"]
+    assert b3.getString() == "20 net"
+    assert b3.getType().value == "TEXT"
+
+    # Plain text cell selection edit carries no reset warning.
+    a2 = tbl.getCellByName("A2")
+    cur_a2 = a2.createTextCursor()
+    cur_a2.gotoEnd(False)
+    vc.gotoRange(cur_a2.getStart(), False)
+    res_plain = ApplyDocumentContent().execute(tool_ctx, target="selection", content="!")
+    assert res_plain["status"] == "ok", res_plain
+    assert write_report.CELL_RESET_WARNING not in res_plain["message"]

@@ -642,25 +642,33 @@ def _edit_insert_at(
         {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
     return write_report.attach_write_report(res, report)
 
-def _maybe_reset_selection_value_cell(doc: Any, cell: Any) -> None:
-    """Clear stale VALUE/FORMULA box attrs after an unrecorded selection edit in a cell.
+def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
+    """Return the pending-change refusal for a whole-cell untracked rewrite of *cell*, or None.
 
-    ``html_insert.insert_content_at_position`` updates the cell text without calling
-    ``SwXCell::setString``, so ``SwTableBox::GetValue`` keeps reading the old stored value
-    (and ODF reload reverts to it). Resets only when plain text with no pending tracked
-    changes covers the cell; skips without refusing otherwise.
+    ``raise_if_pending_changes_untracked`` cannot target an ``SwXCell`` (``_host_text`` walks
+    out of it), so this spans the whole cell with a cursor and asks ``replace_refusal``.
     """
-    if is_recording_changes(doc) or not edit_locks.is_value_or_formula_cell(cell):
-        return
-    if edit_locks.plain_text_blockers(doc, cell, include_paragraph_anchored=False):
-        return
     span = cell.createTextCursor()
     span.gotoStart(False)
     span.gotoEnd(True)
     refused, _own = replace_refusals.replace_refusal(doc, span, recorded=False)
-    if refused is not None:
-        return
+    return refused
+
+
+def _maybe_reset_selection_value_cell(doc: Any, cell: Any) -> bool:
+    """Reset a VALUE/FORMULA cell to plain text after an unrecorded text change (see ``_reset_value_cell``).
+
+    Skips without refusing when recording, not a value/formula cell, or blocked by objects or
+    pending tracked changes. Returns True when the cell was reset.
+    """
+    if is_recording_changes(doc) or not edit_locks.is_value_or_formula_cell(cell):
+        return False
+    if edit_locks.plain_text_blockers(doc, cell, include_paragraph_anchored=False):
+        return False
+    if _cell_untracked_refusal(doc, cell) is not None:
+        return False
     cell.setString(cell.getString())
+    return True
 
 
 def _edit_selection(
@@ -756,14 +764,20 @@ def _edit_selection(
         # record_mutation's one undo step holds the selection clear and the import,
         # and a failed import rolls both back.
         def mutate() -> write_report.WriteReport:
+            before_cell_text = sel_text.getString() if in_cell and sel_text is not None else None
             with TableFormulaRefresh(ctx.doc, active=in_cell):
                 rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
-                if in_cell:
-                    _maybe_reset_selection_value_cell(ctx.doc, sel_text)
+                if (
+                    in_cell
+                    and sel_text is not None
+                    and sel_text.getString() != before_cell_text
+                    and _maybe_reset_selection_value_cell(ctx.doc, sel_text)
+                ):
+                    rep.note_formatting(write_report.FORMATTING_RESET)
                 return rep
 
         rep = session.record_mutation(mutate, proposed_preview=plain)
@@ -792,6 +806,7 @@ def _edit_selection(
     res = attach_edited_context(res, ctx.doc, anchor)
     if own_format:
         flag_unrejectable_style(res, replace_refusals.OWN_FORMAT_CHANGE_WARNING)
+    write_report.apply_formatting_outcome(res, report.formatting)
     return write_report.attach_write_report(
         res, report,
         suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
@@ -1133,13 +1148,7 @@ class ApplyDocumentContent(ToolBase):
                     cell_label=label,
                 )
                 if not recording:
-                    # The reset rewrites the whole cell, so a pending change anywhere in it would be
-                    # resolved unreviewed; raise_if_pending_changes_untracked cannot target an SwXCell
-                    # (_host_text walks out of it).
-                    span = cell.createTextCursor()
-                    span.gotoStart(False)
-                    span.gotoEnd(True)
-                    refused, _own = replace_refusals.replace_refusal(doc, span, recorded=False)
+                    refused = _cell_untracked_refusal(doc, cell)
                     if refused is not None:
                         raise ToolExecutionError(
                             f"{label} holds a number or formula, so editing it rewrites the whole cell. "
