@@ -318,6 +318,10 @@ def _state(doc: Any) -> dict[str, Any]:
 
 def object_snapshot(doc: Any, base: Mapping[str, Any], doc_type: str) -> ObjSnap:
     """*base* (the app's snapshot) plus the objects, document properties and undo/save state."""
+    if doc_type == "writer":
+        # A shape's position comes from layout. Inside LibreOffice (run.py without --urp) no idle
+        # time passes between an edit and this read, so a turned shape keeps its old position.
+        doc.getCurrentController().getFrame().getContainerWindow().getToolkit().processEventsToIdle()
     return {**base, "_objects": read_objects(doc, base, doc_type), "_meta": read_properties(doc), "_state": _state(doc)}
 
 

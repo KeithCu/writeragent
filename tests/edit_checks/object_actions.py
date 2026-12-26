@@ -130,7 +130,34 @@ def _same_except(old: Obj, new: Obj, *named: str) -> bool:
     return {k: v for k, v in old.items() if k not in skip} == {k: v for k, v in new.items() if k not in skip}
 
 
-def _asked(args: dict[str, Any], obj: Obj) -> bool:
+def _turn(dx: float, dy: float, radians: float) -> tuple[float, float]:
+    """The offset *dx*, *dy* turned counter-clockwise on a page whose y axis points down."""
+    cos, sin = math.cos(radians), math.sin(radians)
+    return cos * dx + sin * dy, -sin * dx + cos * dy
+
+
+def _centre(host: _Host, obj: Obj) -> tuple[float, float]:
+    """The centre of a preset or text box, which stays put when the shape turns about it."""
+    (x, y), (w, h) = obj["pos"], obj["size"]
+    angle = math.radians(obj["RotateAngle"] / 100)
+    if host.writer:
+        # ``pos`` is the top-left of the upright box around the turned shape.
+        cos, sin = abs(math.cos(angle)), abs(math.sin(angle))
+        return x + (cos * w + sin * h) / 2, y + (sin * w + cos * h) / 2
+    # ``pos`` is the shape's own top-left corner, turned with it (plugin/draw/tree.py:shape_geometry).
+    dx, dy = _turn(w / 2, h / 2, angle)
+    return x + dx, y + dy
+
+
+def _place(host: _Host, obj: Obj) -> tuple[float, float]:
+    """Top-left of the unrotated box, which is what the tools' ``x`` and ``y`` mean."""
+    if obj["kind"] not in ("preset", "textbox"):
+        return obj["pos"]  # A line's angle only follows its end points.
+    (cx, cy), (w, h) = _centre(host, obj), obj["size"]
+    return cx - w / 2, cy - h / 2
+
+
+def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
     """True when the new object *obj* has the text, place, size and anchor that *args* asked for."""
     if "text" in args and obj.get("text", "").replace("\r", "") != args["text"]:
         return False
@@ -146,7 +173,10 @@ def _asked(args: dict[str, Any], obj: Obj) -> bool:
         # A text box grows taller to fit its text. An object anchored as a character
         # sits in its line of text, so it has no place of its own to check.
         height = max(obj["size"][1], size[1]) if args.get("shape_type") == "text" else size[1]
-        if not (_near(obj["size"], (size[0], height)) and (obj["AnchorType"] == "AS_CHARACTER" or _near(obj["pos"], place))):
+        # Writer rounds to twips, and the place of a turned shape is computed from rounded values.
+        tol = 2 * _TOL if obj["RotateAngle"] else _TOL
+        placed = obj["AnchorType"] == "AS_CHARACTER" or _near(_place(host, obj), place, tol)
+        if not (_near(obj["size"], (size[0], height)) and placed):
             return False
     for index, arg in enumerate(("width_mm", "height_mm")):
         if arg in args and abs(obj["size"][index] - args[arg] * 100) > 20:
@@ -154,8 +184,8 @@ def _asked(args: dict[str, Any], obj: Obj) -> bool:
     return "anchor_type" not in args or obj["AnchorType"] == _ANCHORS[args["anchor_type"]]
 
 
-def _all_asked(asked: list[dict[str, Any]], new: list[Obj]) -> bool:
-    return all(any(_asked(args, obj) for obj in new) for args in asked)
+def _all_asked(host: _Host, asked: list[dict[str, Any]], new: list[Obj]) -> bool:
+    return all(any(_asked(host, args, obj) for obj in new) for args in asked)
 
 
 _HOSTS = {"writer": _Host("writer", 0), "calc": _Host("calc", 0), "impress": _Host("impress", 3), "draw": _Host("draw", 1)}
@@ -221,7 +251,7 @@ def _make_create(host: _Host, kind: str) -> ObjAction:
 
         def check(new: list[Obj]) -> bool:
             right = new[0]["Type"] == args["shape_type"] if kind == "preset" else new[0]["kind"] == kind
-            return right and _asked(args, new[0])
+            return right and _asked(host, args, new[0])
 
         return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, check))
 
@@ -272,7 +302,7 @@ def _spec_place_size(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
     def spec(rng: random.Random, _obj: Obj) -> EditSpec:
         place = {"x": rng.choice((0, 4000, 9000)), "y": rng.choice((0, 3000, 7000))}
         args = {**place, "width": rng.choice(_LENGTHS), "height": rng.choice(_LENGTHS)}
-        return args, ("pos", "size", "adjust"), lambda _o, new: _asked(args, new)
+        return args, ("pos", "size", "adjust"), lambda _o, new: _asked(host, args, new)
 
     return spec
 
@@ -283,7 +313,7 @@ def _spec_end_points(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
         dx, dy = rng.choice(_LENGTHS), rng.choice((0, 2000, -400))
         args = {"points": [[x, y], [x + dx, y + dy]]}
         # RotateAngle of a line follows its end points.
-        return args, ("pos", "size", "RotateAngle"), lambda _o, new: _asked(args, new)
+        return args, ("pos", "size", "RotateAngle"), lambda _o, new: _asked(host, args, new)
 
     return spec
 
@@ -323,7 +353,7 @@ def _spec_arrowheads(_rng: random.Random, obj: Obj) -> EditSpec:
     want = "none" if obj["LineEndName"] else "arrow"
     return (
         {"line_start": want, "line_end": want},
-        ("LineStartName", "LineEndName", "pos", "size"),
+        ("LineStartName", "LineEndName"),
         lambda _o, new: bool(new["LineStartName"]) == bool(new["LineEndName"]) == (want == "arrow"),
     )
 
@@ -365,44 +395,31 @@ def _spec_flip(_rng: random.Random, _obj: Obj) -> EditSpec:
     return {"flip_h": True}, ("MirroredX", "adjust"), lambda old, new: new.get("MirroredX") != old.get("MirroredX")
 
 
-def _turn(dx: float, dy: float, radians: float) -> tuple[float, float]:
-    """The offset *dx*, *dy* turned counter-clockwise on a page whose y axis points down."""
-    cos, sin = math.cos(radians), math.sin(radians)
-    return cos * dx + sin * dy, -sin * dx + cos * dy
-
-
-def _turned_place(host: _Host, old: Obj, new: Obj, origin: list[int]) -> tuple[float, float]:
-    """Where ``pos`` of *old* must be once it has turned about *origin* to the angle of *new*."""
-    before, after = math.radians(old["RotateAngle"] / 100), math.radians(new["RotateAngle"] / 100)
-    x, y = old["pos"]
-    ox, oy = origin
-    if not host.writer:
-        # ``pos`` is the shape's own top-left corner, turned with it (plugin/draw/tree.py).
-        dx, dy = _turn(x - ox, y - oy, after - before)
-        return ox + dx, oy + dy
-    # Writer's ``pos`` is the top-left of the upright box around the turned shape.
-    w, h = old["size"]
-
-    def half_box(a: float) -> tuple[float, float]:
-        cos, sin = abs(math.cos(a)), abs(math.sin(a))
-        return (cos * w + sin * h) / 2, (sin * w + cos * h) / 2
-
-    (bx, by), (ax, ay) = half_box(before), half_box(after)
-    dx, dy = _turn(x + bx - ox, y + by - oy, after - before)
-    return ox + dx - ax, oy + dy - ay
-
-
-def _spec_rotate(host: _Host, about_point: bool) -> Callable[[random.Random, Obj], EditSpec]:
-    def spec(rng: random.Random, _obj: Obj) -> EditSpec:
+def _spec_rotate(host: _Host, about_point: bool) -> Callable[[random.Random, Obj], EditSpec | None]:
+    def spec(rng: random.Random, obj: Obj) -> EditSpec | None:
+        flips = bool(obj.get("MirroredX")) + bool(obj.get("MirroredY"))
+        # The tool refuses rotation_origin on a flipped shape (plugin/draw/shapes.py).
+        if about_point and flips:
+            return None
         angle = rng.choice((30, 90, 180))
         extra: dict[str, Any] = {"rotation_angle": angle}
         if about_point:
             extra["rotation_origin"] = [rng.choice((0, 2000)), rng.choice((0, 2000))]
+        # LibreOffice stores the angle of a shape flipped one way mirrored
+        # (svx/source/svdraw/svdoashp.cxx:SdrObjCustomShape::NbcRotate).
+        want = (360 - angle if flips == 1 else angle) * 100
+        if obj["kind"] == "polygon":
+            # A polygon's size and place are the upright box around its outline, which
+            # changes shape and moves as it turns, so only the angle is checked.
+            return extra, ("RotateAngle", "pos", "size"), lambda _o, new: new["RotateAngle"] == want
 
         def check(old: Obj, new: Obj) -> bool:
-            if new["RotateAngle"] != angle * 100:
+            if new["RotateAngle"] != want:
                 return False
-            return not about_point or _near(new["pos"], _turned_place(host, old, new, extra["rotation_origin"]))
+            cx, cy = _centre(host, old)
+            ox, oy = extra.get("rotation_origin", (cx, cy))
+            dx, dy = _turn(cx - ox, cy - oy, math.radians((new["RotateAngle"] - old["RotateAngle"]) / 100))
+            return _near(_centre(host, new), (ox + dx, oy + dy))
 
         return extra, ("RotateAngle", "pos"), check
 
@@ -498,13 +515,13 @@ def _many(host: _Host, mode: str) -> ObjAction:
             return (got["FillStyle"], got["FillColor"]) == ("SOLID", _rgb(color))
 
         if mode == "create":
-            check = _added(host, count, lambda new: _all_asked(creates, new))
+            check = _added(host, count, lambda new: _all_asked(host, creates, new))
             return Call(args=host.args(shapes=creates), allowed=Allow(new=count), landed=check)
         if mode == "mixed":
             return Call(
                 args=host.args(shapes=[*creates, edit]),
                 allowed=Allow(new=count, fields=fields),
-                landed=lambda before, after: _added(host, count, lambda new: _all_asked(creates, new))(before, after)
+                landed=lambda before, after: _added(host, count, lambda new: _all_asked(host, creates, new))(before, after)
                 and edited(after),
             )
         missing = {"action": "edit", "name": "NoSuchShape", "text": "x"}
@@ -550,7 +567,7 @@ def _make_diagram(host: _Host, layout: str) -> ObjAction:
         def check(new: list[Obj]) -> bool:
             by_name = {o["name"]: o.get("text", "").replace("\r", "") for o in new}
             ends = [(by_name.get(o["start"]), by_name.get(o["end"])) for o in new if o["kind"] == "connector"]
-            return sorted(ends, key=repr) == joined and _all_asked(nodes, new)
+            return sorted(ends, key=repr) == joined and _all_asked(host, nodes, new)
 
         return Call(
             args=host.args(layout=layout, nodes=nodes, connections=links),
@@ -749,7 +766,7 @@ def _make_fill_fields(host: _Host, what: str) -> ObjAction:
         picked = found[-2:]
         values = [f"{rng.choice(SAMPLE_TEXTS).splitlines()[0]} {rng.randrange(10, 99)}" for _idx in picked]
         fields = [{"name": o["name"], "value": v} for (_k, o), v in zip(picked, values)]
-        allowed = {(k, f) for k, _o in picked for f in (("text", "size", "pos") if kind == "textbox" else ("control", "text"))}
+        allowed = {(k, f) for k, _o in picked for f in (("text", "size") if kind == "textbox" else ("control", "text"))}
 
         def landed(_before: ObjSnap, after: ObjSnap) -> bool:
             got = [host.of(after, k) for k, _o in picked]
@@ -1013,7 +1030,7 @@ def _image_crop_prop(rng: random.Random, _obj: Obj) -> ImageSpec:
     mm = rng.choice((0.5, 2.0))
     return (
         {"crop_left_mm": mm, "crop_top_mm": mm},
-        ("GraphicCrop", "size", "pos"),
+        ("GraphicCrop",),
         # (left, top, right, bottom); Writer can read a length back 1/100 mm off.
         lambda _o, new: _near(new["GraphicCrop"], (int(mm * 100), int(mm * 100), 0, 0)),
     )
@@ -1045,18 +1062,20 @@ def _image_align(rng: random.Random, obj: Obj) -> ImageSpec:
 
 def _image_crop_tool(rng: random.Random, _obj: Obj) -> ImageSpec:
     box = rng.choice(([10, 10, 80, 80], [0, 0, 100, 50]))
-    return (
-        {"crop_box": box, "units": "percent"},
-        ("picture", "GraphicCrop", "size", "pos"),
-        lambda old, new: new["picture"]["hash"] != old["picture"]["hash"],
-    )
+
+    def check(old: Obj, new: Obj) -> bool:
+        # The picture keeps its width and takes the height of the cut-out region.
+        width, (w, h) = old["size"][0], new["picture"]["pixel_size"]
+        return new["picture"]["hash"] != old["picture"]["hash"] and _near(new["size"], (width, width * h / w))
+
+    return {"crop_box": box, "units": "percent"}, ("picture", "GraphicCrop", "size"), check
 
 
 def _image_highlight(rng: random.Random, _obj: Obj) -> ImageSpec:
     style = rng.choice(("highlight", "box", "underline"))
     return (
         {"highlights": [{"box": [10, 10, 50, 50], "style": style}], "units": "percent"},
-        ("picture", "GraphicCrop", "size", "pos"),
+        ("picture", "GraphicCrop"),
         lambda old, new: new["picture"]["hash"] != old["picture"]["hash"],
     )
 
@@ -1108,7 +1127,7 @@ def _make_frame_insert(host: _Host, where: str) -> ObjAction:
 
         def landed(before: ObjSnap, after: ObjSnap) -> bool:
             frame = host.objects(after).get(host.key(name))
-            return frame is not None and host.key(name) not in host.objects(before) and _asked(args, frame)
+            return frame is not None and host.key(name) not in host.objects(before) and _asked(host, args, frame)
 
         allowed = Allow(new=1, fields=frozenset(fields), base=host.body(replaced=1, added=added))
         return Call(args=args, allowed=allowed, landed=landed)
@@ -1327,7 +1346,7 @@ def _control_place(host: _Host) -> Callable[[random.Random, Obj], ControlSpec]:
     def spec(rng: random.Random, _obj: Obj) -> ControlSpec:
         x, y = rng.randrange(1000, 8000), rng.randrange(1000, 6000)
         args = {"x": x, "y": y, "width": rng.choice(_LENGTHS), "height": rng.choice((500, 1500))}
-        return args, ("pos", "size"), (), lambda _o, new: _asked(args, new)
+        return args, ("pos", "size"), (), lambda _o, new: _asked(host, args, new)
 
     return spec
 

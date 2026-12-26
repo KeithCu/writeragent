@@ -53,4 +53,14 @@ def test_impress_object_edits(ctx: Any) -> None:
 
 @native_test
 def test_draw_object_edits(ctx: Any) -> None:
-    _run(ctx, "draw", ("shape_edit_place_size",), ("image_delete",), ("shape_edit_fill", "document_undo", "document_redo"))
+    _run(
+        ctx,
+        "draw",
+        ("shape_edit_place_size",),
+        ("image_delete",),
+        ("shape_edit_fill", "document_undo", "document_redo"),
+        # A turned, flipped or polygon shape reads its place, angle and size differently.
+        ("shape_edit_rotate", "shape_edit_place_size"),
+        ("shape_create_preset", "shape_edit_flip", "shape_edit_rotate"),
+        ("shape_create_polygon", "shape_edit_rotate"),
+    )
