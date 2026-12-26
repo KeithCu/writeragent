@@ -184,7 +184,7 @@ def test_failure_that_passes_on_the_second_run_is_flaky_and_exits_zero(
     out = tmp_path / "chains.jsonl"
     first = plan_chains(_FAKE_ACTIONS, 3, seed=5)[0].names[0]
     with patch.object(TestingFactory, "execute_tool", side_effect=_execute({first: 1})):
-        rc = main(["--app", "calc", "--chains", "3", "--seed", "5", "--out", str(out)])
+        rc = main(["--urp", "--app", "calc", "--chains", "3", "--seed", "5", "--out", str(out)])
 
     assert rc == 0
     records = load_jsonl(out)
@@ -204,12 +204,12 @@ def test_replay_command_of_a_failing_chain_gives_the_same_failure(
     chain = plan_chains(_FAKE_ACTIONS, 1, seed=9, min_length=4)[0]
     planted = chain.names[-1]
     with patch.object(TestingFactory, "execute_tool", side_effect=_execute({planted: 100})):
-        assert main(["--app", "calc", "--chains", "1", "--length", "4-8", "--seed", "9", "--out", str(out)]) == 1
+        assert main(["--urp", "--app", "calc", "--chains", "1", "--length", "4-8", "--seed", "9", "--out", str(out)]) == 1
         [record] = load_jsonl(out)
         assert record.seed == chain.seed and not record.flaky
         command = format_record_line(record).splitlines()[-1].removeprefix("  replay: ")
         replay_out = tmp_path / "replay.jsonl"
-        assert main([*shlex.split(command)[2:], "--out", str(replay_out)]) == 1
+        assert main(["--urp", *shlex.split(command)[2:], "--out", str(replay_out)]) == 1
 
     [replayed] = load_jsonl(replay_out)
     assert replayed.names == record.names

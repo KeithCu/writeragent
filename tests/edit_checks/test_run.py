@@ -720,13 +720,18 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         encoding="utf-8",
     )
 
+    opened_docs: list[str] = []
+
     @contextmanager
-    def _fresh_doc(*_a: Any, **_k: Any) -> Iterator[Any]:
-        yield MagicMock()
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        yield doc_id, lambda: None
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
     fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
     fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
     fake_target.app.save_snapshots.side_effect = [{".odt": {"saved": 1}}, {".odt": {"saved": 2}}]
 
@@ -752,12 +757,12 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
         patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
         patch("plugin.framework.queue_executor.install_from_environ"),
-        patch("plugin.tests.testing_utils.TestingFactory.native_doc", side_effect=_fresh_doc),
     ):
         with pytest.raises(SystemExit) as exit_info:
             _run_worker(plan_path, out_path)
 
     assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
     assert mock_build.call_count == 2
     assert seen_calls == [
         ({"open": 1}, {".odt": {"saved": 1}}),
@@ -789,17 +794,18 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
     closed_docs: list[str] = []
 
     @contextmanager
-    def _fresh_doc(*_a: Any, **_k: Any) -> Iterator[Any]:
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
         doc_id = f"doc-{len(opened_docs) + 1}"
         opened_docs.append(doc_id)
         try:
-            yield doc_id
+            yield doc_id, lambda: None
         finally:
             closed_docs.append(doc_id)
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
     fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
     fake_target.app.snapshot.return_value = {"open": 2}
     fake_target.app.save_snapshots.return_value = {".odt": {"saved": 2}}
 
@@ -826,7 +832,6 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
         patch("tests.edit_checks.run.check_edits", return_value=[]),
         patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
         patch("plugin.framework.queue_executor.install_from_environ"),
-        patch("plugin.tests.testing_utils.TestingFactory.native_doc", side_effect=_fresh_doc),
     ):
         with pytest.raises(SystemExit) as exit_info:
             _run_worker(plan_path, out_path)
@@ -840,6 +845,79 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
     assert records[0].failures and records[0].failures[0]["check"] == "worker"
     assert "IndexOutOfBoundsException" in records[0].failures[0]["details"]
     assert records[1].failures == [] and not records[1].not_run
+
+
+def test_run_worker_opens_a_fresh_writer_document_and_reuses_fixture_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each Writer sequence gets a fresh document; sequences that share a fixture reuse one unedited save."""
+    plan_path = tmp_path / "writer-fixture-plan.json"
+    out_path = tmp_path / "writer-fixture-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": None, "seed": 3},
+                {"names": ["add a comment"], "recipe": None, "seed": 3},
+            ],
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    opened_docs: list[str] = []
+    prepared: list[tuple[str, str | None]] = []
+
+    @contextmanager
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        yield doc_id, lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
+    fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
+    fake_target.app.save_snapshots.return_value = {".odt": {"saved": 1}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    seen_calls: list[tuple[Any, Any]] = []
+
+    def _prepare(doc: Any, action_name: str | None = None) -> None:
+        prepared.append((str(doc), action_name))
+
+    def _capture_check(_ctx: Any, _doc: Any, _app: Any, _actions: Any, **kw: Any) -> list[Any]:
+        seen_calls.append((kw["initial_snapshot"], kw["initial_saved"]))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.prepare_writer_document", side_effect=_prepare),
+        patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
+    assert prepared == [("doc-1", "replace a word"), ("doc-2", "add a comment")]
+    assert fake_target.app.save_snapshots.call_count == 1
+    assert seen_calls == [
+        ({"open": 1}, {".odt": {"saved": 1}}),
+        ({"open": 2}, {".odt": {"saved": 1}}),
+    ]
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
@@ -1860,3 +1938,95 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
     # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.
     assert check_kwargs[0] == (None, None)
     assert check_kwargs[1] == ({"base": True}, {".ods": {"base": True}})
+
+
+def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    f_second = tmp_path / "b.docx"
+    f_second.write_bytes(b"b")
+    calls: list[str] = []
+    restarts: list[int] = []
+    sessions: list[int] = []
+
+    class FakeSession:
+        def __init__(self) -> None:
+            sessions.append(1)
+
+        def open(self, _path: str) -> dict[str, Any]:
+            calls.append("open")
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            calls.append("snapshot")
+            return {"error": "", "disposed": False, "tags": [], "skip": False}
+
+        def run(self, names: list[str], _seed: int) -> dict[str, Any]:
+            calls.append(names[0])
+            if names[0] == "add a paragraph after":
+                return {"error": "DisposedException: gone", "disposed": True}
+            failures = []
+            if names[0] == "replace a word":
+                failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
+            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
+
+        def close(self) -> dict[str, Any]:
+            calls.append("close")
+            return {"error": "", "disposed": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc, f_second],
+        [["replace a word"], ["add a paragraph after"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
+
+    assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []] * 2
+    assert not any(r.not_run for r in recs)
+    assert len(restarts) == 2
+    # One session per LibreOffice, not one per file.
+    assert len(sessions) == 3
+    # The undone failure keeps the open copy; the new office after the crash needs new snapshots.
+    assert calls == [
+        "open", "snapshot", "replace a word", "add a paragraph after",
+        "open", "snapshot", "add a comment", "close",
+    ] * 2
+    assert "replay: python tests/edit_checks/run.py --files" in format_record_line(recs[1])
+
+
+def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    restarts: list[int] = []
+
+    class FakeSession:
+        def open(self, _path: str) -> dict[str, Any]:
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            return {"error": "DisposedException: gone", "disposed": True, "tags": [], "skip": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc],
+        [["replace a word"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
+
+    assert [r.not_run for r in recs] == [False, True]
+    assert recs[0].failures[0]["check"] == "worker"
+    assert len(restarts) == 1

@@ -47,6 +47,8 @@ Lossless cuts (1.4× small, 2.5× medium, 2.3× big warm in-process): (1) hoist 
 
 ## Plan (two medium jobs)
 
+Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-checks.md#two-ways-to-run)). One "replace a word" on the Big document took 9.2 s with `--files`. Job 2 is open.
+
 **Job 1 — Run `tests/edit_checks/run.py` inside LibreOffice (`XJob`):**
 1. Add dataclass-free `tests/edit_checks/inproc_worker.py` (`open`/`run_sequence`/`close` on `AsyncCallback`), calling `install_from_environ(designated=threading.current_thread())` at the start of **every** `notify()`.
 2. Wire `run.py` `_run_worker` to call `XJob.execute()` per sequence under `_NativeTestWatchdog` and JSONL flushing (keep `--urp` fallback). Keep `reset_doc()` on synthetic fixtures; skip reload after clean undo only on real files.
