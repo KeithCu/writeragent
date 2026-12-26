@@ -4,24 +4,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native checks for slide insert index and chat-context page identity."""
 
+import gc
 import json
 from unittest.mock import patch
 
+import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
 
-from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch
+from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch, iter_page_annotations
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, logo_32_path, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
-from tests.edit_checks.impress import open_draw_doc
+from tests.edit_checks.impress import (
+    _run_on_vcl_main,
+    guard_draw_page_exchange,
+    guard_page_comment_mutations,
+    open_draw_doc,
+)
 
 
-def _exec(doc, ctx, name, args):
-    res = TestingFactory.execute_tool(doc, ctx, name, args, doc_type="impress")
+def _exec(doc, ctx, name, args, doc_type="impress"):
+    res = TestingFactory.execute_tool(doc, ctx, name, args, doc_type=doc_type)
     return res if isinstance(res, dict) else json.loads(res)
 
 
@@ -237,12 +244,14 @@ def _page_comments(page):
     return out
 
 
-def _add_comment(page, author: str, text: str):
-    ann = page.createAndInsertAnnotation()
-    ann.Author = author
-    ann.DateTime = DateTime(0, 0, 15, 10, 25, 12, 2026, False)
-    ann.TextRange.setString(text)
-    return ann
+def _add_comment(ctx, page, author: str, text: str):
+    def _insert():
+        ann = page.createAndInsertAnnotation()
+        ann.Author = author
+        ann.DateTime = DateTime(0, 0, 15, 10, 25, 12, 2026, False)
+        ann.TextRange.setString(text)
+
+    _run_on_vcl_main(ctx, _insert)
 
 
 def _set_solid_bg(doc, page, color: int):
@@ -282,7 +291,7 @@ def test_slide_move_keeps_comment_background_footer_hidden_and_animation(ctx, do
     while pages.getCount() < 3:
         pages.insertNewByIndex(pages.getCount() - 1)
     p0 = pages.getByIndex(0)
-    _add_comment(p0, "Alice", "Slide 1 note")
+    _add_comment(ctx, p0, "Alice", "Slide 1 note")
     p0.setPropertyValue("FooterText", "Footer One")
     p0.setPropertyValue("IsFooterVisible", True)
     p0.setPropertyValue("DateTimeText", "2026-12-25")
@@ -325,7 +334,7 @@ def test_slide_add_page_zero_keeps_existing_comment_background_footer_and_hidden
     """Inserting a slide at index 0 shifts the old first slide's comment, footer, background, and hidden mark to index 1."""
     pages = doc.getDrawPages()
     first = pages.getByIndex(0)
-    _add_comment(first, "Bob", "Keep on original")
+    _add_comment(ctx, first, "Bob", "Keep on original")
     first.setPropertyValue("FooterText", "Original footer")
     first.setPropertyValue("IsFooterVisible", True)
     first.setPropertyValue("Visible", False)
@@ -350,98 +359,98 @@ def test_slide_add_page_zero_keeps_existing_comment_background_footer_and_hidden
 
 
 @native_test
-@with_native_doc("impress")
-def test_slide_move_fallback_carries_comments_footer_and_visible(ctx, doc):
+def test_slide_move_fallback_carries_comments_footer_and_visible(ctx):
     """When native move is unavailable, fallback exchange carries comments, footer/date/number, and Visible."""
     from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
 
-    pages = doc.getDrawPages()
-    while pages.getCount() < 3:
-        pages.insertNewByIndex(pages.getCount() - 1)
-    p0 = pages.getByIndex(0)
-    _add_comment(p0, "Carol", "Fallback comment")
-    p0.setPropertyValue("FooterText", "Fallback footer")
-    p0.setPropertyValue("IsFooterVisible", True)
-    p0.setPropertyValue("DateTimeText", "2026-12-25")
-    p0.setPropertyValue("IsDateTimeVisible", True)
-    p0.setPropertyValue("IsDateTimeFixed", True)
-    p0.setPropertyValue("IsPageNumberVisible", True)
-    p0.setPropertyValue("Visible", False)
-    p0.setPropertyValue("IsBackgroundVisible", False)
-    p0.setPropertyValue("IsBackgroundObjectsVisible", False)
-    p0.setPropertyValue("TransitionType", 1)
-    p0.setPropertyValue("TransitionSubtype", 2)
-    p0.setPropertyValue("TransitionDirection", False)
-    p0.setPropertyValue("TransitionFadeColor", 0x123456)
-    p0.setPropertyValue("HighResDuration", 2.5)
-    p0.setPropertyValue("LoopSound", True)
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        while pages.getCount() < 3:
+            pages.insertNewByIndex(pages.getCount() - 1)
+        p0 = pages.getByIndex(0)
+        _add_comment(ctx, p0, "Carol", "Fallback comment")
+        p0.setPropertyValue("FooterText", "Fallback footer")
+        p0.setPropertyValue("IsFooterVisible", True)
+        p0.setPropertyValue("DateTimeText", "2026-12-25")
+        p0.setPropertyValue("IsDateTimeVisible", True)
+        p0.setPropertyValue("IsDateTimeFixed", True)
+        p0.setPropertyValue("IsPageNumberVisible", True)
+        p0.setPropertyValue("Visible", False)
+        p0.setPropertyValue("IsBackgroundVisible", False)
+        p0.setPropertyValue("IsBackgroundObjectsVisible", False)
+        p0.setPropertyValue("TransitionType", 1)
+        p0.setPropertyValue("TransitionSubtype", 2)
+        p0.setPropertyValue("TransitionDirection", False)
+        p0.setPropertyValue("TransitionFadeColor", 0x123456)
+        p0.setPropertyValue("HighResDuration", 2.5)
+        p0.setPropertyValue("LoopSound", True)
 
-    bridge = DrawBridge(doc, ctx=ctx)
-    with patch.object(bridge, "_try_native_move", return_value=False):
-        assert bridge.move_slide(0, 2) is True
+        bridge = DrawBridge(doc, ctx=ctx)
+        with patch.object(bridge, "_try_native_move", return_value=False):
+            assert bridge.move_slide(0, 2) is True
 
-    dest = pages.getByIndex(2)
-    assert _page_comments(dest) == [("Carol", (2026, 12, 25, 10, 15), "Fallback comment")]
-    assert dest.getPropertyValue("FooterText") == "Fallback footer"
-    assert dest.getPropertyValue("IsFooterVisible") is True
-    assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
-    assert dest.getPropertyValue("IsDateTimeVisible") is True
-    assert dest.getPropertyValue("IsDateTimeFixed") is True
-    assert dest.getPropertyValue("IsPageNumberVisible") is True
-    assert dest.getPropertyValue("Visible") is False
-    assert dest.getPropertyValue("IsBackgroundVisible") is False
-    assert dest.getPropertyValue("IsBackgroundObjectsVisible") is False
-    assert dest.getPropertyValue("TransitionType") == 1
-    assert dest.getPropertyValue("TransitionSubtype") == 2
-    assert dest.getPropertyValue("TransitionDirection") is False
-    assert dest.getPropertyValue("TransitionFadeColor") == 0x123456
-    assert dest.getPropertyValue("HighResDuration") == 2.5
-    assert dest.getPropertyValue("LoopSound") is True
-    first = pages.getByIndex(0)
-    assert _page_comments(first) == []
-    assert first.getPropertyValue("FooterText") == ""
-    assert first.getPropertyValue("Visible") is True
-    assert first.getPropertyValue("IsBackgroundVisible") is True
-    assert first.getPropertyValue("IsBackgroundObjectsVisible") is True
-    assert first.getPropertyValue("TransitionFadeColor") == 0
-    assert first.getPropertyValue("LoopSound") is False
+        dest = pages.getByIndex(2)
+        assert _page_comments(dest) == [("Carol", (2026, 12, 25, 10, 15), "Fallback comment")]
+        assert dest.getPropertyValue("FooterText") == "Fallback footer"
+        assert dest.getPropertyValue("IsFooterVisible") is True
+        assert dest.getPropertyValue("DateTimeText") == "2026-12-25"
+        assert dest.getPropertyValue("IsDateTimeVisible") is True
+        assert dest.getPropertyValue("IsDateTimeFixed") is True
+        assert dest.getPropertyValue("IsPageNumberVisible") is True
+        assert dest.getPropertyValue("Visible") is False
+        assert dest.getPropertyValue("IsBackgroundVisible") is False
+        assert dest.getPropertyValue("IsBackgroundObjectsVisible") is False
+        assert dest.getPropertyValue("TransitionType") == 1
+        assert dest.getPropertyValue("TransitionSubtype") == 2
+        assert dest.getPropertyValue("TransitionDirection") is False
+        assert dest.getPropertyValue("TransitionFadeColor") == 0x123456
+        assert dest.getPropertyValue("HighResDuration") == 2.5
+        assert dest.getPropertyValue("LoopSound") is True
+        first = pages.getByIndex(0)
+        assert _page_comments(first) == []
+        assert first.getPropertyValue("FooterText") == ""
+        assert first.getPropertyValue("Visible") is True
+        assert first.getPropertyValue("IsBackgroundVisible") is True
+        assert first.getPropertyValue("IsBackgroundObjectsVisible") is True
+        assert first.getPropertyValue("TransitionFadeColor") == 0
+        assert first.getPropertyValue("LoopSound") is False
 
-    # Also pin fallback refusal for animations on Impress.
-    _add_shape_animation(ctx, doc, pages.getByIndex(0))
-    refused = False
-    with patch.object(bridge, "_try_native_move", return_value=False):
-        try:
-            bridge.move_slide(0, 1)
-        except SlideMoveUnsupportedError as exc:
-            refused = "animations" in str(exc)
-    assert refused, "fallback must refuse moving a slide with animations"
+        # Also pin fallback refusal for animations on Impress.
+        _add_shape_animation(ctx, doc, pages.getByIndex(0))
+        refused = False
+        with patch.object(bridge, "_try_native_move", return_value=False):
+            try:
+                bridge.move_slide(0, 1)
+            except SlideMoveUnsupportedError as exc:
+                refused = "animations" in str(exc)
+        assert refused, "fallback must refuse moving a slide with animations"
 
 
 @native_test
-@with_native_doc("draw")
-def test_draw_fallback_carries_comments_and_refuses_background(ctx, doc):
+def test_draw_fallback_carries_comments_and_refuses_background(ctx):
     """Headless Draw uses fallback: comments move along, while a custom background refuses the move."""
-    pages = doc.getDrawPages()
-    pages.insertNewByIndex(0)
-    p0 = pages.getByIndex(0)
-    p0.Name = "One"
-    pages.getByIndex(1).Name = "Two"
-    _add_comment(p0, "Dana", "Draw comment")
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
+        pages = doc.getDrawPages()
+        pages.insertNewByIndex(0)
+        p0 = pages.getByIndex(0)
+        p0.Name = "One"
+        pages.getByIndex(1).Name = "Two"
+        _add_comment(ctx, p0, "Dana", "Draw comment")
 
-    moved = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1}, doc_type="draw")
-    moved_data = moved if isinstance(moved, dict) else json.loads(moved)
-    assert moved_data.get("status") == "ok", moved_data
-    assert _page_comments(pages.getByIndex(1)) == [("Dana", (2026, 12, 25, 10, 15), "Draw comment")]
-    assert _page_comments(pages.getByIndex(0)) == []
+        moved = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 0, "to_page": 1}, doc_type="draw")
+        moved_data = moved if isinstance(moved, dict) else json.loads(moved)
+        assert moved_data.get("status") == "ok", moved_data
+        assert _page_comments(pages.getByIndex(1)) == [("Dana", (2026, 12, 25, 10, 15), "Draw comment")]
+        assert _page_comments(pages.getByIndex(0)) == []
 
-    _set_solid_bg(doc, pages.getByIndex(1), 0x0088FF)
-    refused = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 1, "to_page": 0}, doc_type="draw")
-    refused_data = refused if isinstance(refused, dict) else json.loads(refused)
-    assert refused_data.get("status") == "error", refused_data
-    assert "background" in (refused_data.get("message") or "").lower(), refused_data
-    assert "pane" in (refused_data.get("message") or "").lower(), refused_data
-    assert _names(pages) == ["Two", "One"]
-    assert _bg_color(pages.getByIndex(1)) == 0x0088FF
+        _set_solid_bg(doc, pages.getByIndex(1), 0x0088FF)
+        refused = TestingFactory.execute_tool(doc, ctx, "slide_move", {"from_page": 1, "to_page": 0}, doc_type="draw")
+        refused_data = refused if isinstance(refused, dict) else json.loads(refused)
+        assert refused_data.get("status") == "error", refused_data
+        assert "background" in (refused_data.get("message") or "").lower(), refused_data
+        assert "pane" in (refused_data.get("message") or "").lower(), refused_data
+        assert _names(pages) == ["Two", "One"]
+        assert _bg_color(pages.getByIndex(1)) == 0x0088FF
 
 
 @native_test
@@ -859,3 +868,226 @@ def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
         um.redo()
         assert pages.getCount() == 2
         _assert_fresh(pages.getByIndex(1))
+
+
+@native_test
+def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_single_undo(ctx):
+    """Moving a Draw page made by slide_duplicate keeps shapes (including lines/polygons/measure), table, one comment, and one undo step."""
+    with guard_page_comment_mutations(ctx), guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
+        pages = doc.getDrawPages()
+        p0 = pages.getByIndex(0)
+        p0.Name = "Source"
+
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        rect.setPosition(Point(2000, 3000))
+        rect.setSize(Size(3000, 2000))
+        p0.add(rect)
+        rect.Name = "Box30x20"
+
+        rot = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        rot.setPosition(Point(7000, 3000))
+        rot.setSize(Size(4000, 2000))
+        p0.add(rot)
+        rot.Name = "Tilted"
+        rot.setPropertyValue("RotateAngle", 4500)
+
+        line = doc.createInstance("com.sun.star.drawing.LineShape")
+        line.setPosition(Point(1000, 1000))
+        line.setSize(Size(5000, 2500))
+        p0.add(line)
+        line.Name = "DiagLine"
+
+        rline = doc.createInstance("com.sun.star.drawing.LineShape")
+        rline.setPosition(Point(1000, 15000))
+        rline.setSize(Size(5000, 2500))
+        p0.add(rline)
+        rline.Name = "RotLine"
+        rline.setPropertyValue("RotateAngle", 2000)
+
+        poly = doc.createInstance("com.sun.star.drawing.PolyPolygonShape")
+        p0.add(poly)
+        poly.Name = "Triangle"
+        uno.invoke(
+            poly,
+            "setPropertyValue",
+            ("PolyPolygon", uno.Any("[][]com.sun.star.awt.Point", ((Point(4000, 4000), Point(9000, 4000), Point(6500, 8000)),))),
+        )
+
+        pline = doc.createInstance("com.sun.star.drawing.PolyLineShape")
+        p0.add(pline)
+        pline.Name = "ZigZag"
+        uno.invoke(
+            pline,
+            "setPropertyValue",
+            (
+                "PolyPolygon",
+                uno.Any(
+                    "[][]com.sun.star.awt.Point",
+                    ((Point(11000, 6000), Point(13000, 8000), Point(15000, 6500), Point(17000, 9500)),),
+                ),
+            ),
+        )
+
+        measure = doc.createInstance("com.sun.star.drawing.MeasureShape")
+        p0.add(measure)
+        measure.Name = "DimLine"
+        measure.setPropertyValue("StartPosition", Point(14000, 13000))
+        measure.setPropertyValue("EndPosition", Point(19000, 14500))
+
+        tbl_res = _exec(
+            doc,
+            ctx,
+            "table_insert",
+            {"page": 0, "rows": 2, "columns": 2, "x": 2000, "y": 8000, "width": 12000, "height": 5000},
+            doc_type="draw",
+        )
+        assert tbl_res.get("status") == "ok", tbl_res
+        comm_res = _exec(
+            doc,
+            ctx,
+            "page_comment_add",
+            {"page": 0, "author": "Dana", "text": "Check page geometry"},
+            doc_type="draw",
+        )
+        assert comm_res.get("status") == "ok", comm_res
+
+        # Duplicate page 0 so every shape on page 1 comes from duplicate() (mxCreatedObj == nullptr).
+        dup_res = _exec(doc, ctx, "slide_duplicate", {"page": 0}, doc_type="draw")
+        assert dup_res.get("status") == "ok", dup_res
+        pages.getByIndex(1).Name = "Duplicated"
+        add_res = _exec(doc, ctx, "slide_add", {"activate": False}, doc_type="draw")
+        assert add_res.get("status") == "ok", add_res
+        pages.getByIndex(2).Name = "Target"
+
+        def _page_geometry(page):
+            items = []
+            ann_pins = 0
+            for idx in range(int(page.getCount())):
+                shp = page.getByIndex(idx)
+                stype = str(shp.getShapeType() or "")
+                if stype == "com.sun.star.drawing.AnnotationShape":
+                    ann_pins += 1
+                    continue
+                pos = shp.getPosition()
+                sz = shp.getSize()
+                angle = shp.getPropertyValue("RotateAngle") if shp.getPropertySetInfo().hasPropertyByName("RotateAngle") else None
+                items.append((stype, shp.Name, (pos.X, pos.Y), (sz.Width, sz.Height), angle))
+            anns = [(a.Author, a.TextRange.getString()) for a in iter_page_annotations(page)]
+            return items, anns, ann_pins
+
+        before_items, before_anns, _before_pins = _page_geometry(pages.getByIndex(1))
+        assert len(before_items) == 8, before_items
+        assert before_anns == [("Dana", "Check page geometry")]
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        moved = _exec(doc, ctx, "slide_move", {"from_page": 1, "to_page": 2}, doc_type="draw")
+        assert moved.get("status") == "ok", moved
+        assert _names(pages) == ["Source", "Target", "Duplicated"]
+
+        after_items, after_anns, after_pins = _page_geometry(pages.getByIndex(2))
+        assert after_items == before_items, f"moved geometry changed:\nbefore={before_items}\nafter={after_items}"
+        assert after_anns == [("Dana", "Check page geometry")]
+        assert after_pins <= 1, f"expected at most 1 comment pin, got {after_pins}"
+        # Old slot must have neither shapes nor comments left behind.
+        old_items, old_anns, old_pins = _page_geometry(pages.getByIndex(1))
+        assert old_items == [] and old_anns == [] and old_pins == 0
+
+        titles = tuple(um.getAllUndoActionTitles() or ())
+        assert len(titles) == 1, f"expected 1 undo step, got {titles!r}"
+
+        um.undo()
+        assert _names(pages) == ["Source", "Duplicated", "Target"]
+        undone_items, undone_anns, _undone_pins = _page_geometry(pages.getByIndex(1))
+        assert undone_items == before_items
+        assert undone_anns == [("Dana", "Check page geometry")]
+
+
+@native_test
+def test_draw_slide_add_front_keeps_line_size(ctx):
+    """Inserting a page at index 0 in Draw keeps a line's size on the shifted page even with a fresh UNO wrapper."""
+    with open_draw_doc(ctx, "draw") as doc:
+        pages = doc.getDrawPages()
+        p0 = pages.getByIndex(0)
+        p0.Name = "Original"
+        line = doc.createInstance("com.sun.star.drawing.LineShape")
+        line.setPosition(Point(1000, 1000))
+        line.setSize(Size(5000, 2500))
+        p0.add(line)
+        line.Name = "FrontLine"
+        del line
+        gc.collect()
+
+        added = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False}, doc_type="draw")
+        assert added.get("status") == "ok", added
+        assert int(pages.getCount()) == 2
+        shifted = pages.getByIndex(1)
+        assert shifted.Name == "Original"
+        assert int(shifted.getCount()) == 1
+        moved_line = shifted.getByIndex(0)
+        pos, sz = moved_line.getPosition(), moved_line.getSize()
+        assert (pos.X, pos.Y) == (1000, 1000)
+        assert (sz.Width, sz.Height) == (5000, 2500)
+
+
+@native_test
+def test_impress_fallback_move_keeps_picture_hand_moved_title_and_auto_placeholder_link(ctx):
+    """Impress fallback move across layouts keeps hand-moved titles, pictures, and auto placeholder dependence."""
+    from plugin.draw.bridge import DrawBridge
+
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        assert _exec(doc, ctx, "slide_set_layout", {"page": 0, "layout": "text"}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 0, "role": "title", "text": "Moved Title"}).get("status") == "ok"
+        p0 = pages.getByIndex(0)
+        p0.Name = "PicSlide"
+        title = p0.getByIndex(0)
+        title.setPosition(Point(5000, 6000))
+        title.setSize(Size(10000, 2000))
+        p0.remove(p0.getByIndex(1))
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        p0.add(pic)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+        pic.setPosition(Point(3000, 7000))
+        pic.setSize(Size(4000, 3000))
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "blank", "activate": False}).get("status") == "ok"
+        pages.getByIndex(1).Name = "BlankSlide"
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "text", "activate": False}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 2, "role": "body", "text": "Auto Body"}).get("status") == "ok"
+        pages.getByIndex(2).Name = "AutoSlide"
+
+        assert p0.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(2).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True
+
+        def _box(shape):
+            pos, sz = shape.getPosition(), shape.getSize()
+            return ((pos.X, pos.Y), (sz.Width, sz.Height))
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        bridge = DrawBridge(doc, ctx=ctx)
+        with patch.object(bridge, "_try_native_move", return_value=False):
+            assert bridge.move_slide(0, 2) is True
+
+        assert _names(pages) == ["BlankSlide", "AutoSlide", "PicSlide"]
+        moved_pic_slide = pages.getByIndex(2)
+        assert int(moved_pic_slide.getCount()) == 2
+        assert _box(moved_pic_slide.getByIndex(0)) == ((5000, 6000), (10000, 2000))
+        assert moved_pic_slide.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert _box(moved_pic_slide.getByIndex(1)) == ((3000, 7000), (4000, 3000))
+        assert moved_pic_slide.getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(1).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True
+
+        um.undo()
+        assert _names(pages) == ["PicSlide", "BlankSlide", "AutoSlide"]
+        undone_pic_slide = pages.getByIndex(0)
+        assert int(undone_pic_slide.getCount()) == 2
+        assert _box(undone_pic_slide.getByIndex(0)) == ((5000, 6000), (10000, 2000))
+        assert undone_pic_slide.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert _box(undone_pic_slide.getByIndex(1)) == ((3000, 7000), (4000, 3000))
+        assert undone_pic_slide.getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(2).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True

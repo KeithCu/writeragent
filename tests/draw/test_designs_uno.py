@@ -5,13 +5,32 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 
+import uno
+from com.sun.star.awt import Point, Size
+
+from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shapes
+from tests.edit_checks.impress import open_draw_doc
 try:
-    from plugin.tests.testing_utils import TestingFactory, with_native_doc  # ty: ignore[unresolved-import]
+    from plugin.tests.testing_utils import (  # ty: ignore[unresolved-import]
+        TestingFactory,
+        close_draw_family_doc,
+        logo_32_path,
+        settle_after_draw_family_close,
+        with_native_doc,
+    )
 except ImportError:
-    from tests.testing_utils import TestingFactory, with_native_doc
+    from tests.testing_utils import (
+        TestingFactory,
+        close_draw_family_doc,
+        logo_32_path,
+        settle_after_draw_family_close,
+        with_native_doc,
+    )
 
 
 def _exec(doc, ctx, name, args, doc_type="impress"):
@@ -318,3 +337,116 @@ def test_apply_design_growing_liberty_fallback(ctx, doc):
     assert any("no master name matched" in str(w) for w in warnings), out
     applied = str(out.get("applied_master") or "").lower()
     assert "growing" in applied and "liberty" in applied, out
+
+
+@native_test
+def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_moved(ctx):
+    """design_apply and slide_set_master move auto placeholders to match reopen while keeping hand-moved and blank slides."""
+    with open_draw_doc(ctx, "impress") as doc:
+        listed = _exec(doc, ctx, "design_list", {})
+        available = {d["id"]: d for d in (listed.get("designs") or [])}
+        design_id = next((k for k in ("blue_curve", "beehive", "sunset") if k in available), None)
+        assert design_id is not None, available
+
+        pages = doc.getDrawPages()
+        assert _exec(doc, ctx, "slide_set_layout", {"page": 0, "layout": "title"}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 0, "role": "title", "text": "Cover Title"}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 0, "role": "subtitle", "text": "Cover Sub"}).get("status") == "ok"
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "text", "activate": False}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 1, "role": "title", "text": "Hand Moved"}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 1, "role": "body", "text": "Keep Body"}).get("status") == "ok"
+        p1 = pages.getByIndex(1)
+        hand_pos = Point(5000, 6000)
+        hand_size = Size(10000, 2000)
+        title_shp = p1.getByIndex(0)
+        title_shp.setPosition(hand_pos)
+        title_shp.setSize(hand_size)
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "blank", "activate": False}).get("status") == "ok"
+        p2 = pages.getByIndex(2)
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        rect.setPosition(Point(2000, 2000))
+        rect.setSize(Size(4000, 3000))
+        p2.add(rect)
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "text", "activate": False}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 3, "role": "title", "text": "Body Deleted"}).get("status") == "ok"
+        p3 = pages.getByIndex(3)
+        p3.remove(p3.getByIndex(1))
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        p3.add(pic)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+        pic.setPosition(Point(3000, 7000))
+        pic.setSize(Size(4000, 3000))
+
+        def _boxes(page):
+            rows = []
+            for i in range(int(page.getCount())):
+                shp = page.getByIndex(i)
+                pos = shp.getPosition()
+                sz = shp.getSize()
+                rows.append((
+                    str(shp.getShapeType() or "").rsplit(".", 1)[-1],
+                    (pos.X, pos.Y),
+                    (sz.Width, sz.Height),
+                    shp.getString() if hasattr(shp, "getString") else "",
+                ))
+            return rows
+
+        before_s0 = _boxes(pages.getByIndex(0))
+        before_s3 = _boxes(pages.getByIndex(3))
+        default_master_name = str(pages.getByIndex(0).MasterPage.Name or "")
+        um = doc.getUndoManager()
+        um.clear()
+
+        out = _exec(doc, ctx, "design_apply", {"design": design_id})
+        assert out.get("status") == "ok", out
+        assert tuple(um.getAllUndoActionTitles() or ()) == ()
+
+        after_s0 = _boxes(pages.getByIndex(0))
+        after_s1 = _boxes(pages.getByIndex(1))
+        after_s2 = _boxes(pages.getByIndex(2))
+        after_s3 = _boxes(pages.getByIndex(3))
+
+        # Slide 0 title moved from Default's placement; slide 1 hand-moved title stayed;
+        # slide 2 blank stayed intact; slide 3 title moved while its picture stayed and deleted body stayed absent.
+        assert after_s0[0][1:3] != before_s0[0][1:3], f"title did not move on design_apply: {after_s0}"
+        assert after_s1[0][1:3] == ((5000, 6000), (10000, 2000)), after_s1
+        assert after_s1[0][3] == "Hand Moved" and after_s1[1][3] == "Keep Body"
+        assert after_s2 == [("RectangleShape", (2000, 2000), (4000, 3000), "")]
+        assert len(after_s3) == 2 and after_s3[0][3] == "Body Deleted", after_s3
+        assert after_s3[0][1:3] != before_s3[0][1:3], f"slide 3 title did not move on design_apply: {after_s3}"
+        assert after_s3[1] == ("GraphicObjectShape", (3000, 7000), (4000, 3000), ""), after_s3
+        assert pages.getByIndex(3).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
+
+        # Live placeholder placement must match saving and reopening the .odp.
+        with tempfile.TemporaryDirectory() as td:
+            url = uno.systemPathToFileUrl(os.path.join(td, "designed.odp"))
+            doc.storeToURL(url, (create_property_value("FilterName", "impress8"),))
+            desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            reopened = desktop.loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
+            try:
+                rpages = reopened.getDrawPages()
+                assert _boxes(rpages.getByIndex(0)) == after_s0
+                assert _boxes(rpages.getByIndex(1)) == after_s1
+                assert _boxes(rpages.getByIndex(2)) == after_s2
+                assert _boxes(rpages.getByIndex(3)) == after_s3
+            finally:
+                close_draw_family_doc(reopened)
+                settle_after_draw_family_close()
+
+        # slide_set_master back to Default moves slide 0's and slide 3's titles back,
+        # keeps slide 3's picture intact, and leaves no stray delete-placeholder undo.
+        um.clear()
+        back0 = _exec(doc, ctx, "slide_set_master", {"page": 0, "master": default_master_name})
+        assert back0.get("status") == "ok", back0
+        assert _boxes(pages.getByIndex(0))[0][1:3] == before_s0[0][1:3]
+
+        back3 = _exec(doc, ctx, "slide_set_master", {"page": 3, "master": default_master_name})
+        assert back3.get("status") == "ok", back3
+        assert tuple(um.getAllUndoActionTitles() or ()) == ()
+        after_back3 = _boxes(pages.getByIndex(3))
+        assert len(after_back3) == 2, after_back3
+        assert after_back3[0][1:3] == before_s3[0][1:3], after_back3
+        assert after_back3[1] == ("GraphicObjectShape", (3000, 7000), (4000, 3000), ""), after_back3

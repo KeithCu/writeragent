@@ -465,7 +465,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
     ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
     ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
-    ("design_apply", "save"): "design_apply updates master placeholder geometry that only takes effect after .odp reload",
     ("design_apply_twice", "undo"): "design_apply reapply undo restores the removed master beside the new one",
     ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
     ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
@@ -477,9 +476,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
         "LibreOffice .pptx export omits the footer placeholder when hidden "
         "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
     ),
-    ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
-    ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
-    ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
@@ -516,16 +512,7 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_start", "neighbours"): "slide_add page=0 drops page 0 comments and collapses page 0 shape geometry",
     ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
-    ("slide_move_later", "landed"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_later", "neighbours"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_later", "undo"): "slide_move leaves 20 separate undo steps instead of one compound step",
-    ("slide_move_later", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
-    ("slide_move_earlier", "landed"): "slide_move leaves page comments behind and resets table geometry",
-    ("slide_move_earlier", "neighbours"): "slide_move leaves page comments behind on the old slot",
-    ("slide_move_earlier", "undo"): "slide_move leaves 16 separate undo steps instead of one compound step",
-    ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
