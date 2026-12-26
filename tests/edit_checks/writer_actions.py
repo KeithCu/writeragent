@@ -1387,6 +1387,22 @@ def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> C
     )
 
 
+def _without_color(props: Any) -> dict[str, Any]:
+    return {k: v for k, v in dict(props).items() if k not in ("CharColor", "CharColorTheme")}
+
+
+def _runs_without_color(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return _merge_text_runs(
+        [("text", tuple(_without_color(run[1]).items()), run[2]) if run[0] == "text" else run for run in runs]
+    )
+
+
+def _styles_without_paragraph_color(snap: WriterSnap) -> dict[str, Any]:
+    """Style part without paragraph-style colors, which child styles inherit from the edited style."""
+    styles = snap["parts"]["styles"]
+    return {**styles, "ParagraphStyles": {name: _without_color(props) for name, props in styles["ParagraphStyles"].items()}}
+
+
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     para_styles = view["parts"]["styles"]["ParagraphStyles"]
     candidates = [
@@ -1410,12 +1426,16 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             return False
         if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
             return False
+        if _styles_without_paragraph_color(after) != _styles_without_paragraph_color(before):
+            return False
         for idx in affected_idxs:
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
             before_para = before["body"][idx]
             after_para = after["body"][idx]
             if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+                return False
+            if _runs_without_color(after_para["runs"]) != _runs_without_color(before_para["runs"]):
                 return False
             for run in after_para["runs"]:
                 if run[0] == "text" and run[2].strip():

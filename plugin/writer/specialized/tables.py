@@ -27,7 +27,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.draw import tables as draw_tables
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
-from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, uno_read
+from plugin.framework.errors import ToolExecutionError, append_warnings, format_error_payload, is_disposal, make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import resolve_uno_context
@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import TableFormulaRefresh, band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -929,7 +929,10 @@ class ManageTableStructure(ToolWriterTableBase):
         "Cannot delete the last remaining row or column. "
         "A Writer column index counts the cells of the first row. An insert shifts later indexes at once, "
         "also while changes are recorded; a tracked delete shifts nothing until the user accepts it. "
-        "Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes."
+        "Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes. "
+        "After an untracked delete, a formula range whose first or last cell went ends at the nearest remaining cell; "
+        "a formula that named the deleted cell alone is left as an error and named in a warning. "
+        "A row or column inserted immediately after a sum range is not part of that sum; the answer notes it."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
@@ -1008,6 +1011,7 @@ class ManageTableStructure(ToolWriterTableBase):
                     return self._tool_error(refusal, code="COLUMN_HAS_SPANNING_CELL")
             uno_ctx = resolve_uno_context(ctx)
             struck_before: int | None = None
+            formula_warnings: list[str] = []
             if insert:
                 # While recording, SwTable::InsertRow_ (sw/source/core/doc/tblrwcl.cxx) and NewInsertCol
                 # (sw/source/core/table/swnewtable.cxx) record the new band as a tracked insertion,
@@ -1016,11 +1020,18 @@ class ManageTableStructure(ToolWriterTableBase):
             else:
                 band_cells = [table.getCellByName(n) for n in band_names]
                 struck_before = struck_delete_count(ctx.doc, band_cells)
+                # Rewrite a range that will lose an end before the delete: LibreOffice
+                # writes '?' when that end box is gone (SwTableFormula::PtrToBoxNms,
+                # sw/source/core/fields/cellfml.cxx). Tracked deletes leave the band
+                # in place, so formulas stay valid until Accept.
 
                 def _apply() -> bool:
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
+                    formula_state = prepare_formulas_for_band_delete(
+                        ctx.doc, table, name, axis_arg, band_names
+                    )
                     edit_table_band(band, action, idx, axis_arg)
                     # removeByIndex ignores the outcome of SwDoc::DeleteRow/DeleteCol, and a
                     # protected cell merged from above is not in the band's names but may still block.
@@ -1032,6 +1043,7 @@ class ManageTableStructure(ToolWriterTableBase):
                             % axis_arg,
                             code="TABLE_BAND_NOT_DELETED",
                         )
+                    formula_warnings.extend(warnings_after_band_delete(formula_state, axis_arg))
                     return False
 
                 undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
@@ -1050,6 +1062,10 @@ class ManageTableStructure(ToolWriterTableBase):
                     % label
                 )
                 flag_tracked(result)
+            if insert:
+                append_warnings(result, band_insert_formula_notes(ctx.doc, table, name, axis_arg, idx))
+            elif formula_warnings:
+                append_warnings(result, formula_warnings)
             return result
         except ValueError as ve:
             return self._tool_error(str(ve))

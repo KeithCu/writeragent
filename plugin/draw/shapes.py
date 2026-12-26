@@ -326,6 +326,11 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
     conn.getPropertyValue("BoundRect")
 
 
+def _edit_moves_shape(kwargs: dict[str, Any]) -> bool:
+    """True when an edit's arguments change the shape's position, size, points or rotation."""
+    return any(kwargs.get(key) is not None for key in ("x", "y", "width", "height", "points", "rotation_angle"))
+
+
 def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any]) -> None:
     """Re-sync any Writer connectors on *page* attached to one of *moved_shapes* or a shape inside a moved group."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
@@ -1604,7 +1609,7 @@ def _execute_upsert_shape(
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
         writer = is_writer(ctx.doc)
-        if writer and (has_pos or has_size or "points" in kwargs or kwargs.get("rotation_angle") is not None):
+        if writer and _edit_moves_shape(kwargs):
             _resync_writer_connectors_for(ctx.doc, page, [shape])
 
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}
@@ -2361,7 +2366,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         created_shapes.append((shape_obj, res["name"]))
                     else:
                         _addr, edited, _parent, _err = find_shape_on_page(page, index=idx_val)
-                        edited_shapes.append((edited, res["name"]))
+                        if _edit_moves_shape(item):
+                            edited_shapes.append((edited, res["name"]))
                         # Keep dotted group-child addresses out of tracked_entries, which
                         # overwrites entry["index"] with a page-level ZOrder after the batch.
                         shape_obj = edited if isinstance(idx_val, int) else None
