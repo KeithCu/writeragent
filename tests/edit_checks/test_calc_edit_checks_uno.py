@@ -78,9 +78,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         for addr in ("J3", "K3", "J4", "K4")
     ),
     ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_all", "save"): tuple(
-        f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
-    ),
     ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
@@ -92,7 +89,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         "by_sheet.Sales.cells.E2.",
         "by_sheet.Costs.cells.D1.",
     ),
-    ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
