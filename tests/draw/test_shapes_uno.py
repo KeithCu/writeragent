@@ -3710,3 +3710,422 @@ def test_writer_batch_sync_error_preserves_item_failure_details_uno(ctx, doc):
     assert res["status"] == "error", res
     assert res["details"]["item"] == 1, res
     assert res["details"]["applied_edits"] == ["B"], res
+
+
+def _make_three_page_header_doc(doc, *, footer: bool = False):
+    """Turn *doc* into a 3-page Writer doc with HeaderIsOn (and optional FooterIsOn)."""
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1 body", False)
+    for page_no in (2, 3):
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("BreakType", PAGE_BEFORE)
+        text.insertString(cur, f"Page {page_no} body", False)
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    if footer:
+        style.setPropertyValue("FooterIsOn", True)
+    return style
+
+
+def _flush_pages(doc):
+    ctrl = doc.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+
+
+def _named_draw_shapes(doc, name):
+    _flush_pages(doc)
+    dp = doc.getDrawPage()
+    return [(i, dp.getByIndex(i)) for i in range(dp.getCount()) if dp.getByIndex(i).Name == name]
+
+
+def _assert_all_copies_size(doc, name, expected_w, expected_h, *, tol=25, expected_count=3, label=""):
+    matches = _named_draw_shapes(doc, name)
+    assert len(matches) == expected_count, f"{label}: expected {expected_count} copies of {name!r}, got {len(matches)}"
+    for idx, shp in matches:
+        sz = shp.getSize()
+        assert abs(int(sz.Width) - expected_w) <= tol and abs(int(sz.Height) - expected_h) <= tol, (
+            f"{label}: {name!r}[{idx}] size={sz.Width}x{sz.Height}, expected ~{expected_w}x{expected_h}"
+        )
+
+
+def _assert_roundtrip_state(ctx, doc, check_fn, *, label=""):
+    for ext, filt in ((".odt", "writer8"), (".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, ext, filt)
+        try:
+            check_fn(reloaded, f"{label} {ext}")
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+def _make_header_line_and_textbox(doc, *, with_word_box: bool = False):
+    style = _make_three_page_header_doc(doc, footer=with_word_box)
+    ht = style.getPropertyValue("HeaderText")
+
+    line = doc.createInstance("com.sun.star.drawing.LineShape")
+    line.setSize(Size(8000, 10))
+    line.Name = "HL"
+    ht.insertTextContent(ht.getStart(), line, False)
+
+    tbox = doc.createInstance("com.sun.star.drawing.TextShape")
+    tbox.setSize(Size(4000, 1000))
+    tbox.Name = "HT"
+    tbox.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), tbox, False)
+    tbox.setString("Header Text")
+
+    if with_word_box:
+        ft = style.getPropertyValue("FooterText")
+        ftbox = doc.createInstance("com.sun.star.drawing.CustomShape")
+        ftbox.setSize(Size(4000, 1000))
+        ftbox.Name = "FT"
+        ftbox.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        ft.insertTextContent(ft.getStart(), ftbox, False)
+        ftbox.setPropertyValue("TextBox", True)
+        ftbox.getPropertyValue("TextBoxContent").setString("Footer Box")
+
+    _flush_pages(doc)
+    return style
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_header_line_and_textbox_edit_and_delete_uno(ctx, doc):
+    """3-page header line & text box: edit size/points/text & delete via first index, last index, and name."""
+    _make_header_line_and_textbox(doc, with_word_box=True)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    delete = DeleteShape()
+    um = doc.getUndoManager()
+
+    def _ref_kwargs(name, mode):
+        slots = [i for i, _s in _named_draw_shapes(doc, name)]
+        assert len(slots) == 3, f"{name}: expected 3 page copies, got {slots}"
+        if mode == "first":
+            return {"index": slots[0]}, slots[-1]
+        if mode == "last":
+            return {"index": slots[-1]}, slots[-1]
+        return {"name": name}, slots[-1]
+
+    # 1. Line edit size (width) by first index, last index, and name (exact crash repro on index=0).
+    for mode, target_w in (("last", 5000), ("first", 4000), ("name", 3500)):
+        ref, master_idx = _ref_kwargs("HL", mode)
+        res = upsert.execute(tctx, action="edit", **ref, width=target_w)
+        assert res["status"] == "ok", f"HL width {mode}: {res}"
+        assert res["index"] == master_idx, f"HL width {mode}: {res}"
+        _assert_all_copies_size(doc, "HL", target_w, 10, label=f"HL width live {mode}")
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx, doc, lambda d, lbl, w=target_w: _assert_all_copies_size(d, "HL", w, 10, label=lbl), label="HL width"
+            )
+
+    # 2. Line edit points by last index, first index, and name.
+    for mode, pts, exp_w, exp_h in (
+        ("last", [[0, 0], [3200, 400]], 3200, 400),
+        ("first", [[0, 0], [2800, 600]], 2800, 600),
+        ("name", [[0, 0], [2400, 500]], 2400, 500),
+    ):
+        ref, master_idx = _ref_kwargs("HL", mode)
+        res = upsert.execute(tctx, action="edit", **ref, points=pts)
+        assert res["status"] == "ok", f"HL points {mode}: {res}"
+        assert res["index"] == master_idx, f"HL points {mode}: {res}"
+        _assert_all_copies_size(doc, "HL", exp_w, exp_h, label=f"HL points live {mode}")
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx, doc, lambda d, lbl, w=exp_w, h=exp_h: _assert_all_copies_size(d, "HL", w, h, label=lbl), label="HL points"
+            )
+
+    # 3. Header TextShape: edit size and text by last index, first index, and name.
+    for mode, new_w, new_h, new_text in (
+        ("last", 5200, 1200, "Last Header"),
+        ("first", 4800, 1100, "First Header"),
+        ("name", 4400, 900, "Named Header"),
+    ):
+        ref, master_idx = _ref_kwargs("HT", mode)
+        res = upsert.execute(tctx, action="edit", **ref, width=new_w, height=new_h, text=new_text)
+        assert res["status"] == "ok", f"HT edit {mode}: {res}"
+        assert res["index"] == master_idx, f"HT edit {mode}: {res}"
+        _assert_all_copies_size(doc, "HT", new_w, new_h, label=f"HT edit live {mode}")
+        assert _named_draw_shapes(doc, "HT")[-1][1].getString() == new_text
+        if mode == "first":
+            def _check_ht(d, lbl, w=new_w, h=new_h, txt=new_text):
+                _assert_all_copies_size(d, "HT", w, h, label=lbl)
+                assert _named_draw_shapes(d, "HT")[-1][1].getString() == txt, lbl
+
+            _assert_roundtrip_state(ctx, doc, _check_ht, label="HT edit")
+
+    # 4. Footer Word text box (CustomShape with TextBox=True): edit text by last, first, and name + Undo parity.
+    for mode, new_text in (("last", "Footer Last"), ("first", "Footer First"), ("name", "Footer Named")):
+        before_text = _named_draw_shapes(doc, "FT")[-1][1].getString()
+        ref, master_idx = _ref_kwargs("FT", mode)
+        res = upsert.execute(tctx, action="edit", **ref, text=new_text)
+        assert res["status"] == "ok", f"FT text {mode}: {res}"
+        assert res["index"] == master_idx, f"FT text {mode}: {res}"
+        assert _named_draw_shapes(doc, "FT")[-1][1].getString() == new_text
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx,
+                doc,
+                lambda d, lbl, txt=new_text: _assert_named_master_text(d, "FT", txt, lbl),
+                label="FT text",
+            )
+        # One Undo reverts the Word text box text edit to its prior state for every lookup mode.
+        um.undo()
+        _flush_pages(doc)
+        assert _named_draw_shapes(doc, "FT")[-1][1].getString() == before_text, f"FT undo {mode}"
+
+    # 5. Delete header line, header TextShape, and footer Word text box by first, last, and name + Undo + roundtrip.
+    for shape_name in ("HL", "HT", "FT"):
+        for mode in ("last", "first", "name"):
+            ref, _master_idx = _ref_kwargs(shape_name, mode)
+            res = delete.execute(tctx, **ref)
+            assert res["status"] == "ok", f"delete {shape_name} {mode}: {res}"
+            assert _named_draw_shapes(doc, shape_name) == [], f"delete {shape_name} {mode} left copies"
+            if mode == "first":
+                _assert_roundtrip_state(
+                    ctx,
+                    doc,
+                    lambda d, lbl, n=shape_name: _assert_named_absent(d, n, lbl),
+                    label=f"delete {shape_name}",
+                )
+            um.undo()
+            _flush_pages(doc)
+            assert len(_named_draw_shapes(doc, shape_name)) == 3, f"undo delete {shape_name} {mode}"
+
+
+def _assert_named_master_text(doc, name, expected, label):
+    matches = _named_draw_shapes(doc, name)
+    assert len(matches) == 3, f"{label}: expected 3 copies of {name!r}, got {len(matches)}"
+    assert matches[-1][1].getString() == expected, f"{label}: {name!r} text={matches[-1][1].getString()!r}"
+
+
+def _assert_named_absent(doc, name, label):
+    assert _named_draw_shapes(doc, name) == [], f"{label}: {name!r} returned after reopen"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
+    """Verify summary/count/page_get_objects, same-name ambiguity, align/group/connect, and watermark delete."""
+    from plugin.writer.structural import GetPageObjects
+    from plugin.writer.watermark import PageSetWatermark
+
+    style = _make_header_line_and_textbox(doc, with_word_box=True)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    hl_master = _named_draw_shapes(doc, "HL")[-1][0]
+    ht_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ft_master = _named_draw_shapes(doc, "FT")[-1][0]
+
+    # shape_count reports 3 real shapes (not 9 page copies).
+    cnt = ShapeCount().execute(tctx)
+    assert cnt["status"] == "ok" and cnt["count"] == 3, cnt
+    cnt_h = ShapeCount().execute(tctx, match="H*")
+    assert cnt_h["status"] == "ok" and cnt_h["count"] == 2, cnt_h
+
+    def _rows(result):
+        return sorted((s["name"], s["index"], s.get("location")) for s in result["shapes"])
+
+    expected_rows = [("FT", ft_master, "footer"), ("HL", hl_master, "header"), ("HT", ht_master, "header")]
+
+    # shape_get_summary reports each shape once with its working index and header/footer location.
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    assert _rows(summary) == expected_rows, summary
+
+    # page_get_objects reports each shape once per page with its working index and location.
+    pgo = GetPageObjects()
+    for pg in (0, 1, 2):
+        res = pgo.execute(tctx, page=pg)
+        assert res["status"] == "ok", res
+        assert _rows(res) == expected_rows, f"page {pg}: {res}"
+
+    # Different first-page header separates page 0 from pages 1 and 2 while keeping working indices.
+    style.setPropertyValue("FirstIsShared", False)
+    ht_first = style.getPropertyValue("HeaderTextFirst")
+    first_line = doc.createInstance("com.sun.star.drawing.LineShape")
+    first_line.setSize(Size(6000, 10))
+    first_line.Name = "HL_FIRST"
+    ht_first.insertTextContent(ht_first.getStart(), first_line, False)
+    _flush_pages(doc)
+
+    hl_master = _named_draw_shapes(doc, "HL")[-1][0]
+    ht_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ft_master = _named_draw_shapes(doc, "FT")[-1][0]
+    first_master = _named_draw_shapes(doc, "HL_FIRST")[-1][0]
+
+    p0_names = {s["name"]: (s["index"], s.get("location")) for s in pgo.execute(tctx, page=0)["shapes"]}
+    p1_names = {s["name"]: (s["index"], s.get("location")) for s in pgo.execute(tctx, page=1)["shapes"]}
+    assert "HL_FIRST" in p0_names and p0_names["HL_FIRST"] == (first_master, "header"), p0_names
+    assert "HL" not in p0_names and "HT" not in p0_names, p0_names
+    assert p1_names["HL"] == (hl_master, "header") and p1_names["HT"] == (ht_master, "header"), p1_names
+    assert "HL_FIRST" not in p1_names, p1_names
+
+    # Restore shared header so all 3 pages share HeaderText again.
+    style.setPropertyValue("FirstIsShared", True)
+    _flush_pages(doc)
+
+    # Two different shapes with the same name in the header are still ambiguous by name, listing only masters.
+    ht = style.getPropertyValue("HeaderText")
+    dup_line = doc.createInstance("com.sun.star.drawing.LineShape")
+    dup_line.setSize(Size(3000, 10))
+    dup_line.Name = "HL"
+    ht.insertTextContent(ht.getStart(), dup_line, False)
+    _flush_pages(doc)
+    ambig = UpsertShape().execute(tctx, action="edit", name="HL", width=2500)
+    assert ambig["status"] == "error" and "Several shapes named 'HL'" in ambig["message"], ambig
+    hl_slots = [i for i, _s in _named_draw_shapes(doc, "HL")]
+    assert len(hl_slots) == 6, hl_slots
+    # Editing the second HL via its first copy index modifies only the second HL, not the first.
+    second_copy_idx = hl_slots[3]
+    res_dup = UpsertShape().execute(tctx, action="edit", index=second_copy_idx, width=2500)
+    assert res_dup["status"] == "ok", res_dup
+    assert DeleteShape().execute(tctx, index=second_copy_idx)["status"] == "ok"
+    _flush_pages(doc)
+    _assert_all_copies_size(doc, "HL", 8000, 10, label="original HL survives")
+
+    # Align, distribute, connect, and group go through the same real-shape lookup (rejecting copy+master duplicate).
+    ht2 = doc.createInstance("com.sun.star.drawing.TextShape")
+    ht2.setSize(Size(2000, 500))
+    ht2.Name = "HT2"
+    ht2.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), ht2, False)
+    ht3 = doc.createInstance("com.sun.star.drawing.TextShape")
+    ht3.setSize(Size(2000, 500))
+    ht3.Name = "HT3"
+    ht3.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), ht3, False)
+    _flush_pages(doc)
+
+    ht_first_copy = _named_draw_shapes(doc, "HT")[0][0]
+    ht_last_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ht2_first_copy = _named_draw_shapes(doc, "HT2")[0][0]
+    ht3_first_copy = _named_draw_shapes(doc, "HT3")[0][0]
+
+    dup_align = AlignShapes().execute(tctx, indices=[ht_first_copy, ht_last_master], alignment="top")
+    assert dup_align["status"] == "error" and "Duplicate" in dup_align["message"], dup_align
+
+    aligned = AlignShapes().execute(tctx, indices=[ht_first_copy, ht2_first_copy], alignment="top")
+    assert aligned["status"] == "ok", aligned
+    assert aligned["indices"] == [ht_last_master, _named_draw_shapes(doc, "HT2")[-1][0]], aligned
+
+    dist = DistributeShapes().execute(tctx, indices=[ht_first_copy, ht2_first_copy, ht3_first_copy], axis="horizontal")
+    assert dist["status"] == "ok", dist
+
+    conn = ConnectShapes().execute(tctx, start=ht_first_copy, end=ht2_first_copy)
+    assert conn["status"] == "ok", conn
+
+    grp = GroupShapes().execute(tctx, indices=[ht2_first_copy, ht3_first_copy], name="HGroup")
+    assert grp["status"] == "ok", grp
+
+    # Watermark: page_set_watermark(text="") removes all page-style watermarks and warns that Undo
+    # will not bring it back; shape_delete via a first copy index removes the active page style's
+    # watermark (all 3 copies, holds after .docx reopen, and Undo restores it). The Undo comes last
+    # because it leaves the restored shape selected, and removing a selected watermark can leave the
+    # .uno:Watermark status disabled.
+    from plugin.writer.watermark import read_watermark
+
+    dp = doc.getDrawPage()
+
+    def _watermark_slots():
+        _flush_pages(doc)
+        return [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]
+
+    wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
+    assert wm_set["status"] == "ok", wm_set
+    assert len(_watermark_slots()) >= 3
+
+    wm_clear = PageSetWatermark().execute(tctx, text="")
+    assert wm_clear["status"] == "ok", wm_clear
+    assert "warning" in wm_clear, wm_clear
+    assert _watermark_slots() == []
+
+    wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
+    assert wm_set["status"] == "ok", wm_set
+    wm_slots = _watermark_slots()
+    wm_before = len(wm_slots)
+    assert wm_before >= 3, wm_slots
+
+    del_wm = DeleteShape().execute(tctx, index=wm_slots[0])
+    assert del_wm["status"] == "ok", del_wm
+    wm_after = _watermark_slots()
+    assert len(wm_after) == wm_before - 3, (wm_before, len(wm_after))
+    assert (read_watermark(ctx, doc) or {}).get("text") == ""
+    reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        assert (read_watermark(ctx, reloaded) or {}).get("text") == ""
+    finally:
+        TestingFactory.close_doc(reloaded)
+        if os.path.exists(path):
+            os.unlink(path)
+    doc.getUndoManager().undo()
+    assert len(_watermark_slots()) == wm_before
+    assert (read_watermark(ctx, doc) or {}).get("text") == "DRAFT"
+
+
+def _insert_in_container(doc, xtext, names, service="com.sun.star.text.ContentControl"):
+    """Anchor as-character CustomShapes in *xtext*'s last paragraph and wrap its text in one *service* object."""
+    cur = xtext.createTextCursor()
+    cur.gotoEnd(False)
+    xtext.insertString(cur, "ab", False)
+    cur.goLeft(1, False)
+    for name in names:
+        shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+        shape.setSize(Size(1000, 500))
+        shape.Name = name
+        shape.setPropertyValue("AnchorType", AS_CHARACTER)
+        xtext.insertTextContent(cur, shape, False)
+    sel = xtext.createTextCursor()
+    sel.gotoEnd(False)
+    sel.gotoStartOfParagraph(True)
+    xtext.insertTextContent(sel, doc.createInstance(service), True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shapes_inside_content_controls_stay_listed_uno(ctx, doc):
+    """Shapes in content controls and metadata are listed once, in a table cell and in a 3-page header."""
+    style = _make_three_page_header_doc(doc)
+    body = doc.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    body.insertTextContent(body.getEnd(), table, False)
+    _insert_in_container(doc, table.getCellByName("A1"), ["CellStamp"])
+    _insert_in_container(doc, table.getCellByName("B1"), ["Twin", "Twin"])
+
+    header = style.getPropertyValue("HeaderText")
+    _insert_in_container(doc, header, ["HeadStamp"])
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    _insert_in_container(doc, header, ["HeadField"], service="com.sun.star.text.textfield.MetadataField")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(3000, 800))
+    frame.setName("HeadFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getEnd(), frame, False)
+    _flush_pages(doc)
+
+    header_names = ("HeadStamp", "HeadField", "HeadFrame")
+    slots = {name: [i for i, _s in _named_draw_shapes(doc, name)] for name in (*header_names, "CellStamp", "Twin")}
+    for name in header_names:
+        assert len(slots[name]) == 3, slots
+    assert len(slots["CellStamp"]) == 1 and len(slots["Twin"]) == 2, slots
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    listed = sorted((r["name"], r["index"]) for r in summary["shapes"])
+    expected = [(name, slots[name][-1]) for name in (*header_names, "CellStamp")]
+    expected += [("Twin", i) for i in slots["Twin"]]
+    assert listed == sorted(expected), (summary, slots)
+    assert ShapeCount().execute(tctx)["count"] == len(expected)
+
+    page = doc.getDrawPage()
+    for name in (*header_names, "CellStamp"):
+        for ref in ({"name": name}, {"index": slots[name][0]}):
+            addr, _shape, _parent, err = find_shape_on_page(page, **ref)
+            assert (addr, err) == (slots[name][-1], None), (name, ref, addr, err)
+    for i in slots["Twin"]:
+        assert find_shape_on_page(page, index=i)[0] == i, slots

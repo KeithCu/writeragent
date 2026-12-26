@@ -403,7 +403,7 @@ def get_search_miss_haystack(doc: Any) -> str:
         log.warning("Failed to enumerate text frames for search miss: %s", exc)
 
     seen_regions: set[str] = set()
-    for _style, _region, xtext in iter_header_footer_texts(doc):
+    for _style, _kind, _region, xtext in iter_header_footer_texts(doc):
         try:
             region_text = get_string_without_tracked_deletions(xtext, deletions.state_at(xtext))
         except Exception as exc:
