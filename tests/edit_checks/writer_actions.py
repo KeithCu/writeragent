@@ -18,6 +18,7 @@ from tests.writer.html_blocks import block_span_for, replace_in_html_text
 from tests.edit_checks.writer_helpers import (
     MARKER_RE,
     WORD_RE,
+    all_table_cell_texts,
     band_grids,
     body_tables,
     bookmark_texts,
@@ -35,11 +36,11 @@ from tests.edit_checks.writer_helpers import (
     marker_spans,
     para_matches_word_replace,
     para_unchanged_except,
-    plain_cell_texts,
     plain_unique_paragraphs,
     protected_char_spans,
     ranges_overlap,
     unique_word_candidates,
+    visible_style_color,
 )
 
 # Single known-failures table shared by Writer edit-check UNO suites.
@@ -468,7 +469,7 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
         tbl = after["body"][t_idx]
         if "cells" not in tbl or tbl["rows"] != 2 or tbl["cols"] != 2:
             return False
-        if plain_cell_texts(tbl) != list(cells):
+        if all_table_cell_texts(tbl) != list(cells):
             return False
         if is_last:
             tail = after["body"][t_idx + 1]
@@ -684,7 +685,7 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
         if not (
             nested["rows"] == 2
             and nested["cols"] == 2
-            and plain_cell_texts(nested) == flat
+            and all_table_cell_texts(nested) == flat
         ):
             return False
         # Writer appends an empty trailing paragraph when a nested table is inserted at cell end.
@@ -780,11 +781,6 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 # --- Look actions -----------------------------------------------------------
 
 
-def _visible_style_color(val: Any) -> int | None:
-    """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
-    return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
-
-
 def _nonspace_char_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[Any]:
     """Per-non-whitespace-character *prop* value across text runs (``None`` when unset).
 
@@ -839,8 +835,8 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
         ):
             return False
         para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
-        old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
-        new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
+        old_style_color = visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
+        new_style_color = visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
         before_colors = _nonspace_char_prop(before_para["runs"], "CharColor")
         after_colors = _nonspace_char_prop(after_para["runs"], "CharColor")
         if len(before_colors) != len(after_colors):
@@ -1099,7 +1095,7 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
         tables = [el for el in els if "cells" in el]
         if len(tables) != 1 or tables[0]["rows"] != 1 or tables[0]["cols"] != 2:
             return False
-        if plain_cell_texts(tables[0]) != [left, right]:
+        if all_table_cell_texts(tables[0]) != [left, right]:
             return False
         if {k: v for k, v in before_hdr["on"].items() if k != style} != {
             k: v for k, v in after_hdr["on"].items() if k != style

@@ -10,7 +10,7 @@ import copy
 import random
 
 from tests.edit_checks.styles import STYLE_ACTIONS
-from tests.edit_checks.writer import sample_writer_snapshot
+from tests.edit_checks.writer import sample_writer_snapshot, writer_differences
 from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
 from tests.edit_checks.writer_helpers import plain_unique_paragraphs
 
@@ -231,7 +231,9 @@ def test_update_paragraph_style_rejects_lost_parent_and_weight() -> None:
     after["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharHeight": size}
     for block in after["body"]:
         if "cells" not in block and block.get("ParaStyleName") == style:
-            block["runs"] = [("text", (("CharHeight", size),), block["text"])]
+            look = dict(block["runs"][0][1]) if block["runs"] else {}
+            look["CharHeight"] = size
+            block["runs"] = [("text", tuple(sorted(look.items())), block["text"])]
     assert call.landed(before, after) is True
     style_only = copy.deepcopy(before)
     style_only["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharHeight": size}
@@ -274,6 +276,9 @@ def test_whole_doc_style_allows_title_to_lose_heading_colour() -> None:
     after_wrong = copy.deepcopy(after)
     after_wrong["body"][1]["runs"] = [("text", (("CharColor", 0xC00000),), after_wrong["body"][1]["text"])]
     assert call.landed(before, after_wrong) is False
+    after_red = copy.deepcopy(after)
+    after_red["body"][0]["runs"] = [("text", (("CharColor", 0xFF0000),), after_red["body"][0]["text"])]
+    assert call.landed(before, after_red) is False
 
 
 def _recolor_snapshot_text(snap: dict, color: int, *, keep_theme: bool) -> dict:
@@ -323,6 +328,7 @@ def test_theme_cleared_is_accepted_and_theme_kept_is_rejected() -> None:
         "CharColorTheme": -1,
     }
     after_cleared["parts"]["styles"]["ParagraphStyles"]["AgentImported"] = {"CharWeight": 150.0}
+    after_cleared["body"][0]["runs"] = [("text", (("CharColor", 0x00AA00),), after_cleared["body"][0]["text"])]
     after_kept = copy.deepcopy(after_cleared)
     after_kept["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {
         **old_heading,
@@ -368,3 +374,117 @@ def test_conditional_style_rejects_missing_parent() -> None:
     after = copy.deepcopy(before)
     after["parts"]["styles"]["ParagraphStyles"][call.args["style"]] = {"CharWeight": 150.0, "parent": ""}
     assert call.landed(before, after) is False
+
+
+def test_character_style_covers_only_the_word() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["apply a character style"].make(before, random.Random(3))
+    assert call is not None
+    word = call.args["old_content"]
+    idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and word in block["text"])
+    para_text = before["body"][idx]["text"]
+    after = copy.deepcopy(before)
+    after["parts"]["char_styles"] = ((para_text, word, "Strong Emphasis"),)
+    assert call.landed(before, after) is True
+    whole = copy.deepcopy(before)
+    whole["parts"]["char_styles"] = ((para_text, para_text, "Strong Emphasis"),)
+    assert call.landed(before, whole) is False
+    extra = copy.deepcopy(after)
+    extra["parts"]["char_styles"] = (
+        (para_text, word, "Strong Emphasis"),
+        (para_text, "hardware", "Strong Emphasis"),
+    )
+    assert call.landed(before, extra) is False
+
+
+def _recolor_all(snap: dict, color: int) -> dict:
+    after = _recolor_snapshot_text(snap, color, keep_theme=False)
+    return after
+
+
+def test_recolor_accepts_merged_runs() -> None:
+    before = sample_writer_snapshot()
+    para = next(block for block in before["body"] if "cells" not in block and "crimson" in block["text"])
+    para["runs"] = [
+        ("text", (("CharColor", 0xC00000), ("CharWeight", 150.0)), "The studio delivers crimson"),
+        ("text", (("CharColor", 0x1F4E79), ("CharWeight", 150.0)), " hardware on schedule."),
+    ]
+    call = ACTIONS_BY_NAME["format character properties on the whole document"].make(before, random.Random(3))
+    assert call is not None
+    color = int(call.args["properties"]["CharColor"][1:], 16)
+    after = _recolor_all(before, color)
+    target = next(block for block in after["body"] if "cells" not in block and "crimson" in block["text"])
+    target["runs"] = [("text", (("CharColor", color), ("CharWeight", 150.0)), target["text"])]
+    assert call.landed(before, after) is True
+    lost = copy.deepcopy(after)
+    lost_para = next(block for block in lost["body"] if "cells" not in block and "crimson" in block["text"])
+    lost_para["runs"] = [("text", (("CharColor", color),), lost_para["text"])]
+    assert call.landed(before, lost) is False
+
+
+def test_style_size_update_and_overwrite_import_keep_title_look() -> None:
+    before = sample_writer_snapshot()
+    title_look = dict(before["body"][0]["runs"][0][1])
+    title_look["CharWeight"] = 150.0
+    before["body"][0]["runs"] = [("text", tuple(sorted(title_look.items())), before["body"][0]["text"])]
+    update = ACTIONS_BY_NAME["update a paragraph style"].make(before, random.Random(3))
+    assert update is not None
+    size = update.args["property_updates"]["CharHeight"]
+    after = copy.deepcopy(before)
+    style = update.args["style"]
+    old = before["parts"]["styles"]["ParagraphStyles"][style]
+    after["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharHeight": size}
+    look = dict(after["body"][0]["runs"][0][1])
+    look["CharHeight"] = size
+    after["body"][0]["runs"] = [("text", tuple(sorted(look.items())), after["body"][0]["text"])]
+    assert update.landed(before, after) is True
+    dropped = copy.deepcopy(after)
+    dropped_look = {k: v for k, v in dict(dropped["body"][0]["runs"][0][1]).items() if k != "CharWeight"}
+    dropped["body"][0]["runs"] = [("text", tuple(sorted(dropped_look.items())), dropped["body"][0]["text"])]
+    assert update.landed(before, dropped) is False
+
+    overwrite = ACTIONS_BY_NAME["import styles and overwrite"].make(before, random.Random(3))
+    assert overwrite is not None
+    imported = copy.deepcopy(before)
+    old_heading = before["parts"]["styles"]["ParagraphStyles"]["Heading 1"]
+    imported["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {
+        **old_heading,
+        "CharColor": 0x00AA00,
+        "CharColorTheme": -1,
+    }
+    imported["parts"]["styles"]["ParagraphStyles"]["AgentImported"] = {"CharWeight": 150.0}
+    imported["body"][0]["runs"] = [("text", (("CharColor", 0x00AA00), ("CharWeight", 150.0)), imported["body"][0]["text"])]
+    assert overwrite.landed(before, imported) is True
+    lost_bold = copy.deepcopy(imported)
+    lost_bold["body"][0]["runs"] = [("text", (("CharColor", 0x00AA00),), lost_bold["body"][0]["text"])]
+    assert overwrite.landed(before, lost_bold) is False
+    recentred = copy.deepcopy(imported)
+    recentred["body"][1]["ParaAdjust"] = 3
+    assert overwrite.landed(before, recentred) is False
+
+
+def test_page_style_clone_and_import_report_deleted_header() -> None:
+    before = sample_writer_snapshot()
+    clone = ACTIONS_BY_NAME["clone a page style with its headers"].make(before, random.Random(3))
+    imported = ACTIONS_BY_NAME["import page styles"].make(before, random.Random(3))
+    assert clone is not None and imported is not None
+    after = copy.deepcopy(before)
+    after["parts"]["header"]["regions"] = {}
+    assert writer_differences(before, after, clone.allowed)
+    assert writer_differences(before, after, imported.allowed)
+
+
+def test_conditional_style_requires_its_rule() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["create a conditional paragraph style"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["parts"]["styles"]["ParagraphStyles"][call.args["style"]] = {
+        "CharWeight": 150.0,
+        "parent": "Standard",
+        "conditions": (("Table", "Text body"),),
+    }
+    assert call.landed(before, after) is True
+    missing = copy.deepcopy(after)
+    del missing["parts"]["styles"]["ParagraphStyles"][call.args["style"]]["conditions"]
+    assert call.landed(before, missing) is False

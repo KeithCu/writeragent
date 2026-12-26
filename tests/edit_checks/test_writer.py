@@ -51,6 +51,21 @@ def test_save_ignores_stale_formula_shown_value_when_a_neighbour_cell_changes() 
     assert writer_save_differences([before, after], before, saved_lost_edit) != []
 
 
+def test_docx_frame_save_reports_changed_shape_text() -> None:
+    """A .docx reload stores frame text on shapes; a changed shape text is a frames difference."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    saved_init = copy.deepcopy(before)
+    saved_final = copy.deepcopy(before)
+    for snap in (saved_init, saved_final):
+        snap["parts"]["frames"] = []
+        snap["parts"]["shapes"] = ({"text": "Frame caption sits here."},)
+    saved_final["parts"]["shapes"] = ({"text": "changed frame text"},)
+    diffs = writer_save_differences([before, after], saved_init, saved_final, ".docx")
+    assert diffs
+    assert any("frames" in diff for diff in diffs)
+
+
 def _para(
     text: str,
     *,

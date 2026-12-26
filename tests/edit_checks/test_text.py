@@ -10,7 +10,7 @@ import copy
 import random
 
 from tests.edit_checks.text import LEFT_OUT, TEXT_ACTIONS
-from tests.edit_checks.writer import sample_writer_snapshot, sample_writer_snapshot_for
+from tests.edit_checks.writer import sample_writer_snapshot, sample_writer_snapshot_for, writer_differences
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, LEFT_OUT as CATALOG_LEFT_OUT
 
 
@@ -132,3 +132,162 @@ def test_search_in_table_cell_rejects_body_paragraph_overwrite() -> None:
     after["body"][1]["text"] = call.args["content"]
     after["body"][1]["runs"] = [("text", (), call.args["content"])]
     assert call.landed(before, after) is False
+
+
+def _plain_para(text: str) -> dict:
+    return {
+        "text": text,
+        "ParaStyleName": "Text body",
+        "NumberingStyleName": "",
+        "NumberingLevel": None,
+        "ListLabelString": "",
+        "PageDescName": None,
+        "PageNumberOffset": None,
+        "BreakType": "NONE",
+        "runs": [("text", (), text)] if text else [],
+        "anchored": [],
+    }
+
+
+def test_insert_beginning_and_end_reject_overwriting_existing_text() -> None:
+    for name, index in (("insert text at the beginning", 0), ("insert text at the end", -1)):
+        before, call = _call(name)
+        overwritten = copy.deepcopy(before)
+        overwritten["body"][index]["text"] = call.args["content"]
+        overwritten["body"][index]["runs"] = [("text", (), call.args["content"])]
+        assert call.landed(before, overwritten) is False
+        inserted = copy.deepcopy(before)
+        new_para = _plain_para(call.args["content"])
+        if index == 0:
+            inserted["body"].insert(0, new_para)
+        else:
+            inserted["body"].append(new_para)
+        assert call.landed(before, inserted) is True
+
+
+def _one_by_two_table(tok: str, *, one_cell: bool = False) -> dict:
+    cells = [("A1", {}, [_plain_para(tok)])]
+    if not one_cell:
+        cells.append(("B1", {}, [_plain_para("B")]))
+    return {
+        "table_name": "Table1",
+        "rows": 1,
+        "cols": 1 if one_cell else 2,
+        "cell_names": tuple(name for name, _p, _e in cells),
+        "cells": cells,
+    }
+
+
+def test_insert_table_requires_the_whole_table() -> None:
+    for name, at_end in (("insert a table at the beginning", False), ("insert a table at the end", True)):
+        before, call = _call(name)
+        tok = call.args["content"].split("<td>")[1].split("</td>")[0]
+        full = copy.deepcopy(before)
+        table = _one_by_two_table(tok)
+        if at_end:
+            full["body"].append(table)
+            full["body"].append(_plain_para(""))
+        else:
+            full["body"].insert(0, table)
+        assert call.landed(before, full) is True
+        short = copy.deepcopy(before)
+        bad = _one_by_two_table(tok, one_cell=True)
+        if at_end:
+            short["body"].append(bad)
+            short["body"].append(_plain_para(""))
+        else:
+            short["body"].insert(0, bad)
+        assert call.landed(before, short) is False
+
+
+def test_anchor_span_accepts_a_block_between_the_phrases() -> None:
+    before = sample_writer_snapshot()
+    crimson = next(i for i, block in enumerate(before["body"]) if "cells" not in block and "crimson hardware" in block["text"])
+    before["body"].insert(crimson + 1, _plain_para("Inserted between the span."))
+    call = ACTIONS_BY_NAME["replace an anchor span inline"].make(before, random.Random(3))
+    assert call is not None
+    tok = call.args["content"]
+    after = copy.deepcopy(before)
+    start_text = before["body"][crimson]["text"]
+    end_text = before["body"][crimson + 2]["text"]
+    merged = start_text[: start_text.find("crimson")] + tok + end_text[end_text.find("portal") + len("portal") :]
+    after["body"][crimson] = _plain_para(merged)
+    del after["body"][crimson + 1 : crimson + 3]
+    assert call.landed(before, after) is True
+    assert writer_differences(before, after, call.allowed) == []
+    assert ACTIONS_BY_NAME["search across paragraphs"].make(before, random.Random(3)) is None
+    assert ACTIONS_BY_NAME["replace from the middle of one paragraph to the middle of another"].make(before, random.Random(3)) is None
+
+
+def _replace_in_part(obj, phrase: str, tok: str):
+    if isinstance(obj, dict):
+        out = copy.deepcopy(obj)
+        if phrase in str(out.get("text", "")):
+            out["text"] = out["text"].replace(phrase, tok)
+            out["runs"] = [("text", (), out["text"])]
+            return out
+        return {key: _replace_in_part(value, phrase, tok) for key, value in out.items()}
+    if isinstance(obj, list):
+        return [_replace_in_part(value, phrase, tok) for value in obj]
+    if isinstance(obj, tuple):
+        return tuple(_replace_in_part(value, phrase, tok) for value in obj)
+    return obj
+
+
+def test_part_searches_check_the_whole_part() -> None:
+    cases = (
+        ("search in the header", "header", "Header Banner"),
+        ("search in the footer", "footer", "Footer Notice"),
+        ("search in a footnote", "notes", "thirty days"),
+        ("search in a frame", "frames", "Frame caption"),
+    )
+    for name, part, phrase in cases:
+        before, call = _call(name)
+        tok = call.args["content"]
+        after = copy.deepcopy(before)
+        after["parts"][part] = _replace_in_part(before["parts"][part], phrase, tok)
+        assert call.landed(before, after) is True, name
+
+    before, call = _call("search in the header")
+    before["parts"]["header"]["regions"]["Standard/HeaderTextFirst"] = [_plain_para("Other header")]
+    tok = call.args["content"]
+    deleted = copy.deepcopy(before)
+    deleted["parts"]["header"] = _replace_in_part(before["parts"]["header"], "Header Banner", tok)
+    deleted["parts"]["header"]["regions"].pop("Standard/HeaderTextFirst")
+    assert call.landed(before, deleted) is False
+
+    extra_para = copy.deepcopy(before)
+    extra_para["parts"]["header"] = _replace_in_part(before["parts"]["header"], "Header Banner", tok)
+    extra_para["parts"]["header"]["regions"]["Standard/HeaderText"].append(_plain_para("Extra header line."))
+    assert call.landed(before, extra_para) is False
+
+    before_note, note_call = _call("search in a footnote")
+    extra_note = copy.deepcopy(before_note)
+    extra_note["parts"]["notes"] = _replace_in_part(before_note["parts"]["notes"], "thirty days", note_call.args["content"])
+    extra_note["parts"]["notes"].append(("Footnotes", "2", [_plain_para("Another note.")]))
+    assert note_call.landed(before_note, extra_note) is False
+
+    before_frame, frame_call = _call("search in a frame")
+    changed_frame = copy.deepcopy(before_frame)
+    changed_frame["parts"]["frames"] = _replace_in_part(before_frame["parts"]["frames"], "Frame caption", frame_call.args["content"])
+    anchor, props, els = changed_frame["parts"]["frames"][0]
+    changed_frame["parts"]["frames"][0] = (anchor, {**props, "Width": 9999}, els)
+    assert frame_call.landed(before_frame, changed_frame) is False
+
+
+def test_formula_inserts_require_place_and_source() -> None:
+    for name, formula in (("insert a TeX formula", "{ E = m c ^ 2 }"), ("insert a MathML formula", "x + 1")):
+        before, call = _call(name)
+        after = copy.deepcopy(before)
+        after["body"].append(_plain_para(""))
+        after["parts"]["formulas"] = (formula,)
+        after["parts"]["embedded"] = [("at-para",)]
+        assert call.landed(before, after) is True, name
+        wrong = copy.deepcopy(after)
+        wrong["parts"]["formulas"] = ("y + 2",)
+        assert call.landed(before, wrong) is False
+        start = copy.deepcopy(before)
+        start["body"].insert(0, _plain_para(""))
+        start["parts"]["formulas"] = (formula,)
+        start["parts"]["embedded"] = [("at-para",)]
+        assert call.landed(before, start) is False

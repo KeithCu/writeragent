@@ -17,10 +17,12 @@ from tests.edit_checks.writer_helpers import (
     expected_formatted_runs,
     para_unchanged_except,
     plain_unique_paragraphs,
+    runs_same_except,
     select_phrase,
     style_users,
     unique_word_candidates,
     view_call,
+    visible_style_color,
 )
 from tests.edit_checks.writer_types import Allowed, WriterSnap
 
@@ -155,6 +157,8 @@ def _styled_para_landed(
         return False
     old_style = catalog.get(before_para.get("ParaStyleName")) or {}
     new_style = catalog.get(style) or {}
+    old_color = visible_style_color(old_style.get("CharColor"))
+    new_color = visible_style_color(new_style.get("CharColor"))
     stay_props = ("HyperLinkURL",) if clear_direct else ("HyperLinkURL", "CharColor", "CharPosture")
     for prop in stay_props:
         before_vals = _char_props(before_para, prop)
@@ -164,14 +168,15 @@ def _styled_para_landed(
         for char, before_val, after_val in zip(text, before_vals, after_vals):
             if char.isspace():
                 continue
-            if prop == "CharColor" and before_val is not None and before_val == old_style.get("CharColor"):
+            if prop == "CharColor" and before_val == old_color:
+                if after_val not in (before_val, new_color):
+                    return False
                 continue
             if before_val != after_val:
                 return False
     if clear_direct:
         # clear_direct="all" drops every direct override, including a theme colour on another word
         # in the same paragraph (basic_document themes "studio" beside bold "crimson").
-        new_color = new_style.get("CharColor")
         after_colors = _char_props(after_para, "CharColor")
         after_theme = _char_props(after_para, "CharColorTheme")
         after_posture = _char_props(after_para, "CharPosture")
@@ -328,11 +333,8 @@ def _make_character_style(view: WriterSnap, rng: random.Random) -> Call[WriterSn
         if after["body"][idx]["text"] != before["body"][idx]["text"]:
             return False
         para_text = after["body"][idx]["text"]
-        styled = any(
-            item[0] == para_text and word in item[1] and item[2] == "Strong Emphasis"
-            for item in after["parts"]["char_styles"]
-        )
-        return styled and body_unchanged_except(before, after, {idx})
+        expected = sorted([*before["parts"]["char_styles"], (para_text, word, "Strong Emphasis")])
+        return sorted(after["parts"]["char_styles"]) == expected and body_unchanged_except(before, after, {idx})
 
     return Call(
         args={
@@ -420,23 +422,9 @@ def _format_action(
 
 
 def _runs_same_except_color(before: dict[str, Any], after: dict[str, Any]) -> bool:
-    b_runs = before.get("runs", [])
-    a_runs = after.get("runs", [])
-    if len(b_runs) != len(a_runs):
+    if any(run[0] == "text" and "CharColorTheme" in dict(run[1]) for run in after.get("runs", [])):
         return False
-    for b_run, a_run in zip(b_runs, a_runs):
-        if b_run[0] != a_run[0]:
-            return False
-        if b_run[0] == "text":
-            if b_run[2] != a_run[2]:
-                return False
-            b_look = {k: v for k, v in dict(b_run[1]).items() if k not in ("CharColor", "CharColorTheme")}
-            a_look = {k: v for k, v in dict(a_run[1]).items() if k != "CharColor"}
-            if "CharColorTheme" in dict(a_run[1]) or b_look != a_look:
-                return False
-        elif b_run != a_run:
-            return False
-    return para_unchanged_except(before, after, frozenset({"runs"}))
+    return runs_same_except(before, after, {"CharColor", "CharColorTheme"})
 
 
 def _reset_runs_landed(before: dict[str, Any], after: dict[str, Any]) -> bool:
@@ -534,6 +522,10 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
                             block, after["body"][idx], old_size, size
                         ):
                             return False
+                        if kind != "parent" and not runs_same_except(
+                            block, after["body"][idx], {"CharHeight"}
+                        ):
+                            return False
                     elif comparable_block(block) != comparable_block(after["body"][idx]):
                         return False
             return True
@@ -576,7 +568,9 @@ def _make_create(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
                 return False
             if created.get("CharWeight") not in (150, 150.0):
                 return False
-            return kind != "conditional" or created.get("parent") == "Standard"
+            if kind == "conditional":
+                return created.get("parent") == "Standard" and created.get("conditions") == (("Table", "Text body"),)
+            return True
 
         return Call(args=args, allowed=Allowed(parts=_STYLE_PARTS), landed=landed)
 
@@ -641,10 +635,9 @@ def _make_clone(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterS
                 return False
             return cloned.get("FollowStyle") in (source_now.get("FollowStyle"), new_name)
 
-        parts = _STYLE_PARTS | (frozenset({"page", "header", "footer"}) if kind == "page" else frozenset())
         return Call(
             args={"style": source, "new_style": new_name, "family": family},
-            allowed=Allowed(parts=parts),
+            allowed=Allowed(parts=_STYLE_PARTS),
             landed=landed,
         )
 
@@ -667,26 +660,32 @@ def _make_import(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
             "load_numbering_styles": kind == "list",
         }
 
+        users = style_users(view, "Heading 1") if kind == "overwrite" else []
+
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if not _text_unchanged(before, after):
                 return False
             before_styles = before["parts"]["styles"]
             after_styles = after["parts"]["styles"]
-            replaced = {("ParagraphStyles", "Heading 1")} if kind == "overwrite" else set()
+            replaced_styles = {("ParagraphStyles", "Heading 1")} if kind == "overwrite" else set()
             for fam, entries in before_styles.items():
                 for name, entry in entries.items():
-                    if (fam, name) in replaced:
+                    if (fam, name) in replaced_styles:
                         continue
                     if after_styles.get(fam, {}).get(name) != entry:
                         return False
             if kind == "overwrite":
                 old_heading = before_styles["ParagraphStyles"]["Heading 1"]
                 imported = after_styles["ParagraphStyles"].get("AgentImported")
-                return after_styles["ParagraphStyles"]["Heading 1"] == {
+                if after_styles["ParagraphStyles"]["Heading 1"] != {
                     **old_heading,
                     "CharColor": 0x00AA00,
                     "CharColorTheme": -1,
-                } and (isinstance(imported, dict) and imported.get("CharWeight") in (150, 150.0))
+                } or not (isinstance(imported, dict) and imported.get("CharWeight") in (150, 150.0)):
+                    return False
+                if not body_unchanged_except(before, after, set(users)):
+                    return False
+                return all(_runs_same_except_color(before["body"][idx], after["body"][idx]) for idx in users)
             if kind == "missing":
                 created = after_styles["ParagraphStyles"].get("AgentImported")
                 return isinstance(created, dict) and created.get("CharWeight") in (150, 150.0)
@@ -696,12 +695,8 @@ def _make_import(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
                 return "AgentFrameImported" in after_styles["FrameStyles"]
             return "AgentListImported" in after_styles["NumberingStyles"]
 
-        parts = set(_STYLE_PARTS)
-        if kind == "page":
-            parts.update({"page", "header", "footer"})
-        users = style_users(view, "Heading 1") if kind == "overwrite" else []
         replaced = len(users) if kind == "overwrite" else 0
-        return Call(args=args, allowed=Allowed(replaced=replaced, parts=frozenset(parts)), landed=landed)
+        return Call(args=args, allowed=Allowed(replaced=replaced, parts=_STYLE_PARTS), landed=landed)
 
     return make
 

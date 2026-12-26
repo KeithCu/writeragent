@@ -12,13 +12,14 @@ from typing import Any
 
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.writer_helpers import (
+    all_table_cell_texts,
     body_unchanged_except,
     comparable_block,
+    comparable_body,
     edited_cell_els,
     expected_formatted_runs,
     expected_replaced_runs,
     find_table_cell,
-    frame_elements,
     inserted_blocks_at,
     para_index_containing,
     MARKER_RE,
@@ -48,30 +49,6 @@ def _size_text(rng: random.Random, stem: str) -> tuple[str, str]:
     return text, tok
 
 
-def _region_index(view: WriterSnap, region: str, phrase: str) -> tuple[str, int] | None:
-    for key, els in view["parts"][region]["regions"].items():
-        for idx, block in enumerate(els):
-            if "cells" not in block and phrase in block["text"]:
-                return key, idx
-    return None
-
-
-def _note_index(view: WriterSnap, phrase: str) -> tuple[int, int] | None:
-    for n_idx, (_kind, _lbl, els) in enumerate(view["parts"]["notes"]):
-        for p_idx, block in enumerate(els):
-            if "cells" not in block and phrase in block["text"]:
-                return n_idx, p_idx
-    return None
-
-
-def _frame_index(view: WriterSnap, phrase: str) -> tuple[int, int] | None:
-    for f_idx, frame in enumerate(view["parts"]["frames"]):
-        for p_idx, block in enumerate(frame_elements(frame)):
-            if "cells" not in block and phrase in block["text"]:
-                return f_idx, p_idx
-    return None
-
-
 def _choose_word(view: WriterSnap, rng: random.Random) -> tuple[int, str] | None:
     cands = unique_word_candidates(view)
     return rng.choice(cands) if cands else None
@@ -79,6 +56,13 @@ def _choose_word(view: WriterSnap, rng: random.Random) -> tuple[int, str] | None
 
 def _body_is_empty_para(block: dict[str, Any]) -> bool:
     return "cells" not in block and block["text"] == ""
+
+
+def _adjacent(view: WriterSnap, first: str, second: str) -> bool:
+    """True when *first* and *second* sit in neighbouring body paragraphs."""
+    start = para_index_containing(view, first)
+    end = para_index_containing(view, second)
+    return start is not None and end is not None and end == start + 1
 
 
 def _insert_plain(
@@ -130,13 +114,19 @@ def _insert_plain(
                 )
             if target == "beginning":
                 return inserted_blocks_at(before, after, 0, [text]) or (
-                    para_text_is(after, 0, text) and body_unchanged_except(before, after, {0})
+                    _body_is_empty_para(before["body"][0])
+                    and para_text_is(after, 0, text)
+                    and body_unchanged_except(before, after, {0})
                 )
             if target == "end":
                 if inserted_blocks_at(before, after, len(before["body"]), [text]):
                     return True
                 last = len(before["body"]) - 1
-                return para_text_is(after, last, text) and body_unchanged_except(before, after, {last})
+                return (
+                    _body_is_empty_para(before["body"][last])
+                    and para_text_is(after, last, text)
+                    and body_unchanged_except(before, after, {last})
+                )
             return False
 
         return Call(args={"target": target, "content": text}, allowed=allowed, landed=landed)
@@ -173,8 +163,8 @@ def _insert_table(name: str, target: str, allowed: Allowed) -> Action[WriterSnap
                 idx = next((i for i, b in enumerate(after["body"]) if "cells" in b and tok in str(b)), -1)
             if idx < 0 or idx >= len(after["body"]) or "cells" not in after["body"][idx]:
                 return False
-            texts = [el["text"] for _n, _p, els in after["body"][idx]["cells"] for el in els if "cells" not in el]
-            if tok not in texts:
+            tbl = after["body"][idx]
+            if (tbl["rows"], tbl["cols"]) != (1, 2) or all_table_cell_texts(tbl) != [tok, "B"]:
                 return False
             before_cmp = [comparable_block(b) for b in before["body"]]
             after_cmp = [comparable_block(b) for b in after["body"]]
@@ -318,11 +308,12 @@ def _make_anchor_span(blocks: bool) -> Callable[[WriterSnap, random.Random], Cal
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         start = para_index_containing(view, "crimson hardware")
         end = para_index_containing(view, "portal guide")
-        if start is None or end is None:
+        if start is None or end is None or end <= start:
             return None
+        removed = end - start
         tok = token(rng, "Span")
         content: Any = f"<p>{tok} block span.</p>" if blocks else tok
-        allowed = Allowed(replaced=2, added=1, removed=1) if blocks else Allowed(replaced=2, removed=1)
+        allowed = Allowed(replaced=2, added=1, removed=removed) if blocks else Allowed(replaced=2, removed=removed)
 
         inserted = f"{tok} block span." if blocks else tok
 
@@ -334,7 +325,7 @@ def _make_anchor_span(blocks: bool) -> Callable[[WriterSnap, random.Random], Cal
             expected = start_text[: start_text.find("crimson")] + inserted + end_text[end_text.find("portal") + len("portal") :]
             if after["body"][start]["text"] != expected:
                 return False
-            if len(after["body"]) != len(before["body"]) - 1:
+            if len(after["body"]) != len(before["body"]) - removed:
                 return False
             return [comparable_block(b) for b in before["body"][:start]] == [
                 comparable_block(b) for b in after["body"][:start]
@@ -435,7 +426,7 @@ def _make_search_delete(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
 def _make_search_across(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     start = para_index_containing(view, "hardware on schedule.")
     end = para_index_containing(view, "Review the portal")
-    if start is None or end is None:
+    if start is None or end is None or not _adjacent(view, "hardware on schedule.", "Review the portal"):
         return None
     tok = token(rng, "Cross")
 
@@ -538,85 +529,48 @@ def _make_table_cell_search(number: bool) -> Callable[[WriterSnap, random.Random
     return make
 
 
-def _make_region_search(region: str, phrase: str, stem: str) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
+def _search_replaced(old: Any, new: Any, phrase: str, tok: str) -> bool:
+    """True when *new* is *old* with *phrase* replaced by *tok* in every paragraph that has it, and nothing else changed."""
+    if isinstance(old, dict) and isinstance(new, dict) and phrase in old.get("text", ""):
+        return para_matches_word_replace(old, new, phrase, tok)
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, dict):
+        return old.keys() == new.keys() and all(_search_replaced(old[key], new[key], phrase, tok) for key in old)
+    if isinstance(old, (list, tuple)):
+        return len(old) == len(new) and all(_search_replaced(o, n, phrase, tok) for o, n in zip(old, new))
+    return old == new
+
+
+def _part_contains(obj: Any, phrase: str) -> bool:
+    if isinstance(obj, dict):
+        text = obj.get("text")
+        if isinstance(text, str) and phrase in text:
+            return True
+        return any(_part_contains(value, phrase) for value in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_part_contains(value, phrase) for value in obj)
+    return False
+
+
+def _make_part_search(
+    part: str, phrase: str, stem: str, *, replaced: int = 0
+) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        found = _region_index(view, region, phrase)
-        if found is None:
+        if not _part_contains(view["parts"][part], phrase):
             return None
-        key, p_idx = found
         tok = token(rng, stem)
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            els = after["parts"][region]["regions"].get(key, [])
-            b_els = before["parts"][region]["regions"].get(key, [])
-            if p_idx >= len(els) or "cells" in els[p_idx]:
-                return False
-            expected = b_els[p_idx]["text"].replace(phrase, tok, 1)
-            if els[p_idx]["text"] != expected:
-                return False
-            return all(
-                comparable_block(b) == comparable_block(a)
-                for i, (b, a) in enumerate(zip(b_els, els))
-                if i != p_idx
-            )
+            return _search_replaced(before["parts"][part], after["parts"][part], phrase, tok)
 
         return Call(
             args={"target": "search", "old_content": phrase, "content": tok},
-            allowed=Allowed(parts=frozenset({region})),
+            allowed=Allowed(replaced=replaced, parts=frozenset({part})),
             landed=landed,
         )
 
     return make
-
-
-def _make_note_search(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    found = _note_index(view, "thirty days")
-    if found is None:
-        return None
-    n_idx, p_idx = found
-    tok = token(rng, "Note")
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if n_idx >= len(after["parts"]["notes"]):
-            return False
-        els = after["parts"]["notes"][n_idx][2]
-        b_els = before["parts"]["notes"][n_idx][2]
-        expected = b_els[p_idx]["text"].replace("thirty days", tok, 1)
-        if els[p_idx]["text"] != expected:
-            return False
-        return all(
-            comparable_block(b) == comparable_block(a)
-            for i, (b, a) in enumerate(zip(b_els, els))
-            if i != p_idx
-        )
-
-    return Call(
-        args={"target": "search", "old_content": "thirty days", "content": tok},
-        allowed=Allowed(replaced=1, parts=frozenset({"notes"})),
-        landed=landed,
-    )
-
-
-def _make_frame_search(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    found = _frame_index(view, "Frame caption")
-    if found is None:
-        return None
-    f_idx, p_idx = found
-    tok = token(rng, "Frm")
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        b_els = frame_elements(before["parts"]["frames"][f_idx])
-        expected = b_els[p_idx]["text"].replace("Frame caption", tok, 1)
-        if f_idx >= len(after["parts"]["frames"]):
-            return False
-        els = frame_elements(after["parts"]["frames"][f_idx])
-        return p_idx < len(els) and els[p_idx]["text"] == expected
-
-    return Call(
-        args={"target": "search", "old_content": "Frame caption", "content": tok},
-        allowed=Allowed(replaced=1, parts=frozenset({"frames", "shapes"})),
-        landed=landed,
-    )
 
 
 def _make_across_table(plain: bool) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
@@ -683,6 +637,28 @@ def _phrase_has_url(block: dict[str, Any], phrase: str, url: str) -> bool:
             return False
         pos = run_end
     return True
+
+
+def _norm_formula(text: str) -> str:
+    return text.replace(" ", "").replace("{", "").replace("}", "")
+
+
+def _formula_insert_landed(before: WriterSnap, after: WriterSnap, expected: str) -> bool:
+    """True when the body gained one last block and exactly one formula whose source is *expected*."""
+    if len(after["body"]) != len(before["body"]) + 1:
+        return False
+    if comparable_body(before) != comparable_body(after)[:-1]:
+        return False
+    before_f = before["parts"]["formulas"]
+    after_f = after["parts"]["formulas"]
+    if len(after_f) != len(before_f) + 1:
+        return False
+    leftover = list(after_f)
+    for item in before_f:
+        if item not in leftover:
+            return False
+        leftover.remove(item)
+    return _norm_formula(leftover[0]) == expected
 
 
 def _span_became(before: WriterSnap, after: WriterSnap, start_phrase: str, end_phrase: str, text: str) -> bool:
@@ -805,7 +781,7 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     _selection_replace(
         "replace from the middle of one paragraph to the middle of another",
         allowed=Allowed(replaced=2, added=1, removed=1),
-        prepare=lambda view, _rng: "crimson hardware",
+        prepare=lambda view, _rng: "crimson hardware" if _adjacent(view, "crimson hardware", "portal guide") else "",
         select=lambda view, _phrase: bool(
             view_call(view, "select_span") and view["select_span"]("crimson hardware", "portal guide")
         ),
@@ -846,10 +822,10 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     _search_replace_word("insert inline after a match", position="after"),
     Action("search in a table cell", "apply_content", "text", _make_table_cell_search(False)),
     Action("search in a number cell", "apply_content", "text", _make_table_cell_search(True)),
-    Action("search in the header", "apply_content", "text", _make_region_search("header", "Header Banner", "Hdr")),
-    Action("search in the footer", "apply_content", "text", _make_region_search("footer", "Footer Notice", "Ftr")),
-    Action("search in a footnote", "apply_content", "text", _make_note_search),
-    Action("search in a frame", "apply_content", "text", _make_frame_search),
+    Action("search in the header", "apply_content", "text", _make_part_search("header", "Header Banner", "Hdr")),
+    Action("search in the footer", "apply_content", "text", _make_part_search("footer", "Footer Notice", "Ftr")),
+    Action("search in a footnote", "apply_content", "text", _make_part_search("notes", "thirty days", "Note", replaced=1)),
+    Action("search in a frame", "apply_content", "text", _make_part_search("frames", "Frame caption", "Frm", replaced=1)),
     Action("replace an anchor span inline", "apply_content", "text", _make_anchor_span(False)),
     Action("replace an anchor span with blocks", "apply_content", "text", _make_anchor_span(True)),
     Action("change a heading link target", "apply_content", "text", _make_hyperlink_url),
@@ -867,8 +843,8 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     _content_insert(
         "insert a TeX formula",
         lambda rng, view: ("<p>$E=mc^2$</p>", token(rng, "Tex")),
-        Allowed(added=1, parts=frozenset({"embedded", "shapes"})),
-        lambda _tok, before, after: len(after["parts"]["embedded"]) == len(before["parts"]["embedded"]) + 1,
+        Allowed(added=1, parts=frozenset({"embedded", "shapes", "formulas"})),
+        lambda _tok, before, after: _formula_insert_landed(before, after, "E=mc^2"),
     ),
     _content_insert(
         "insert a MathML formula",
@@ -876,8 +852,8 @@ TEXT_ACTIONS: list[Action[WriterSnap, Allowed]] = [
             '<p><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mn>1</mn></math></p>',
             token(rng, "Mml"),
         ),
-        Allowed(added=1, parts=frozenset({"embedded", "shapes"})),
-        lambda _tok, before, after: len(after["parts"]["embedded"]) == len(before["parts"]["embedded"]) + 1,
+        Allowed(added=1, parts=frozenset({"embedded", "shapes", "formulas"})),
+        lambda _tok, before, after: _formula_insert_landed(before, after, "x+1"),
     ),
     _content_insert(
         "insert a field",

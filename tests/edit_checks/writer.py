@@ -810,6 +810,8 @@ def writer_snapshot(doc: Any) -> WriterSnap:
         region_heights=_collect_region_heights(doc, raw),
     )
     snap["parts"]["char_styles"] = _collect_char_styles(doc)
+    snap["parts"]["formulas"] = _collect_formulas(doc)
+    _record_conditional_style_rules(doc, snap)
     return snap
 
 
@@ -834,6 +836,40 @@ def _collect_char_styles(doc: Any) -> tuple[tuple[str, str, str], ...]:
             if style and style not in _AUTO_CHAR_STYLES:
                 found.append((para_text, portion.getString(), style))
     return tuple(found)
+
+
+def _collect_formulas(doc: Any) -> tuple[str, ...]:
+    """Record ``Formula`` source from embedded objects that support FormulaProperties.
+
+    ``getEmbeddedObject()`` can be ``None`` for an object whose model is not loaded
+    (``offapi/com/sun/star/formula/FormulaProperties.idl``).
+    """
+    found: list[str] = []
+    embeds = doc.getEmbeddedObjects()
+    for name in embeds.getElementNames():
+        inner = embeds.getByName(name).getEmbeddedObject()
+        if inner is None:
+            continue
+        if inner.supportsService("com.sun.star.formula.FormulaProperties"):
+            found.append(str(inner.Formula))
+    return tuple(sorted(found))
+
+
+def _record_conditional_style_rules(doc: Any, snap: WriterSnap) -> None:
+    """Store non-empty ``ParaStyleConditions`` on paragraph styles that support them.
+
+    ``com.sun.star.style.Style`` documents ``ParaStyleConditions`` as a sequence of
+    ``NamedValue`` (``offapi/com/sun/star/style/Style.idl``). The rules stay inside the
+    style entry because ``.docx`` cannot store conditional styles.
+    """
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles = snap["parts"]["styles"]["ParagraphStyles"]
+    for name, entry in styles.items():
+        style = fam.getByName(name)
+        if not style.supportsService("com.sun.star.style.ConditionalParagraphStyle"):
+            continue
+        rules = style.getPropertyValue("ParaStyleConditions")
+        entry["conditions"] = tuple((rule.Name, rule.Value) for rule in rules if rule.Value)
 
 
 _STYLE_IMPORT_PATH: list[str] = []
@@ -1824,6 +1860,7 @@ def writer_save_differences(
         and not final_saved["parts"]["frames"]
         and bool(open_0["parts"]["frames"] or open_final["parts"]["frames"])
     )
+    frames_as_shapes = docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]
     # .odt keeps the formula and refreshes the shown value; .docx drops the formula and keeps the open value.
     if _body_has_formula(initial_saved["body"]) or _body_has_formula(final_saved["body"]):
         open_0 = _blank_formula_snap(open_0)
@@ -1878,13 +1915,13 @@ def writer_save_differences(
             open_part = _save_notes(open_part)
             s_init = _save_notes(s_init)
             s_final = _save_notes(s_final)
-        elif part_name == "frames" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+        elif part_name == "frames" and frames_as_shapes:
             # .docx reload turns a text frame into a CustomShape, so the frame text lives in shapes.
             open_init_part = _frame_texts(open_0)
             open_part = _frame_texts(open_final)
             s_init = _shape_texts(initial_saved)
             s_final = _shape_texts(final_saved)
-        elif part_name == "shapes" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+        elif part_name == "shapes" and frames_as_shapes:
             # Take out the frame's converted shape and compare every remaining shape.
             open_init_part = open_0["parts"]["shapes"]
             open_part = open_final["parts"]["shapes"]
@@ -1920,7 +1957,7 @@ def writer_save_differences(
                                 )
                             )
                     _save_style_diffs(s_init["props"], s_final["props"], f"{part_name}.props", diffs)
-                elif part_name == "frames":
+                elif part_name == "frames" and not frames_as_shapes:
                     left_f = _comparable_save_frames(s_init)
                     right_f = _comparable_save_frames(s_final)
                     if left_f != right_f:
@@ -2483,6 +2520,7 @@ def sample_writer_snapshot() -> WriterSnap:
             "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
             "redlines": 0,
             "char_styles": (),
+            "formulas": (),
         },
     }
 

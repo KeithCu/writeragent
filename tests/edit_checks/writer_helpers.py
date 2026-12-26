@@ -80,7 +80,7 @@ def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[s
         cell_els = [comparable_block(e, for_save=for_save) for e in els]
         if for_save and cprops.get("formula"):
             # A formula cell's shown value can stay stale in the open document and refresh on reload.
-            cell_els = [{**el, "text": "", "runs": []} if "cells" not in el else el for el in cell_els]
+            cell_els = without_shown_value(cell_els)
         cells.append((cname, cprops, cell_els))
     out["cells"] = cells
     return out
@@ -292,6 +292,60 @@ def para_unchanged_except(
     }
 
 
+def runs_same_except(before_para: dict[str, Any], after_para: dict[str, Any], props: set[str] | frozenset[str]) -> bool:
+    """True when *after_para* matches *before_para* aside from the named run properties.
+
+    Dropping a property can make two touching runs equal, so both sides are merged before
+    the comparison. Other paragraph fields still have to match.
+    """
+
+    def stripped(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        out: list[tuple[Any, ...]] = []
+        for run in runs:
+            if run[0] == "text":
+                look = tuple(sorted((k, v) for k, v in dict(run[1]).items() if k not in props))
+                out.append(("text", look, run[2]))
+            else:
+                out.append(run)
+        return merge_text_runs(out)
+
+    if stripped(before_para.get("runs", [])) != stripped(after_para.get("runs", [])):
+        return False
+    return para_unchanged_except(before_para, after_para, frozenset({"runs"}))
+
+
+def visible_style_color(val: Any) -> int | None:
+    """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
+    return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
+
+
+def without_shown_value(els: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop a formula cell's shown text while keeping each non-blank run's look.
+
+    Applying this twice yields the same result: ``isspace()`` is false for a run whose text
+    was already cleared, so the look entries survive a second pass.
+    """
+    out: list[dict[str, Any]] = []
+    for el in els:
+        if "cells" in el:
+            nested = dict(el)
+            nested["cells"] = [
+                (cname, cprops, without_shown_value(cell_els)) for cname, cprops, cell_els in el["cells"]
+            ]
+            out.append(nested)
+            continue
+        looks: set[tuple[Any, ...]] = set()
+        non_text: list[Any] = []
+        for run in el.get("runs", []):
+            if run[0] == "text":
+                if not str(run[2]).isspace():
+                    looks.add(("text", run[1], ""))
+            else:
+                non_text.append(run)
+        out.append({**el, "text": "", "runs": [*sorted(looks), *non_text]})
+    return out
+
+
 def merge_text_runs(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     out: list[tuple[Any, ...]] = []
     for run in runs:
@@ -496,8 +550,7 @@ def _blank_formula_shown(table: dict[str, Any], grid: list[list[_GridCell]]) -> 
         new_row: list[_GridCell] = []
         for c, (look, els) in enumerate(row):
             if (r, c) in formula_at:
-                blanked = [{**el, "text": "", "runs": []} if "cells" not in el else el for el in els]
-                new_row.append((look, blanked))
+                new_row.append((look, without_shown_value(els)))
             else:
                 new_row.append((look, els))
         out.append(new_row)
@@ -553,13 +606,6 @@ def grid_body_tables(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
     return [(idx, block) for idx, block in body_tables(view) if table_cell_grid(block) is not None]
 
 
-def plain_cell_texts(table_block: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for _cname, _cprops, els in table_block["cells"]:
-        out.append("\n".join(e["text"] for e in els if "cells" not in e))
-    return out
-
-
 def token(rng: random.Random, stem: str = "Tok") -> str:
     """Return a seed-drawn token that is unique enough to find after an insert."""
     return f"{stem}{rng.randrange(1000, 9999)}"
@@ -573,13 +619,6 @@ def view_call(view: WriterSnap, name: str) -> Callable[..., Any] | None:
 def select_phrase(view: WriterSnap, phrase: str, *, caret: bool = False, after: bool = False) -> bool:
     helper = view_call(view, "select_phrase")
     return bool(helper and helper(phrase, caret=caret, after=after))
-
-
-def frame_elements(frame: Any) -> list[dict[str, Any]]:
-    """Body frames in the Writer snapshot are ``(anchor, props, elements)`` after partitioning."""
-    if isinstance(frame, tuple) and len(frame) == 3 and isinstance(frame[2], list):
-        return frame[2]
-    return []
 
 
 def para_index_containing(view: WriterSnap, phrase: str) -> int | None:
@@ -641,13 +680,6 @@ def cell_plain_text(els: Sequence[dict[str, Any]]) -> str:
 
 def all_table_cell_texts(table: dict[str, Any]) -> list[str]:
     return [cell_plain_text(els) for _n, _p, els in table["cells"]]
-
-
-def run_look(block: dict[str, Any], word: str) -> dict[str, Any]:
-    for run in block.get("runs", []):
-        if run[0] == "text" and word in run[2]:
-            return dict(run[1])
-    return {}
 
 
 def style_users(view: WriterSnap, style: str, *, family: str = "ParagraphStyles") -> list[int]:

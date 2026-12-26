@@ -23,6 +23,7 @@ from tests.edit_checks.writer_helpers import (
     is_empty_cell,
     para_index_containing,
     select_phrase,
+    table_pair,
     token,
 )
 from tests.edit_checks.writer_types import Allowed, WriterSnap
@@ -42,6 +43,11 @@ def _cell_pos(table: dict[str, Any], cell_name: str) -> int | None:
         if cname == cell_name:
             return idx
     return None
+
+
+def _cell_els(table: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """Cell element lists in document order, with table names stripped."""
+    return [els for _name, _props, els in comparable_block(table)["cells"]]
 
 
 def _nested_name(view: WriterSnap) -> tuple[int, str] | None:
@@ -91,21 +97,22 @@ def _make_merge(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowe
     table_idx, table = found
     if table["rows"] < 2 or table["cols"] < 2 or _cell_pos(table, "A1") is None or _cell_pos(table, "B1") is None:
         return None
-    kept_texts = all_table_cell_texts(table)
-    before_names = tuple(cname for cname, _p, _e in table["cells"])
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+        pair = table_pair(before, after, table_idx)
+        if pair is None:
             return False
-        after_tbl = after["body"][table_idx]
-        names = tuple(after_tbl.get("cell_names") or tuple(c[0] for c in after_tbl["cells"]))
-        # Merging A1:B1 drops B1 and keeps the other ScheduleTable names.
-        if names != tuple(name for name in before_names if name != "B1"):
+        before_tbl, after_tbl = pair
+        a1 = _cell_pos(before_tbl, "A1")
+        b1 = _cell_pos(before_tbl, "B1")
+        if a1 is None or b1 is None:
             return False
-        after_texts = all_table_cell_texts(after_tbl)
-        return all(text in "".join(after_texts) for text in kept_texts if text) and body_unchanged_except(
-            before, after, {table_idx}
-        )
+        expected = [list(els) for els in _cell_els(before_tbl)]
+        # An empty A1 keeps its empty paragraph, so B1's elements are appended rather than joined by text.
+        if not is_empty_cell(expected[b1]):
+            expected[a1] = expected[a1] + expected[b1]
+        del expected[b1]
+        return _cell_els(after_tbl) == expected and body_unchanged_except(before, after, {table_idx})
 
     return Call(
         args={"name": "ScheduleTable", "cell_range": "A1:B1"},
@@ -123,23 +130,36 @@ def _make_split(direction: str) -> Any:
         if _cell_pos(table, "B2") is None:
             return None
         parts = rng.choice((2, 3))
-        kept_texts = all_table_cell_texts(table)
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            if table_idx >= len(after["body"]) or "cells" not in after["body"][table_idx]:
+            pair = table_pair(before, after, table_idx)
+            if pair is None:
                 return False
-            before_tbl = before["body"][table_idx]
-            after_tbl = after["body"][table_idx]
-            if len(after_tbl["cells"]) != len(before_tbl["cells"]) + (parts - 1):
+            before_tbl, after_tbl = pair
+            extra = parts - 1
+            if direction == "rows":
+                if after_tbl["rows"] != before_tbl["rows"] + extra:
+                    return False
+                insert_after = max(
+                    idx
+                    for idx, (cname, _props, _els) in enumerate(before_tbl["cells"])
+                    if (coords := cell_row_col(cname)) is not None and coords[0] == 1
+                )
+            else:
+                if after_tbl["rows"] != before_tbl["rows"]:
+                    return False
+                insert_after = _cell_pos(before_tbl, "B2")
+                if insert_after is None:
+                    return False
+            before_cells = _cell_els(before_tbl)
+            after_cells = _cell_els(after_tbl)
+            if len(after_cells) != len(before_cells) + extra:
                 return False
-            after_texts = all_table_cell_texts(after_tbl)
-            before_names = tuple(cname for cname, _p, _e in before_tbl["cells"])
-            after_names = tuple(cname for cname, _p, _e in after_tbl["cells"])
-            if "B2" not in after_names or not set(before_names) <= set(after_names):
+            added = after_cells[insert_after + 1 : insert_after + 1 + extra]
+            if not all(is_empty_cell(els) for els in added):
                 return False
-            return all(text in after_texts or text in "".join(after_texts) for text in kept_texts if text) and body_unchanged_except(
-                before, after, {table_idx}
-            )
+            rest = after_cells[: insert_after + 1] + after_cells[insert_after + 1 + extra :]
+            return rest == before_cells and body_unchanged_except(before, after, {table_idx})
 
         return Call(
             args={"name": "ScheduleTable", "cell": "B2", "direction": direction, "parts": parts},
@@ -189,7 +209,9 @@ def _make_set_cell_kind(kind: str) -> Any:
             if kind == "several":
                 return joined == text and len([el for el in els if "cells" not in el]) >= 2
             if kind == "nested":
-                return tok in joined and any("cells" in el for el in els)
+                before_nested = [el for el in _cell_els(before["body"][table_idx])[cell_pos] if "cells" in el]
+                after_nested = [el for el in els if "cells" in el]
+                return tok in joined and after_nested == before_nested
             return joined == text
 
         return Call(
