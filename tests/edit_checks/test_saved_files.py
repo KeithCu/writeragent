@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -287,3 +288,16 @@ def test_stdlib_checks_still_run_without_optional_docx_and_openpyxl(tmp_path: Pa
     with patch.object(saved_files, "_docx", None), patch.object(saved_files, "_openpyxl", None):
         problems = check_saved_file(bad)
     assert len(problems) == 1 and "accent1" in problems[0] and "#CC3300" in problems[0], problems
+
+
+def test_library_check_runs_in_the_named_python_when_this_one_lacks_it(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.xlsx"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("readme.txt", "not a workbook")
+    with (
+        patch.object(saved_files, "_openpyxl", None),
+        patch.dict("os.environ", {saved_files.LIBRARY_PYTHON_ENV: sys.executable}),
+    ):
+        problems = check_saved_file(bad)
+    assert len(problems) == 1 and problems[0].startswith("openpyxl failed to open the saved .xlsx"), problems
+    assert str(bad) not in problems[0]

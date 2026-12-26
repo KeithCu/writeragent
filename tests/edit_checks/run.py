@@ -10,6 +10,9 @@ on Linux or LibreOffice's Python) because the app adapters are imported at start
 headless LibreOffice per worker with its own throwaway profile (reusing ``plugin.testing_runner``,
 ``scripts.lo_paths``, and ``scripts.uno_parallel``) so single replays and parallel pair sweeps stay
 isolated from any open user LibreOffice session.
+
+By default the checks run inside that LibreOffice (:mod:`tests.edit_checks.inproc_worker`) and
+the worker process only watches; ``--urp`` runs them in the worker process over the UNO pipe.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import functools
+import importlib
+import importlib.util
 import io
 import json
 import logging
@@ -36,6 +41,7 @@ import traceback
 from typing import Any, Protocol, TypeVar, cast, get_args
 
 import uno
+from com.sun.star.beans import NamedValue
 from com.sun.star.task import PasswordRequest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,7 +56,9 @@ from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
+from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
+from tests.edit_checks.saved_files import LIBRARY_PYTHON_ENV  # noqa: E402
 from tests.edit_checks.squares import (  # noqa: E402
     Square,
     SquareRecord,
@@ -551,10 +559,11 @@ def format_record_line(record: SequenceRecord) -> str:
             details = str(fail["details"])
             detail_head = details.splitlines()[0] if details else ""
             lines.append(f"  [{fail['check']}] {fail['action']}: {detail_head}")
-        if record.recipe:
-            lines.append(
-                f"  replay: {replay_command(record.names, record.seed, app=record.app, recipe=record.recipe)}"
+        if record.recipe or any(fail["check"] in ("timeout", "worker") for fail in record.failures):
+            replay = replay_command(
+                record.names, record.seed, app=record.app, files=record.file, recipe=record.recipe
             )
+            lines.append(f"  replay: {replay}")
         return "\n".join(lines)
     if record.omitted_known:
         skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
@@ -1131,8 +1140,8 @@ def _start_worker_soffice(profile_dir: Path) -> Any:
     """Start headless soffice via ``plugin.testing_runner`` helpers and connect over UNO.
 
     Builds the headless argv directly instead of calling ``_soffice_bootstrap_command`` so
-    edit-check workers skip the slow OXT build/install (tools execute in the Python client
-    process, not inside LibreOffice).
+    edit-check workers skip the slow OXT build/install: tools run from this checkout, in the
+    worker process (``--urp``) or in soffice's Python (:mod:`tests.edit_checks.inproc_worker`).
     """
     # Worker-only weight: avoid importing the native testing runner harness in the parent CLI.
     import plugin.testing_runner as tr
@@ -1151,7 +1160,9 @@ def _start_worker_soffice(profile_dir: Path) -> Any:
         f"-env:UserInstallation={lo_paths.profile_url(profile_dir)}",
         f"--accept={accept}",
     ]
-    child_env, _removed = tr._child_env_without_runner_python()
+    # The thread guard is off inside soffice: every listener callback there arrives on a new
+    # Python thread (PyThreadAttach, pyuno/source/module/pyuno_runtime.cxx), which it would report.
+    child_env, _removed = tr._child_env_without_runner_python(uno_thread_guard=False)
     child_env.setdefault("WRITERAGENT_KEYSTORE", "0")
     proc = tr._spawn_soffice(cmd, child_env)
     return tr._connect_uno_accept(
@@ -1236,30 +1247,226 @@ def _safe_close_doc(doc: Any, close_fn: Callable[[Any], None]) -> None:
         log.debug("document close failed during real-file run", exc_info=True)
 
 
-def _open_copy_under_watchdog(
-    ctx: Any,
-    path: Path,
-    label: str,
-    timeout: int,
-    *,
-    open_file: Callable[[Any, Path], tuple[Any | None, str]],
-    watchdog_fn: Callable[[str, float], Any],
-    is_office_dead: Callable[[], bool] | None,
-) -> tuple[Any | None, str, Exception | None, bool, bool]:
-    """Open *path* under *watchdog_fn*, returning ``(doc, err_reason, exc, fired, crashed)``."""
-    wd = watchdog_fn(label, float(timeout))
-    doc: Any = None
-    err_reason = ""
-    exc_out: Exception | None = None
+def _reply(out: dict[str, Any], body: Callable[[], None]) -> dict[str, Any]:
+    """Run *body*, which fills *out*, and record what it raised.
+
+    Session results are plain JSON values so that they cross the in-soffice job unchanged.
+    """
+    out.update(error="", head="", disposed=False)
     try:
-        doc, err_reason = open_file(ctx, path)
+        body()
     except Exception as exc:
-        exc_out = exc
-    fired = wd.disarm()
-    crashed = (exc_out is not None and is_disposal(exc_out)) or (
-        is_office_dead is not None and is_office_dead()
-    )
-    return doc, err_reason, exc_out, fired, crashed
+        out.update(
+            error=_format_exception_details(exc, traceback.format_exc()),
+            head=f"{type(exc).__name__}: {exc}",
+            disposed=is_disposal(exc),
+        )
+    return out
+
+
+class DocSession:
+    """One app document with its first snapshots, running one chain or one map square at a time."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        app: str,
+        seed: int = 0,
+        lo_ver: Sequence[int] = (),
+        first_snapshots: bool = True,
+        plants: str = "",
+    ) -> None:
+        self.ctx = ctx
+        self.target = TARGETS[app]
+        self.seed = seed
+        self.lo_ver = tuple(lo_ver)
+        self.first_snapshots = first_snapshots
+        self.by_name = {act.name: act for act in self.target.actions}
+        if plants:
+            # Tests add actions that hang or crash LibreOffice; they must exist wherever the chain runs.
+            self.by_name.update({act.name: act for act in importlib.import_module(plants).PLANTED_ACTIONS})
+        self.ready = False
+        self.doc_cm: Any = None
+
+    def open(self) -> None:
+        cm: Any = self.target.open_doc(self.ctx)
+        self.doc, self.reset_doc = cm.__enter__()
+        self.doc_cm = cm
+        self.ran = 0
+        self.base_open: Any = None
+        self.base_saved: Any = None
+        self.squares: SquareSession | None = None
+        if self.first_snapshots:
+            self.base_open = self.target.app.snapshot(self.doc)
+            self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+        self.ready = True
+
+    def close(self, exc_info: tuple[Any, Any, Any] = (None, None, None)) -> None:
+        cm, self.doc_cm = self.doc_cm, None
+        if cm is not None:
+            cm.__exit__(*exc_info)
+
+    def _open_fresh_if_needed(self) -> None:
+        if self.ready:
+            return
+        try:
+            self.close()
+        except Exception:
+            log.warning("document close failed before reopening", exc_info=True)
+        self.open()
+
+    def run(self, names: Sequence[str], recipe_json: str | None) -> dict[str, Any]:
+        out: dict[str, Any] = {"failures": [], "skipped": [], "building_recipe": False}
+
+        def _chain() -> None:
+            actions = [self.by_name[name] for name in names]
+            self._open_fresh_if_needed()
+            if recipe_json is not None:
+                out["building_recipe"] = True
+                build_recipe(self.doc, Recipe.from_json(recipe_json))
+                out["building_recipe"] = False
+                self.base_open = self.target.app.snapshot(self.doc)
+                self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+            elif self.ran:
+                self.reset_doc()
+            self.ran += 1
+            setup_calls = _collect_setup_calls(names, self.target.setup_before)
+            if setup_calls:
+                apply_setup(self.ctx, self.doc, self.target.app.doc_type, ",".join(names), setup_calls)
+            failures = check_edits(
+                self.ctx,
+                self.doc,
+                self.target.app,
+                actions,
+                seed=self.seed,
+                initial_snapshot=None if setup_calls else self.base_open,
+                initial_saved=None if setup_calls else self.base_saved,
+                skipped=out["skipped"],
+            )
+            out["failures"] = [_failure_to_dict(f) for f in failures]
+
+        _reply(out, _chain)
+        if out["error"]:
+            self.ready = False
+        return out
+
+    def run_square(self, square_id: str) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+
+        def _square() -> None:
+            self._open_fresh_if_needed()
+            if self.squares is None:
+                self.squares = SquareSession(self.ctx, self.doc, seed=self.seed, lo_version=self.lo_ver)
+            out["record"] = self.squares.run_one(Square.parse(square_id)).to_json_line()
+
+        _reply(out, _square)
+        if out["error"]:
+            self.ready = False
+        return out
+
+
+class FileSession:
+    """One open copy of a real Writer file and the first snapshots taken from it."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        *,
+        open_file: Callable[[Any, Path], tuple[Any | None, str]] = _open_writer_file,
+        close_fn: Callable[[Any], None] | None = None,
+    ) -> None:
+        self.ctx = ctx
+        self.open_file = open_file
+        self.close_fn = TestingFactory.close_doc if close_fn is None else close_fn
+        self.doc: Any = None
+        self.base_open: Any = None
+        self.base_saved: Any = None
+
+    def open(self, path: str) -> dict[str, Any]:
+        out: dict[str, Any] = {"reason": ""}
+
+        def _open() -> None:
+            self.doc, reason = self.open_file(self.ctx, Path(path))
+            if self.doc is None:
+                reason = reason or "cannot open (LibreOffice returned no document)"
+            out["reason"] = reason
+
+        return _reply(out, _open)
+
+    def snapshot(self, tag: str | None) -> dict[str, Any]:
+        """Keep the untouched open and saved snapshots; skip the save when *tag* is not on the file."""
+        out: dict[str, Any] = {"tags": [], "skip": False}
+
+        def _snapshot() -> None:
+            app = TARGETS["writer"].app
+            self.base_open = app.snapshot(self.doc)
+            out["tags"] = list(snapshot_tags(self.base_open))
+            if tag is not None and tag not in out["tags"]:
+                out["skip"] = True
+            else:
+                self.base_saved = app.save_snapshots(self.ctx, self.doc)
+
+        return _reply(out, _snapshot)
+
+    def run(self, names: Sequence[str], seed: int) -> dict[str, Any]:
+        out: dict[str, Any] = {"failures": [], "skipped": [], "undo_cleared": False}
+
+        def _chain() -> None:
+            target = TARGETS["writer"]
+            by_name = {act.name: act for act in target.actions}
+            orig_undo_cleared = target.app.undo_cleared
+
+            def _track_undo_cleared(res: dict[str, Any]) -> bool:
+                cleared = orig_undo_cleared(res)
+                if cleared:
+                    out["undo_cleared"] = True
+                return cleared
+
+            failures = check_edits(
+                self.ctx,
+                self.doc,
+                replace(target.app, undo_cleared=_track_undo_cleared),
+                [by_name[name] for name in names],
+                seed=seed,
+                initial_snapshot=self.base_open,
+                initial_saved=self.base_saved,
+                skipped=out["skipped"],
+            )
+            out["failures"] = [_failure_to_dict(f) for f in failures]
+
+        return _reply(out, _chain)
+
+    def keep(self) -> dict[str, Any]:
+        """Get the open copy ready for the next chain."""
+        return _reply({}, lambda: self.doc.getUndoManager().clear())
+
+    def close(self) -> dict[str, Any]:
+        doc, self.doc = self.doc, None
+        _safe_close_doc(doc, self.close_fn)
+        return _reply({}, lambda: None)
+
+
+class _RemoteSession:
+    """A :class:`DocSession` or :class:`FileSession` living inside soffice, with the same methods."""
+
+    def __init__(self, ctx: Any, kind: str, **init: Any) -> None:
+        loader = ctx.getServiceManager().createInstanceWithContext("com.sun.star.loader.Python", ctx)
+        url = uno.systemPathToFileUrl(str(REPO_ROOT / "tests" / "edit_checks" / "inproc_worker.py"))
+        factory = loader.activate(INPROC_IMPL_NAME, "", url, None)
+        self._job = factory.createInstanceWithContext(ctx)
+        self._kind = kind
+        self._init = init
+
+    def _call(self, method: str, *args: Any) -> dict[str, Any]:
+        request = {"kind": self._kind, "init": self._init, "method": method, "args": args}
+        raw: list[str] = []
+        # A crash or the watchdog kill surfaces here, as the failure of the pending call.
+        reply = _reply({}, lambda: raw.append(self._job.execute((NamedValue("request", json.dumps(request)),))))
+        return reply if reply["error"] else json.loads(raw[0])
+
+    def __getattr__(self, method: str) -> Callable[..., dict[str, Any]]:
+        return functools.partial(self._call, method)
 
 
 def run_files_in_session(
@@ -1277,14 +1484,22 @@ def run_files_in_session(
     arm_watchdog: Callable[[str, float], Any] | None = None,
     open_file: Callable[[Any, Path], tuple[Any | None, str]] = _open_writer_file,
     close_doc: Callable[[Any], None] | None = None,
+    inproc: bool = False,
 ) -> tuple[list[SequenceRecord], Any]:
-    """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles."""
-    close_fn = TestingFactory.close_doc if close_doc is None else close_doc
+    """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles.
+
+    With *inproc* the documents live inside soffice (*open_file* and *close_doc* are then
+    unused), a crash or timeout costs only its own chain, and a document is reused
+    whenever Undo gave back the first snapshot, even after other failures.
+    """
     watchdog_fn = (lambda _label, _sec: _NoopWatchdog()) if arm_watchdog is None else arm_watchdog
-    target = TARGETS["writer"]
-    by_name = {act.name: act for act in target.actions}
     lo_ver = lo_version_getter(ctx)
     records: list[SequenceRecord] = []
+
+    def _new_session() -> Any:
+        if inproc:
+            return _RemoteSession(ctx, "file")
+        return FileSession(ctx, open_file=open_file, close_fn=close_doc)
 
     def _emit(rec: SequenceRecord) -> None:
         records.append(rec)
@@ -1292,11 +1507,26 @@ def run_files_in_session(
             out_handle.write(rec.to_json_line() + "\n")
             out_handle.flush()
 
+    session: Any = None
+    is_open = False
+    have_base = False
+
     def _recycle_office() -> None:
-        nonlocal ctx, lo_ver
+        nonlocal ctx, lo_ver, session, is_open, have_base
         if restart_office is not None:
             ctx = restart_office()
             lo_ver = lo_version_getter(ctx)
+        session = _new_session()
+        is_open = False
+        have_base = False
+
+    def _office_died(reply: Mapping[str, Any]) -> bool:
+        return bool(reply["disposed"]) or (is_office_dead is not None and is_office_dead())
+
+    def _watched(label: str, call: Callable[[], dict[str, Any]]) -> tuple[dict[str, Any], bool]:
+        watchdog = watchdog_fn(label, float(timeout))
+        reply = call()
+        return reply, watchdog.disarm()
 
     for orig_path in files:
         file_str = str(orig_path)
@@ -1342,18 +1572,19 @@ def run_files_in_session(
             if recycle:
                 _recycle_office()
 
-        def _close_doc_watched(target_doc: Any) -> None:
-            if target_doc is None:
+        def _close_doc_watched() -> None:
+            nonlocal is_open
+            if not is_open:
                 return
-            close_wd = watchdog_fn(f"edit-checks:close:{orig_path.name}", float(timeout))
-            try:
-                _safe_close_doc(target_doc, close_fn)
-            finally:
-                if close_wd.disarm() or (is_office_dead is not None and is_office_dead()):
-                    _recycle_office()
+            reply, fired = _watched(f"edit-checks:close:{orig_path.name}", session.close)
+            is_open = False
+            if fired or _office_died(reply):
+                _recycle_office()
 
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
-        doc: Any = None
+        session = _new_session()
+        is_open = False
+        have_base = False
         try:
             file_size = 0
             source_copy = work_dir / f"src{orig_path.suffix}"
@@ -1375,72 +1606,35 @@ def run_files_in_session(
                 shutil.copyfile(source_copy, dest)
                 return dest
 
+            def _open_copy(label: str) -> tuple[dict[str, Any], bool]:
+                nonlocal is_open
+                path = str(_next_copy())
+                reply, fired = _watched(label, lambda: session.open(path))
+                is_open = not fired and not reply["error"] and not reply["reason"]
+                return reply, fired
+
             # Step 2a: open copy and turn Track Changes off.
-            doc, unusable_reason, open_exc, open_fired, open_crashed = _open_copy_under_watchdog(
-                ctx,
-                _next_copy(),
-                f"edit-checks:open:{orig_path.name}",
-                timeout,
-                open_file=open_file,
-                watchdog_fn=watchdog_fn,
-                is_office_dead=is_office_dead,
-            )
-            if open_fired:
-                doc = None
-                _emit_file(
-                    [],
-                    t_start=t_open,
-                    file_size=file_size,
-                    unusable=f"timeout ({timeout}s) while opening",
-                )
+            reply, fired = _open_copy(f"edit-checks:open:{orig_path.name}")
+            if fired:
+                _emit_file([], t_start=t_open, file_size=file_size, unusable=f"timeout ({timeout}s) while opening")
                 _recycle_office()
                 continue
-            if open_exc is not None:
-                doc = None
-                prefix = "LibreOffice crashed while opening" if open_crashed else "cannot open"
-                _emit_file(
-                    [],
-                    t_start=t_open,
-                    file_size=file_size,
-                    unusable=f"{prefix} ({type(open_exc).__name__}: {open_exc})",
-                )
-                if open_crashed:
-                    _recycle_office()
-                continue
-            if unusable_reason or doc is None:
-                doc = None
-                _emit_file(
-                    [],
-                    t_start=t_open,
-                    file_size=file_size,
-                    unusable=unusable_reason or "cannot open (LibreOffice returned no document)",
-                )
-                if open_crashed:
+            if not is_open:
+                crashed = _office_died(reply)
+                if reply["error"]:
+                    prefix = "LibreOffice crashed while opening" if crashed else "cannot open"
+                    unusable = f"{prefix} ({reply['head']})"
+                else:
+                    unusable = reply["reason"]
+                _emit_file([], t_start=t_open, file_size=file_size, unusable=unusable)
+                if crashed:
                     _recycle_office()
                 continue
 
             # Step 2b: read tags and take untouched open and saved snapshots once.
-            snap_watchdog = watchdog_fn(f"edit-checks:snapshot:{orig_path.name}", float(timeout))
-            snap_exc: Exception | None = None
-            snap_tb = ""
-            file_tags: tuple[str, ...] = ()
-            base_open: Any = None
-            base_saved: Any = None
-            skip_by_tag = False
-            try:
-                base_open = target.app.snapshot(doc)
-                file_tags = snapshot_tags(base_open)
-                if tag is not None and tag not in file_tags:
-                    skip_by_tag = True
-                else:
-                    base_saved = target.app.save_snapshots(ctx, doc)
-            except Exception as exc:
-                snap_exc = exc
-                snap_tb = traceback.format_exc()
-            snap_fired = snap_watchdog.disarm()
-
-            if snap_fired:
-                doc = None
+            reply, fired = _watched(f"edit-checks:snapshot:{orig_path.name}", lambda: session.snapshot(tag))
+            file_tags = tuple(reply.get("tags", ()))
+            if fired:
                 _emit_file(
                     [],
                     t_start=t_open,
@@ -1451,174 +1645,161 @@ def run_files_in_session(
                 _recycle_office()
                 continue
 
-            if snap_exc is not None:
-                snap_crashed = is_disposal(snap_exc) or (is_office_dead is not None and is_office_dead())
-                if not snap_crashed:
-                    _close_doc_watched(doc)
-                doc = None
+            first_chain = 0
+            if reply["error"]:
+                crashed = _office_died(reply)
+                if not crashed:
+                    _close_doc_watched()
                 first_seq = sequences[0]
                 _emit_file(
                     list(first_seq),
                     t_start=t_open,
                     file_size=file_size,
                     tags=file_tags,
-                    failures=[
-                        {
-                            "check": "worker",
-                            "action": first_seq[-1],
-                            "details": _format_exception_details(snap_exc, snap_tb),
-                        }
-                    ],
+                    failures=[{"check": "worker", "action": first_seq[-1], "details": reply["error"]}],
                 )
-                _stop_file(sequences[1:], recycle=snap_crashed, file_size=file_size, tags=file_tags)
-                continue
-
-            if skip_by_tag:
+                if not inproc:
+                    _stop_file(sequences[1:], recycle=crashed, file_size=file_size, tags=file_tags)
+                    continue
+                if crashed:
+                    _recycle_office()
+                first_chain = 1
+            elif reply["skip"]:
                 # A skipped file writes an empty-names record so the coordinator counts it as
                 # progress and leaves it out of the assembled results.
                 _emit_file([], t_start=t_open, file_size=file_size, tags=file_tags)
                 continue
+            else:
+                have_base = True
 
-            # Step 3: run each chosen chain; reuse doc after clean pass+Undo, else reopen a fresh copy.
-            need_fresh = False
-            for seq_idx, seq_names in enumerate(sequences):
-                seq_actions = [by_name[name] for name in seq_names]
-                step_skipped: list[str] = []
+            # Step 3: run each chosen chain; reuse the open copy while Undo keeps it clean, else reopen a fresh one.
+            need_fresh = not have_base
+            for seq_idx in range(first_chain, len(sequences)):
+                seq_names = sequences[seq_idx]
                 t0 = time.monotonic()
 
-                if need_fresh:
-                    _close_doc_watched(doc)
-                    doc = None
-                    doc, reopen_err, reopen_exc, reopen_fired, reopen_crashed = _open_copy_under_watchdog(
-                        ctx,
-                        _next_copy(),
-                        f"edit-checks:reopen:{orig_path.name}",
-                        timeout,
-                        open_file=open_file,
-                        watchdog_fn=watchdog_fn,
-                        is_office_dead=is_office_dead,
+                def _emit_chain(check: str, details: str, skipped: list[str] | None = None) -> None:
+                    _emit_file(
+                        seq_names,
+                        t_start=t0,
+                        file_size=file_size,
+                        tags=file_tags,
+                        skipped=skipped,
+                        failures=[{"check": check, "action": seq_names[-1], "details": details}],
                     )
-                    if reopen_fired:
-                        doc = None
-                        _emit_file(
-                            seq_names,
-                            t_start=t0,
-                            file_size=file_size,
-                            tags=file_tags,
-                            failures=[{"check": "timeout", "action": seq_names[-1], "details": f"Timeout ({timeout}s) reopening fresh copy"}],
-                        )
-                        _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
-                        break
-                    if reopen_exc is not None or reopen_err or doc is None:
-                        detail = (
-                            f"failed to reopen fresh copy ({type(reopen_exc).__name__}: {reopen_exc})"
-                            if reopen_exc is not None
-                            else f"failed to reopen fresh copy ({reopen_err or 'no document'})"
-                        )
-                        doc = None
-                        _emit_file(
-                            seq_names,
-                            t_start=t0,
-                            file_size=file_size,
-                            tags=file_tags,
-                            failures=[{"check": "worker", "action": seq_names[-1], "details": detail}],
-                        )
-                        _stop_file(sequences[seq_idx + 1 :], recycle=reopen_crashed, file_size=file_size, tags=file_tags)
-                        break
+
+                if need_fresh or not is_open:
+                    _close_doc_watched()
+                    reply, fired = _open_copy(f"edit-checks:reopen:{orig_path.name}")
+                    if not is_open:
+                        if fired:
+                            _emit_chain("timeout", f"Timeout ({timeout}s) reopening fresh copy")
+                        else:
+                            why = reply["head"] or reply["reason"]
+                            _emit_chain("worker", f"failed to reopen fresh copy ({why})")
+                        lost = fired or _office_died(reply)
+                        if not inproc:
+                            _stop_file(sequences[seq_idx + 1 :], recycle=lost, file_size=file_size, tags=file_tags)
+                            break
+                        if lost:
+                            _recycle_office()
+                        continue
                     need_fresh = False
 
-                saw_undo_cleared = False
-                orig_undo_cleared = target.app.undo_cleared
+                if not have_base:
+                    # A new LibreOffice has no first snapshots of this file yet.
+                    reply, fired = _watched(f"edit-checks:snapshot:{orig_path.name}", lambda: session.snapshot(None))
+                    if fired or reply["error"]:
+                        if fired:
+                            _emit_chain("timeout", f"Timeout ({timeout}s) while taking the first snapshots")
+                        else:
+                            _emit_chain("worker", reply["error"])
+                        need_fresh = True
+                        if fired or _office_died(reply):
+                            _recycle_office()
+                        continue
+                    have_base = True
 
-                def _track_undo_cleared(res: dict[str, Any]) -> bool:
-                    nonlocal saw_undo_cleared
-                    cleared = orig_undo_cleared(res)
-                    if cleared:
-                        saw_undo_cleared = True
-                    return cleared
-
-                run_app = replace(target.app, undo_cleared=_track_undo_cleared)
-                watchdog = watchdog_fn(f"edit-checks:{orig_path.name}:{','.join(seq_names)}", float(timeout))
-                raised: Exception | None = None
-                raised_tb = ""
-                failures: list[Failure] = []
-                try:
-                    failures = check_edits(
-                        ctx,
-                        doc,
-                        run_app,
-                        seq_actions,
-                        seed=seed,
-                        initial_snapshot=base_open,
-                        initial_saved=base_saved,
-                        skipped=step_skipped,
-                    )
-                except Exception as exc:
-                    raised = exc
-                    raised_tb = traceback.format_exc()
-                fired = watchdog.disarm()
-
+                label = f"edit-checks:{orig_path.name}:{','.join(seq_names)}"
+                reply, fired = _watched(label, lambda: session.run(seq_names, seed))
+                step_skipped = list(reply.get("skipped", ()))
                 if fired:
-                    doc = None
-                    _emit_file(
-                        seq_names,
-                        t_start=t0,
-                        file_size=file_size,
-                        tags=file_tags,
-                        skipped=step_skipped,
-                        failures=[
-                            {
-                                "check": "timeout",
-                                "action": seq_names[-1],
-                                "details": f"Timeout ({timeout}s): soffice stopped; continuing with next file",
-                            }
-                        ],
-                    )
-                    _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
-                    break
-
-                if raised is not None:
-                    crashed = is_disposal(raised) or (is_office_dead is not None and is_office_dead())
-                    _emit_file(
-                        seq_names,
-                        t_start=t0,
-                        file_size=file_size,
-                        tags=file_tags,
-                        skipped=step_skipped,
-                        failures=[
-                            {
-                                "check": "worker",
-                                "action": seq_names[-1],
-                                "details": _format_exception_details(raised, raised_tb),
-                            }
-                        ],
-                    )
-                    if crashed:
-                        doc = None
+                    after = "next sequence" if inproc else "next file"
+                    _emit_chain("timeout", f"Timeout ({timeout}s): soffice stopped; continuing with {after}", step_skipped)
+                    if not inproc:
                         _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
                         break
+                    _recycle_office()
+                    continue
+                if reply["error"]:
+                    _emit_chain("worker", reply["error"], step_skipped)
                     need_fresh = True
+                    if _office_died(reply):
+                        if not inproc:
+                            is_open = False
+                            _stop_file(sequences[seq_idx + 1 :], recycle=True, file_size=file_size, tags=file_tags)
+                            break
+                        _recycle_office()
                     continue
 
+                failures = reply["failures"]
                 _emit_file(
                     seq_names,
                     t_start=t0,
                     file_size=file_size,
                     tags=file_tags,
                     skipped=step_skipped,
-                    failures=[_failure_to_dict(f) for f in failures],
+                    failures=failures,
                 )
-                # Reusing doc assumes no failure and no cleared undo stack restores base_open; this holds
+                # Reusing the copy assumes Undo restored base_open and no cleared undo stack; this holds
                 # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
-                if failures or saw_undo_cleared:
-                    need_fresh = True
+                if inproc:
+                    dirty = any(f["check"] in ("undo", "refused") for f in failures)
                 else:
-                    doc.getUndoManager().clear()
+                    dirty = bool(failures)
+                need_fresh = dirty or reply["undo_cleared"]
+                if not need_fresh:
+                    session.keep()
         finally:
-            _close_doc_watched(doc)
+            _close_doc_watched()
             shutil.rmtree(work_dir, ignore_errors=True)
 
     return records, ctx
+
+
+class _WorkerOffice:
+    """The worker's own headless LibreOffice, restartable after a crash or a timeout."""
+
+    def __init__(self, tr: Any) -> None:
+        self.tr = tr
+        self.ctx: Any = None
+        self.keeper: Any = None
+        self.profile_dir: Path | None = None
+
+    def dead(self) -> bool:
+        proc = self.tr._office.soffice_proc
+        return proc is not None and proc.poll() is not None
+
+    def start(self) -> Any:
+        self.stop()
+        self.profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
+        self.ctx = _start_worker_soffice(self.profile_dir)
+        forget_office_documents()
+        self.tr._rebootstrap_ctx(self.ctx)
+        self.keeper = self.tr._open_keeper(self.ctx)
+        return self.ctx
+
+    def stop(self, *, close_keeper: bool = True) -> None:
+        if close_keeper and self.keeper is not None and not self.dead():
+            try:
+                TestingFactory.close_doc(self.keeper)
+            except Exception:
+                log.debug("keeper close failed during worker teardown", exc_info=True)
+        self.keeper = None
+        self.tr._terminate_bootstrap_soffice()
+        if self.profile_dir is not None:
+            shutil.rmtree(self.profile_dir, ignore_errors=True)
+            self.profile_dir = None
 
 
 def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
@@ -1631,39 +1812,10 @@ def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
     tag: str | None = plan.get("tag")
-
-    profile_dir: Path | None = None
-    keeper: Any = None
-
-    def _is_office_dead() -> bool:
-        proc = tr._office.soffice_proc
-        return proc is not None and proc.poll() is not None
-
-    def _stop_office() -> None:
-        nonlocal keeper, profile_dir
-        if keeper is not None and not _is_office_dead():
-            try:
-                TestingFactory.close_doc(keeper)
-            except Exception:
-                log.debug("keeper close failed during worker teardown", exc_info=True)
-        keeper = None
-        tr._terminate_bootstrap_soffice()
-        if profile_dir is not None:
-            shutil.rmtree(profile_dir, ignore_errors=True)
-            profile_dir = None
-
-    def _start_office() -> Any:
-        nonlocal keeper, profile_dir
-        _stop_office()
-        profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
-        new_ctx = _start_worker_soffice(profile_dir)
-        forget_office_documents()
-        tr._rebootstrap_ctx(new_ctx)
-        keeper = tr._open_keeper(new_ctx)
-        return new_ctx
+    office = _WorkerOffice(tr)
 
     try:
-        ctx = _start_office()
+        ctx = office.start()
         disable_review_mode()
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8") as handle:
@@ -1675,12 +1827,13 @@ def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
                 timeout=timeout_sec,
                 tag=tag,
                 out_handle=handle,
-                restart_office=_start_office,
-                is_office_dead=_is_office_dead,
+                restart_office=office.start,
+                is_office_dead=office.dead,
                 arm_watchdog=tr._NativeTestWatchdog,
+                inproc=bool(plan.get("inproc")),
             )
     finally:
-        _stop_office()
+        office.stop()
     os._exit(0)
 
 
@@ -1715,87 +1868,6 @@ def _collect_setup_calls(
     return calls
 
 
-def _run_map_worker_loop(
-    ctx: Any,
-    doc: Any,
-    tr: Any,
-    squares: Sequence[Square],
-    out_path: Path,
-    *,
-    seed: int,
-    lo_ver: tuple[int, ...],
-    timeout_sec: int,
-) -> tuple[bool, bool]:
-    """Execute *squares* in one LibreOffice worker with per-square watchdogs, shared docs, and fresh reruns."""
-    timed_out = False
-    worker_failed = False
-    session = SquareSession(ctx, doc, seed=seed, lo_version=lo_ver)
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w", encoding="utf-8") as handle:
-        for sq in squares:
-            t0 = time.monotonic()
-
-            def _write(rec: SquareRecord) -> None:
-                handle.write(rec.to_json_line() + "\n")
-                handle.flush()
-
-            watchdog = tr._NativeTestWatchdog(f"edit-checks-map:{sq.id}", float(timeout_sec))
-            raised: Exception | None = None
-            raised_tb = ""
-            rec_out: SquareRecord | None = None
-            try:
-                rec_out = session.run_one(sq)
-            except Exception as exc:
-                raised = exc
-                raised_tb = traceback.format_exc()
-
-            fired = watchdog.disarm()
-            if fired:
-                timed_out = True
-                _write(
-                    SquareRecord(
-                        square=sq.id,
-                        verdict="failed",
-                        failures=[
-                            {
-                                "check": "timeout",
-                                "action": sq.id,
-                                "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
-                            }
-                        ],
-                        seconds=time.monotonic() - t0,
-                        seed=seed,
-                        lo_version=lo_ver,
-                        timestamp=time.time(),
-                    )
-                )
-                break
-            if raised is not None:
-                _write(
-                    SquareRecord(
-                        square=sq.id,
-                        verdict="failed",
-                        failures=[
-                            {
-                                "check": "worker",
-                                "action": sq.id,
-                                "details": _format_exception_details(raised, raised_tb),
-                            }
-                        ],
-                        seconds=time.monotonic() - t0,
-                        seed=seed,
-                        lo_version=lo_ver,
-                        timestamp=time.time(),
-                    )
-                )
-                worker_failed = True
-                break
-            assert rec_out is not None
-            _write(rec_out)
-    return timed_out, worker_failed
-
-
 def _run_worker(plan_path: Path, out_path: Path) -> int:
     # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
     from plugin.framework.queue_executor import install_from_environ
@@ -1808,145 +1880,113 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     if plan.get("files") is not None:
         return _run_files_worker(plan, out_path)
     app_name = str(plan.get("app", DEFAULT_APP))
-    target = TARGETS[app_name]
+    inproc = bool(plan.get("inproc"))
     is_map_plan = "squares" in plan
-    by_name = {act.name: act for act in target.actions}
-    jobs: list[_Job] = [] if is_map_plan else [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
-    map_squares: list[Square] = [Square.parse(str(s)) for s in plan["squares"]] if is_map_plan else []
+    jobs: list[_Job] = (
+        [([str(s)], None) for s in plan["squares"]]
+        if is_map_plan
+        else [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
+    )
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
 
-    profile_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-profile-")).resolve()
-    keeper: Any = None
+    office = _WorkerOffice(tr)
+    session: Any = None
     timed_out = False
     worker_failed = False
     try:
-        ctx = _start_worker_soffice(profile_dir)
-        tr._rebootstrap_ctx(ctx)
-        lo_ver = libreoffice_version(ctx)
-
+        office.start()
+        lo_ver = libreoffice_version(office.ctx)
         disable_review_mode()
-        keeper = tr._open_keeper(ctx)
 
-        doc_cm: Any = target.open_doc(ctx)
+        def _new_session() -> Any:
+            init: dict[str, Any] = {
+                "app": app_name,
+                "seed": seed,
+                "lo_ver": lo_ver,
+                # Recipe jobs and map squares build their own document and snapshot it then.
+                "first_snapshots": not is_map_plan and bool(jobs) and jobs[0][1] is None,
+                "plants": str(plan.get("plants", "")),
+            }
+            if inproc:
+                return _RemoteSession(office.ctx, "doc", **init)
+            return DocSession(office.ctx, **init)
+
         loop_finished = False
-        doc, reset_doc = doc_cm.__enter__()
+        session = _new_session()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
-        need_fresh_doc = False
         try:
-            if is_map_plan:
-                timed_out, worker_failed = _run_map_worker_loop(
-                    ctx, doc, tr, map_squares, out_path, seed=seed, lo_ver=lo_ver, timeout_sec=timeout_sec
-                )
-            else:
-                is_recipe_plan = bool(jobs) and jobs[0][1] is not None
-                base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
-                base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
+            # Inside soffice the session opens its document in the first chain, under that chain's watchdog.
+            if not inproc:
+                session.open()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with out_path.open("w", encoding="utf-8") as handle:
+                for names, recipe_json in jobs:
+                    label = ",".join(names)
+                    t0 = time.monotonic()
+                    watchdog = tr._NativeTestWatchdog(f"edit-checks:{label}", float(timeout_sec))
+                    reply = session.run_square(names[0]) if is_map_plan else session.run(names, recipe_json)
+                    fired = watchdog.disarm()
 
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                with out_path.open("w", encoding="utf-8") as handle:
-                    for idx, (seq_names, recipe_json) in enumerate(jobs):
-                        seq_actions = [by_name[name] for name in seq_names]
-                        step_skipped: list[str] = []
-                        t0 = time.monotonic()
+                    if fired:
+                        after = "next one runs in a new LibreOffice" if inproc else "worker stopped"
+                        details = f"Timeout ({timeout_sec}s): soffice stopped; {after}"
+                        failures = [{"check": "timeout", "action": names[-1], "details": details}]
+                    elif reply["error"]:
+                        failures = [{"check": "worker", "action": names[-1], "details": reply["error"]}]
+                    else:
+                        failures = reply.get("failures", [])
 
-                        def _write_record(rec_failures: list[dict[str, Any]]) -> None:
-                            rec = SequenceRecord(
-                                names=seq_names,
-                                failures=rec_failures,
-                                seconds=time.monotonic() - t0,
-                                skipped=step_skipped,
-                                seed=seed,
-                                app=app_name,
-                                lo_version=lo_ver,
-                                recipe=recipe_json,
-                            )
-                            handle.write(rec.to_json_line() + "\n")
-                            handle.flush()
+                    rec: SequenceRecord | SquareRecord
+                    if not is_map_plan:
+                        rec = SequenceRecord(
+                            names=names,
+                            failures=failures,
+                            seconds=time.monotonic() - t0,
+                            skipped=list(reply.get("skipped", ())),
+                            seed=seed,
+                            app=app_name,
+                            lo_version=lo_ver,
+                            recipe=recipe_json,
+                        )
+                    elif fired or reply["error"]:
+                        rec = SquareRecord(
+                            square=names[0],
+                            verdict="failed",
+                            failures=failures,
+                            seconds=time.monotonic() - t0,
+                            seed=seed,
+                            lo_version=lo_ver,
+                            timestamp=time.time(),
+                        )
+                    else:
+                        rec = SquareRecord.from_json_line(reply["record"])
+                    handle.write(rec.to_json_line() + "\n")
+                    handle.flush()
 
-                        watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
-                        raised: Exception | None = None
-                        raised_tb = ""
-                        building_recipe = False
-                        failures: list[Failure] = []
-                        try:
-                            if need_fresh_doc:
-                                try:
-                                    doc_cm.__exit__(None, None, None)
-                                except Exception:
-                                    log.warning("document close failed after recipe build error", exc_info=True)
-                                # If the reopen fails, the teardown below must not close the old document again.
-                                doc_cm = None
-                                doc_cm = target.open_doc(ctx)
-                                doc, reset_doc = doc_cm.__enter__()
-                                need_fresh_doc = False
-                            if recipe_json is not None:
-                                building_recipe = True
-                                build_recipe(doc, Recipe.from_json(recipe_json))
-                                building_recipe = False
-                                base_open = target.app.snapshot(doc)
-                                base_saved = target.app.save_snapshots(ctx, doc)
-                            elif idx > 0:
-                                reset_doc()
-                            setup_calls = _collect_setup_calls(seq_names, target.setup_before)
-                            if setup_calls:
-                                apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
-                                seq_open = None
-                                seq_saved = None
-                            else:
-                                seq_open = base_open
-                                seq_saved = base_saved
-                            failures = check_edits(
-                                ctx,
-                                doc,
-                                target.app,
-                                seq_actions,
-                                seed=seed,
-                                initial_snapshot=seq_open,
-                                initial_saved=seq_saved,
-                                skipped=step_skipped,
-                            )
-                        except Exception as exc:
-                            raised = exc
-                            raised_tb = traceback.format_exc()
-                        fired = watchdog.disarm()
-                        if fired:
-                            timed_out = True
-                            _write_record(
-                                [
-                                    {
-                                        "check": "timeout",
-                                        "action": seq_names[-1],
-                                        "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
-                                    }
-                                ]
-                            )
-                            break
-                        if raised is not None:
-                            _write_record(
-                                [
-                                    {
-                                        "check": "worker",
-                                        "action": seq_names[-1],
-                                        "details": _format_exception_details(raised, raised_tb),
-                                    }
-                                ]
-                            )
-                            if building_recipe and not is_disposal(raised):
-                                # Report the broken recipe build and continue with the next job in a fresh document.
-                                need_fresh_doc = True
-                                continue
-                            worker_failed = True
-                            break
-                        _write_record([_failure_to_dict(f) for f in failures])
+                    if inproc:
+                        if fired or (reply["error"] and (reply["disposed"] or office.dead())):
+                            office.start()
+                            session = _new_session()
+                        continue
+                    if fired:
+                        timed_out = True
+                        break
+                    if reply["error"]:
+                        # A broken recipe build leaves LibreOffice usable: the next job gets a fresh document.
+                        if reply.get("building_recipe") and not reply["disposed"]:
+                            continue
+                        worker_failed = True
+                        break
             loop_finished = True
         except BaseException:
             doc_exc = sys.exc_info()
             raise
         finally:
-            if doc_cm is not None:
+            # A document inside soffice goes away with the office.
+            if not inproc:
                 try:
-                    doc_cm.__exit__(*doc_exc)
+                    session.close(doc_exc)
                 except Exception:
                     # Once the sequence loop has written its records (or timed out after soffice was killed),
                     # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
@@ -1955,13 +1995,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     else:
                         raise
     finally:
-        if keeper is not None and not timed_out:
-            try:
-                TestingFactory.close_doc(keeper)
-            except Exception:
-                log.debug("keeper close failed during worker teardown", exc_info=True)
-        tr._terminate_bootstrap_soffice()
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        office.stop(close_keeper=not timed_out)
     if timed_out:
         return 124
     if worker_failed:
@@ -1990,6 +2024,17 @@ def _execute_worker_plans(
 
     uno_parallel.reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(resolved_py)
+    # LibreOffice's own Python often lacks these two, so the "does it open" check of a saved
+    # file is handed to this interpreter (tests/edit_checks/saved_files.py).
+    missing = [name for name in ("docx", "openpyxl") if importlib.util.find_spec(name) is None]
+    if missing:
+        print(
+            f"note: {sys.executable} cannot import {', '.join(missing)}; saved files are opened with "
+            "that library only if LibreOffice's Python has it",
+            file=sys.stderr,
+        )
+    if len(missing) < 2:
+        base_env[LIBRARY_PYTHON_ENV] = sys.executable
     # Workers are numbered from 1, so index 0 is free for the coordinator's results directory.
     results_dir = uno_parallel.make_worker_tempdir(0)
     specs: list[uno_parallel.WorkerSpec] = []
@@ -2061,6 +2106,8 @@ def run_sequences(
     out_file: Path | None = None,
     lo_python: str | None = None,
     recipes: Sequence[Recipe] | None = None,
+    urp: bool = False,
+    plants: str = "",
 ) -> tuple[list[SequenceRecord], int]:
     """Run *sequences* across *workers* isolated LibreOffice processes and return ``(records, worker_rc)``."""
     if not sequences or (recipes is not None and not recipes):
@@ -2082,6 +2129,8 @@ def run_sequences(
                 "jobs": [{"names": seq, "recipe": r_json} for seq, r_json in bucket],
                 "seed": seed,
                 "timeout": timeout,
+                "inproc": not urp,
+                "plants": plants,
             },
             f"{len(bucket)} sequence(s)",
         )
@@ -2248,6 +2297,7 @@ def run_file_sequences(
     tag: str | None = None,
     out_file: Path | None = None,
     lo_python: str | None = None,
+    urp: bool = False,
 ) -> tuple[list[SequenceRecord], int]:
     """Run *sequences* on *files* across *workers* isolated LibreOffice processes."""
     if not files or not sequences:
@@ -2273,6 +2323,7 @@ def run_file_sequences(
                 "seed": seed,
                 "timeout": timeout,
                 "tag": tag,
+                "inproc": not urp,
             },
             f"{len(bucket_files)} file(s) x {len(bucket_seqs)} sequence(s)",
         )
@@ -2298,6 +2349,7 @@ def run_map_squares(
     timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
     out_file: Path | None = None,
     lo_python: str | None = None,
+    urp: bool = False,
 ) -> tuple[list[SquareRecord], int]:
     """Run combination-map *squares* across *workers* isolated LibreOffice processes."""
     if not squares:
@@ -2313,6 +2365,7 @@ def run_map_squares(
                 "squares": [sq.id for sq in bucket],
                 "seed": seed,
                 "timeout": timeout,
+                "inproc": not urp,
             },
             f"{len(bucket)} square(s)",
         )
@@ -2410,6 +2463,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Per-sequence (and file-open) timeout in seconds (default: {DEFAULT_SEQUENCE_TIMEOUT_SEC}).",
     )
     parser.add_argument("--out", type=Path, help="Write one JSON line per sequence to FILE.")
+    parser.add_argument(
+        "--urp",
+        action="store_true",
+        help="Run the checks in the worker process over the UNO pipe instead of inside LibreOffice (much slower).",
+    )
 
     # Internal flags used by spawned LO_PYTHON worker subprocesses.
     parser.add_argument("--worker-plan", type=Path, help=argparse.SUPPRESS)
@@ -2500,6 +2558,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             timeout=args.timeout,
             out_file=args.out,
+            urp=args.urp,
         )
         for rec in sq_records:
             print(format_square_record_line(rec))
@@ -2564,6 +2623,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             tag=args.tag,
             out_file=args.out,
+            urp=args.urp,
         )
     else:
         records, worker_rc = run_sequences(
@@ -2574,6 +2634,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             out_file=args.out,
             recipes=recipes,
+            urp=args.urp,
         )
 
     omitted = 0

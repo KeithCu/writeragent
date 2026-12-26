@@ -1854,3 +1854,62 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
     # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.
     assert check_kwargs[0] == (None, None)
     assert check_kwargs[1] == ({"base": True}, {".ods": {"base": True}})
+
+
+def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    calls: list[str] = []
+    restarts: list[int] = []
+
+    class FakeSession:
+        def __init__(self, _ctx: Any, _kind: str) -> None:
+            pass
+
+        def open(self, _path: str) -> dict[str, Any]:
+            calls.append("open")
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            calls.append("snapshot")
+            return {"error": "", "disposed": False, "tags": [], "skip": False}
+
+        def run(self, names: list[str], _seed: int) -> dict[str, Any]:
+            calls.append(names[0])
+            if names[0] == "add a paragraph after":
+                return {"error": "DisposedException: gone", "disposed": True}
+            failures = []
+            if names[0] == "replace a word":
+                failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
+            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
+
+        def keep(self) -> dict[str, Any]:
+            return {"error": "", "disposed": False}
+
+        def close(self) -> dict[str, Any]:
+            calls.append("close")
+            return {"error": "", "disposed": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    with patch("tests.edit_checks.run._RemoteSession", FakeSession):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_doc],
+            [["replace a word"], ["add a paragraph after"], ["add a comment"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=fake_restart,
+            inproc=True,
+        )
+
+    assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []]
+    assert not any(r.not_run for r in recs)
+    assert len(restarts) == 1
+    # The undone failure keeps the open copy; the new office after the crash needs new snapshots.
+    assert calls == [
+        "open", "snapshot", "replace a word", "add a paragraph after",
+        "open", "snapshot", "add a comment", "close",
+    ]
+    assert "replay: python tests/edit_checks/run.py --files" in format_record_line(recs[1])
