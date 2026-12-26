@@ -603,55 +603,114 @@ def test_style_import_undo_warning_and_lost_header_uno(ctx, doc):
         assert 'Standard (header: picture "OldLogo")' in res_logo["warning"], res_logo
 
 
+def _standard_header(target):
+    """Turn on the Standard page style's header and return it."""
+    std = target.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    return std.getPropertyValue("HeaderText")
+
+
+def _add_header_logo(target, tmp: str, size: int):
+    """Put a picture named Image1, *size* square, in the Standard header."""
+    img_path = os.path.join(tmp, "logo.png")
+    with open(img_path, "wb") as f:
+        f.write(png_bytes(4, 4, (20, 80, 200)))
+    header = _standard_header(target)
+    logo = target.createInstance("com.sun.star.text.TextGraphicObject")
+    logo.setName("Image1")
+    logo.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+    logo.setPropertyValue("AnchorType", AS_CHARACTER)
+    logo.setPropertyValue("Width", size)
+    logo.setPropertyValue("Height", size)
+    header.insertTextContent(header.createTextCursor(), logo, False)
+    return logo
+
+
+def _save_template(ctx, tmp: str, fill) -> str:
+    """Save a template built by *fill* from an empty Writer document; return its path."""
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    path = os.path.join(tmp, "tpl.odt")
+    src = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, (create_property_value("Hidden", True),))
+    try:
+        fill(src)
+        src.storeToURL(uno.systemPathToFileUrl(path), ())
+    finally:
+        TestingFactory.close_doc(src)
+    return path
+
+
+def _import_page_styles(ctx, doc, tpl_path: str) -> dict:
+    result = StyleImport().execute(
+        TestingFactory.create_context(doc=doc, ctx=ctx, env="native"),
+        path=tpl_path,
+        overwrite=True,
+        load_paragraph_styles=False,
+        load_page_styles=True,
+        load_frame_styles=False,
+        load_numbering_styles=False,
+    )
+    assert result["status"] == "ok", result
+    return result
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_import_reports_logo_replaced_under_the_same_name_uno(ctx, doc):
     """Two header logos with one name but different sizes are different pictures."""
-    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-
-    def add_logo(target, img_path: str, size: int) -> None:
-        std = target.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-        std.setPropertyValue("HeaderIsOn", True)
-        header = std.getPropertyValue("HeaderText")
-        logo = target.createInstance("com.sun.star.text.TextGraphicObject")
-        logo.setName("Image1")
-        logo.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
-        logo.setPropertyValue("AnchorType", AS_CHARACTER)
-        logo.setPropertyValue("Width", size)
-        logo.setPropertyValue("Height", size)
-        header.insertTextContent(header.createTextCursor(), logo, False)
-
     with tempfile.TemporaryDirectory() as tmp:
-        img_path = os.path.join(tmp, "logo.png")
-        with open(img_path, "wb") as f:
-            f.write(png_bytes(4, 4, (20, 80, 200)))
-        tpl_path = os.path.join(tmp, "tpl.odt")
-        src = desktop.loadComponentFromURL(
-            "private:factory/swriter", "_blank", 0, (create_property_value("Hidden", True),)
-        )
-        try:
-            add_logo(src, img_path, 2000)
-            src.storeToURL(uno.systemPathToFileUrl(tpl_path), ())
-        finally:
-            TestingFactory.close_doc(src)
-        add_logo(doc, img_path, 500)
+        tpl_path = _save_template(ctx, tmp, lambda src: _add_header_logo(src, tmp, 2000))
+        _add_header_logo(doc, tmp, 500)
 
-        def import_page_styles() -> dict:
-            return StyleImport().execute(
-                tool_ctx,
-                path=tpl_path,
-                overwrite=True,
-                load_paragraph_styles=False,
-                load_page_styles=True,
-                load_frame_styles=False,
-                load_numbering_styles=False,
-            )
-
-        swapped = import_page_styles()
-        assert swapped["status"] == "ok", swapped
+        swapped = _import_page_styles(ctx, doc, tpl_path)
         assert 'picture "Image1"' in swapped["warning"], swapped
 
         # Loading the same logo again removes nothing.
-        again = import_page_styles()
+        again = _import_page_styles(ctx, doc, tpl_path)
         assert "picture" not in again["warning"], again
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_ignores_margin_resize_of_relative_width_logo_uno(ctx, doc):
+    """A logo sized relative to the page is the same logo under other margins."""
+    with tempfile.TemporaryDirectory() as tmp:
+
+        def add_relative_logo(target) -> None:
+            _add_header_logo(target, tmp, 500).setPropertyValue("RelativeWidth", 50)
+
+        def fill_template(src) -> None:
+            add_relative_logo(src)
+            src.getStyleFamilies().getByName("PageStyles").getByName("Standard").setPropertyValue("LeftMargin", 4000)
+
+        tpl_path = _save_template(ctx, tmp, fill_template)
+        add_relative_logo(doc)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert "removed header/footer content" not in result["warning"], result
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_reports_replaced_header_table_and_frame_uno(ctx, doc):
+    """Text in a header table is compared, and a lost shape that is no picture is not called one."""
+
+    def add_table(target, cell_text: str) -> None:
+        header = _standard_header(target)
+        table = target.createInstance("com.sun.star.text.TextTable")
+        table.initialize(1, 1)
+        header.insertTextContent(header.createTextCursor(), table, False)
+        table.getCellByName("A1").setString(cell_text)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = _save_template(ctx, tmp, lambda src: add_table(src, "Template Corp"))
+        add_table(doc, "ACME Ltd, 1 Main St")
+        header = _standard_header(doc)
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setName("Letterbox")
+        frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 2000, 500))
+        header.insertTextContent(header.getEnd(), frame, False)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert 'Standard (header: "ACME Ltd, 1 Main St", object "Letterbox")' in result["warning"], result

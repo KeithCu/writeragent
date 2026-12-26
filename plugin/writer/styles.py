@@ -1054,7 +1054,11 @@ class StyleImport(ToolWriterStyleBase):
                     compact = " ".join(old.text.split())
                     preview = compact[:57] + "..." if len(compact) > 60 else compact
                     parts.append(f'"{preview}"')
-                parts.extend(f'picture "{image[0]}"' for image in old.images if image not in new.images)
+                parts.extend(
+                    f'{"picture" if shape.is_picture else "object"} "{shape.name}"'
+                    for shape in old.shapes
+                    if shape not in new.shapes
+                )
                 if old.has_table and not new.has_table:
                     parts.append("table")
                 if parts:

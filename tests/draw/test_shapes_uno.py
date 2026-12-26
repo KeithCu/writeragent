@@ -3746,12 +3746,14 @@ def _anchor_picture(doc, text, name, anchor):
         text.insertTextContent(cursor, pic, False)
 
 
-def _edit_caption_box(ctx, doc, new_text):
+_TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
+
+
+def _edit_caption_box(ctx, doc, new_text, *, warnings=()):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     res = UpsertShape().execute(tctx, action="edit", name="CaptionBox", text=new_text)
     assert res["status"] == "ok", res
-    assert "warnings" not in res, res
-    return res
+    assert res.get("warnings", []) == list(warnings), res
 
 
 def _text_weights(text):
@@ -3882,7 +3884,7 @@ def test_writer_text_box_edit_keeps_table_followed_by_text_uno(ctx, doc):
     _append_table(doc, text).getCellByName("A1").setString("cell")
     text.insertString(text.getEnd(), "Tail", False)
 
-    _edit_caption_box(ctx, doc, "New words")
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
 
     desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     with tempfile.TemporaryDirectory() as tmp:
@@ -3908,6 +3910,21 @@ def test_writer_text_box_edit_keeps_picture_in_table_cell_uno(ctx, doc):
     assert "New words" in shape.getString()
     assert doc.getGraphicObjects().hasByName("CellPic")
     assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_warns_about_caption_in_table_cell_uno(ctx, doc):
+    """A caption inside a table cell is not rewritten, and the result says so."""
+    _shape, text = _writer_caption_box(doc, "")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("Old caption")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert cell.getString() == "Old caption"
+    assert doc.getGraphicObjects().hasByName("CellPic")
 
 
 @native_test

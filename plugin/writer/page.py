@@ -60,7 +60,7 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
-from .range_copy import copy_flow_into_xtext, is_graphic, region_shapes, shape_name, table_is_struck
+from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
 from .search_find import occurrence_range_or_error
 from .search_normalize import MatchMode, prepare_old_content
 from .search_options import (
@@ -279,21 +279,39 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
+class RegionShape(NamedTuple):
+    """One shape anchored in a header or footer region."""
+
+    name: str
+    is_picture: bool
+    # (RelativeWidth, RelativeHeight) when either is set, else the laid-out (width, height). The
+    # laid-out size of a relative shape changes with the page margins while the shape does not.
+    size: tuple[int, int]
+
+
 class RegionContent(NamedTuple):
     """What one header or footer region holds, to tell whether a page-style load removed any of it."""
 
     text: str = ""
-    # (name, width, height) of each shape anchored in the region.
-    images: tuple[tuple[str, int, int], ...] = ()
+    shapes: tuple[RegionShape, ...] = ()
     has_table: bool = False
+
+
+def _region_shape(shape: Any) -> RegionShape:
+    relative = (shape.RelativeWidth, shape.RelativeHeight)
+    if any(relative):
+        return RegionShape(shape_name(shape), is_graphic(shape), relative)
+    size = shape.getSize()
+    return RegionShape(shape_name(shape), is_graphic(shape), (size.Width, size.Height))
 
 
 def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], RegionContent]:
     """Return ``{(page_style_name, region): RegionContent}`` for headers/footers that hold anything.
 
-    Covers enabled regions that are not a mirror of the shared one. Pictures and tables are
-    read too, because ``getString()`` is empty for a region that holds only a logo or a table.
-    Pictures are told apart by name and size, so a swap between two that share both is not seen.
+    Covers enabled regions that are not a mirror of the shared one. The text includes table
+    cells, and shapes and tables are read too, because ``getString()`` is empty for a region
+    that holds only a logo or a table. Shapes are told apart by name, kind and size, so a swap
+    between two that share all three is not seen.
     """
     families = doc.getStyleFamilies()
     if not families.hasByName("PageStyles"):
@@ -308,13 +326,18 @@ def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], Regio
             text_obj = uno_read(lambda s=style, p=text_prop: s.getPropertyValue(p), None)
             if text_obj is None:
                 continue
-            raw = uno_read(text_obj.getString, "")
+            # The region's own XText, then one per table cell in it (getString leaves cells out).
+            texts = uno_read(
+                lambda t=text_obj: list(iter_nested_texts(doc, t, TrackedDeletions(doc).state_at(t))),
+                [text_obj],
+            )
+            strings = [uno_read(text.getString, "").strip() for text in texts]
             no_shapes: list[tuple[Any, Any]] = []
             shapes = uno_read(lambda t=text_obj: region_shapes(doc, t)[0], no_shapes)
             content = RegionContent(
-                text=raw.strip() if isinstance(raw, str) else "",
-                images=tuple((shape_name(shape), shape.getSize().Width, shape.getSize().Height) for shape, _anchor in shapes),
-                has_table=uno_read(lambda t=text_obj: _scan_region_content(doc, t), _empty_scan())["has_table"],
+                text=" ".join(string for string in strings if string),
+                shapes=tuple(_region_shape(shape) for shape, _anchor in shapes),
+                has_table=len(texts) > 1,
             )
             if content != RegionContent():
                 snap[(str(style_name), region)] = content

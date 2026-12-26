@@ -31,14 +31,14 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
-from plugin.doc.text_helpers import anchors_paragraph_objects, go_right, iter_elements, iter_portions
+from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
-from plugin.writer.range_copy import is_graphic, region_shapes, shape_name
+from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -834,6 +834,14 @@ def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
     """
     shapes, has_struck = region_shapes(doc, tb_frame.getText())
     return [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape)], has_struck
+
+
+def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
+    """True when a table cell inside the Writer text box holds text."""
+    tb_text = tb_frame.getText()
+    texts = iter_nested_texts(doc, tb_text, TrackedDeletions(doc).state_at(tb_text))
+    next(texts)  # the box's own XText comes first; the rest are cells
+    return any(cell.getString().strip() for cell in texts)
 
 
 def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
@@ -1648,11 +1656,8 @@ def _execute_upsert_shape(
             else None
         )
         tb_pictures, tb_struck = _text_box_pictures(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
-        failed_props = _apply_shape_properties(
-            shape,
-            kwargs,
-            preserve_tb_frame=tb_frame if (tb_pictures or tb_struck) else None,
-        )
+        keeping_frame = tb_frame if (tb_pictures or tb_struck) else None
+        failed_props = _apply_shape_properties(shape, kwargs, preserve_tb_frame=keeping_frame)
         removed_tb_pictures: list[str] = []
         if tb_pictures:
             kept = set(_text_box_pictures(ctx.doc, tb_frame)[0])
@@ -1689,6 +1694,9 @@ def _execute_upsert_shape(
             result["warnings"] = result.get("warnings", []) + [
                 _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
             ]
+        # The keeping path replaces the box's paragraphs only, so a caption in a cell stays.
+        if keeping_frame is not None and _box_table_holds_text(ctx.doc, keeping_frame):
+            result["warnings"] = result.get("warnings", []) + [_("Text in the table inside the box was not changed.")]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
