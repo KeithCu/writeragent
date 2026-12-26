@@ -460,7 +460,7 @@ def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
 
 
 def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
-    """Call.skip_save_formats skips only that format while still failing other formats and non-skipping chains."""
+    """Call.skip_save_formats skips that format for single calls and chains while keeping other formats checked."""
     app_docx_bad = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["a", "b"]})
     app_odt_bad = _make_fake_app(saved_override={".odt": ["a", "b"], ".docx": ["a", "b"]})
 
@@ -488,8 +488,10 @@ def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
         # .odt is not skipped, so an .odt failure next to it still fails.
         odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx])
         assert [f.check for f in odt_fails] == ["save"] and "[.odt]" in odt_fails[0].details
-        # Without skip_save_formats (or in a chain with a normal edit), .docx divergence still fails.
+        # Without skip_save_formats, .docx divergence still fails.
         normal_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [_edit_line_action(0, "A")])
         assert [f.check for f in normal_fails] == ["save"] and "[.docx]" in normal_fails[0].details
-        chain_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")])
-        assert [f.check for f in chain_fails] == ["save"] and "[.docx]" in chain_fails[0].details
+        # In a chain containing skip_docx, .docx is skipped while .odt still catches save failures.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")]) == []
+        chain_odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx, _edit_line_action(1, "b")])
+        assert [f.check for f in chain_odt_fails] == ["save"] and "[.odt]" in chain_odt_fails[0].details

@@ -1035,10 +1035,6 @@ def _normalize_saved_slide(
     sa_hf_raw = out.get("header_footer")
     if is_pptx and isinstance(oa_hf, dict) and isinstance(sa_hf_raw, dict):
         sa_hf = dict(sa_hf_raw)
-        # PPTX omits the footer placeholder shape when IsFooterVisible is false
-        # (sd/source/filter/eppt/pptx-epptooxml.cxx:2925-2937), so hidden footer text is not stored.
-        if oa_hf.get("IsFooterVisible") is False and sa_hf.get("IsFooterVisible") is False and sa_hf.get("FooterText") == "":
-            sa_hf["FooterText"] = oa_hf.get("FooterText", "")
         # PPTX exports a fixed date as a plain text run in <p:ph type="dt"/> (pptx-epptooxml.cxx:2646-2658),
         # which LibreOffice reloads as a slide DateTimeShape rather than slide DateTimeText
         # (oox/source/ppt/pptshape.cxx:292-322). Lift that shape's text back so the date is still verified.

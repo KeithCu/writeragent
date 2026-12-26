@@ -740,10 +740,19 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
     assert impress_setup == [("design_apply", {"design": "beehive"})]
     calc_setup = _collect_setup_calls(["sheet_unhide", "sheet_unprotect", "sheet_unhide"], TARGETS["calc"].setup_before)
     assert calc_setup == [
-        ("sheet_hide", {"sheet": "Costs", "visible": False}),
-        ("sheet_protect", {"sheet": "Costs", "protect": True}),
+        ("sheet_create", {"sheet": "Spare"}),
+        ("sheet_hide", {"sheet": "Spare", "visible": False}),
+        ("sheet_create", {"sheet": "Locked"}),
+        ("sheet_protect", {"sheet": "Locked", "protect": True}),
     ]
     assert _collect_setup_calls(["write_value"], TARGETS["calc"].setup_before) == []
+    # Protecting or hiding a shared fixture sheet would break earlier edits and sibling setups in a chain.
+    for action_name, calls in TARGETS["calc"].setup_before.items():
+        for tool_name, tool_args in calls:
+            if tool_name in ("sheet_hide", "sheet_protect"):
+                assert tool_args.get("sheet") not in ("Sales", "Costs", "Summary"), (
+                    f"{action_name} setup {tool_name} must not target shared fixture sheet {tool_args.get('sheet')!r}"
+                )
 
     plan_path = tmp_path / "setup_plan.json"
     out_path = tmp_path / "setup_out.jsonl"
@@ -797,7 +806,12 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
     assert setup_seen == [
         (
             "sheet_unhide,sheet_unprotect",
-            [("sheet_hide", {"sheet": "Costs", "visible": False}), ("sheet_protect", {"sheet": "Costs", "protect": True})],
+            [
+                ("sheet_create", {"sheet": "Spare"}),
+                ("sheet_hide", {"sheet": "Spare", "visible": False}),
+                ("sheet_create", {"sheet": "Locked"}),
+                ("sheet_protect", {"sheet": "Locked", "protect": True}),
+            ],
         )
     ]
     # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.

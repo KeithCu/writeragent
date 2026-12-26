@@ -473,6 +473,10 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
+    ("slide_hide_footer", "save"): (
+        "LibreOffice .pptx export omits the footer placeholder when hidden "
+        "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
+    ),
     ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
     ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
     ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",

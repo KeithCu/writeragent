@@ -216,26 +216,27 @@ def test_impress_save_layout_and_transition_format_limits() -> None:
 
 
 def test_impress_save_pptx_hidden_footer_and_fixed_date_shape() -> None:
-    """On .pptx, hidden footer text loss and fixed-date DateTimeShape reload pass, while visible footer loss, missing/wrong date, and .odp loss fail."""
+    """On .pptx, dropping hidden footer text fails (known loss), while fixed-date DateTimeShape reload passes and missing/wrong date fails."""
     s0 = _slide("Overview", footer="Confidential Deck")
     open_0 = _snap([s0])
 
-    # Hidden footer: .pptx drops FooterText when IsFooterVisible=False; visible footer loss and .odp loss still fail.
+    # Hidden footer: dropping FooterText on save fails on both .pptx and .odp (whether text was unchanged or edited while hidden).
     hide_open = copy.deepcopy(open_0)
     hide_open["slides"][0]["header_footer"]["IsFooterVisible"] = False
-    hide_pptx = _pptx(hide_open)
-    hide_pptx["slides"][0]["header_footer"]["FooterText"] = ""
-    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx) == []
+    hide_pptx_kept = _pptx(hide_open)
+    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx_kept) == []
+
+    hide_pptx_lost = _pptx(hide_open)
+    hide_pptx_lost["slides"][0]["header_footer"]["FooterText"] = ""
+    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx_lost) != []
+
+    hide_new_text = copy.deepcopy(hide_open)
+    hide_new_text["slides"][0]["header_footer"]["FooterText"] = "New text"
+    assert impress_save_differences([open_0, hide_new_text], _pptx(open_0), hide_pptx_lost) != []
 
     hide_odp_lost = copy.deepcopy(hide_open)
     hide_odp_lost["slides"][0]["header_footer"]["FooterText"] = ""
     assert impress_save_differences([open_0, hide_open], copy.deepcopy(open_0), hide_odp_lost) != []
-
-    vis_open = copy.deepcopy(open_0)
-    vis_open["slides"][0]["header_footer"]["FooterText"] = "Updated Footer"
-    vis_pptx_lost = _pptx(vis_open)
-    vis_pptx_lost["slides"][0]["header_footer"]["FooterText"] = ""
-    assert impress_save_differences([open_0, vis_open], _pptx(open_0), vis_pptx_lost) != []
 
     # Fixed date: .pptx reloads fixed DateTimeText as a DateTimeShape; missing or wrong date text still fails.
     date_open = copy.deepcopy(open_0)

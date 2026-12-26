@@ -77,6 +77,7 @@ _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
 # OOXML import numbers conditional styles per load (sc/source/filter/oox/stylesbuffer.cxx:3309).
 _XLSX_CF_STYLE_RE = re.compile(r"^(?:Ext)?ConditionalStyle_\d+$")
 _XLSX_COL_WIDTH_TOLERANCE = 2
+_XLSX_RICH_ROW_SHAPE_Y_TOL = 500
 # OOXML pivot export writes a display prefix on DATA fields without a custom layout name
 # (sc/source/filter/excel/xepivotxml.cxx:1397, sc/source/core/data/dputil.cxx:380-389).
 _XLSX_PIVOT_FUNC_PREFIXES: dict[str, str] = {
@@ -1642,19 +1643,41 @@ def _xlsx_border_class(width: int) -> str:
     return "thick"
 
 
-def _normalize_rich_cell_looks(snap: CalcSnap, *, is_xlsx: bool) -> None:
-    """Compare rich-text cells by their ``runs`` rather than cell-level font fallbacks.
+def _normalize_rich_cell_looks(
+    open_0: CalcSnap,
+    open_1: CalcSnap,
+    saved_0: CalcSnap,
+    saved_1: CalcSnap,
+    *,
+    is_xlsx: bool,
+) -> None:
+    """Compare rich-text cells by their ``runs`` where LibreOffice fills missing cell-level fonts.
 
     Cells with multiple styled portions leave cell-level ``CharFontName`` empty while open and
-    reload the sheet default font on save; ``.xlsx`` also promotes the first run's weight and
-    posture onto the cell look.
+    reload the sheet default font on save, so ignore saved ``CharFontName`` only when the same
+    cell's open ``CharFontName`` is ``''``. On ``.xlsx``, also omit cell-level ``CharWeight``
+    and ``CharPosture`` because ``runs`` carries both and ``.xlsx`` promotes the first run.
     """
-    drop = ("CharFontName", "CharWeight", "CharPosture") if is_xlsx else ("CharFontName",)
-    for sheet in snap.get("by_sheet", {}).values():
-        for cell in sheet.get("cells", {}).values():
-            if cell.get("runs"):
-                # Cells from one format group share a look dict in the snapshot; copy before mutating.
-                cell["look"] = {k: v for k, v in cell["look"].items() if k not in drop}
+    if is_xlsx:
+        for snap in (open_0, open_1, saved_0, saved_1):
+            for sheet in snap.get("by_sheet", {}).values():
+                for cell in sheet.get("cells", {}).values():
+                    if cell.get("runs"):
+                        # Cells from one format group share a look dict in the snapshot; copy before mutating.
+                        cell["look"] = {k: v for k, v in cell["look"].items() if k not in ("CharWeight", "CharPosture")}
+
+    for o_snap, s_snap in ((open_0, saved_0), (open_1, saved_1)):
+        for sheet_name, o_sheet in o_snap.get("by_sheet", {}).items():
+            s_sheet = s_snap.get("by_sheet", {}).get(sheet_name)
+            if not isinstance(s_sheet, dict):
+                continue
+            s_cells = s_sheet.get("cells", {})
+            for addr, o_cell in o_sheet.get("cells", {}).items():
+                if o_cell.get("runs") and o_cell["look"].get("CharFontName") == "":
+                    s_cell = s_cells.get(addr)
+                    if s_cell is not None and s_cell.get("runs"):
+                        o_cell["look"] = {k: v for k, v in o_cell["look"].items() if k != "CharFontName"}
+                        s_cell["look"] = {k: v for k, v in s_cell["look"].items() if k != "CharFontName"}
 
 
 def _covered_merge_addrs(merges: Sequence[str]) -> set[str]:
@@ -1794,15 +1817,16 @@ def _normalize_xlsx_pair(open_0: CalcSnap, open_1: CalcSnap, saved_0: CalcSnap, 
                     if row in opt_rows:
                         changed_rich_rows.add(row)
             if changed_rich_rows:
-                for s0_shp, s1_shp in zip(s0_shapes, s1_shapes):
+                for o1_shp, s0_shp, s1_shp in zip(o1_shapes, s0_shapes, s1_shapes):
                     a0, a1 = s0_shp.get("anchor"), s1_shp.get("anchor")
+                    if o1_shp.get("anchor") is not None or a0 is None or a1 is None or a0[1] == a1[1]:
+                        continue
+                    above = sum(1 for r in changed_rich_rows if r < max(a0[1], a1[1]))
                     if (
-                        a0 is not None
-                        and a1 is not None
-                        and a0[1] != a1[1]
+                        above > 0
                         and s0_shp["place"][0] == s1_shp["place"][0]
                         and s0_shp["size"] == s1_shp["size"]
-                        and any(r < max(a0[1], a1[1]) for r in changed_rich_rows)
+                        and abs(s1_shp["place"][1] - s0_shp["place"][1]) <= _XLSX_RICH_ROW_SHAPE_Y_TOL * above
                     ):
                         s1_shp["place"] = s0_shp["place"]
 
@@ -1903,8 +1927,7 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         open_1 = _strip_xlsx_only_fields(
             open_1, strip_base=strip_base, strip_flags=strip_flags, strip_pivot_output=strip_pivot_output
         )
-    for snap in (open_0, open_1, saved_0, saved_1):
-        _normalize_rich_cell_looks(snap, is_xlsx=is_xlsx)
+    _normalize_rich_cell_looks(open_0, open_1, saved_0, saved_1, is_xlsx=is_xlsx)
     if is_xlsx:
         # .xlsx reload numbers conditional styles anew on each save, marks hidden rows as filtered only
         # inside the autofilter range (sc/source/filter/oox/worksheethelper.cxx:1268-1281), quantizes

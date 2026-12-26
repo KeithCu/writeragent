@@ -404,3 +404,16 @@ def test_replace_actions_skip_pivot_source_headers() -> None:
     only_headers["by_sheet"]["Costs"]["cells"] = {"A1": only_headers["by_sheet"]["Costs"]["cells"]["A1"]}
     assert ca.REPLACE_ALL_SHEETS.make(only_headers, _rng()) is None
     assert calc.REPLACE_TEXT.make(only_headers, _rng()) is None
+
+
+def test_sheet_switch_picks_non_first_sheet_so_switch_back_can_follow() -> None:
+    """sheet_switch avoids visible[0] even when active is already visible[1], leaving sheet_switch_back a target."""
+    v = calc.sample_calc_snapshot()
+    assert v["active_sheet"] == "Costs"  # visible[1], while visible[0] is Sales
+    call = ca.SHEET_SWITCH.make(v, _rng())
+    assert call is not None
+    assert call.args["sheet"] != "Sales"
+    after_switch = copy.deepcopy(v)
+    after_switch["active_sheet"] = call.args["sheet"]
+    back_call = ca.SHEET_SWITCH_BACK.make(after_switch, _rng())
+    assert back_call is not None and back_call.args["sheet"] == "Sales"

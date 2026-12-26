@@ -302,6 +302,16 @@ def test_calc_save_rich_text_compares_runs_not_cell_font_and_keeps_plain_strict(
     del lost_runs["by_sheet"]["Sales"]["cells"]["B1"]["runs"]
     assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), lost_runs) != []
 
+    # Fail: a rich-text cell with a real open font name (Courier New) reloading as Liberation Sans fails on .ods and .xlsx.
+    courier_1 = copy.deepcopy(open_1)
+    courier_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Courier New"
+    courier_ods_lost = copy.deepcopy(courier_1)
+    courier_ods_lost["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, courier_1], copy.deepcopy(open_0), courier_ods_lost) != []
+    courier_xlsx_lost = _xlsx_copy(courier_1)
+    courier_xlsx_lost["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, courier_1], xlsx_0, courier_xlsx_lost) != []
+
     # Fail: a plain text cell without runs still fails if CharFontName or CharWeight changes on save.
     plain_1 = copy.deepcopy(open_0)
     plain_1["by_sheet"]["Sales"]["cells"]["B1"] = _cell("Plain", "Plain", "Plain", cell_type="TEXT")
@@ -310,8 +320,8 @@ def test_calc_save_rich_text_compares_runs_not_cell_font_and_keeps_plain_strict(
     plain_saved["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
     assert calc_save_differences([open_0, plain_1], copy.deepcopy(open_0), plain_saved) != []
 
-    # Pass/Fail: untouched shape Y-shift above a changed rich-text optimal-height row passes on .xlsx,
-    # while shifting X or shifting without a rich-text row above still fails.
+    # Pass/Fail: untouched page-anchored shape Y-shift <=500 per changed rich-text optimal-height row passes on .xlsx,
+    # while a large vertical move (90000), a cell-anchored open shape, an X shift, or no rich-text row above fails.
     shp = {"type": "OLE2Shape", "name": "", "place": (1000, 1000), "size": (4000, 3000), "anchor": None}
     o0_shp = _wb({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")}, shapes=[copy.deepcopy(shp)])
     o1_shp = copy.deepcopy(o0_shp)
@@ -322,6 +332,16 @@ def test_calc_save_rich_text_compares_runs_not_cell_font_and_keeps_plain_strict(
     x1_shp["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 1, 0, 1)
     x1_shp["by_sheet"]["Sales"]["shapes"][0]["place"] = (1000, 868)
     assert calc_save_differences([o0_shp, o1_shp], x0_shp, x1_shp) == []
+
+    far_down_shift = copy.deepcopy(x1_shp)
+    far_down_shift["by_sheet"]["Sales"]["shapes"][0]["place"] = (1000, 90000)
+    assert calc_save_differences([o0_shp, o1_shp], x0_shp, far_down_shift) != []
+
+    cell_anchored_o0 = copy.deepcopy(o0_shp)
+    cell_anchored_o0["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 2, 0, 2)
+    cell_anchored_o1 = copy.deepcopy(o1_shp)
+    cell_anchored_o1["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 2, 0, 2)
+    assert calc_save_differences([cell_anchored_o0, cell_anchored_o1], x0_shp, x1_shp) != []
 
     bad_x_shift = copy.deepcopy(x1_shp)
     bad_x_shift["by_sheet"]["Sales"]["shapes"][0]["place"] = (1200, 868)

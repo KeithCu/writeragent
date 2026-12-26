@@ -76,6 +76,7 @@ _IMPRESS_PPTX_ACTIONS = frozenset({
     "placeholder_set_title",
     "slide_set_notes",
     "slide_set_footer",
+    "slide_hide_footer",
     "page_comment_add",
     "shape_move",
     "shape_fill",

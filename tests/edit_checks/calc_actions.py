@@ -1411,7 +1411,8 @@ def _make_sheet_switch_action(name: str, *, back_to_first: bool) -> Action[CalcS
             if active == target:
                 return None
         else:
-            target = next((s for s in visible if s != active), None)
+            # Pick a non-first visible sheet so a following sheet_switch_back still has visible[0] to return to.
+            target = next((s for s in visible[1:] if s != active), None)
             if target is None:
                 return None
         return Call(
@@ -1956,8 +1957,8 @@ CALC_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
     "cf_remove_one": (
         ("conditional_formatting_add", {"range": ["Sales.B2:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"}),
     ),
-    "sheet_unhide": (("sheet_hide", {"sheet": "Costs", "visible": False}),),
-    "sheet_unprotect": (("sheet_protect", {"sheet": "Costs", "protect": True}),),
+    "sheet_unhide": (("sheet_create", {"sheet": "Spare"}), ("sheet_hide", {"sheet": "Spare", "visible": False})),
+    "sheet_unprotect": (("sheet_create", {"sheet": "Locked"}), ("sheet_protect", {"sheet": "Locked", "protect": True})),
     "sheet_switch_back": (("sheet_switch", {"sheet": "Costs"}),),
     "name_edit_rename": (("write_range", {"range": ["Sales.E2"], "values": "=SUM(QtyBlock)"}),),
     "pivot_refresh": (("write_range", {"range": ["Sales.A4"], "values": "Pears"}),),

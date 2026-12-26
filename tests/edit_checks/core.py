@@ -236,7 +236,7 @@ def check_edits(
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
-    executed_skip_formats: list[frozenset[str]] = []
+    skip_formats: set[str] = set()
 
     for action in actions:
         before = current
@@ -302,7 +302,8 @@ def check_edits(
 
         history.append(after)
         last_edit_action = action.name
-        executed_skip_formats.append(call.skip_save_formats)
+        # Skip a format when any executed edit skips it: the unedited copy in that format already contains the edit's result.
+        skip_formats |= call.skip_save_formats
 
         if app.undo_cleared(result):
             undo_base = after
@@ -346,11 +347,6 @@ def check_edits(
         if check_save:
             assert saved_base is not None
             final_saved = app.save_snapshots(ctx, doc)
-            skip_formats = (
-                set.intersection(*(set(fmts) for fmts in executed_skip_formats))
-                if executed_skip_formats
-                else set()
-            )
             save_problems: list[str] = []
             for fmt, init_snap in saved_base.items():
                 if fmt in skip_formats:
