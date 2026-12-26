@@ -23,10 +23,21 @@ import zipfile
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
-import docx
-import openpyxl
+_docx: Any
+try:
+    import docx as _docx
+except ImportError:
+    # System LO_PYTHON on Ubuntu CI does not include .venv dev packages.
+    _docx = None
+
+_openpyxl: Any
+try:
+    import openpyxl as _openpyxl
+except ImportError:
+    _openpyxl = None
 
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -325,16 +336,16 @@ def _check_docx_parts(parsed: dict[str, ET.Element], problems: list[str]) -> Non
 
 
 def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
-    if ext == ".docx":
+    if ext == ".docx" and _docx is not None:
         try:
-            docx.Document(str(file_path))
+            _docx.Document(str(file_path))
         except Exception as exc:
             problems.append(f"python-docx failed to open {file_path.name}: {type(exc).__name__}: {exc}")
-    elif ext == ".xlsx":
+    elif ext == ".xlsx" and _openpyxl is not None:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                wb = openpyxl.load_workbook(file_path)
+                wb = _openpyxl.load_workbook(file_path)
                 wb.close()
         except Exception as exc:
             problems.append(f"openpyxl failed to open {file_path.name}: {type(exc).__name__}: {exc}")

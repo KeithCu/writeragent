@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import openpyxl
 
+from tests.edit_checks import saved_files
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 
 _CONTENT_TYPES_DOCX = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -274,3 +276,14 @@ def test_theme_color_none_and_missing_theme_part_are_skipped(tmp_path: Path) -> 
             ),
         )
     assert check_saved_file(no_theme) == []
+
+
+def test_stdlib_checks_still_run_without_optional_docx_and_openpyxl(tmp_path: Path) -> None:
+    bad = _write_docx(
+        tmp_path,
+        "mismatch_no_libs.docx",
+        '<w:p><w:r><w:rPr><w:color w:themeColor="accent1" w:val="CC3300"/></w:rPr><w:t>X</w:t></w:r></w:p>',
+    )
+    with patch.object(saved_files, "_docx", None), patch.object(saved_files, "_openpyxl", None):
+        problems = check_saved_file(bad)
+    assert len(problems) == 1 and "accent1" in problems[0] and "#CC3300" in problems[0], problems
