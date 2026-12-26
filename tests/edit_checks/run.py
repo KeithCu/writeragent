@@ -1303,6 +1303,8 @@ class DocSession:
         self.ready = True
 
     def close(self, exc_info: tuple[Any, Any, Any] = (None, None, None)) -> None:
+        # Forget the manager first: when this close or the following reopen fails, the
+        # teardown must not close the old document a second time.
         cm, self.doc_cm = self.doc_cm, None
         if cm is not None:
             cm.__exit__(*exc_info)
@@ -1413,6 +1415,8 @@ class FileSession:
         out: dict[str, Any] = {"failures": [], "skipped": [], "undo_cleared": False}
 
         def _chain() -> None:
+            # An earlier chain may have left steps on a reused copy's undo stack.
+            self.doc.getUndoManager().clear()
             target = TARGETS["writer"]
             by_name = {act.name: act for act in target.actions}
             orig_undo_cleared = target.app.undo_cleared
@@ -1436,10 +1440,6 @@ class FileSession:
             out["failures"] = [_failure_to_dict(f) for f in failures]
 
         return _reply(out, _chain)
-
-    def keep(self) -> dict[str, Any]:
-        """Get the open copy ready for the next chain."""
-        return _reply({}, lambda: self.doc.getUndoManager().clear())
 
     def close(self) -> dict[str, Any]:
         doc, self.doc = self.doc, None
@@ -1507,7 +1507,8 @@ def run_files_in_session(
             out_handle.write(rec.to_json_line() + "\n")
             out_handle.flush()
 
-    session: Any = None
+    # One session per LibreOffice: inside soffice, creating one patches the plugin's config.
+    session = _new_session()
     is_open = False
     have_base = False
 
@@ -1582,7 +1583,6 @@ def run_files_in_session(
                 _recycle_office()
 
         work_dir = Path(tempfile.mkdtemp(prefix="writeragent-edit-checks-file-")).resolve()
-        session = _new_session()
         is_open = False
         have_base = False
         try:
@@ -1645,7 +1645,6 @@ def run_files_in_session(
                 _recycle_office()
                 continue
 
-            first_chain = 0
             if reply["error"]:
                 crashed = _office_died(reply)
                 if not crashed:
@@ -1658,24 +1657,19 @@ def run_files_in_session(
                     tags=file_tags,
                     failures=[{"check": "worker", "action": first_seq[-1], "details": reply["error"]}],
                 )
-                if not inproc:
-                    _stop_file(sequences[1:], recycle=crashed, file_size=file_size, tags=file_tags)
-                    continue
-                if crashed:
-                    _recycle_office()
-                first_chain = 1
-            elif reply["skip"]:
+                # The first snapshots depend on the file only, so other chains would fail the same way.
+                _stop_file(sequences[1:], recycle=crashed, file_size=file_size, tags=file_tags)
+                continue
+            if reply["skip"]:
                 # A skipped file writes an empty-names record so the coordinator counts it as
                 # progress and leaves it out of the assembled results.
                 _emit_file([], t_start=t_open, file_size=file_size, tags=file_tags)
                 continue
-            else:
-                have_base = True
+            have_base = True
 
             # Step 3: run each chosen chain; reuse the open copy while Undo keeps it clean, else reopen a fresh one.
-            need_fresh = not have_base
-            for seq_idx in range(first_chain, len(sequences)):
-                seq_names = sequences[seq_idx]
+            need_fresh = False
+            for seq_idx, seq_names in enumerate(sequences):
                 t0 = time.monotonic()
 
                 def _emit_chain(check: str, details: str, skipped: list[str] | None = None) -> None:
@@ -1758,8 +1752,6 @@ def run_files_in_session(
                 else:
                     dirty = bool(failures)
                 need_fresh = dirty or reply["undo_cleared"]
-                if not need_fresh:
-                    session.keep()
         finally:
             _close_doc_watched()
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -1773,7 +1765,6 @@ class _WorkerOffice:
     def __init__(self, tr: Any) -> None:
         self.tr = tr
         self.ctx: Any = None
-        self.keeper: Any = None
         self.profile_dir: Path | None = None
 
     def dead(self) -> bool:
@@ -1786,16 +1777,12 @@ class _WorkerOffice:
         self.ctx = _start_worker_soffice(self.profile_dir)
         forget_office_documents()
         self.tr._rebootstrap_ctx(self.ctx)
-        self.keeper = self.tr._open_keeper(self.ctx)
+        self.tr._open_keeper(self.ctx)
         return self.ctx
 
-    def stop(self, *, close_keeper: bool = True) -> None:
-        if close_keeper and self.keeper is not None and not self.dead():
-            try:
-                TestingFactory.close_doc(self.keeper)
-            except Exception:
-                log.debug("keeper close failed during worker teardown", exc_info=True)
-        self.keeper = None
+    def stop(self) -> None:
+        # The keeper document is not closed: ending soffice discards it, and closing it over the
+        # pipe runs the plugin's unload listener off the main thread inside soffice.
         self.tr._terminate_bootstrap_soffice()
         if self.profile_dir is not None:
             shutil.rmtree(self.profile_dir, ignore_errors=True)
@@ -1995,7 +1982,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     else:
                         raise
     finally:
-        office.stop(close_keeper=not timed_out)
+        office.stop()
     if timed_out:
         return 124
     if worker_failed:

@@ -1555,6 +1555,14 @@ def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     """Reset *doc* to a single empty page, clean stray non-placeholder shapes from masters, and release proxies."""
     release_held_shapes(doc)
 
+    # Drop the view's selection before anything is removed. A selected comment marker stays on
+    # the mark list until the event loop runs, which it does not between an in-soffice wipe and
+    # rebuild; renaming a page then reads the freed shape (SdDrawPage::setName,
+    # sd/source/ui/unoidl/unopage.cxx:2263 -> DrawViewShell::GetSidebarContextName,
+    # sd/source/ui/view/drviewsa.cxx:805 -> SelectionAnalyzer::GetContextForSelection_SD,
+    # svx/source/sidebar/SelectionAnalyzer.cxx:98) and LibreOffice segfaults.
+    doc.getCurrentController().select(None)
+
     # Remove all annotations under SolarMutex before removing slides or shapes: removing an
     # AnnotationShape via page.remove leaves its SdAnnotation pointing at freed memory, and
     # removeAnnotation omits SolarMutexGuard (sd/source/ui/unoidl/unopage.cxx:2540).

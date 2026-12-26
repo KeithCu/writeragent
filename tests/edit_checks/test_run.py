@@ -1859,12 +1859,15 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
 def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(tmp_path: Path) -> None:
     f_doc = tmp_path / "a.docx"
     f_doc.write_bytes(b"a")
+    f_second = tmp_path / "b.docx"
+    f_second.write_bytes(b"b")
     calls: list[str] = []
     restarts: list[int] = []
+    sessions: list[int] = []
 
     class FakeSession:
         def __init__(self, _ctx: Any, _kind: str) -> None:
-            pass
+            sessions.append(1)
 
         def open(self, _path: str) -> dict[str, Any]:
             calls.append("open")
@@ -1883,9 +1886,6 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
                 failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
             return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
 
-        def keep(self) -> dict[str, Any]:
-            return {"error": "", "disposed": False}
-
         def close(self) -> dict[str, Any]:
             calls.append("close")
             return {"error": "", "disposed": False}
@@ -1897,19 +1897,55 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
     with patch("tests.edit_checks.run._RemoteSession", FakeSession):
         recs, _ctx = run_files_in_session(
             MagicMock(),
-            [f_doc],
+            [f_doc, f_second],
             [["replace a word"], ["add a paragraph after"], ["add a comment"]],
             lo_version_getter=lambda _c: (26, 8),
             restart_office=fake_restart,
             inproc=True,
         )
 
-    assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []]
+    assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []] * 2
     assert not any(r.not_run for r in recs)
-    assert len(restarts) == 1
+    assert len(restarts) == 2
+    # One session per LibreOffice, not one per file.
+    assert len(sessions) == 3
     # The undone failure keeps the open copy; the new office after the crash needs new snapshots.
     assert calls == [
         "open", "snapshot", "replace a word", "add a paragraph after",
         "open", "snapshot", "add a comment", "close",
-    ]
+    ] * 2
     assert "replay: python tests/edit_checks/run.py --files" in format_record_line(recs[1])
+
+
+def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    restarts: list[int] = []
+
+    class FakeSession:
+        def __init__(self, _ctx: Any, _kind: str) -> None:
+            pass
+
+        def open(self, _path: str) -> dict[str, Any]:
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            return {"error": "DisposedException: gone", "disposed": True, "tags": [], "skip": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    with patch("tests.edit_checks.run._RemoteSession", FakeSession):
+        recs, _ctx = run_files_in_session(
+            MagicMock(),
+            [f_doc],
+            [["replace a word"], ["add a comment"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=fake_restart,
+            inproc=True,
+        )
+
+    assert [r.not_run for r in recs] == [False, True]
+    assert recs[0].failures[0]["check"] == "worker"
+    assert len(restarts) == 1

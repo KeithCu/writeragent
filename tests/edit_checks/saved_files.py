@@ -358,8 +358,16 @@ def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
         python = os.environ.get(LIBRARY_PYTHON_ENV)
         if python:
             # -I: the saved file's folder and PYTHON* variables of soffice stay out of the import path.
+            # The child must not hand off again: if it lacks the library too, it would
+            # start itself without end.
+            env = {key: value for key, value in os.environ.items() if key != LIBRARY_PYTHON_ENV}
             done = subprocess.run(
-                [python, "-I", __file__, str(file_path)], capture_output=True, text=True, check=True, timeout=300
+                [python, "-I", __file__, str(file_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+                env=env,
             )
             problems.extend(json.loads(done.stdout))
         return
