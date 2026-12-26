@@ -116,9 +116,22 @@
 
 - **Planning:** each chain picks a random half of the actions and draws only from those, so common edits do not hide rare ones. An action may come up more than once.
 - **Documents:** for Writer each chain builds its own `random_recipe` of 2 to 8 parts. With `--app calc`, `impress`, or `draw` the chains run on the basic document, and with `--files` they run on each file, both without a recipe.
-- **Seeds:** a chain's seed depends on the run's `--seed` and the chain's number, so chain 57 is the same with `--chains 60` as with `--chains 1000`. Records and replay commands carry the chain's seed, so one `--actions ... --seed S [--recipe JSON]` command gives the same document and edits. Each edit draws from its own generator (seed, action name, and how often that name came up before), so taking one edit out of a chain leaves the others' draws as they are. They can still pick other targets if the removed edit changed what was there to pick from.
+- **Seeds:** a chain's seed depends on the run's `--seed` and the chain's number, so chain 57 is the same with `--chains 60` as with `--chains 1000`. Records and replay commands carry the chain's seed, so one `--actions ... --seed S [--recipe JSON]` command gives the same document and edits. Each edit draws from its own generator (seed, action name, and how often that name came up before), so taking one edit out of a chain leaves the other draws as they are, except for later uses of the same edit. The others can still pick other targets if the removed edit changed what was there to pick from.
 - **Flaky failures:** a failing chain runs once more on a fresh document. Only the failures that come up again (same check and edit) are reported. If none does, the record is marked `flaky` (it failed once and did not repeat), counted on its own line, and does not fail the run.
 - **Crashes and timeouts:** these always count as failures. The worker starts LibreOffice again and goes on with the next chain. `--timeout` (default 120 s) covers the whole chain (open, build, baselines, edits, save, Undo and close), so raise it for long chains or many workers.
+
+## Shrinking failing chains
+
+`--shrink` (with `--chains`, `--list`, or `--actions`) takes one chain of every failure group after the run, the shortest one, and makes it as short as it can be. A group is one app, check, edit, and property (`property_kind` in `run.py`).
+
+- **Order:** `shrink()` in [`tests/edit_checks/shrink.py`](../../tests/edit_checks/shrink.py) drops edits (halves first, then one by one until none can go), then recipe parts the same way, then edits again. Only the edits are shrunk when there is no recipe: `--files`, another app, or Writer `--actions` and `--list` without `--recipe`.
+- **Edits used twice:** an edit's draw depends on how often its name came up before, so dropping the first use gives the second another draw. That can end shrinking early and leave a needless edit.
+- **Hand-written recipes:** a comment, link, or bookmark finds its paragraph by phrase, so in a recipe such as `basic` dropping that paragraph makes the build fail. That try is listed as `also seen on the way: [worker] ... ValueError`; it is not a bug found. Random recipes have no phrases.
+- **Same failure:** the same check, edit, and property. Chain-level failures (`save` and final `undo`), `worker`, and `timeout` are recorded under the last edit of the chain, which changes as edits are dropped, so for them the edit is ignored. Other failures seen on the way are not followed, only listed in the record (`shrunk[].others`).
+- **Limit:** at most 40 tries for each group; the shortest chain so far is kept. Each try uses a fresh document and the `--chains` rules for flaky failures, crashes, and timeouts.
+- **Known failures:** with `--known` they are left out before grouping and in every try.
+- **Output:** the run is printed first. After shrinking, each shrunk record prints its replay commands, and `--out` saves them under `shrunk` (also the finished ones when interrupted). The run ends with one line for each group (check, edit, property, number of chains) and the short replay command under it, at most 20 groups. That line says `did not happen again`, `not shrunk`, or `stopped at 40 tries` when the replay is not a finished shrink. `--summary` prints the same list for a saved file that has shrink results.
+- **Tests:** [`test_shrink.py`](../../tests/edit_checks/test_shrink.py) uses a made-up `fails`; [`test_shrink_uno.py`](../../tests/edit_checks/test_shrink_uno.py) shrinks a planted two-edit fault.
 
 ## Running Writer edits on external files
 
