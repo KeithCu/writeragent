@@ -1541,6 +1541,15 @@ def _write_chart_state(doc: Any, name: str, sheet: str | None, page: int | None,
         data.setColumnDescriptions(columns)
     # A clone each time, so a later edit does not change the saved copy.
     chart_doc.setFirstDiagram(state["diagram"].createClone())
+    if chart_doc.hasInternalDataProvider():
+        # The chart's own data provider does not know a clone's data sequences, so inserting a
+        # series afterwards would show the wrong columns. LibreOffice's chart undo registers
+        # them the same way (ChartModelClone::applyModelContentToModel,
+        # chart2/source/controller/main/ChartModelClone.cxx).
+        provider = chart_doc.getDataProvider()
+        for sequence in chart_doc.getDataSequences():
+            provider.registerDataSequenceForChanges(sequence.getValues())
+            provider.registerDataSequenceForChanges(sequence.getLabel())
     title = state["title"]
     chart_doc.setTitleObject(title.createClone() if title is not None else None)
     background = chart_doc.getPageBackground()

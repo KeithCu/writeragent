@@ -40,7 +40,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
 from ..write_report import WriteReport, attach_write_report
-from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_shape_insert_undo, edit_with_property_undo
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_shape_insert_undo, edit_with_property_undo, write_object_value
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
@@ -1085,10 +1085,15 @@ class FormEditControl(ToolWriterFormBase):
         if is_draw(ctx.doc):
             targets += [(shape, ("Name",)), (model, ("Name", "Label", "Date", "Text", "State", "StringItemList", "SelectedItems"))]
         title = _("WriterAgent: Edit form control")
+        edit = partial(edit_with_property_undo, ctx.doc, title, targets, mutate)
+        if is_draw(ctx.doc) and is_listbox and coerced_items is not None and "text" in kwargs and model.SelectedItems == new_selection:
+            # Writing StringItemList back clears the pick, and an unchanged pick is not among
+            # the values Undo writes, so it is written again after them.
+            edit = partial(edit, after_write=partial(write_object_value, model, "SelectedItems", new_selection))
         batch_err = commit_or_rollback_mutation(
             ctx.doc,
             title,
-            partial(edit_with_property_undo, ctx.doc, title, targets, mutate),
+            edit,
             "this form control edit",
             "Could not edit form control",
         )

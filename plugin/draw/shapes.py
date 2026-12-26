@@ -2195,6 +2195,13 @@ class GroupShapes(_AnyDocumentShapeTool):
             return self._group(ctx, page, actual_idx, shape_collection, resolved_shapes, wanted)
 
     def _group(self, ctx: ToolContext, page: Any, actual_idx: int, shape_collection: Any, resolved_shapes: list[Any], wanted: str) -> dict[str, Any]:
+        um = unlocked_undo_manager(ctx.doc) if is_writer(ctx.doc) else None
+        if um is not None:
+            # Writer's own Undo of a group can leave a connector on a member mis-routed. Undo runs
+            # a step's entries last first, so this one is added before the group to run after it.
+            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes)
+            add_undo_action(um, _("WriterAgent: Group shapes"), resync_members, lambda: None)
+
         # page.group is the first page mutation; failure propagates to execute_safe.
         group = page.group(shape_collection)
         # SwFmDrawPage::group (sw/source/core/unocore/unodraw.cxx) returns null when none of the
@@ -2220,11 +2227,9 @@ class GroupShapes(_AnyDocumentShapeTool):
             log.debug("group name assignment failed", exc_info=True)
             warnings.append("Failed to assign group name")
 
-        um = unlocked_undo_manager(ctx.doc) if is_writer(ctx.doc) else None
         if um is not None:
-            # Writer's own Undo and Redo of a group leave a connector on a member mis-routed.
-            resync = partial(_resync_writer_connectors_for, ctx.doc, page, [group])
-            add_undo_action(um, _("WriterAgent: Group shapes"), resync, resync)
+            # Writer's own Redo of a group leaves a connector on a member mis-routed too.
+            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group]))
 
         grouped = group.getCount()
         if grouped < len(resolved_shapes):

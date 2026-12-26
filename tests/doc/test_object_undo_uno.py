@@ -262,6 +262,7 @@ def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str,
     elif doc_type in ("draw", "impress"):
         for control, name, extra in (("listbox", "List1", {"items": ["x", "y", "z"]}), ("text", "Text1", {}), ("checkbox", "Check1", {})):
             _call(ctx, doc, doc_type, "form_create_control", {"control": control, "name": name, **extra})
+        _call(ctx, doc, doc_type, "form_edit_control", {"name": "List1", "text": "x"})
 
     rows: list[tuple[str, str, dict[str, Any]]] = []
 
@@ -330,6 +331,8 @@ def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str,
         row("delete text box", "shape_delete", name="TB")
     elif doc_type in ("draw", "impress"):
         row("form pick", "form_edit_control", name="List1", text="y")
+        # The new pick has the same index as the old one, x.
+        row("form items same pick", "form_edit_control", name="List1", items=["p", "q"], text="p")
         row("form items", "form_edit_control", name="List1", items=["p", "q"], text="q")
         row("form text", "form_edit_control", name="Text1", text="typed")
         row("form check", "form_edit_control", name="Check1", state=1)
@@ -343,25 +346,25 @@ def _run_app(ctx: Any, doc: Any, doc_type: str) -> None:
         _run_rows(ctx, doc, doc_type, rows)
 
 
-@native_test
+@native_test(timeout=300)
 @with_native_doc("writer", reuse=False)
 def test_writer_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "writer")
 
 
-@native_test
+@native_test(timeout=300)
 @with_native_doc("calc", reuse=False)
 def test_calc_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "calc")
 
 
-@native_test
+@native_test(timeout=300)
 @with_native_doc("impress", reuse=False)
 def test_impress_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "impress")
 
 
-@native_test
+@native_test(timeout=300)
 @with_native_doc("draw", reuse=False)
 def test_draw_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "draw")
@@ -440,3 +443,43 @@ def test_picture_edit_that_changes_nothing_adds_no_step_uno(ctx, doc):
 def test_calc_form_batch_says_undo_keeps_the_controls_uno(ctx, doc):
     result = _call(ctx, doc, "calc", "form_create", {"fields": [{"control": "button", "name": "B1"}]})
     assert result["warnings"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_series_insert_after_chart_undo_uno(ctx, doc):
+    """The chart's data provider still follows the series after Undo put the diagram back."""
+    _call(ctx, doc, "draw", "chart_upsert", {"name": "Ch1", "chart_type": "column", "headers": ["k", "a", "b", "c"], "rows": [["x", 1, 2, 5], ["y", 3, 4, 6]]})
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "draw", "chart_upsert", {"name": "Ch1", "title": "T"})
+    um.undo()
+
+    page = doc.getDrawPages().getByIndex(0)
+    model = page.getByIndex(0).Model
+    # What "Insert Series" in the chart's Data Table does (DataBrowserModel::insertDataSeries).
+    model.getDataProvider().insertSequence(0)
+    coords = model.getFirstDiagram().getCoordinateSystems()
+    series = [s for coord in coords for ctype in coord.getChartTypes() for s in ctype.getDataSeries()]
+    assert [s.getDataSequences()[0].getValues().getSourceRangeRepresentation() for s in series] == ["0", "2", "3"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_undo_keeps_connectors_uno(ctx, doc):
+    """Connectors between level boxes stay on them through Undo, Redo and a second Undo of a group."""
+    for name, x in (("R1", 1000), ("R2", 7000), ("R3", 13000)):
+        _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": name, "shape_type": "rectangle", "x": x, "y": 2000, "width": 2000, "height": 1500})
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R2", "end": "R3"})
+    um = doc.getUndoManager()
+    um.clear()
+    before = _snapshot(doc, "writer")
+    _call(ctx, doc, "writer", "shape_group", {"indices": ["R1", "R2"], "name": "G1"})
+    after = _snapshot(doc, "writer")
+    um.undo()
+    assert not _differences(before, _snapshot(doc, "writer"))
+    um.redo()
+    assert not _differences(after, _snapshot(doc, "writer"))
+    um.undo()
+    assert not _differences(before, _snapshot(doc, "writer"))
