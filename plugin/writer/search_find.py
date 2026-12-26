@@ -124,6 +124,30 @@ def find_text_ranges(
     return matches[:limit]
 
 
+def grow_over_soft_hyphens(found: Any, *, lead: bool, trail: bool) -> Any:
+    """*found* widened over the soft hyphens that touch its start (*lead*) or end (*trail*).
+
+    Search ignores U+00AD, so a match stops short of those at its edges. A replacement that
+    brings its own would then double them.
+    """
+    text = found.getText()
+    start = text.createTextCursorByRange(found.getStart())
+    end = text.createTextCursorByRange(found.getEnd())
+    while lead:
+        probe = text.createTextCursorByRange(start)
+        if not probe.goLeft(1, True) or probe.getString() != "\u00ad":
+            break
+        start.goLeft(1, False)
+    while trail:
+        probe = text.createTextCursorByRange(end)
+        if not probe.goRight(1, True) or probe.getString() != "\u00ad":
+            break
+        end.goRight(1, False)
+    grown = text.createTextCursorByRange(start)
+    grown.gotoRange(end, True)
+    return grown
+
+
 def _compare_normalize_with_spans(s: str, mode: MatchMode) -> tuple[str, list[tuple[int, int]]]:
     """Normalize *s* for paragraph-chain matching using the shared search-folding rules."""
     return fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)

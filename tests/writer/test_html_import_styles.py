@@ -392,12 +392,12 @@ def test_apply_block_lo_styles_returns_failures():
         text,
         MagicMock(),
         [
-            html_import_styles.BlockRecord(para="margin-left:2cm; letter-spacing:1pt"),
+            html_import_styles.BlockRecord(para="margin-left:2cm; text-shadow:none"),
             html_import_styles.BlockRecord(para="text-align:right"),
         ],
     )
-    # letter-spacing dropped by parser, margin-left failed at runtime, text-align unreached
-    assert failed == ["letter-spacing", "margin-left", "text-align"]
+    # text-shadow dropped by parser, margin-left failed at runtime, text-align unreached
+    assert failed == ["text-shadow", "margin-left", "text-align"]
     para_el.setPropertyValue.assert_called()
 
 

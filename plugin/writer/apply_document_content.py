@@ -371,6 +371,9 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
+    # Whether old_content starts / ends with a soft hyphen, which search itself ignores.
+    soft_hyphen_lead: bool = False
+    soft_hyphen_trail: bool = False
 
     @property
     def grows_block_over_edge_space(self) -> bool:
@@ -1747,6 +1750,7 @@ class ApplyDocumentContent(ToolBase):
         cs = anchor.case_sensitive if anchor is not None else None
         old_text: str | None = None
         override: str | None = None
+        soft_hyphen_lead = soft_hyphen_trail = False
 
         if target == "search" and not has_anchors:
             assert old_content is not None
@@ -1765,8 +1769,12 @@ class ApplyDocumentContent(ToolBase):
             regex, cs, pattern, rex_err = _search_options(ctx, kwargs, old_raw, search_string)
             if rex_err:
                 return self._invalid_regex(rex_err)
-            if use_preserve and not regex:
-                old_text = search_normalize.plain_old_content_for_diff(old_content)
+            if not regex:
+                plain_old = search_normalize.plain_old_content_for_diff(old_content)
+                soft_hyphen_lead = plain_old.startswith("\u00ad")
+                soft_hyphen_trail = plain_old.endswith("\u00ad")
+                if use_preserve:
+                    old_text = plain_old
 
             override, override_error = self._parse_hyperlink_url(kwargs)
             if override_error:
@@ -1791,6 +1799,8 @@ class ApplyDocumentContent(ToolBase):
             regex=regex,
             case_sensitive=cs,
             old_text=old_text,
+            soft_hyphen_lead=soft_hyphen_lead,
+            soft_hyphen_trail=soft_hyphen_trail,
             override=override,
             anchor=anchor,
             old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
@@ -2047,6 +2057,11 @@ class ApplyDocumentContent(ToolBase):
             params.case_sensitive,
             limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
         )
+        if params.soft_hyphen_lead or params.soft_hyphen_trail:
+            ranges = [
+                search_find.grow_over_soft_hyphens(r, lead=params.soft_hyphen_lead, trail=params.soft_hyphen_trail)
+                for r in ranges
+            ]
         if mode.decoded_entities and params.old_text:
             params = replace(
                 params,

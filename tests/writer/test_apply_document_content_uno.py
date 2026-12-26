@@ -21,6 +21,7 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.style_apply import ApplyStyle
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -7559,3 +7560,101 @@ def test_full_document_adjacent_tables_before_kept_list_report_no_numbering_loss
             assert res.get("status") == "ok", res
             assert not any(w.get("code") == "NUMBERING_LOST" for w in res.get("warnings") or []), (recording, between, res)
     doc.setPropertyValue("RecordChanges", False)
+
+
+def _read_line(tctx, needle: str) -> str:
+    """The one line of a full ``get_content`` read that holds *needle*."""
+    content = GetDocumentContent().execute(tctx, scope="full")["content"]
+    return next(line.strip() for line in content.splitlines() if needle in line)
+
+
+@native_test
+@with_native_doc("writer")
+def test_rewrite_keeps_whole_paragraph_underline_and_letter_spacing_uno(ctx, doc):
+    """Underline and kerning set on a whole paragraph are read and survive a rewrite of that paragraph."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.setPropertyValue("RecordChanges", False)
+    cases = (
+        ("Standard", "", {"CharUnderline": 1}),
+        ("Heading 1", "", {"CharUnderline": 1}),
+        ("Standard", "Numbering 123", {"CharUnderline": 1}),
+        ("Standard", "", {"CharKerning": 100}),
+        ("Standard", "", {"CharUnderline": 1, "CharStrikeout": 1}),
+    )
+    for style, numbering, props in cases:
+        reset_body(doc, ctx, "Lead", "Middle words here", "Tail")
+        para = body_paragraphs(doc.getText())[1]
+        para.setPropertyValue("ParaStyleName", style)
+        if numbering:
+            para.setPropertyValue("NumberingStyleName", numbering)
+        cursor = doc.getText().createTextCursorByRange(para.getStart())
+        cursor.gotoEndOfParagraph(True)
+        for name, value in props.items():
+            cursor.setPropertyValue(name, value)
+
+        line = _read_line(tctx, "Middle words here")
+        # A selection read goes through a scratch copy, which has to report the same formatting.
+        doc.getCurrentController().select(cursor)
+        selected = GetDocumentContent().execute(pinned_writer_tool_context(doc, ctx), scope="selection")["content"]
+        for name, css in (("CharUnderline", "text-decoration:underline"), ("CharKerning", "letter-spacing:")):
+            assert name not in props or css in selected, (style, numbering, name, selected)
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content=line, content=[line.replace("words", "terms")]
+        )
+        assert res.get("status") == "ok", (style, numbering, props, line, res)
+
+        after = body_paragraphs(doc.getText())[1]
+        assert after.getString() == "Middle terms here", (style, numbering, props, line)
+        check = doc.getText().createTextCursorByRange(after.getStart())
+        check.gotoEndOfParagraph(True)
+        for name, value in props.items():
+            got = check.getPropertyValue(name)
+            if name == "CharKerning":
+                assert abs(got - value) <= 1, (line, got)
+            else:
+                assert got == value, (style, numbering, name, line, got)
+
+
+@native_test
+@with_native_doc("writer")
+def test_selection_read_reports_paragraph_underline_and_spacing_beside_a_bold_word_uno(ctx, doc):
+    """With a second run in the paragraph, the scratch copy still reports both on the paragraph."""
+    reset_body(doc, ctx, "Lead", "Middle words here", "Tail")
+    para = body_paragraphs(doc.getText())[1]
+    cursor = doc.getText().createTextCursorByRange(para.getStart())
+    cursor.gotoEndOfParagraph(True)
+    cursor.setPropertyValue("CharUnderline", 1)
+    cursor.setPropertyValue("CharKerning", 100)
+    word = doc.getText().createTextCursorByRange(para.getStart())
+    word.goRight(6, True)
+    word.setPropertyValue("CharWeight", 150.0)
+    doc.getCurrentController().select(cursor)
+
+    tctx = pinned_writer_tool_context(doc, ctx)
+    selected = GetDocumentContent().execute(tctx, scope="selection")["content"]
+
+    start = selected[: selected.index(">") + 1]
+    assert "text-decoration:underline" in start and "letter-spacing:" in start, selected
+
+
+@native_test
+@with_native_doc("writer")
+def test_rewrite_does_not_double_edge_soft_hyphens_uno(ctx, doc):
+    """Search ignores soft hyphens, so the replaced range takes in the ones old_content names."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.setPropertyValue("RecordChanges", False)
+    shy = "\u00ad"
+    for lead, trail, markup in (
+        (shy, "", False),
+        ("", shy, False),
+        (shy + shy, shy, False),
+        (shy, shy, True),
+    ):
+        reset_body(doc, ctx, "Lead", f"{lead}Request for repairs{trail}", "Tail")
+        old = f"{lead}Request for repairs{trail}"
+        new = f"{lead}Request for fixes{trail}"
+        if markup:
+            old, new = f"<p>{old}</p>", f"<p>{new}</p>"
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=[new])
+        assert res.get("status") == "ok", (lead, trail, markup, res)
+        assert body_texts(doc.getText()) == ["Lead", f"{lead}Request for fixes{trail}", "Tail"], (lead, trail, markup)

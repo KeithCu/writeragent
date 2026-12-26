@@ -352,11 +352,15 @@ _FODT_TEXT_OVERRIDE_ATTRS = (
     ("fo:font-weight", "font-weight"),
     ("fo:font-style", "font-style"),
     ("fo:color", "color"),
+    ("fo:letter-spacing", "letter-spacing"),
+    ("style:text-underline-style", "text-decoration"),
 )
 _FODT_OVERRIDE_ATTRS = _FODT_PARA_OVERRIDE_ATTRS + _FODT_TEXT_OVERRIDE_ATTRS
 # The text formatting of a whole paragraph. Writes import it as inline CSS on the block, where a
 # span inside keeps its own value.
-PARA_TEXT_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
+PARA_TEXT_NAMES = frozenset(
+    {"font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "text-decoration"}
+)
 READ_PARA_NAMES: frozenset[str] = frozenset(css for _odf, css in _FODT_OVERRIDE_ATTRS) | frozenset({"highlight"})
 _CHAR_BG_DECL_RE = re.compile(r"\bchar-background:([^;]+)")
 
@@ -445,6 +449,11 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str], font_famili
             value = _html.unescape(m.group(1)).strip()
             if not value:
                 continue
+            if css_name == "text-decoration":
+                if value == "none":
+                    continue
+                # HTML import takes one underline kind, so double, wave and the others become single.
+                value = "underline"
             if css_name == "text-align":
                 value = text_align.get(value, value)
             if odf_attr == "style:font-name":
