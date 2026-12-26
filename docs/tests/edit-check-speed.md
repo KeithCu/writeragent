@@ -1,6 +1,6 @@
 # Edit-check speed on big Writer documents
 
-**Recommendation:** Run `tests/edit_checks/run.py` inside LibreOffice via a Python `XJob` + `AsyncCallback` (external worker keeps watchdog and JSONL), then batch/deduplicate Writer snapshot calls and drop redundant snapshots in `runner.py`/`core.py`. This cuts a 2,300-paragraph / 150-table edit from ~160–290 s to **~3.9 s** (~1.5 s/edit in 5-edit chains) with **zero lost coverage**. Reject `.fodt` snapshots and style-skip heuristics.
+**Recommendation:** Run `tests/edit_checks/run.py` inside LibreOffice via a Python `XJob` + `AsyncCallback` (external worker keeps watchdog and JSONL), then batch/deduplicate Writer snapshot calls and drop redundant snapshots in `runner.py`/`core.py`. This cuts a 2,300-paragraph / 150-table edit from ~160–290 s to **~3.9 s** projected (~1.5 s/edit in 5-edit chains, also projected) with **zero lost coverage**. Reject `.fodt` snapshots and style-skip heuristics.
 
 ## Measured times
 
@@ -21,7 +21,7 @@ Built and timed by [`tests/edit_checks/bench_speed.py`](../../tests/edit_checks/
 
 ¹ Projected (`2×snap+save_both`); calmer URP run was 41.39s snap, 78.87s `save_both` (~162s/edit). ² Bare `soffice` (`2.31/2.47/10.38s` under load).
 
-Combined **1+5** cuts `save_both` to `0.68/0.97/2.37s` and 1 edit to `~0.8/~1.3/~3.9s`; adding **5-edit chaining (4)** reaches `~0.25/~0.45/~1.5s`/edit. Big `.odt`+`.docx` I/O is only `1.0–1.3s` (>99% of URP time is IPC).
+Combined **1+5** cuts `save_both` to `0.68/0.97/2.37s` and 1 edit to `~0.8/~1.3/~3.9s`; adding **5-edit chaining (4)** reaches `~0.25/~0.45/~1.5s`/edit. The combined 1+5 and 5-edit figures are projected, not run: `save_both` is `.odt` I/O plus `.docx` I/O plus two fast snapshots, using the original document's snapshot time for both reopened files, and the per-edit chain figures come from the formula in section 4. Big `.odt`+`.docx` I/O is only `1.0–1.3s` (>99% of URP time is IPC).
 
 ## Ideas and what each gives up
 

@@ -286,6 +286,15 @@ def test_calc_differences_compares_conditional_formatting_by_cell() -> None:
     ]
     assert calc_differences(dup_expected, dup_lost, None) != []
 
+    # The number of copies kept does not depend on which entry comes first.
+    def _b2(*entries: list[dict[str, Any]]) -> Any:
+        snap = copy.deepcopy(before)
+        snap["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["B2"], "rules": copy.deepcopy(r)} for r in entries]
+        return snap
+
+    assert calc_differences(_b2([rule], [rule, rule]), _b2([rule, rule], [rule]), None) == []
+    assert calc_differences(_b2([rule], [rule, rule]), _b2([rule], [rule]), None) != []
+
 
 def _wb(sales_cells: dict[str, dict[str, Any]], **sheet_extra: Any) -> dict[str, Any]:
     return {
@@ -586,3 +595,21 @@ def test_calc_save_ods_allows_cf_style_look_dark1_theme_inheritance() -> None:
     open_themed = copy.deepcopy(open_1)
     open_themed["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColorTheme"] = 4
     assert calc_save_differences([open_0, open_themed], copy.deepcopy(open_0), ods_saved) != []
+
+
+def test_calc_save_ods_theme_tolerance_leaves_cells_sharing_a_look_alone() -> None:
+    """The .ods theme 0 -> -1 tolerance for one cell does not rewrite another cell that shares its saved look."""
+    plain = _cell("Two", "Two", "Two", cell_type="TEXT")
+    plain["look"].update(CharColor=0x000000, CharColorTheme=0)
+    open_0 = _wb({"A2": plain})
+    # The edit adds A1, so the unedited copy teaches no export rewrite for theme -1.
+    added = _cell("One", "One", "One", cell_type="TEXT")
+    added["look"].update(CharColor=0x000000, CharColorTheme=-1)
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["A1"] = added
+
+    saved_1 = copy.deepcopy(open_1)
+    saved_cells = saved_1["by_sheet"]["Sales"]["cells"]
+    saved_cells["A1"]["look"] = saved_cells["A2"]["look"]
+
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), saved_1) == []

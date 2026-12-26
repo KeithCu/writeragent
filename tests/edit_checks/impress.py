@@ -1066,7 +1066,9 @@ def _normalize_saved_slide(
         sb_tr = sb.get("transition") if isinstance(sb, dict) else None
         # Both ODP (xmloff/source/draw/sdpropls.cxx:1964) and PPTX (pptx-epptooxml.cxx:1235)
         # export auto-advance Duration only when Change == 1 (automatic advance).
-        if oa_tr.get("Change") != 1 and isinstance(sb_tr, dict) and sa_tr.get("Duration") == sb_tr.get("Duration"):
+        # An added slide has no saved copy from before the edit; an omitted Duration reloads as 1.
+        omitted_duration = sb_tr.get("Duration") if isinstance(sb_tr, dict) else 1
+        if oa_tr.get("Change") != 1 and sa_tr.get("Duration") == omitted_duration:
             sa_tr["Duration"] = oa_tr["Duration"]
         if oa_tr.get("Effect") == "NONE":
             if not is_pptx:

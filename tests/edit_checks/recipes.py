@@ -1139,7 +1139,7 @@ def _tables_in(els: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return [el for el in els if "cells" in el]
 
 
-def _table_all_texts(tbl: Mapping[str, Any]) -> list[str]:
+def table_all_texts(tbl: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     for _cname, _cprops, cell_els in tbl["cells"]:
         for el in cell_els:
@@ -1293,7 +1293,12 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
     parts_snap = snap["parts"]
 
     # Special guard for single-empty-paragraph recipe.
-    if len(specs) == 1 and specs[0].part.kind == "paragraph" and specs[0].part.options.get("empty"):
+    if (
+        len(specs) == 1
+        and specs[0].part.kind == "paragraph"
+        and specs[0].part.options.get("empty")
+        and specs[0].part.place == "body"
+    ):
         body = snap["body"]
         if len(body) != 1 or "cells" in body[0] or body[0]["text"] != "":
             errs.append(f"part 1 (empty paragraph): expected exactly one empty body paragraph, got {len(body)} block(s)")
@@ -1407,12 +1412,12 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
             target_place = "table_cell" if kind == "nested_table" else place
             counts = _count_in_places(
                 by_place,
-                lambda el, t=anchor_text: "cells" in el and any(_contains_token(ct, t) for ct in _table_all_texts(el)),
+                lambda el, t=anchor_text: "cells" in el and any(_contains_token(ct, t) for ct in table_all_texts(el)),
             )
             _report_count(errs, label, target_place, counts)
             here_tables = [
                 t for t in _tables_in(by_place[target_place])
-                if any(_contains_token(ct, anchor_text) for ct in _table_all_texts(t))
+                if any(_contains_token(ct, anchor_text) for ct in table_all_texts(t))
             ]
             if len(here_tables) == 1:
                 tbl = here_tables[0]
@@ -1428,14 +1433,14 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     errs.append(f"{label}: expected {exp_rows}x{exp_cols}, got {tbl['rows']}x{tbl['cols']}")
                 if opts.get("repeat_heading") and not (tbl.get("RepeatHeadline") and tbl.get("HeaderRowCount", 0) >= 1):
                     errs.append(f"{label}: expected RepeatHeadline=True and HeaderRowCount>=1")
-                all_ct = _table_all_texts(tbl)
+                all_ct = table_all_texts(tbl)
                 for cname, ctext in spec.cells.items():
                     if not any(_contains_token(ct, ctext) for ct in all_ct):
                         errs.append(f"{label}: missing cell {cname} text {ctext!r}")
                 if kind == "table" and place == "body":
                     pos = [
                         i for i, b in enumerate(snap["body"])
-                        if "cells" in b and any(_contains_token(ct, anchor_text) for ct in _table_all_texts(b))
+                        if "cells" in b and any(_contains_token(ct, anchor_text) for ct in table_all_texts(b))
                     ]
                     if len(pos) == 1:
                         body_block_positions.append((spec.index, pos[0]))

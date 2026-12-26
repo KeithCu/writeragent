@@ -67,25 +67,37 @@ def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[s
     return out
 
 
-def _collect_block_texts(blocks: Sequence[dict[str, Any]], out: list[str]) -> None:
+def _paragraphs_in_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten *blocks* to their paragraphs, descending into table cells."""
+    out: list[dict[str, Any]] = []
     for block in blocks:
         if "cells" in block:
             for _cname, _cprops, els in block["cells"]:
-                _collect_block_texts(els, out)
+                out.extend(_paragraphs_in_blocks(els))
         else:
-            out.append(block["text"])
+            out.append(block)
+    return out
+
+
+def _story_paragraphs(view: WriterSnap, body_blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Paragraphs of *body_blocks*, then of every note, header, and footer."""
+    out = _paragraphs_in_blocks(body_blocks)
+    for _kind, _lbl, els in view["parts"]["notes"]:
+        out.extend(_paragraphs_in_blocks(els))
+    for region_part in ("header", "footer"):
+        for els in view["parts"][region_part]["regions"].values():
+            out.extend(_paragraphs_in_blocks(els))
+    return out
+
+
+def _paragraphs_outside_body_text(view: WriterSnap) -> list[dict[str, Any]]:
+    """Paragraphs in body table cells, notes, headers, and footers (every one but top-level body paragraphs)."""
+    return _story_paragraphs(view, [block for block in view["body"] if "cells" in block])
 
 
 def all_searchable_texts(view: WriterSnap) -> list[str]:
     """Collect every searchable paragraph text across body, nested tables, notes, headers, and footers."""
-    texts: list[str] = []
-    _collect_block_texts(view["body"], texts)
-    for _kind, _lbl, els in view["parts"]["notes"]:
-        _collect_block_texts(els, texts)
-    for region_part in ("header", "footer"):
-        for els in view["parts"][region_part]["regions"].values():
-            _collect_block_texts(els, texts)
-    return texts
+    return [para["text"] for para in _story_paragraphs(view, view["body"])]
 
 
 def field_spans(
@@ -567,15 +579,7 @@ def _make_rewrite_paragraph(view: WriterSnap, rng: random.Random) -> Call[Writer
 
 def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     protected = [*_comment_anchors(view), *_bookmark_texts(view)]
-    non_body_texts: list[str] = []
-    for block in view["body"]:
-        if "cells" in block:
-            _collect_block_texts([block], non_body_texts)
-    for _kind, _lbl, els in view["parts"]["notes"]:
-        _collect_block_texts(els, non_body_texts)
-    for region_part in ("header", "footer"):
-        for els in view["parts"][region_part]["regions"].values():
-            _collect_block_texts(els, non_body_texts)
+    non_body_texts = [para["text"] for para in _paragraphs_outside_body_text(view)]
 
     # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers.
     word_blocks: dict[str, set[int]] = {}
@@ -1394,11 +1398,14 @@ def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> C
 
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     para_styles = view["parts"]["styles"]["ParagraphStyles"]
+    # Only top-level body paragraphs are checked and allowed to change, so skip styles used anywhere else.
+    used_outside = {para["ParaStyleName"] for para in _paragraphs_outside_body_text(view)}
     candidates = [
         name
         for name, props in sorted(para_styles.items())
         if props.get("CharColorTheme", -1) not in (None, -1)
         and props.get("CharColor") != _FORMAT_COLOR_INT
+        and name not in used_outside
     ]
     if not candidates:
         return None
@@ -1409,8 +1416,35 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
         if "cells" not in block and block.get("ParaStyleName") == style_name
     ]
 
+    old_style = para_styles[style_name]
+    # Runs omit black and automatic colour, as _visible_style_color does.
+    old_pair = (_visible_style_color(old_style.get("CharColor")), old_style["CharColorTheme"])
+
+    def recoloured(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        """*runs* as they should look after the update: runs showing the old style colour take the new one."""
+        out: list[tuple[Any, ...]] = []
+        for run in runs:
+            if run[0] == "text":
+                look = dict(run[1])
+                if (look.get("CharColor"), look.get("CharColorTheme", -1)) == old_pair:
+                    look["CharColor"] = _FORMAT_COLOR_INT
+                    look.pop("CharColorTheme", None)
+                    run = ("text", tuple(sorted(look.items())), run[2])
+            out.append(run)
+        return _merge_text_runs(out)
+
+    def without_colour(styles: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        # Child styles inherit the new colour, so colour is left out for every style.
+        return {
+            name: {k: v for k, v in props.items() if k not in ("CharColor", "CharColorTheme")}
+            for name, props in styles.items()
+        }
+
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
+        after_styles = after["parts"]["styles"]["ParagraphStyles"]
+        if without_colour(before["parts"]["styles"]["ParagraphStyles"]) != without_colour(after_styles):
+            return False
+        after_style = after_styles.get(style_name)
         if after_style is None:
             return False
         if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
@@ -1422,11 +1456,8 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             after_para = after["body"][idx]
             if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
                 return False
-            for run in after_para["runs"]:
-                if run[0] == "text" and run[2].strip():
-                    look = dict(run[1])
-                    if look.get("CharColor") != _FORMAT_COLOR_INT or "CharColorTheme" in look:
-                        return False
+            if after_para["runs"] != recoloured(before_para["runs"]):
+                return False
         return True
 
     return Call(

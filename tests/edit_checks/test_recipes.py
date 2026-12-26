@@ -356,3 +356,9 @@ def test_problems_keeps_section_lists_out_of_list_item_and_header_frames_out_of_
     )
     hf_errs = problems(hdr_frame_snap, hdr_frame_recipe)
     assert any("paragraph@text_frame" in e and "missing" in e for e in hf_errs), hf_errs
+
+
+def test_problems_reports_missing_empty_paragraph_outside_body() -> None:
+    recipe = Recipe("header", (Part("paragraph", "header", {"empty": True}),))
+    errs = problems(_make_snap(body=[_para("")]), recipe)
+    assert any("missing empty paragraph" in e and "header" in e for e in errs), errs

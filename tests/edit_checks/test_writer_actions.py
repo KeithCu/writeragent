@@ -685,6 +685,59 @@ def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
     assert style_call.landed(doc, fixed_style)
 
 
+def _themed_heading_doc(*extra_body: dict[str, Any]) -> dict[str, Any]:
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    runs = [
+        ("text", themed_look, "Charter "),
+        ("text", (("CharColor", 0x0000FF), ("HyperLinkURL", "https://example.invalid/")), "linked "),
+        ("text", (("CharColor", 0x00FF00),), "Heading"),
+    ]
+    return _snap(
+        [_para("Charter linked Heading", style="Heading 1", runs=runs), *extra_body],
+        styles={
+            "ParagraphStyles": {
+                "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1, "NumberingStyleName": ""},
+                "Quotations": {"CharColor": -1, "CharColorTheme": -1},
+            },
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
+    )
+
+
+def test_themed_style_update_compares_runs_and_other_styles() -> None:
+    doc = _themed_heading_doc()
+    call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
+    assert call is not None
+
+    updated = copy.deepcopy(doc)
+    styles = updated["parts"]["styles"]["ParagraphStyles"]
+    styles["Heading 1"].update(CharColor=0xC00000, CharColorTheme=-1)
+    updated["body"][0]["runs"][0] = ("text", (("CharColor", 0xC00000),), "Charter ")
+    # The linked run and the directly coloured run keep their look.
+    assert call.landed(doc, updated)
+
+    lost_link = copy.deepcopy(updated)
+    lost_link["body"][0]["runs"][1] = ("text", (("CharColor", 0x0000FF),), "linked ")
+    assert not call.landed(doc, lost_link)
+
+    lost_style = copy.deepcopy(updated)
+    del lost_style["parts"]["styles"]["ParagraphStyles"]["Quotations"]
+    assert not call.landed(doc, lost_style)
+
+    renumbered = copy.deepcopy(updated)
+    renumbered["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["NumberingStyleName"] = "List 1"
+    assert not call.landed(doc, renumbered)
+
+
+def test_themed_style_update_skips_styles_used_in_table_cells() -> None:
+    cell = ("A1", [_para("Cell heading", style="Heading 1")])
+    doc = _themed_heading_doc(_table("Table1", 1, 1, [cell]))
+    assert ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0)) is None
+
+
 def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
     doc = _snap(
         [

@@ -1339,7 +1339,11 @@ def format_report(data: dict[str, Any]) -> str:
     row("  - styles part", lambda u, _i: f"{u['styles_only_s']:.3f}s")
     row("  - body + tables + rest", lambda u, _i: f"{u['body_rest_s']:.3f}s")
     row("Baseline URP: save+reopen+read (both)", lambda u, _i: f"{u['save_both_orig_s']:.3f}s")
-    row("Baseline URP: 1 edit (reused base)", lambda u, _i: f"{u['one_edit_s']:.3f}s")
+    # "~" marks a projected time: the edit was not run for that document.
+    row(
+        "Baseline URP: 1 edit (reused base)",
+        lambda u, _i: f"{'' if u['one_edit_measured'] else '~'}{u['one_edit_s']:.3f}s",
+    )
     row("Idea 1 In-proc: 1 snapshot", lambda _u, i: f"{i['orig_snap_s']:.3f}s")
     row("  - styles part", lambda _u, i: f"{i['styles_only_s']:.3f}s")
     row("  - body + tables + rest", lambda _u, i: f"{i['body_rest_s']:.3f}s")
