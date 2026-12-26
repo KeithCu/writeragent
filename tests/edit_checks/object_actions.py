@@ -17,6 +17,7 @@ edit before it made. Draws come from the seed: small, normal and extreme values.
 from __future__ import annotations
 
 import atexit
+import math
 import random
 import tempfile
 from collections.abc import Callable, Iterator
@@ -129,7 +130,7 @@ def _same_except(old: Obj, new: Obj, *named: str) -> bool:
     return {k: v for k, v in old.items() if k not in skip} == {k: v for k, v in new.items() if k not in skip}
 
 
-def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
+def _asked(args: dict[str, Any], obj: Obj) -> bool:
     """True when the new object *obj* has the text, place, size and anchor that *args* asked for."""
     if "text" in args and obj.get("text", "").replace("\r", "") != args["text"]:
         return False
@@ -142,10 +143,10 @@ def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
     else:
         place, size = None, None
     if size is not None:
-        # A text box grows taller to fit its text. Writer measures a place from the
-        # margins, so only the size is read back as given there.
+        # A text box grows taller to fit its text. An object anchored as a character
+        # sits in its line of text, so it has no place of its own to check.
         height = max(obj["size"][1], size[1]) if args.get("shape_type") == "text" else size[1]
-        if not (_near(obj["size"], (size[0], height)) and (host.writer or _near(obj["pos"], place))):
+        if not (_near(obj["size"], (size[0], height)) and (obj["AnchorType"] == "AS_CHARACTER" or _near(obj["pos"], place))):
             return False
     for index, arg in enumerate(("width_mm", "height_mm")):
         if arg in args and abs(obj["size"][index] - args[arg] * 100) > 20:
@@ -153,8 +154,8 @@ def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
     return "anchor_type" not in args or obj["AnchorType"] == _ANCHORS[args["anchor_type"]]
 
 
-def _all_asked(host: _Host, asked: list[dict[str, Any]], new: list[Obj]) -> bool:
-    return all(any(_asked(host, args, obj) for obj in new) for args in asked)
+def _all_asked(asked: list[dict[str, Any]], new: list[Obj]) -> bool:
+    return all(any(_asked(args, obj) for obj in new) for args in asked)
 
 
 _HOSTS = {"writer": _Host("writer", 0), "calc": _Host("calc", 0), "impress": _Host("impress", 3), "draw": _Host("draw", 1)}
@@ -220,7 +221,7 @@ def _make_create(host: _Host, kind: str) -> ObjAction:
 
         def check(new: list[Obj]) -> bool:
             right = new[0]["Type"] == args["shape_type"] if kind == "preset" else new[0]["kind"] == kind
-            return right and _asked(host, args, new[0])
+            return right and _asked(args, new[0])
 
         return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, check))
 
@@ -271,7 +272,7 @@ def _spec_place_size(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
     def spec(rng: random.Random, _obj: Obj) -> EditSpec:
         place = {"x": rng.choice((0, 4000, 9000)), "y": rng.choice((0, 3000, 7000))}
         args = {**place, "width": rng.choice(_LENGTHS), "height": rng.choice(_LENGTHS)}
-        return args, ("pos", "size", "adjust"), lambda _o, new: _asked(host, args, new)
+        return args, ("pos", "size", "adjust"), lambda _o, new: _asked(args, new)
 
     return spec
 
@@ -282,20 +283,20 @@ def _spec_end_points(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
         dx, dy = rng.choice(_LENGTHS), rng.choice((0, 2000, -400))
         args = {"points": [[x, y], [x + dx, y + dy]]}
         # RotateAngle of a line follows its end points.
-        return args, ("pos", "size", "RotateAngle"), lambda _o, new: _asked(host, args, new)
+        return args, ("pos", "size", "RotateAngle"), lambda _o, new: _asked(args, new)
 
     return spec
 
 
 def _spec_text(rng: random.Random, obj: Obj) -> EditSpec:
     text = rng.choice(SAMPLE_TEXTS)
-    fields = ("text", "size", "pos") if obj["kind"] == "textbox" else ("text",)
+    fields = ("text", "size") if obj["kind"] == "textbox" else ("text",)
     return {"text": text}, fields, lambda _o, new: new["text"].replace("\r", "") == text
 
 
 def _spec_fill(rng: random.Random, _obj: Obj) -> EditSpec:
     color = rng.choice(_COLORS)
-    return {"fill_color": color}, ("FillColor", "FillStyle"), lambda _o, new: new["FillColor"] == _rgb(color)
+    return {"fill_color": color}, ("FillColor", "FillStyle"), lambda _o, new: (new["FillStyle"], new["FillColor"]) == ("SOLID", _rgb(color))
 
 
 def _spec_gradient(rng: random.Random, _obj: Obj) -> EditSpec:
@@ -331,7 +332,7 @@ def _spec_font(rng: random.Random, _obj: Obj) -> EditSpec:
     size = rng.choice(_FONT_SIZES)
     return (
         {"font_name": "Liberation Serif", "font_size": size, "bold": True, "italic": True, "text_color": "#3366CC"},
-        ("CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor", "size", "pos"),
+        ("CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor", "size"),
         lambda _o, new: (new["CharHeight"], new["CharFontName"], new["CharWeight"], new["CharPosture"], new["CharColor"])
         == (size, "Liberation Serif", 150.0, "ITALIC", _rgb("#3366CC")),
     )
@@ -364,13 +365,46 @@ def _spec_flip(_rng: random.Random, _obj: Obj) -> EditSpec:
     return {"flip_h": True}, ("MirroredX", "adjust"), lambda old, new: new.get("MirroredX") != old.get("MirroredX")
 
 
-def _spec_rotate(about_point: bool) -> Callable[[random.Random, Obj], EditSpec]:
+def _turn(dx: float, dy: float, radians: float) -> tuple[float, float]:
+    """The offset *dx*, *dy* turned counter-clockwise on a page whose y axis points down."""
+    cos, sin = math.cos(radians), math.sin(radians)
+    return cos * dx + sin * dy, -sin * dx + cos * dy
+
+
+def _turned_place(host: _Host, old: Obj, new: Obj, origin: list[int]) -> tuple[float, float]:
+    """Where ``pos`` of *old* must be once it has turned about *origin* to the angle of *new*."""
+    before, after = math.radians(old["RotateAngle"] / 100), math.radians(new["RotateAngle"] / 100)
+    x, y = old["pos"]
+    ox, oy = origin
+    if not host.writer:
+        # ``pos`` is the shape's own top-left corner, turned with it (plugin/draw/tree.py).
+        dx, dy = _turn(x - ox, y - oy, after - before)
+        return ox + dx, oy + dy
+    # Writer's ``pos`` is the top-left of the upright box around the turned shape.
+    w, h = old["size"]
+
+    def half_box(a: float) -> tuple[float, float]:
+        cos, sin = abs(math.cos(a)), abs(math.sin(a))
+        return (cos * w + sin * h) / 2, (sin * w + cos * h) / 2
+
+    (bx, by), (ax, ay) = half_box(before), half_box(after)
+    dx, dy = _turn(x + bx - ox, y + by - oy, after - before)
+    return ox + dx - ax, oy + dy - ay
+
+
+def _spec_rotate(host: _Host, about_point: bool) -> Callable[[random.Random, Obj], EditSpec]:
     def spec(rng: random.Random, _obj: Obj) -> EditSpec:
         angle = rng.choice((30, 90, 180))
         extra: dict[str, Any] = {"rotation_angle": angle}
         if about_point:
             extra["rotation_origin"] = [rng.choice((0, 2000)), rng.choice((0, 2000))]
-        return extra, ("RotateAngle", "pos"), lambda _o, new: new["RotateAngle"] == angle * 100
+
+        def check(old: Obj, new: Obj) -> bool:
+            if new["RotateAngle"] != angle * 100:
+                return False
+            return not about_point or _near(new["pos"], _turned_place(host, old, new, extra["rotation_origin"]))
+
+        return extra, ("RotateAngle", "pos"), check
 
     return spec
 
@@ -460,16 +494,17 @@ def _many(host: _Host, mode: str) -> ObjAction:
         fields = frozenset({(key, "FillColor"), (key, "FillStyle")})
 
         def edited(after: ObjSnap) -> bool:
-            return host.of(after, key)["FillColor"] == _rgb(color)
+            got = host.of(after, key)
+            return (got["FillStyle"], got["FillColor"]) == ("SOLID", _rgb(color))
 
         if mode == "create":
-            check = _added(host, count, lambda new: _all_asked(host, creates, new))
+            check = _added(host, count, lambda new: _all_asked(creates, new))
             return Call(args=host.args(shapes=creates), allowed=Allow(new=count), landed=check)
         if mode == "mixed":
             return Call(
                 args=host.args(shapes=[*creates, edit]),
                 allowed=Allow(new=count, fields=fields),
-                landed=lambda before, after: _added(host, count, lambda new: _all_asked(host, creates, new))(before, after)
+                landed=lambda before, after: _added(host, count, lambda new: _all_asked(creates, new))(before, after)
                 and edited(after),
             )
         missing = {"action": "edit", "name": "NoSuchShape", "text": "x"}
@@ -508,14 +543,19 @@ def _make_diagram(host: _Host, layout: str) -> ObjAction:
                 node.update(x=1000 + i * 2500, y=1000 + (i % 2) * 2500, width=2000, height=1500)
         links = [{"from": f"n{i}", "to": f"n{i + 1}"} for i in range(count - 1)]
         total = count + len(links)
+        texts = {node["id"]: node["text"] for node in nodes}
+        # Node texts can repeat, so the glued pairs are compared as a sorted list.
+        joined = sorted(((texts[link["from"]], texts[link["to"]]) for link in links), key=repr)
+
+        def check(new: list[Obj]) -> bool:
+            by_name = {o["name"]: o.get("text", "").replace("\r", "") for o in new}
+            ends = [(by_name.get(o["start"]), by_name.get(o["end"])) for o in new if o["kind"] == "connector"]
+            return sorted(ends, key=repr) == joined and _all_asked(nodes, new)
+
         return Call(
             args=host.args(layout=layout, nodes=nodes, connections=links),
             allowed=Allow(new=total),
-            landed=_added(
-                host,
-                total,
-                lambda new: sum(o["kind"] == "connector" for o in new) == len(links) and _all_asked(host, nodes, new),
-            ),
+            landed=_added(host, total, check),
         )
 
     return _action(f"shape_diagram_{layout}", "shape_create_diagram", "shapes", make)
@@ -589,6 +629,11 @@ def _layout_targets(host: _Host, view: ObjSnap, count: int) -> list[tuple[str, O
     return found[-count:] if len(found) >= count else []
 
 
+def _kept_axis(host: _Host, before: ObjSnap, after: ObjSnap, keys: list[str], axis: int) -> bool:
+    """True when no object in *keys* moved along *axis*."""
+    return all(abs(host.of(after, k)["pos"][axis] - host.of(before, k)["pos"][axis]) <= _TOL for k in keys)
+
+
 def _make_align(host: _Host, alignment: str) -> ObjAction:
     horizontal = alignment in ("left", "center_horizontal", "right")
     share = {"left": 0.0, "top": 0.0, "center_horizontal": 0.5, "center_vertical": 0.5, "right": 1.0, "bottom": 1.0}[alignment]
@@ -604,9 +649,10 @@ def _make_align(host: _Host, alignment: str) -> ObjAction:
         names = {o["name"] for _k, o in picked}
         fields = {(k, "pos") for k, _o in picked} | _follow(host, view, names)
 
-        def landed(_before: ObjSnap, after: ObjSnap) -> bool:
+        def landed(before: ObjSnap, after: ObjSnap) -> bool:
             edges = [edge(host.of(after, k)) for k, _o in picked]
-            return max(edges) - min(edges) <= _TOL
+            keys = [k for k, _o in picked]
+            return max(edges) - min(edges) <= _TOL and _kept_axis(host, before, after, keys, 1 if horizontal else 0)
 
         return Call(
             args=host.args(indices=[o["name"] for _k, o in picked], alignment=alignment),
@@ -627,7 +673,9 @@ def _make_distribute(host: _Host, axis: str) -> ObjAction:
         names = {o["name"] for _k, o in picked}
         fields = {(k, "pos") for k, _o in picked} | _follow(host, view, names)
 
-        def landed(_before: ObjSnap, after: ObjSnap) -> bool:
+        def landed(before: ObjSnap, after: ObjSnap) -> bool:
+            if not _kept_axis(host, before, after, [k for k, _o in picked], 1 - index):
+                return False
             boxes = sorted(
                 ((host.of(after, k)["pos"][index], host.of(after, k)["size"][index]) for k, _o in picked),
             )
@@ -932,7 +980,7 @@ def _image_replace(with_size: bool) -> Callable[[random.Random, Obj], ImageSpec]
         fields = ["picture", "GraphicCrop"]
         if with_size:
             extra["width_mm"] = rng.choice(_SIZES_MM[:2])
-            fields += ["size", "pos"]
+            fields += ["size"]
 
         def check(_old: Obj, new: Obj) -> bool:
             sized = not with_size or abs(new["size"][0] - extra["width_mm"] * 100) <= 20
@@ -947,7 +995,7 @@ def _image_size(rng: random.Random, _obj: Obj) -> ImageSpec:
     w, h = rng.choice(_SIZES_MM), rng.choice(_SIZES_MM[:2])
     return (
         {"width_mm": w, "height_mm": h},
-        ("size", "pos"),
+        ("size",),
         lambda _o, new: _near(new["size"], (int(w * 100), int(h * 100))),
     )
 
@@ -966,7 +1014,8 @@ def _image_crop_prop(rng: random.Random, _obj: Obj) -> ImageSpec:
     return (
         {"crop_left_mm": mm, "crop_top_mm": mm},
         ("GraphicCrop", "size", "pos"),
-        lambda old, new: new["GraphicCrop"] != old["GraphicCrop"],
+        # (left, top, right, bottom); Writer can read a length back 1/100 mm off.
+        lambda _o, new: _near(new["GraphicCrop"], (int(mm * 100), int(mm * 100), 0, 0)),
     )
 
 
@@ -1059,7 +1108,7 @@ def _make_frame_insert(host: _Host, where: str) -> ObjAction:
 
         def landed(before: ObjSnap, after: ObjSnap) -> bool:
             frame = host.objects(after).get(host.key(name))
-            return frame is not None and host.key(name) not in host.objects(before) and _asked(host, args, frame)
+            return frame is not None and host.key(name) not in host.objects(before) and _asked(args, frame)
 
         allowed = Allow(new=1, fields=frozenset(fields), base=host.body(replaced=1, added=added))
         return Call(args=args, allowed=allowed, landed=landed)
@@ -1126,7 +1175,9 @@ def _make_embedded(host: _Host, mode: str) -> ObjAction:
 
         def landed(_b: ObjSnap, after: ObjSnap) -> bool:
             got = host.objects(after).get(host.key(name))
-            return got is not None and (not rows or got["cells"][1][0] == rows[1][0])
+            if got is None:
+                return False
+            return not rows or got["cells"] == tuple(tuple(str(v) for v in row) for row in rows)
 
         # The sheet goes into the last paragraph or into a new one after it.
         return Call(args=args, allowed=Allow(new=1, base=host.body(replaced=1, added=1)), landed=landed)
@@ -1276,7 +1327,7 @@ def _control_place(host: _Host) -> Callable[[random.Random, Obj], ControlSpec]:
     def spec(rng: random.Random, _obj: Obj) -> ControlSpec:
         x, y = rng.randrange(1000, 8000), rng.randrange(1000, 6000)
         args = {"x": x, "y": y, "width": rng.choice(_LENGTHS), "height": rng.choice((500, 1500))}
-        return args, ("pos", "size"), (), lambda _o, new: _asked(host, args, new)
+        return args, ("pos", "size"), (), lambda _o, new: _asked(args, new)
 
     return spec
 
@@ -1386,8 +1437,8 @@ def _actions_for(host: _Host) -> tuple[ObjAction, ...]:
         ("font", ("preset", "textbox"), _spec_font, False),
         ("text_alignment", ("preset", "textbox"), _spec_alignment, False),
         ("flip", ("preset",), _spec_flip, False),
-        ("rotate", ("preset", "textbox", "polygon"), _spec_rotate(False), True),
-        ("rotate_about_point", ("preset", "textbox"), _spec_rotate(True), True),
+        ("rotate", ("preset", "textbox", "polygon"), _spec_rotate(host, False), True),
+        ("rotate_about_point", ("preset", "textbox"), _spec_rotate(host, True), True),
     ):
         shapes.append(_shape_edit(host, f"shape_edit_{name}", kinds, spec, follows=follows))
     shapes.append(_shape_edit(host, "shape_edit_corner_radius", ("preset",), _spec_corner, types=("rectangle", "round-rectangle")))

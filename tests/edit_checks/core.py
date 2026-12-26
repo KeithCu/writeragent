@@ -431,7 +431,7 @@ def check_edits(
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
-        if not undo_broken and undo_actions:
+        if not undo_broken and not untracked_change and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
             for step_idx in range(total_steps):

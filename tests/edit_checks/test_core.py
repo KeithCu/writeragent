@@ -711,6 +711,13 @@ def test_check_edits_history_steps_do_not_blame_undo_for_an_earlier_edit() -> No
             )
         assert [f.action for f in failures if f.action == "undo"] == []
 
+    # The closing Undo check cannot take back the unrecorded edit either.
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        failures = check_edits(
+            None, _FakeDoc(["a", "b"]), _make_fake_app(), [unrecorded, _edit_line_action(0, "A")], check_save=False
+        )
+    assert failures == []
+
 
 def test_check_edits_partial_refusal_checks_what_landed() -> None:
     def fails_after_first(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:

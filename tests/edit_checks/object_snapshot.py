@@ -90,6 +90,11 @@ def _gradient(gradient: Any) -> tuple[int, tuple[int, ...]]:
     return int(gradient.Angle), colors
 
 
+def _crop(crop: Any) -> tuple[int, int, int, int]:
+    """Left, top, right and bottom of a ``com.sun.star.text.GraphicCrop``."""
+    return int(crop.Left), int(crop.Top), int(crop.Right), int(crop.Bottom)
+
+
 def _geometry(shape: Any) -> dict[str, Any]:
     """The preset type, mirroring and handle positions of a custom shape."""
     try:
@@ -159,6 +164,8 @@ def read_object(shape: Any, *, writer: bool) -> dict[str, Any]:
         out[name] = _prop(shape, name)
     if out["FillGradient"] is not None:
         out["FillGradient"] = _gradient(shape.getPropertyValue("FillGradient"))
+    if out["GraphicCrop"] is not None:
+        out["GraphicCrop"] = _crop(shape.getPropertyValue("GraphicCrop"))
     out.update(_geometry(shape))
 
     if short == "ControlShape":

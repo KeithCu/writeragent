@@ -45,6 +45,7 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("*", "document_redo"): "redo control; exercised directly by check_edits",
     ("*", "document_save"): "saves the file; does not edit document content",
     ("*", "document_undo"): "undo control; exercised directly by check_edits",
+    ("*", "form_generate"): "needs a model to write the form",
     ("*", "image_extract_structure"): "needs an external vision model",
     ("*", "image_generate"): "needs an external image model",
     ("*", "math_run_symbolic"): "inserts a Writer formula or writes Calc cells; needs the Python worker",
@@ -69,7 +70,7 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "page_set_header_footer_text", "region", "footer_first"): "to do",
     ("writer", "page_set_header_footer_text", "region", "header_left"): "to do",
     ("writer", "page_set_header_footer_text", "region", "footer_left"): "to do",
-    # --- Writer tools without actions yet ("to do") -------------------------
+    # --- Writer tools without actions in the Writer catalog ------------
     ("writer", "bookmark_cleanup"): "to do",
     ("writer", "bookmark_create"): "to do",
     ("writer", "bookmark_delete"): "to do",
@@ -92,7 +93,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "form_create_control"): "covered by object_actions",
     ("writer", "form_delete_control"): "covered by object_actions",
     ("writer", "form_edit_control"): "covered by object_actions",
-    ("writer", "form_generate"): "covered by object_actions",
     ("writer", "frame_delete"): "covered by object_actions",
     ("writer", "frame_insert"): "covered by object_actions",
     ("writer", "frame_set_properties"): "covered by object_actions",
@@ -129,7 +129,7 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "shape_ungroup"): "covered by object_actions",
     ("writer", "shape_upsert"): "covered by object_actions",
     ("writer", "shape_upsert_many"): "covered by object_actions",
-    # --- Calc tools without actions yet ("to do") ---------------------------
+    # --- Calc tools without actions in the Calc catalog ----------------
     ("calc", "chart_delete"): "covered by object_actions",
     ("calc", "chart_upsert"): "covered by object_actions",
     ("calc", "document_set_properties"): "covered by object_actions",
@@ -137,7 +137,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "form_create_control"): "covered by object_actions",
     ("calc", "form_delete_control"): "covered by object_actions",
     ("calc", "form_edit_control"): "covered by object_actions",
-    ("calc", "form_generate"): "covered by object_actions",
     ("calc", "image_crop_and_highlight"): "covered by object_actions",
     ("calc", "image_delete"): "covered by object_actions",
     ("calc", "image_insert"): "covered by object_actions",
@@ -153,7 +152,7 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "shape_ungroup"): "covered by object_actions",
     ("calc", "shape_upsert"): "covered by object_actions",
     ("calc", "shape_upsert_many"): "covered by object_actions",
-    # --- Draw tools without actions yet ("to do") ---------------------------
+    # --- Draw tools without actions in the Draw catalog ----------------
     ("draw", "apply_ppt_master_native_enhance"): "to do",
     ("draw", "apply_ppt_master_template_fill"): "to do",
     ("draw", "chart_delete"): "covered by object_actions",
@@ -168,7 +167,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "form_create_control"): "covered by object_actions",
     ("draw", "form_delete_control"): "covered by object_actions",
     ("draw", "form_edit_control"): "covered by object_actions",
-    ("draw", "form_generate"): "covered by object_actions",
     ("draw", "image_crop_and_highlight"): "covered by object_actions",
     ("draw", "image_delete"): "covered by object_actions",
     ("draw", "image_insert"): "covered by object_actions",
@@ -203,7 +201,7 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "table_insert"): "to do",
     ("draw", "table_manage_structure"): "to do",
     ("draw", "table_set_cell"): "to do",
-    # --- Impress tools without actions yet ("to do") ------------------------
+    # --- Impress tools without actions in the Impress catalog ----------
     ("impress", "apply_ppt_master_native_enhance"): "to do",
     ("impress", "apply_ppt_master_template_fill"): "to do",
     ("impress", "chart_delete"): "covered by object_actions",
@@ -218,7 +216,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("impress", "form_create_control"): "covered by object_actions",
     ("impress", "form_delete_control"): "covered by object_actions",
     ("impress", "form_edit_control"): "covered by object_actions",
-    ("impress", "form_generate"): "covered by object_actions",
     ("impress", "image_crop_and_highlight"): "covered by object_actions",
     ("impress", "image_delete"): "covered by object_actions",
     ("impress", "image_insert"): "covered by object_actions",
