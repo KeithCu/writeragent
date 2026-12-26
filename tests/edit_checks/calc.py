@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -75,6 +76,24 @@ _REF_ERROR = 524  # formula error code for #REF!, seen live after delete_column
 _DATE_SERIAL_2026_03_01 = 46082.0  # LibreOffice epoch 1899-12-30
 # OOXML import numbers conditional styles per load (sc/source/filter/oox/stylesbuffer.cxx:3309).
 _XLSX_CF_STYLE_RE = re.compile(r"^(?:Ext)?ConditionalStyle_\d+$")
+_XLSX_COL_WIDTH_TOLERANCE = 2
+_XLSX_RICH_ROW_SHAPE_Y_TOL = 500
+# OOXML pivot export writes a display prefix on DATA fields without a custom layout name
+# (sc/source/filter/excel/xepivotxml.cxx:1397, sc/source/core/data/dputil.cxx:380-389).
+_XLSX_PIVOT_FUNC_PREFIXES: dict[str, str] = {
+    "SUM": "Sum - ",
+    "AVERAGE": "Average - ",
+    "COUNT": "Count - ",
+    "COUNTNUMS": "Count - ",
+    "MAX": "Max - ",
+    "MIN": "Min - ",
+    "PRODUCT": "Product - ",
+    "STDEV": "StDev - ",
+    "STDEVP": "StDev - ",
+    "VAR": "Var - ",
+    "VARP": "Var - ",
+    "MEDIAN": "Median - ",
+}
 
 
 @dataclass(frozen=True)
@@ -1618,6 +1637,218 @@ def _strip_cf_style_names(snap: CalcSnap) -> None:
                     rule["style"] = "<cf_style>"
 
 
+def _xlsx_border_class(width: int) -> str:
+    """Map a Calc border width (1/100 mm) to its Excel/OOXML width class.
+
+    OOXML border export quantizes widths in twips against EXC_BORDER_* thresholds
+    (sc/source/filter/excel/xestyle.cxx:1683-1692, sc/source/filter/inc/xlconst.hxx:248-251)
+    and reloads fixed API_LINE_* widths (sc/source/filter/inc/stylesbuffer.hxx:63-67).
+    """
+    if width <= 0:
+        return "none"
+    twips = round(width * 1440 / 2540)
+    if twips < 15:
+        return "hair"
+    if twips < 35:
+        return "thin"
+    if twips < 50:
+        return "medium"
+    return "thick"
+
+
+def _normalize_rich_cell_looks(
+    open_0: CalcSnap,
+    open_1: CalcSnap,
+    saved_0: CalcSnap,
+    saved_1: CalcSnap,
+    *,
+    is_xlsx: bool,
+) -> None:
+    """Compare rich-text cells by their ``runs`` where LibreOffice fills missing cell-level fonts.
+
+    Cells with multiple styled portions leave cell-level ``CharFontName`` empty while open and
+    reload the sheet default font on save, so ignore saved ``CharFontName`` only when the same
+    cell's open ``CharFontName`` is ``''``. On ``.xlsx``, also omit cell-level ``CharWeight``
+    and ``CharPosture`` because ``runs`` carries both and ``.xlsx`` promotes the first run.
+    """
+    if is_xlsx:
+        for snap in (open_0, open_1, saved_0, saved_1):
+            for sheet in snap.get("by_sheet", {}).values():
+                for cell in sheet.get("cells", {}).values():
+                    if cell.get("runs"):
+                        # Cells from one format group share a look dict in the snapshot; copy before mutating.
+                        cell["look"] = {k: v for k, v in cell["look"].items() if k not in ("CharWeight", "CharPosture")}
+
+    for o_snap, s_snap in ((open_0, saved_0), (open_1, saved_1)):
+        for sheet_name, o_sheet in o_snap.get("by_sheet", {}).items():
+            s_sheet = s_snap.get("by_sheet", {}).get(sheet_name)
+            if not isinstance(s_sheet, dict):
+                continue
+            s_cells = s_sheet.get("cells", {})
+            for addr, o_cell in o_sheet.get("cells", {}).items():
+                if o_cell.get("runs") and o_cell["look"].get("CharFontName") == "":
+                    s_cell = s_cells.get(addr)
+                    if s_cell is not None and s_cell.get("runs"):
+                        o_cell["look"] = {k: v for k, v in o_cell["look"].items() if k != "CharFontName"}
+                        s_cell["look"] = {k: v for k, v in s_cell["look"].items() if k != "CharFontName"}
+
+
+def _covered_merge_addrs(merges: Sequence[str]) -> set[str]:
+    """Return every A1 cell inside *merges* except each merge's top-left cell."""
+    covered: set[str] = set()
+    for label in merges:
+        (start_col, start_row), (end_col, end_row) = parse_range_string(label)
+        for row in range(start_row, end_row + 1):
+            for col in range(start_col, end_col + 1):
+                if col != start_col or row != start_row:
+                    covered.add(format_address(col, row))
+    return covered
+
+
+def _normalize_xlsx_filter_fields(fields: Sequence[dict[str, Any]]) -> None:
+    """Compare numeric ``.xlsx`` filter strings like ``'15'`` as numbers."""
+    for item in fields:
+        if not item.get("numeric") and isinstance(item.get("value"), str):
+            text = item["value"].strip()
+            if not text:
+                continue
+            try:
+                num = float(text)
+            except ValueError:
+                continue
+            if math.isfinite(num):
+                item["numeric"] = True
+                item["value"] = num
+
+
+def _normalize_xlsx_pivot_fields(pivots: Sequence[dict[str, Any]]) -> None:
+    """Normalize ``.xlsx`` pivot fields whose OOXML representation differs without changing the table."""
+    for pivot in pivots:
+        for field in pivot.get("fields", ()):
+            orient = field.get("orientation")
+            func = str(field.get("function", ""))
+            if orient == "HIDDEN" and func in ("AUTO", "NONE"):
+                field["function"] = "NONE"
+            elif orient == "DATA":
+                prefix = _XLSX_PIVOT_FUNC_PREFIXES.get(func)
+                name = str(field.get("name", ""))
+                if prefix and name.startswith(prefix):
+                    field["name"] = name[len(prefix) :]
+
+
+def _normalize_xlsx_snap(snap: CalcSnap, *, is_open: bool) -> None:
+    """Apply per-snapshot ``.xlsx`` format normalizations before save-diffing."""
+    _strip_cf_style_names(snap)
+    for sheet in snap.get("by_sheet", {}).values():
+        sheet.pop("filtered_rows", None)
+        covered = _covered_merge_addrs(sheet.get("merges", ()))
+        if covered:
+            cells = sheet.get("cells", {})
+            for addr in covered:
+                if cells.get(addr, {}).get("type") == "EMPTY":
+                    del cells[addr]
+        for cell in sheet.get("cells", {}).values():
+            # Cells from one format group share a look dict in the snapshot; copy before mutating.
+            look = dict(cell["look"])
+            if "borders" in look:
+                look["borders"] = tuple((_xlsx_border_class(int(w)), int(c)) for w, c in look["borders"])
+            if is_open and "\n" in str(cell.get("shown", "")):
+                # OOXML export forces wrapText=1 on cells containing line breaks
+                # (sc/source/filter/excel/xestyle.cxx:1517, XclExpCellAlign::FillFromItemSet).
+                look["IsTextWrapped"] = True
+            cell["look"] = look
+        filt = sheet.get("filter")
+        if isinstance(filt, dict) and isinstance(filt.get("fields"), list):
+            _normalize_xlsx_filter_fields(filt["fields"])
+        pivots = sheet.get("pivots", ())
+        for pivot in pivots:
+            if isinstance(pivot.get("filter"), list):
+                _normalize_xlsx_filter_fields(pivot["filter"])
+        _normalize_xlsx_pivot_fields(pivots)
+    for db in snap.get("databases", ()):
+        if isinstance(db.get("fields"), list):
+            _normalize_xlsx_filter_fields(db["fields"])
+
+
+def _normalize_xlsx_pair(open_0: CalcSnap, open_1: CalcSnap, saved_0: CalcSnap, saved_1: CalcSnap) -> None:
+    """Apply cross-snapshot ``.xlsx`` tolerances (column width rounding, wrapped merge row height, shape anchor shift)."""
+    for o_snap, s_snap in ((open_0, saved_0), (open_1, saved_1)):
+        for sheet_name, s_sheet in s_snap.get("by_sheet", {}).items():
+            o_sheet = o_snap.get("by_sheet", {}).get(sheet_name)
+            if not isinstance(o_sheet, dict):
+                continue
+            o_widths = dict(o_sheet.get("col_widths", ()))
+            s_sheet["col_widths"] = [
+                (col, o_widths[col] if col in o_widths and abs(w - o_widths[col]) <= _XLSX_COL_WIDTH_TOLERANCE else w)
+                for col, w in s_sheet.get("col_widths", ())
+            ]
+
+    for sheet_name, o1_sheet in open_1.get("by_sheet", {}).items():
+        o0_sheet = open_0.get("by_sheet", {}).get(sheet_name)
+        s0_sheet = saved_0.get("by_sheet", {}).get(sheet_name)
+        s1_sheet = saved_1.get("by_sheet", {}).get(sheet_name)
+        if not all(isinstance(s, dict) for s in (o0_sheet, s0_sheet, s1_sheet)):
+            continue
+        assert isinstance(o0_sheet, dict) and isinstance(s0_sheet, dict) and isinstance(s1_sheet, dict)
+
+        # OOXML export forces customHeight=1 on rows containing a wrapped merged base cell
+        # (sc/source/filter/excel/xetable.cxx:2174-2175, XclExpRow::InsertCell).
+        o1_cells = o1_sheet.get("cells", {})
+        wrapped_merge_rows: set[int] = set()
+        for label in o1_sheet.get("merges", ()):
+            (sc, sr), _end = parse_range_string(label)
+            if o1_cells.get(format_address(sc, sr), {}).get("look", {}).get("IsTextWrapped") is True:
+                wrapped_merge_rows.add(sr)
+        if wrapped_merge_rows:
+            o0_h = dict(o0_sheet.get("row_heights", ()))
+            o1_h = dict(o1_sheet.get("row_heights", ()))
+            s0_h = dict(s0_sheet.get("row_heights", ()))
+            s1_sheet["row_heights"] = [
+                (
+                    r,
+                    None
+                    if r in wrapped_merge_rows and o0_h.get(r) is None and o1_h.get(r) is None and s0_h.get(r) is None and h is not None
+                    else h,
+                )
+                for r, h in s1_sheet.get("row_heights", ())
+            ]
+
+        # When an untouched page-anchored shape sits below an optimal-height row whose rich-text
+        # content changed, OOXML re-anchors it against font metrics that differ on Arial reload.
+        o0_shapes = o0_sheet.get("shapes", [])
+        o1_shapes = o1_sheet.get("shapes", [])
+        s0_shapes = s0_sheet.get("shapes", [])
+        s1_shapes = s1_sheet.get("shapes", [])
+        if o0_shapes == o1_shapes and len(s0_shapes) == len(s1_shapes) == len(o0_shapes):
+            o0_cells = o0_sheet.get("cells", {})
+            opt_rows = {r for r, h in o1_sheet.get("row_heights", ()) if h is None}
+            changed_rich_rows: set[int] = set()
+            for addr in set(o0_cells) | set(o1_cells):
+                c0, c1 = o0_cells.get(addr), o1_cells.get(addr)
+                if c0 != c1 and ((c0 and c0.get("runs")) or (c1 and c1.get("runs"))):
+                    row = parse_address(addr)[1]
+                    if row in opt_rows:
+                        changed_rich_rows.add(row)
+            if changed_rich_rows:
+                for o1_shp, s0_shp, s1_shp in zip(o1_shapes, s0_shapes, s1_shapes):
+                    a0, a1 = s0_shp.get("anchor"), s1_shp.get("anchor")
+                    if o1_shp.get("anchor") is not None or a0 is None or a1 is None or a0[1] == a1[1]:
+                        continue
+                    above = sum(1 for r in changed_rich_rows if r < max(a0[1], a1[1]))
+                    if (
+                        above > 0
+                        and s0_shp["place"][0] == s1_shp["place"][0]
+                        and s0_shp["size"] == s1_shp["size"]
+                        and abs(s1_shp["place"][1] - s0_shp["place"][1]) <= _XLSX_RICH_ROW_SHAPE_Y_TOL * above
+                    ):
+                        s1_shp["place"] = s0_shp["place"]
+
+    for snap in (open_0, open_1, saved_0, saved_1):
+        for sheet in snap.get("by_sheet", {}).values():
+            for shape in sheet.get("shapes", []):
+                shape.pop("anchor", None)
+
+
 def _pivot_header_texts(snap: CalcSnap, source: tuple[Any, ...]) -> tuple[str, ...]:
     """Shown text of each header cell in a pivot table's source range."""
     src_sheet, start_col, start_row, end_col, _end_row = source
@@ -1709,16 +1940,16 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         open_1 = _strip_xlsx_only_fields(
             open_1, strip_base=strip_base, strip_flags=strip_flags, strip_pivot_output=strip_pivot_output
         )
+    _normalize_rich_cell_looks(open_0, open_1, saved_0, saved_1, is_xlsx=is_xlsx)
     if is_xlsx:
         # .xlsx reload numbers conditional styles anew on each save, marks hidden rows as filtered only
-        # inside the autofilter range (sc/source/filter/oox/worksheethelper.cxx:1268-1281), and shifts
-        # cell-anchored chart/shape anchors when rows above them hide; hidden_rows, filter, place, and size stay checked.
-        for snap in (open_0, open_1, saved_0, saved_1):
-            _strip_cf_style_names(snap)
-            for sheet in snap.get("by_sheet", {}).values():
-                sheet.pop("filtered_rows", None)
-                for shape in sheet.get("shapes", []):
-                    shape.pop("anchor", None)
+        # inside the autofilter range (sc/source/filter/oox/worksheethelper.cxx:1268-1281), quantizes
+        # border widths to Excel classes, copies merged top-left styles onto covered empty cells,
+        # wraps cells with line breaks, reloads numeric filters as strings, normalizes unused/data
+        # pivot fields, rounds column widths by <=2, and shifts cell-anchored chart/shape anchors.
+        for snap, is_open in ((open_0, True), (open_1, True), (saved_0, False), (saved_1, False)):
+            _normalize_xlsx_snap(snap, is_open=is_open)
+        _normalize_xlsx_pair(open_0, open_1, saved_0, saved_1)
     _strip_edited_pivot_fields(open_0, open_1, saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
@@ -2117,14 +2348,30 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allow
     )
 
 
+def pivot_header_cells(view: CalcSnap) -> set[tuple[str, str]]:
+    """Return ``(sheet, addr)`` for every header cell of every pivot table's source range."""
+    headers: set[tuple[str, str]] = set()
+    for body in view["by_sheet"].values():
+        for pivot in body["pivots"]:
+            src_sheet, start_col, start_row, end_col, _end_row = pivot["source"]
+            for col in range(int(start_col), int(end_col) + 1):
+                headers.add((str(src_sheet), format_address(col, int(start_row))))
+    return headers
+
+
 def _make_replace_text(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    pivot_headers = pivot_header_cells(view)
     counts: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
         # LibreOffice replace skips filtered rows (sc/source/core/data/table6.cxx:334, bSkipFiltered).
         if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
             continue
         counts.setdefault(text, []).append((sheet, addr))
-    unique = [(text, locs[0]) for text, locs in counts.items() if len(locs) == 1 and text.isalpha() and len(text) >= 4]
+    unique = [
+        (text, locs[0])
+        for text, locs in counts.items()
+        if len(locs) == 1 and text.isalpha() and len(text) >= 4 and locs[0] not in pivot_headers
+    ]
     if not unique:
         return None
     text, (sheet, addr) = rng.choice(unique)
