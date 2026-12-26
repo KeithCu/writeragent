@@ -1401,6 +1401,16 @@ def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> C
     )
 
 
+def _without_color(props: Any) -> dict[str, Any]:
+    return {k: v for k, v in dict(props).items() if k not in ("CharColor", "CharColorTheme")}
+
+
+def _styles_without_paragraph_color(snap: WriterSnap) -> dict[str, Any]:
+    """Style part without paragraph-style colors, which child styles inherit from the edited style."""
+    styles = snap["parts"]["styles"]
+    return {**styles, "ParagraphStyles": {name: _without_color(props) for name, props in styles["ParagraphStyles"].items()}}
+
+
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     para_styles = view["parts"]["styles"]["ParagraphStyles"]
     # Only top-level body paragraphs are checked and allowed to change, so skip styles used anywhere else.
@@ -1438,21 +1448,13 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             out.append(run)
         return _merge_text_runs(out)
 
-    def without_colour(styles: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-        # Child styles inherit the new colour, so colour is left out for every style.
-        return {
-            name: {k: v for k, v in props.items() if k not in ("CharColor", "CharColorTheme")}
-            for name, props in styles.items()
-        }
-
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        after_styles = after["parts"]["styles"]["ParagraphStyles"]
-        if without_colour(before["parts"]["styles"]["ParagraphStyles"]) != without_colour(after_styles):
-            return False
-        after_style = after_styles.get(style_name)
+        after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
         if after_style is None:
             return False
         if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
+            return False
+        if _styles_without_paragraph_color(after) != _styles_without_paragraph_color(before):
             return False
         for idx in affected_idxs:
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:

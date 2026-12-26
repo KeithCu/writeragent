@@ -379,7 +379,7 @@ def test_writer_cell_name_roundtrips_with_writer_cell_position():
         (52, 0, "AA1"),
         (53, 4, "AB5"),
     ):
-        name = rc._writer_cell_name(col, row)
+        name = rc.writer_cell_name(col, row)
         assert name == expected
         assert rc.writer_cell_position(name) == (col, row)
 
