@@ -4430,7 +4430,7 @@ def test_word_docx_table_formula_untouched_by_cell_edits_uno(ctx):
             assert res_refused["status"] == "error", res_refused
             assert total_cell.getString() == "$1,500.50"
         finally:
-            wdoc.close(True)
+            TestingFactory.close_doc(wdoc)
     finally:
         if os.path.exists(path):
             os.unlink(path)
