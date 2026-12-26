@@ -55,6 +55,7 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     insert_start_from_anchor,
     iter_elements,
+    keep_style_alive,
     language_at_start,
     normalize_linebreaks as _normalize,
     paragraph_at,
@@ -1108,7 +1109,22 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
     return shared
 
 
+def _char_style_fonts(model: Any, style_name: str, names: Sequence[str]) -> set[str]:
+    """The ``CharFont*`` entries of *names* that the character style *style_name* sets itself.
+
+    Tags such as ``<code>`` get their font from a character style, which a text portion's
+    ``getPropertyStates`` does not report as direct.
+    """
+    fonts = tuple(name for name in names if name.startswith("CharFont"))
+    if not style_name or not fonts:
+        return set()
+    style = model.getStyleFamilies().getByName("CharacterStyles").getByName(style_name)
+    keep_style_alive(style)
+    return {name for name, state in zip(fonts, style.getPropertyStates(fonts)) if state.value == "DIRECT_VALUE"}
+
+
 def _apply_missing_char_props(
+    model: Any,
     text_obj: Any,
     start: Any,
     end: Any,
@@ -1121,6 +1137,10 @@ def _apply_missing_char_props(
     With *keep_heading_size*, a heading that lies wholly between *start* and *end* takes no size.
     """
     non_lang = {k: v for k, v in props.items() if not k.startswith("CharLocale")}
+    # CharColor carries the alpha. Writing CharTransparence too would put the 100 of an automatic
+    # colour onto a link's own blue, which DOCX saves as invisible text.
+    if "CharColor" in non_lang:
+        non_lang.pop("CharTransparence", None)
     if not non_lang:
         return
     try:
@@ -1146,12 +1166,19 @@ def _apply_missing_char_props(
                     continue
                 if text_obj.compareRegionStarts(portion, end) != 1:
                     continue
-                # All states are read before any write: LibreOffice keeps the font name, family,
-                # charset and pitch in one item (SvxFontItem, editeng/source/items/textitem.cxx),
-                # so setting one makes the others direct with the paragraph style's values.
+                # All states are read before any write: several Char* names can share one item,
+                # and setting one makes the others direct. The font name, family, charset and
+                # pitch are one SvxFontItem (editeng/source/items/textitem.cxx), so writing the
+                # family first would leave the name at the paragraph style's font.
                 keys = tuple(names)
-                for name, state in zip(keys, portion.getPropertyStates(keys)):
-                    if state.value != "DIRECT_VALUE" and portion.getPropertyValue(name) != names[name]:
+                states = portion.getPropertyStates(keys)
+                style_fonts = _char_style_fonts(model, portion.getPropertyValue("CharStyleName"), keys)
+                for name, state in zip(keys, states):
+                    if (
+                        state.value != "DIRECT_VALUE"
+                        and name not in style_fonts
+                        and portion.getPropertyValue(name) != names[name]
+                    ):
                         portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -1232,7 +1259,7 @@ class IsolateInlineImportCursor:
         if self._mode == "empty":
             if exc_type is None:
                 start = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
-                _apply_missing_char_props(self._text_obj, start, self._cursor, self._keep)
+                _apply_missing_char_props(self._model, self._text_obj, start, self._cursor, self._keep)
             return
         if self._mode != "bracket":
             return
@@ -1243,7 +1270,12 @@ class IsolateInlineImportCursor:
                 if left_end.goRight(1, True) and left_end.getString() == "\u200b":
                     left_end.collapseToEnd()
                     _apply_missing_char_props(
-                        self._text_obj, left_end, self._right_mark, self._keep, keep_heading_size=True
+                        self._model,
+                        self._text_obj,
+                        left_end,
+                        self._right_mark,
+                        self._keep,
+                        keep_heading_size=True,
                     )
         finally:
             for remove in (self._remove_left_marker, self._remove_right_marker):

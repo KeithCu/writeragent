@@ -16,7 +16,13 @@ from typing import Any, Sequence
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks, set_para_props
+from plugin.doc.text_helpers import (
+    clear_direct_numbering,
+    iter_elements,
+    keep_style_alive,
+    normalize_linebreaks,
+    set_para_props,
+)
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
@@ -7982,7 +7988,13 @@ def test_apply_content_stores_web_pictures_uno(ctx: Any, doc: Any) -> None:
 def test_search_replace_inline_tag_keeps_surrounding_font_uno(ctx: Any, doc: Any) -> None:
     """An inline tag keeps the direct font around it; a font set by the HTML itself wins."""
     tctx = native_writer_tool_context(doc, ctx)
-    for html, font in (("<b>Rep</b>", "Courier New"), ('<span style="font-family:Arial">Rep</span>', "Arial")):
+    code_style = doc.getStyleFamilies().getByName("CharacterStyles").getByName("Source Text")
+    keep_style_alive(code_style)
+    for html, font in (
+        ("<b>Rep</b>", "Courier New"),
+        ('<span style="font-family:Arial">Rep</span>', "Arial"),
+        ("<code>Rep</code>", code_style.getPropertyValue("CharFontName")),
+    ):
         reset_body(doc, ctx, "The letter makes a point.")
         cur = doc.getText().createTextCursor()
         cur.gotoEnd(True)
@@ -8000,3 +8012,34 @@ def test_search_replace_inline_tag_keeps_surrounding_font_uno(ctx: Any, doc: Any
         assert word.getString() == "Rep"
         assert word.getPropertyValue("CharFontName") == font, html
         assert word.getPropertyValue("CharWeight") == (BOLD if html.startswith("<b>") else 100.0), html
+        if html.startswith("<b>"):
+            assert word.getPropertyValue("CharFontFamily") == 5
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_replace_link_in_automatic_color_text_stays_visible_uno(ctx: Any, doc: Any) -> None:
+    """A link put into automatic-colour text over a coloured paragraph style is not transparent."""
+    style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
+    keep_style_alive(style)
+    style.setPropertyValue("CharColor", 0x2E74B5)
+    reset_body(doc, ctx, "The letter makes a point.")
+    cur = doc.getText().createTextCursor()
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharColor", -1)
+    with without_edit_review():
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="makes",
+            content='<a href="http://x.y/">Rep</a>',
+        )
+    assert res.get("status") == "ok", res
+    [para] = body_paragraphs(doc.getText())
+    word = doc.getText().createTextCursorByRange(para.getStart())
+    word.goRight(len("The letter "), False)
+    word.goRight(len("Rep"), True)
+    assert word.getString() == "Rep"
+    assert word.getPropertyValue("HyperLinkURL") == "http://x.y/"
+    assert word.getPropertyValue("CharColor") != -1
+    assert word.getPropertyValue("CharTransparence") != 100
