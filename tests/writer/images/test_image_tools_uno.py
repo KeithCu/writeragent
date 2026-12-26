@@ -494,8 +494,8 @@ def test_impress_delete_first_two_unnamed_keeps_third_uno(ctx, doc):
 
 @native_test
 @with_native_doc("impress", reuse=False)
-def test_impress_insert_does_not_collide_with_unnamed_and_keeps_undo_clean_uno(ctx, doc):
-    """A listed name never collides with an inserted picture's name, and embedded insert adds no undo step."""
+def test_impress_insert_does_not_collide_with_unnamed_and_adds_one_undo_step_uno(ctx, doc):
+    """A listed name never collides with an inserted picture's name, and embedded insert adds one undo step."""
     from plugin.writer.images.images import ImageDelete, ImageInsert, ImageList
 
     logo = logo_32_path()
@@ -516,7 +516,7 @@ def test_impress_insert_does_not_collide_with_unnamed_and_keeps_undo_clean_uno(c
     ins = ImageInsert().execute(tctx, path=logo, page=0, width_mm=20, height_mm=20, target="body", style="Standard")
     assert ins.get("status") == "ok", ins
     assert ins["image_name"] != old_name, ins
-    assert list(um.getAllUndoActionTitles()) == undo_before
+    assert len(um.getAllUndoActionTitles()) == len(undo_before) + 1
 
     assert ImageDelete().execute(tctx, name=old_name).get("status") == "ok"
     remaining = ImageList().execute(tctx)["images"]

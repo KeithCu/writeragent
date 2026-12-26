@@ -29,12 +29,13 @@ from native test assertions rather than the factory CLSID).
 from __future__ import annotations
 
 import copy
+from functools import partial
 import logging
 import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Literal, NamedTuple, NoReturn, cast
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, add_undo_action, unlocked_undo_manager
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 
@@ -1373,31 +1374,35 @@ class DrawPage:
                     page_index = i
                     break
 
-        # Draw/Impress: add OLE2 shape first, then CLSID (chart2 OLE GUID); chart lives on .Model
-        shape = doc.createInstance(_OLE2_SHAPE)
-        page.add(shape)
-        name = ""
-        try:
+        # The page records nothing for the insert except the Name, so the build stays off the
+        # stack and one insert entry is added after it.
+        with UndoLock(doc):
+            # Draw/Impress: add OLE2 shape first, then CLSID (chart2 OLE GUID); chart lives on .Model
+            shape = doc.createInstance(_OLE2_SHAPE)
+            page.add(shape)
+            name = ""
             try:
-                shape.setSize(uno.createUnoStruct("com.sun.star.awt.Size", Width=rect.Width, Height=rect.Height))
-                shape.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=rect.X, Y=rect.Y))
-            except Exception as e:
-                log.debug("Failed to set Draw shape size/pos: %s", e)
-            shape.CLSID = CHART_CLSID_DRAW_OLE
+                try:
+                    shape.setSize(uno.createUnoStruct("com.sun.star.awt.Size", Width=rect.Width, Height=rect.Height))
+                    shape.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=rect.X, Y=rect.Y))
+                except Exception as e:
+                    log.debug("Failed to set Draw shape size/pos: %s", e)
+                shape.CLSID = CHART_CLSID_DRAW_OLE
 
-            # Names are unique across all pages: a per-page Chart_0 would make the next edit or delete CHART_AMBIGUOUS.
-            name = _pick_chart_name(self.names(skip=shape), kwargs)
-            shape.Name = name
+                # Names are unique across all pages: a per-page Chart_0 would make the next edit or delete CHART_AMBIGUOUS.
+                name = _pick_chart_name(self.names(skip=shape), kwargs)
+                shape.Name = name
 
-            chart_doc = _chart_document_from_host(shape)
-            if not chart_doc:
-                raise ToolExecutionError("Cannot access chart content.")
-            chart_doc.setDiagram(chart_doc.createInstance(service))
-            _apply_chart_data_arrays(chart_doc, kwargs.get("headers"), kwargs.get("rows"))
-            warnings = _apply_chart_styling(chart_doc, **kwargs)
-        except Exception:
-            _drop_failed_chart_insert(lambda: page.remove(shape), name or "draw-chart")
-            raise
+                chart_doc = _chart_document_from_host(shape)
+                if not chart_doc:
+                    raise ToolExecutionError("Cannot access chart content.")
+                chart_doc.setDiagram(chart_doc.createInstance(service))
+                _apply_chart_data_arrays(chart_doc, kwargs.get("headers"), kwargs.get("rows"))
+                warnings = _apply_chart_styling(chart_doc, **kwargs)
+            except Exception:
+                _drop_failed_chart_insert(lambda: page.remove(shape), name or "draw-chart")
+                raise
+        add_shape_insert_undo(doc.getUndoManager(), _("WriterAgent: Insert chart"), shape)
 
         _process_events(ctx.ctx, deadline=time.monotonic() + _WRITER_CHART_MODEL_WAIT_SEC)
         return make_tool_ok(
@@ -1491,6 +1496,71 @@ def get_chart_info(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         log.debug("get_chart_info error: %s", e)
 
     return info
+
+
+def _read_chart_state(ref: ChartRef, chart_doc: Any) -> dict[str, Any]:
+    """Copy what a chart edit can change, for undo.
+
+    A chart's own model records nothing on the document's undo stack. The chart2
+    diagram holds the type, series colors, axis titles, subtitle and legend, so a
+    clone of it restores them together.
+    """
+    title = chart_doc.getTitleObject()
+    background = chart_doc.getPageBackground()
+    state: dict[str, Any] = {
+        "diagram": chart_doc.getFirstDiagram().createClone(),
+        "title": title.createClone() if title is not None else None,
+        "background": [(name, background.getPropertyValue(name)) for name in ("FillStyle", "FillColor")],
+    }
+    if ref.kind == "calc_sheet":
+        state["headers"] = (ref.host.getHasColumnHeaders(), ref.host.getHasRowHeaders())
+    else:
+        data = chart_doc.getData()
+        state["data"] = (data.getData(), data.getRowDescriptions(), data.getColumnDescriptions())
+    return state
+
+
+def _write_chart_state(doc: Any, name: str, sheet: str | None, page: int | None, state: dict[str, Any]) -> None:
+    """Put a chart back as :func:`_read_chart_state` saw it; a chart deleted since is left alone."""
+    # Looked up again, because Writer and Calc can unload and reload the embedded chart.
+    ref = chart_host(doc).find(name, sheet=sheet, page=page)
+    chart_doc = _chart_document_from_host(ref.host) if ref is not None else None
+    if ref is None or chart_doc is None:
+        return
+    if "headers" in state:
+        ref.host.setHasColumnHeaders(state["headers"][0])
+        ref.host.setHasRowHeaders(state["headers"][1])
+    else:
+        values, rows, columns = state["data"]
+        data = chart_doc.getData()
+        data.setData(values)
+        data.setRowDescriptions(rows)
+        data.setColumnDescriptions(columns)
+    # A clone each time, so a later edit does not change the saved copy.
+    chart_doc.setFirstDiagram(state["diagram"].createClone())
+    title = state["title"]
+    chart_doc.setTitleObject(title.createClone() if title is not None else None)
+    background = chart_doc.getPageBackground()
+    for prop, value in state["background"]:
+        background.setPropertyValue(prop, value)
+    chart_doc.setModified(True)
+
+
+def _edit_chart_with_undo(doc: Any, is_calc: bool, ref: ChartRef, chart_name: str, **kwargs: Any) -> dict[str, Any]:
+    """Run :func:`_edit_chart` as one undo step."""
+    um = unlocked_undo_manager(doc)
+    chart_doc = _chart_document_from_host(ref.host) if um is not None else None
+    # A chart without a model has nothing to copy; _edit_chart reports it.
+    if um is None or chart_doc is None:
+        return _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
+    title = _("WriterAgent: Edit chart")
+    # A new data_range is recorded by Calc itself, so both go in one group.
+    with WriterCompoundUndo(doc, title):
+        before = _read_chart_state(ref, chart_doc)
+        result = _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
+        write = partial(_write_chart_state, doc, chart_name, kwargs.get("sheet"), kwargs.get("page"))
+        add_undo_action(um, title, partial(write, before), partial(write, _read_chart_state(ref, chart_doc)))
+    return result
 
 
 def _edit_chart(
@@ -1591,7 +1661,7 @@ def upsert_chart(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     if chart_name:
         ref = host.find(chart_name, sheet=kwargs.get("sheet"), page=kwargs.get("page"))
         if ref is not None:
-            return _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
+            return _edit_chart_with_undo(doc, is_calc, ref, chart_name, **kwargs)
     req_err = _create_requirements_error(kwargs, is_calc=is_calc)
     if req_err:
         if chart_name:

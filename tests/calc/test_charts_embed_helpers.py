@@ -1101,6 +1101,8 @@ def test_axis_title_setter_warning_and_no_rollback():
     pages.getCount.return_value = 1
     pages.getByIndex.return_value = page
     doc.getDrawPages.return_value = pages
+    # The fake chart has no model to copy for undo; the native tests cover that.
+    doc.getUndoManager.return_value.isLocked.return_value = True
     ctx = MagicMock(doc=doc)
 
     with (

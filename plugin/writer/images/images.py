@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import hashlib
 import logging
 import os
+from functools import partial
 import tempfile
 import time
 from typing import Any, cast
@@ -64,7 +65,7 @@ from plugin.framework.model_lru import update_lru_history
 from plugin.doc.document_research import list_nearby_files
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
-from plugin.doc.compound_undo import undo_titles
+from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import flag_page_style_undo_cleared
@@ -1069,10 +1070,12 @@ class ImageSetProperties(ToolWriterImageBase):
                 return self._tool_error(str(exc), code="SET_PROPERTIES_FAILED")
             return None
 
+        title_text = _("WriterAgent: Set image properties")
+        targets = [(graphic, image_tools.picture_undo_names(ctx.doc))]
         mutation_err = commit_or_rollback_mutation(
             ctx.doc,
-            _("WriterAgent: Set image properties"),
-            _mutate,
+            title_text,
+            partial(edit_with_property_undo, ctx.doc, title_text, targets, _mutate),
             "this image property change",
             "Failed to set image properties; the change was rolled back",
         )
@@ -1200,10 +1203,12 @@ class ImageCropAndHighlight(ToolWriterImageBase):
                 return self._tool_error("Failed to set image size.", code="SET_SIZE_FAILED")
             return None
 
+        title_text = _("WriterAgent: Crop and highlight image")
+        targets = [(obj, image_tools.picture_undo_names(ctx.doc))]
         err = commit_or_rollback_mutation(
             ctx.doc,
-            _("WriterAgent: Crop and highlight image"),
-            _mutate,
+            title_text,
+            partial(edit_with_property_undo, ctx.doc, title_text, targets, _mutate),
             "this image crop and highlight",
             "Failed to crop or highlight image; the change was rolled back",
         )

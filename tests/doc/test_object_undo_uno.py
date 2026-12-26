@@ -1,0 +1,366 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One undo step for every object tool call, in all four apps.
+
+Each row edits the document, then checks that exactly one undo step was added,
+that Undo brings the objects back as they were, and that Redo edits them again.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from typing import Any
+
+from plugin.doc.compound_undo import UndoLock, undo_titles
+from plugin.draw.bridge import DrawBridge
+from plugin.framework.tool import SelectionPin, ToolContext
+from plugin.testing_runner import native_test
+from tests.testing_utils import png_bytes, with_native_doc
+
+_SHAPE_PROPS = (
+    "FillColor", "FillStyle", "LineColor", "LineWidth", "LineStyle", "LineStart", "LineEnd",
+    "CharColor", "CharHeight", "CharWeight", "TextHorizontalAdjust", "TextVerticalAdjust", "ZOrder", "CornerRadius",
+    "RotateAngle", "GraphicCrop", "Title", "Description",
+)
+
+
+def _value(obj: Any, name: str) -> Any:
+    try:
+        value = obj.getPropertyValue(name)
+    except Exception:
+        return None
+    if hasattr(value, "value") and hasattr(value, "typeName"):  # uno.Enum
+        return value.value
+    if name == "GraphicCrop":
+        return (value.Top, value.Bottom, value.Left, value.Right)
+    return value
+
+
+def _geometry(shape: Any) -> Any:
+    try:
+        props = shape.getPropertyValue("CustomShapeGeometry")
+    except Exception:
+        return None
+    wanted = {"MirroredX", "MirroredY", "AdjustmentValues"}
+    out = {}
+    for prop in props:
+        if prop.Name in wanted:
+            value = prop.Value
+            if prop.Name == "AdjustmentValues":
+                value = tuple(a.Value for a in value)
+            elif not value:
+                continue
+            out[prop.Name] = value
+    return out
+
+
+def _chart_state(model: Any) -> Any:
+    diagram = model.getDiagram()
+    data = model.getData()
+    coords = model.getFirstDiagram().getCoordinateSystems()
+    series = [s for coord in coords for ctype in coord.getChartTypes() for s in ctype.getDataSeries()]
+    return (
+        diagram.getDiagramType(),
+        diagram.getPropertyValue("Dim3D"),
+        diagram.getPropertyValue("Stacked"),
+        diagram.getPropertyValue("Percent"),
+        model.HasMainTitle and model.getTitle().String,
+        model.HasSubTitle and model.getSubTitle().String,
+        model.HasLegend and model.getLegend().Alignment.value,
+        model.getPageBackground().getPropertyValue("FillColor"),
+        model.getPageBackground().getPropertyValue("FillStyle").value,
+        tuple(s.getPropertyValue("Color") for s in series),
+        data.getData(),
+        data.getRowDescriptions(),
+        data.getColumnDescriptions(),
+    )
+
+
+def _shape_state(shape: Any) -> tuple[Any, ...]:
+    # A connector is routed when its bounds are read, as a repaint does.
+    _value(shape, "BoundRect")
+    size = shape.getSize()
+    try:
+        pos = shape.getPosition()
+        x, y = pos.X, pos.Y
+    except Exception:
+        # A Writer picture or chart in the text has no position of its own.
+        x, y = None, None
+    state: list[Any] = [shape.getShapeType(), getattr(shape, "Name", ""), x, y, size.Width, size.Height]
+    state.extend(_value(shape, p) for p in _SHAPE_PROPS)
+    state.append(_geometry(shape))
+    try:
+        state.append(shape.getString())
+    except Exception:
+        state.append(None)
+    try:
+        control = shape.getControl()
+        state.append(tuple(_value(control, p) for p in ("Label", "Text")))
+    except Exception:
+        state.append(None)
+    try:
+        graphic = shape.getPropertyValue("Graphic")
+        state.append((graphic.getPropertyValue("SizePixel").Width, graphic.getPropertyValue("SizePixel").Height))
+    except Exception:
+        state.append(None)
+    try:
+        if shape.supportsService("com.sun.star.drawing.GroupShape"):
+            state.append(tuple(_shape_state(shape.getByIndex(i)) for i in range(shape.getCount())))
+    except Exception:
+        pass
+    return tuple(state)
+
+
+def _charts(doc: Any, doc_type: str) -> list[Any]:
+    out: list[Any] = []
+    if doc_type == "calc":
+        for i in range(doc.getSheets().getCount()):
+            charts = doc.getSheets().getByIndex(i).getCharts()
+            for name in charts.getElementNames():
+                chart = charts.getByName(name)
+                ranges = tuple((r.StartColumn, r.StartRow, r.EndColumn, r.EndRow) for r in chart.getRanges())
+                # No name: LibreOffice's own Redo of a Calc chart insert brings it back as "Object N".
+                out.append((ranges, _chart_state(chart.getEmbeddedObject())))
+    elif doc_type == "writer":
+        objects = doc.getEmbeddedObjects()
+        for name in objects.getElementNames():
+            obj = objects.getByName(name)
+            out.append((name, obj.Width, obj.Height, _chart_state(obj.getEmbeddedObject())))
+    else:
+        pages = doc.getDrawPages()
+        for i in range(pages.getCount()):
+            page = pages.getByIndex(i)
+            for j in range(page.getCount()):
+                shape = page.getByIndex(j)
+                if shape.supportsService("com.sun.star.drawing.OLE2Shape") and shape.Model is not None:
+                    out.append((shape.Name, _chart_state(shape.Model)))
+    return out
+
+
+def _snapshot(doc: Any, doc_type: str) -> dict[str, Any]:
+    pages = DrawBridge(doc).get_pages()
+    shapes = []
+    for i in range(pages.getCount()):
+        page = pages.getByIndex(i)
+        shapes.append(tuple(_shape_state(page.getByIndex(j)) for j in range(page.getCount())))
+    result: dict[str, Any] = {"shapes": shapes, "charts": _charts(doc, doc_type)}
+    if doc_type == "writer":
+        graphics = doc.getGraphicObjects()
+        result["graphics"] = [
+            (name, _shape_state(graphics.getByName(name))[2:6], _value(graphics.getByName(name), "GraphicCrop"),
+             _value(graphics.getByName(name), "Graphic").getPropertyValue("SizePixel").Width)
+            for name in graphics.getElementNames()
+        ]
+    return result
+
+
+def _differences(a: Any, b: Any, path: str = "") -> list[str]:
+    if isinstance(a, dict):
+        return [d for k in {**a, **b} for d in _differences(a.get(k), b.get(k), "%s.%s" % (path, k))]
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return ["%s: %d items != %d items" % (path, len(a), len(b))]
+        return [d for i, (x, y) in enumerate(zip(a, b)) for d in _differences(x, y, "%s[%d]" % (path, i))]
+    # Writer keeps twips, so a routed connector can come back up to a tenth of a millimetre off.
+    if isinstance(a, int) and isinstance(b, int) and abs(a - b) <= 10:
+        return []
+    return [] if a == b else ["%s: %r != %r" % (path, a, b)]
+
+
+def _call(ctx: Any, doc: Any, doc_type: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    from plugin.app import get_tools
+
+    tctx = ToolContext(doc, ctx, doc_type, get_tools().services, "test", active_page_index=0)
+    if doc_type == "writer":
+        # A shape or picture left selected by an earlier row refuses the view cursor, so pin a place.
+        tctx.selection_pin = SelectionPin(doc.getText().createTextCursor(), doc)
+    result = get_tools().execute(tool, tctx, **args)
+    assert result.get("status") == "ok", "%s %r: %r" % (tool, args, result)
+    return result
+
+
+def _run_rows(ctx: Any, doc: Any, doc_type: str, rows: list[tuple[str, str, dict[str, Any]]]) -> None:
+    um = doc.getUndoManager()
+    failures: list[str] = []
+    for label, tool, args in rows:
+        um.clear()
+        before = _snapshot(doc, doc_type)
+        _call(ctx, doc, doc_type, tool, args)
+        after = _snapshot(doc, doc_type)
+        if before == after:
+            failures.append("%s: the call changed nothing the test can see" % label)
+            continue
+        titles = undo_titles(doc) or ()
+        if len(titles) != 1:
+            failures.append("%s: %d undo steps %r" % (label, len(titles), titles))
+        while um.isUndoPossible():
+            um.undo()
+        undone = _differences(before, _snapshot(doc, doc_type))
+        if undone:
+            failures.append("%s: Undo left %s" % (label, "; ".join(undone[:4])))
+        while um.isRedoPossible():
+            um.redo()
+        redone = _differences(after, _snapshot(doc, doc_type))
+        if redone:
+            failures.append("%s: Redo left %s" % (label, "; ".join(redone[:4])))
+        while um.isUndoPossible():
+            um.undo()
+    assert not failures, "%s:\n%s" % (doc_type, "\n".join(failures))
+
+
+def _picture(directory: str, name: str, width: int, height: int) -> str:
+    path = os.path.join(directory, name)
+    with open(path, "wb") as handle:
+        handle.write(png_bytes(width, height))
+    return path
+
+
+def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str, str, dict[str, Any]]]:
+    """Build the objects the rows edit and return the rows for *doc_type*."""
+    shapes: dict[str, dict[str, Any]] = {
+        "R1": {"shape_type": "rectangle", "x": 1000, "y": 1000, "width": 3000, "height": 2000, "text": "one"},
+        "R2": {"shape_type": "rectangle", "x": 9000, "y": 2000, "width": 2000, "height": 1500, "text": "two"},
+        "R3": {"shape_type": "rectangle", "x": 5000, "y": 8000, "width": 2500, "height": 1500, "text": "three"},
+        "L1": {"shape_type": "line", "x": 1000, "y": 12000, "width": 5000, "height": 1000},
+    }
+    for name, spec in shapes.items():
+        _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": name, "fill_color": "#FF0000", **spec})
+    _call(ctx, doc, doc_type, "shape_connect", {"start": "R1", "end": "R2"})
+
+    png = _picture(directory, "a.png", 40, 20)
+    other = _picture(directory, "b.png", 30, 30)
+    pic = _call(ctx, doc, doc_type, "image_insert", {"path": png, "width_mm": 30, "height_mm": 15})["image_name"]
+
+    if doc_type == "calc":
+        sheet = doc.getSheets().getByIndex(0)
+        sheet.getCellRangeByName("A1:C3").setDataArray((("k", "a", "b"), ("x", 1.0, 2.0), ("y", 3.0, 4.0)))
+        chart_data: dict[str, Any] = {"data_range": "A1:C3"}
+    else:
+        chart_data = {"headers": ["k", "a", "b"], "rows": [["x", 1, 2], ["y", 3, 4]]}
+    chart = _call(ctx, doc, doc_type, "chart_upsert", {"chart_type": "column", "name": "Ch1", **chart_data})["name"]
+    _call(ctx, doc, doc_type, "form_create_control", {"control": "button", "name": "F1", "label": "go"})
+
+    rows: list[tuple[str, str, dict[str, Any]]] = []
+
+    def row(label: str, tool: str, /, **args: Any) -> None:
+        rows.append((label, tool, args))
+
+    def edit(label: str, /, name: str = "R1", **args: Any) -> None:
+        row("shape %s" % label, "shape_upsert", action="edit", name=name, **args)
+
+    row("shape create", "shape_upsert", action="create", shape_type="ellipse", x=12000, y=12000, width=2000, height=2000)
+    row("shapes create", "shape_upsert_many", shapes=[
+        {"action": "create", "shape_type": "ellipse", "x": 12000, "y": 12000, "width": 2000, "height": 2000},
+        {"action": "create", "shape_type": "rectangle", "x": 15000, "y": 12000, "width": 2000, "height": 2000},
+    ])
+    row("diagram", "shape_create_diagram", nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}], connections=[{"from": "a", "to": "b"}])
+    row("connect", "shape_connect", start="R2", end="R3")
+    row("group", "shape_group", indices=["R1", "R2"], name="G1")
+    row("delete", "shape_delete", name="R1")
+    # Writer anchors at a paragraph, because a picture left selected by an earlier insert refuses the view cursor.
+    row("image insert", "image_insert", path=other, width_mm=20, height_mm=20, **({"paragraph": 0} if doc_type == "writer" else {}))
+    row("chart create", "chart_upsert", chart_type="column", name="Ch2", **chart_data)
+    row("form create", "form_create_control", control="button", name="F2", label="no")
+
+    edit("place", x=2000, y=3000)
+    edit("size", width=4000, height=2500)
+    edit("fill", fill_color="#00FF00")
+    edit("line", line_color="#0000FF", line_width=100)
+    edit("text", text="changed")
+    edit("text look", text_color="#0000FF", font_size=30, bold=True, h_align="left")
+    edit("rotation", rotation_angle=30)
+    edit("line ends", name="L1", line_start="arrow", line_end="arrow")
+    edit("corner radius", corner_radius=300)
+    edit("flip", flip_h=True)
+    edit("stacking order", z="back", name="R3")
+    row("shape edit many", "shape_upsert_many", shapes=[
+        {"action": "edit", "name": "R1", "x": 2000, "fill_color": "#00FF00"},
+        {"action": "edit", "name": "R2", "text": "new"},
+    ])
+    row("align", "shape_align", indices=["R1", "R2"], alignment="left")
+    row("distribute", "shape_distribute", indices=["R1", "R2", "R3"], axis="horizontal")
+
+    for label, args in (
+        ("type", {"chart_type": "line"}),
+        ("titles", {"title": "T", "subtitle": "S", "x_axis_title": "X", "y_axis_title": "Y"}),
+        ("legend", {"legend_position": "bottom"}),
+        ("colors", {"colors": ["#00FF00", "#0000FF"]}),
+        ("background", {"bg_color": "#EEEEEE"}),
+        ("3d", {"is_3d": True}),
+        ("stacked", {"stacked": True}),
+        ("percent", {"percent": True}),
+    ):
+        row("chart %s" % label, "chart_upsert", name=chart, **args)
+    if doc_type == "calc":
+        row("chart data range", "chart_upsert", name=chart, data_range="A1:B3")
+    else:
+        row("chart data", "chart_upsert", name=chart, headers=["k", "a", "b"], rows=[["x", 9, 8], ["y", 7, 6]])
+
+    row("image size", "image_set_properties", name=pic, width_mm=50, height_mm=25)
+    row("image crop", "image_set_properties", name=pic, crop_left_mm=3)
+    row("image replace", "image_replace", name=pic, path=other)
+    row("image crop and highlight", "image_crop_and_highlight", name=pic, crop_box=[0, 0, 20, 10])
+
+    row("form place", "form_edit_control", name="F1", x=12000, y=15000, width=4000, height=900)
+    row("form label", "form_edit_control", name="F1", label="stop")
+    return rows
+
+
+def _run_app(ctx: Any, doc: Any, doc_type: str) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        rows = _setup(ctx, doc, doc_type, directory)
+        _run_rows(ctx, doc, doc_type, rows)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_object_edits_undo_uno(ctx, doc):
+    _run_app(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_object_edits_undo_uno(ctx, doc):
+    _run_app(ctx, doc, "calc")
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_object_edits_undo_uno(ctx, doc):
+    _run_app(ctx, doc, "impress")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_object_edits_undo_uno(ctx, doc):
+    _run_app(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_undo_leaves_other_objects_alone_after_hand_removal_uno(ctx, doc):
+    """Objects removed by hand, with nothing recorded, are skipped by Undo."""
+    with tempfile.TemporaryDirectory() as directory:
+        _setup(ctx, doc, "draw", directory)
+        um = doc.getUndoManager()
+        um.clear()
+        page = doc.getDrawPages().getByIndex(0)
+        picture = next(page.getByIndex(i) for i in range(page.getCount()) if "Graphic" in page.getByIndex(i).getShapeType())
+        _call(ctx, doc, "draw", "image_set_properties", {"name": picture.getName(), "crop_left_mm": 3})
+        _call(ctx, doc, "draw", "form_edit_control", {"name": "F1", "x": 12000, "y": 15000})
+        _call(ctx, doc, "draw", "chart_upsert", {"name": "Ch1", "chart_type": "line"})
+        _call(ctx, doc, "draw", "shape_upsert", {"action": "edit", "name": "R1", "fill_color": "#00FF00"})
+        edited = {"R1", "F1", "Ch1", picture.getName()}
+        with UndoLock(doc):
+            for i in reversed(range(page.getCount())):
+                shape = page.getByIndex(i)
+                name = shape.getName() if shape.getShapeType() != "com.sun.star.drawing.ControlShape" else "F1"
+                if name in edited:
+                    page.remove(shape)
+        left = _snapshot(doc, "draw")
+        while um.isUndoPossible():
+            um.undo()
+        assert not _differences(left, _snapshot(doc, "draw"))

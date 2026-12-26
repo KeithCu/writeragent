@@ -40,7 +40,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
 from ..write_report import WriteReport, attach_write_report
-from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action, edit_with_property_undo
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
@@ -454,7 +454,7 @@ class FormCreateControl(ToolWriterFormBase):
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
-        undo_title = _("WriterAgent: Form Control") if is_calc(doc) else None
+        undo_title = _("WriterAgent: Form Control") if is_calc(doc) or is_draw(doc) else None
         return record_write(doc, ctx.ctx, lambda: _create_control(ctx, undo_title=undo_title, **kwargs))[0]
 
 
@@ -562,7 +562,11 @@ def _create_control(
         else:
             model.Name = name
             group_name = model.Name
-        if is_calc(doc):
+        if is_draw(doc):
+            # Recorded, the Name would be a second undo step beside the insert.
+            with UndoLock(doc):
+                shape.Name = name
+        elif is_calc(doc):
             # In Calc the shape name is set with undo recording locked. If the name step
             # were recorded, undoing a form_create / form_generate group would run it after
             # the label cell's undo, whose ScSimpleUndo::EndUndo (sc/source/ui/undo/undobase.cxx)
@@ -1060,10 +1064,16 @@ class FormEditControl(ToolWriterFormBase):
                 sz = shape.getSize()
                 shape.setSize(Size(kwargs.get("width", sz.Width), kwargs.get("height", sz.Height)))
 
+        # Writer and Calc record control property changes themselves; Draw and Impress do not,
+        # and no app records a new place or size.
+        targets: list[tuple[Any, tuple[str, ...]]] = [(shape, ("Position", "Size"))]
+        if is_draw(ctx.doc):
+            targets += [(shape, ("Name",)), (model, ("Name", "Label", "Date", "Text", "State", "StringItemList", "SelectedItems"))]
+        title = _("WriterAgent: Edit form control")
         batch_err = commit_or_rollback_mutation(
             ctx.doc,
-            _("WriterAgent: Edit form control"),
-            mutate,
+            title,
+            partial(edit_with_property_undo, ctx.doc, title, targets, mutate),
             "this form control edit",
             "Could not edit form control",
         )

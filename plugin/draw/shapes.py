@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from functools import partial
+import contextlib
 import fnmatch
 import logging
 import math
@@ -34,16 +35,18 @@ from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import (
     ControllerLock,
     MISSING_PROP,
+    UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
     add_shape_insert_undo,
     add_undo_action,
+    edit_with_property_undo,
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
-from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
+from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
@@ -1445,7 +1448,7 @@ class UpsertShape(_AnyDocumentShapeTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
-            return _execute_upsert_shape(ctx, create_undo_title=_("WriterAgent: Shape"), **kwargs)
+            return _execute_upsert_shape(ctx, **kwargs)
 
 
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1456,8 +1459,10 @@ _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("line_width", ("LineWidth", "LineStyle")),
     ("line_style", ("LineStyle",)),
     ("line_transparency", ("LineTransparence",)),
-    ("line_start", ("LineStartName", "LineStart", "LineStartWidth")),
-    ("line_end", ("LineEndName", "LineEnd", "LineEndWidth")),
+    # The arrowhead is its polygon. Its name is not written back: LibreOffice makes up a name
+    # per polygon, and by Redo that name can belong to another arrowhead.
+    ("line_start", ("LineStart", "LineStartWidth")),
+    ("line_end", ("LineEnd", "LineEndWidth")),
     ("text", ("TextAutoGrowHeight", "TextAutoGrowWidth", "TextFitToSize")),
     # A colour write also clears the theme link, which restoring CharColor alone would not bring back.
     ("text_color", ("CharColor", "CharColorTheme")),
@@ -1495,15 +1500,22 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
     if "flip_h" in kwargs or "flip_v" in kwargs:
         add("CustomShapeGeometry")
     if any(k in kwargs for k in (*_GEOM_EDIT_KEYS, "text")):
-        add("Transformation")
         if _is_point_shape(shape.getShapeType()) and any(k in kwargs for k in _GEOM_EDIT_KEYS):
             add("PolyPolygon")
+        # Writing Transformation back re-routes no connector, and in Writer it leaves the anchor
+        # offsets where they were, so the box goes through XShape. A turn moves the box, so the
+        # angle is written first.
+        add("RotateAngle", "Size", "Position")
     return tuple(props)
 
 
 def _read_undo_prop(shape: Any, name: str) -> Any:
     if name == "Name":
         return uno_read(lambda: str(shape.Name or ""), MISSING_PROP)
+    if name == "Position":
+        return uno_read(shape.getPosition, MISSING_PROP)
+    if name == "Size":
+        return uno_read(shape.getSize, MISSING_PROP)
     return uno_read(partial(shape.getPropertyValue, name), MISSING_PROP)
 
 
@@ -1517,7 +1529,7 @@ def _complex_color_changed(old: Any, new: Any, base_changed: bool) -> bool:
     return base_changed
 
 
-def _record_draw_shape_edit_undo(
+def _record_shape_edit_undo(
     doc: Any,
     um: Any,
     shape_ref: Any,
@@ -1560,14 +1572,15 @@ def _record_draw_shape_edit_undo(
     if not undo_pairs and not text_changed:
         return
 
-    # Write geometry (Transformation / PolyPolygon) after text restore so text layout does not shift bounds.
-    geo_props = frozenset({"Transformation", "PolyPolygon"})
+    # Write geometry after text restore so text layout does not shift bounds.
+    geo_props = frozenset({"PolyPolygon", "RotateAngle", "Size", "Position"})
     undo_pre = tuple((k, v) for k, v in undo_pairs if k not in geo_props)
     undo_geo = tuple((k, v) for k, v in undo_pairs if k in geo_props)
     redo_pre = tuple((k, v) for k, v in redo_pairs if k not in geo_props)
     redo_geo = tuple((k, v) for k, v in redo_pairs if k in geo_props)
 
     renamed = "Name" in changed_names
+    ref_page = after_ref.page.index
     # Undo and Redo look the shape up as it stands when they run: after_ref holds its edited
     # name, address and ordinals, shape_ref the original ones. SvxShape::setName records its
     # own native Rename step inside WriterCompoundUndo, so Name may already have flipped when
@@ -1594,6 +1607,9 @@ def _record_draw_shape_edit_undo(
             restore_edit_text(doc, live, text_snap)
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
+        if geo_pairs:
+            page, _idx = DrawBridge(doc).resolve_page(ref_page)
+            _resync_writer_connectors_for(doc, page, [live])
 
     add_undo_action(
         um,
@@ -1603,12 +1619,51 @@ def _record_draw_shape_edit_undo(
     )
 
 
+def _record_shape_inserts(ctx: ToolContext, title: str, shapes: Sequence[Any]) -> None:
+    """Add the undo entries for new shapes in Draw, Impress and Calc; Writer records its own."""
+    if is_writer(ctx.doc):
+        return
+    um = ctx.doc.getUndoManager()
+    for shape in shapes:
+        add_shape_insert_undo(um, title, shape)
+
+
+def _unrecorded_insert(doc: Any) -> contextlib.AbstractContextManager[Any]:
+    """Lock recording while a new shape is built outside Writer.
+
+    Draw, Impress and Calc record nothing for the insert itself, only the Name,
+    and an entry that takes the Name off would leave the shape on the page.
+    """
+    return contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
+
+
 def _execute_upsert_shape(
     ctx: ToolContext,
     *,
+    inserted: list[Any] | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Run one create or edit.
+
+    A new shape is appended to *inserted* for the caller to record; without the
+    list its undo entry is added here.
+    """
+    if kwargs["action"] != "create":
+        return _run_upsert_shape(ctx, inserted=[], **kwargs)
+    shapes: list[Any] = [] if inserted is None else inserted
+    with _unrecorded_insert(ctx.doc):
+        result = _run_upsert_shape(ctx, inserted=shapes, **kwargs)
+    if inserted is None and result["status"] == "ok":
+        _record_shape_inserts(ctx, _("WriterAgent: Shape"), shapes)
+    return result
+
+
+def _run_upsert_shape(
+    ctx: ToolContext,
+    *,
+    inserted: list[Any],
     taken_names: set[str] | None = None,
     invalidate: bool = True,
-    create_undo_title: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run one create or edit.
@@ -1755,8 +1810,8 @@ def _execute_upsert_shape(
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
         flag_untracked(result, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
-        if create_undo_title is not None and is_draw(ctx.doc):
-            add_shape_insert_undo(ctx.doc.getUndoManager(), create_undo_title, shape)
+        # The object itself, because a proxy fetched by index can come back detached (_live_shape).
+        inserted.append(shape)
         return result
 
     if action == "edit":
@@ -1834,16 +1889,17 @@ def _execute_upsert_shape(
                 parameter="points",
             )
 
-        draw_um = unlocked_undo_manager(ctx.doc) if is_draw(ctx.doc) else None
+        um = unlocked_undo_manager(ctx.doc)
         undo_props: tuple[str, ...] = ()
         before_props: dict[str, Any] = {}
         before_text: tuple[Any, ...] | None = None
         shape_ref: Any = None
-        if draw_um is not None:
+        if um is not None:
             shape_ref = capture_shape_ref(page, actual_idx, shape, shape_idx)
             undo_props = _edit_undo_props(kwargs, shape)
             before_props = {p: _read_undo_prop(shape, p) for p in undo_props}
-            if shape_has_text(shape) and any(
+            # Writer records text-box text itself, as ordinary frame text.
+            if shape_has_text(shape) and not shape_is_text_box(shape) and any(
                 k in kwargs for k in ("text", "text_color", "font_size", "font_name", "bold", "italic", "h_align")
             ):
                 before_text = snapshot_edit_text(shape)
@@ -1902,10 +1958,10 @@ def _execute_upsert_shape(
             new_slot = _apply_z(shape, kwargs["z"])
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
-        if draw_um is not None:
-            _record_draw_shape_edit_undo(
+        if um is not None:
+            _record_shape_edit_undo(
                 ctx.doc,
-                draw_um,
+                um,
                 shape_ref,
                 shape,
                 undo_props,
@@ -1968,7 +2024,17 @@ class ConnectShapes(_AnyDocumentShapeTool):
         return _execute_connect_shapes(ctx, **kwargs)
 
 
-def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+def _execute_connect_shapes(ctx: ToolContext, *, inserted: list[Any] | None = None, **kwargs: Any) -> dict[str, Any]:
+    """Connect two shapes; *inserted* works as in :func:`_execute_upsert_shape`."""
+    shapes: list[Any] = [] if inserted is None else inserted
+    with _unrecorded_insert(ctx.doc):
+        result = _run_connect_shapes(ctx, inserted=shapes, **kwargs)
+    if inserted is None and result["status"] == "ok":
+        _record_shape_inserts(ctx, _("WriterAgent: Shape"), shapes)
+    return result
+
+
+def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any) -> dict[str, Any]:
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
     start_addr, start_shape, _sp, start_err = _lookup_ref(page, kwargs["start"])
@@ -2013,6 +2079,7 @@ def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     if failed_props:
         res["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
     flag_untracked(res, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+    inserted.append(shape)
     return res
 
 
@@ -2126,6 +2193,11 @@ class GroupShapes(_AnyDocumentShapeTool):
             )
         for shape in resolved_shapes:
             shape_collection.add(shape)
+        # Grouping, the group's Name and Writer's connector style changes are one undo step.
+        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Group shapes")):
+            return self._group(ctx, page, actual_idx, shape_collection, resolved_shapes, wanted)
+
+    def _group(self, ctx: ToolContext, page: Any, actual_idx: int, shape_collection: Any, resolved_shapes: list[Any], wanted: str) -> dict[str, Any]:
         # page.group is the first page mutation; failure propagates to execute_safe.
         group = page.group(shape_collection)
         # SwFmDrawPage::group (sw/source/core/unocore/unodraw.cxx) returns null when none of the
@@ -2150,6 +2222,12 @@ class GroupShapes(_AnyDocumentShapeTool):
                 raise
             log.debug("group name assignment failed", exc_info=True)
             warnings.append("Failed to assign group name")
+
+        um = unlocked_undo_manager(ctx.doc) if is_writer(ctx.doc) else None
+        if um is not None:
+            # Writer's own Undo and Redo of a group leave a connector on a member mis-routed.
+            resync = partial(_resync_writer_connectors_for, ctx.doc, page, [group])
+            add_undo_action(um, _("WriterAgent: Group shapes"), resync, resync)
 
         grouped = group.getCount()
         if grouped < len(resolved_shapes):
@@ -2214,9 +2292,16 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             parameter="indices",
         )
     new_boxes = layout_fn([_shape_box(s) for s in shapes], layout_arg)
-    for shape, box in zip(shapes, new_boxes):
-        _apply_box(shape, box)
-    _resync_writer_connectors_for(ctx.doc, page, shapes)
+
+    def move() -> None:
+        for shape, box in zip(shapes, new_boxes):
+            _apply_box(shape, box)
+
+    title = _("WriterAgent: Arrange shapes")
+    with WriterCompoundUndo(ctx.doc, title):
+        resync = partial(_resync_writer_connectors_for, ctx.doc, page, shapes)
+        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=resync)
+        resync()
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
         res["warnings"] = [_OUTSIDE_PAGE_WARNING]
@@ -2353,6 +2438,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
         # Cleanup removes by object because create-time indices shift as shapes are removed,
         # and keeps each Name so rollback can re-fetch a detached URP proxy (_live_shape).
         tracked: list[tuple[Any, str]] = []
+        inserted: list[Any] = []
         # One page walk for the diagram; a per-node walk makes creation quadratic.
         taken_names = set(page_shape_names(page))
 
@@ -2365,7 +2451,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                         create_kwargs: dict[str, Any] = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
                         if node.get("fill_color") not in (None, ""):
                             create_kwargs["fill_color"] = node["fill_color"]
-                        result = _execute_upsert_shape(ctx, **create_kwargs, taken_names=taken_names, invalidate=False)
+                        result = _execute_upsert_shape(ctx, **create_kwargs, taken_names=taken_names, invalidate=False, inserted=inserted)
                         if result.get("status") != "ok":
                             failed_result = result
                             break
@@ -2383,7 +2469,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                             for key in ("line_color", *_ARROWHEAD_PROPERTIES):
                                 if conn.get(key) is not None:
                                     conn_kwargs[key] = conn[key]
-                            result = _execute_connect_shapes(ctx, **conn_kwargs)
+                            result = _execute_connect_shapes(ctx, **conn_kwargs, inserted=inserted)
                             if result.get("status") != "ok":
                                 failed_result = result
                                 break
@@ -2418,6 +2504,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                     for conn_shape, conn_name in conn_entries:
                         live_conn = _live_shape(page, conn_shape, conn_name)
                         uno_read(lambda: live_conn.getPropertyValue("BoundRect"), None)
+                _record_shape_inserts(ctx, _("WriterAgent: Diagram"), inserted)
             except Exception as exc:
                 if not is_disposal(exc):
                     _remove_live_shapes(page, tracked, doc=ctx.doc)
@@ -2639,6 +2726,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         created_shapes: list[tuple[Any, str]] = []
         edited_shapes: list[tuple[Any, str]] = []
         applied_edits: list[Any] = []
+        inserted: list[Any] = []
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
@@ -2650,7 +2738,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             with ControllerLock(ctx.doc):
                 for idx_item, item in enumerate(kwargs["shapes"]):
                     try:
-                        res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
+                        res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False, inserted=inserted)
                     except Exception as exc:
                         if not is_disposal(exc):
                             _remove_live_shapes(page, created_shapes, doc=ctx.doc)
@@ -2706,6 +2794,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
 
             if failed_result is not None:
                 return failed_result
+            _record_shape_inserts(ctx, _("WriterAgent: Shapes"), inserted)
 
         # Read each object's own ZOrder; a Name->slot map (_top_level_slots) can point at the wrong shape after renames.
         for entry, shape_obj in tracked_entries:

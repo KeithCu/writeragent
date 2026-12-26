@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Draw/Impress undo helpers: rich-text snapshots, live re-lookup, and master snapshots.
+"""Undo helpers for shapes in every app and for slides: rich-text snapshots, live re-lookup, and master snapshots.
 
 LibreOffice records no undo steps when Draw/Impress properties, shape text, notes,
 table cells, or master assignments are written through UNO. These helpers pair
@@ -22,7 +22,7 @@ import uno
 
 from plugin.doc.compound_undo import MISSING_PROP, add_undo_action, unlocked_undo_manager
 from plugin.doc.visual_helpers import clear_complex_color
-from plugin.draw.bridge import find_notes_shape, shape_has_text
+from plugin.draw.bridge import DrawBridge, find_notes_shape, shape_has_text
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_style_kind, read_prop, write_prop
 from plugin.draw.tree import find_shape_on_page, iter_shape_addresses
 from plugin.framework.errors import uno_read, uno_write
@@ -76,7 +76,8 @@ def capture_page_ref(page: Any, index: int) -> PageRef:
 
 
 def resolve_live_page(doc: Any, ref: PageRef) -> Any | None:
-    pages = uno_read(lambda: doc.getDrawPages(), None)
+    # A Writer document has one page and no getDrawPages(), so ask the bridge.
+    pages = uno_read(lambda: DrawBridge(doc).get_pages(), None)
     if pages is None:
         return None
     count = int(pages.getCount())
@@ -210,6 +211,10 @@ def write_shape_property(shape: Any, name: str, value: Any) -> None:
     """Write a snapshotted shape property, wrapping UNO sequences and ComplexColor nulls."""
     if name == "Name":
         shape.Name = value
+    elif name == "Position":
+        shape.setPosition(value)
+    elif name == "Size":
+        shape.setSize(value)
     elif name == "CustomShapeGeometry":
         write_custom_shape_geometry(shape, value)
     elif name == "PolyPolygon":

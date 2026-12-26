@@ -1386,7 +1386,7 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     titles_after = undo_titles(doc)
     assert titles_after is not None
     new_titles = titles_after[: len(titles_after) - len(titles_before)]
-    assert "WriterAgent: Shape" not in new_titles, new_titles
+    assert new_titles == ("WriterAgent: Shape",), new_titles
 
     conn_shape = settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"

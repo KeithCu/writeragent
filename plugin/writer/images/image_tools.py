@@ -31,7 +31,7 @@ from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_FRAME
 from plugin.calc.calc_utils import anchor_shape_at_cell, selection_top_left_cell
 from plugin.doc import visual_helpers
-from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, edit_with_property_undo
 from plugin.doc.text_helpers import clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
@@ -646,14 +646,13 @@ def _shape_names(shapes: Any) -> set[str]:
     return names
 
 
-def _store_picture_names(model: Any, images: list[Any], *, lock_undo: bool) -> None:
+def _store_picture_names(model: Any, images: list[Any]) -> None:
     """Store a document-unique ``Picture N`` name on each unnamed draw-page picture in *images*.
 
     Draw/Impress leave ``GraphicObjectShape`` names empty for linked and embedded inserts
     (``sd/source/ui/func/fuinsert.cxx:FuInsertGraphic::DoExecute``), and so do embedded Calc
     inserts. Names of every shape on every page are reserved, group members included, because
-    shape tools address all of them by Name. ``SdrObject::SetName`` records an undo step
-    (``svx/source/svdraw/svdobj.cxx:753``); *lock_undo* keeps it off the stack.
+    shape tools address all of them by Name.
     """
     unnamed = [image for image in images if not uno_read(lambda: image.getName().strip(), "")]
     if not unnamed:
@@ -661,12 +660,11 @@ def _store_picture_names(model: Any, images: list[Any], *, lock_undo: bool) -> N
     pages = model.getDrawPages()
     used = {name for i in range(pages.getCount()) for name in _shape_names(pages.getByIndex(i))}
     index = 1
-    with UndoLock(model) if lock_undo else contextlib.nullcontext():
-        for image in unnamed:
-            while f"Picture {index}" in used:
-                index += 1
-            image.setName(f"Picture {index}")
+    for image in unnamed:
+        while f"Picture {index}" in used:
             index += 1
+        image.setName(f"Picture {index}")
+        index += 1
 
 
 def name_listed_pictures(model: Any, images: list[Any]) -> None:
@@ -676,7 +674,9 @@ def name_listed_pictures(model: Any, images: list[Any]) -> None:
     grouped or reordered. The modified flag is put back so listing does not ask the user to save.
     """
     was_modified = model.isModified()
-    _store_picture_names(model, images, lock_undo=True)
+    # SdrObject::SetName records an undo step (svx/source/svdraw/svdobj.cxx:753).
+    with UndoLock(model):
+        _store_picture_names(model, images)
     if not was_modified:
         model.setModified(False)
 
@@ -722,21 +722,35 @@ def _insert_image_to_drawpage(
     if image is None:
         image = _create_embedded_graphic(model, inside, _file_url_for_path(img_path), ctx=ctx)
 
-    _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
+    # Draw pages and sheets record nothing for an embedded insert except the new Name, so the
+    # whole build stays off the stack and one insert entry is added after it.
+    with UndoLock(model) if is_embedded else contextlib.nullcontext():
+        _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
+        if is_embedded:
+            draw_page.add(image)
+        _store_picture_names(model, [image])
+        if calc_target is not None:
+            sheet, cell = calc_target
+            anchor_shape_at_cell(sheet, image, cell)
+        else:
+            pos = visual_helpers.position_on_draw_page(draw_page, width, height, x_mm, y_mm)
+            if not visual_helpers.safe_try_method(image, "setPosition", pos):
+                log.debug(
+                    "_insert_image_to_drawpage: setPosition failed on %s graphic",
+                    "embedded" if is_embedded else "linked",
+                )
     if is_embedded:
-        draw_page.add(image)
-    _store_picture_names(model, [image], lock_undo=is_embedded and inside in ("draw", "impress"))
-    if calc_target is not None:
-        sheet, cell = calc_target
-        anchor_shape_at_cell(sheet, image, cell)
-    else:
-        pos = visual_helpers.position_on_draw_page(draw_page, width, height, x_mm, y_mm)
-        if not visual_helpers.safe_try_method(image, "setPosition", pos):
-            log.debug(
-                "_insert_image_to_drawpage: setPosition failed on %s graphic",
-                "embedded" if is_embedded else "linked",
-            )
+        add_shape_insert_undo(model.getUndoManager(), _("WriterAgent: Insert image"), image)
     return image
+
+
+def picture_undo_names(model: Any) -> tuple[str, ...]:
+    """The picture values LibreOffice records no undo step for when they are set through UNO."""
+    if visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
+        # Writer records the rest itself, but not the crop.
+        return ("GraphicCrop",)
+    # Graphic goes first because a new picture can change the crop and size.
+    return ("Graphic", "GraphicCrop", "Size", "Title", "Description")
 
 
 # Replacement sets GraphicURL on the existing TextGraphicObject so name, anchor, and
@@ -758,7 +772,7 @@ def replace_graphic_source(
     Passing None or "" for title leaves the current title unchanged. Same for
     description.
     """
-    with WriterCompoundUndo(model, _("WriterAgent: Replace image")):
+    def _replace() -> bool:
         file_url = _file_url_for_path(img_path)
         if not _assign_graphic_source(graphic, file_url, ctx=ctx):
             return False
@@ -780,6 +794,10 @@ def replace_graphic_source(
                 visual_helpers.safe_set_property(graphic, "GraphicCrop", crop)
 
         return True
+
+    title_text = _("WriterAgent: Replace image")
+    with WriterCompoundUndo(model, title_text):
+        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model))], _replace)
 
 
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager

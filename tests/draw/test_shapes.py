@@ -1626,6 +1626,8 @@ def test_shape_upsert_arrowheads_create_and_edit() -> None:
     doc = MagicMock()
     doc.supportsService.return_value = False
     doc.createInstance.return_value = line
+    # The fakes have no property values to remember; undo is covered by the native tests.
+    doc.getUndoManager.return_value.isLocked.return_value = True
 
     ctx = MagicMock()
     ctx.doc = doc

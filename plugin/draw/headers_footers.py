@@ -322,7 +322,7 @@ class SetHeadersFooters(ToolDrawHeaderFooterBase):
                         log.debug("Could not set property %s: %s", prop_name, e)
                         failed.append(schema_key)
 
-            edit_with_property_undo(ctx.doc, _("Header and footer"), page, _SLIDE_PROPS, write)
+            edit_with_property_undo(ctx.doc, _("Header and footer"), [(page, _SLIDE_PROPS)], write)
 
         if failed:
             return self._tool_error("Could not set %s." % ", ".join(failed), updated_properties=updated_count)

@@ -1269,7 +1269,7 @@ def test_edit_with_property_undo_restores_only_changed() -> None:
         target.setPropertyValue("C", True)
         return "done"
 
-    res = edit_with_property_undo(doc, "Props", target, ("A", "B", "C"), edit)
+    res = edit_with_property_undo(doc, "Props", [(target, ("A", "B", "C"))], edit)
     assert res == "done"
     um.addUndoAction.assert_called_once()
     action = um.addUndoAction.call_args.args[0]
@@ -1293,6 +1293,6 @@ def test_edit_with_property_undo_adds_nothing_when_unchanged() -> None:
     doc = MagicMock()
     doc.getUndoManager.return_value = um
 
-    res = edit_with_property_undo(doc, "Props", target, ("A", "B"), lambda: 42)
+    res = edit_with_property_undo(doc, "Props", [(target, ("A", "B"))], lambda: 42)
     assert res == 42
     um.addUndoAction.assert_not_called()
