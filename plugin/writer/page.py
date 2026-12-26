@@ -1668,13 +1668,10 @@ def _table_behind(text: Any, position: Any) -> Any | None:
     """
     elements = iter_elements(text.createEnumeration())
     for element in elements:
-        if (
-            not is_text_table(element)
-            and text.compareRegionStarts(element.getStart(), position) >= 0
-            and text.compareRegionEnds(element.getEnd(), position) <= 0
-        ):
+        # The first paragraph that ends at or after *position* is the one that holds it.
+        if not is_text_table(element) and text.compareRegionEnds(element.getEnd(), position) <= 0:
             behind = next(elements, None)
-            return behind if behind is not None and is_text_table(behind) else None
+            return behind if is_text_table(behind) else None
     return None
 
 
@@ -1791,7 +1788,7 @@ class PageInsertBreak(ToolWriterPageBase):
             table = _table_behind(text, cursor)
             if table is not None:
                 _apply_page_break(doc, table, page_style, restart)
-                message = "Page break inserted after the anchor; the table behind it starts the new page."
+                message = "Page break inserted after the anchor; the table that follows it starts the new page."
                 return _page_break_ok(message, page_style, restart)
         if not before_text and not cursor.gotoNextParagraph(False):
             # At the LAST paragraph there is nothing after the anchor; silently breaking
