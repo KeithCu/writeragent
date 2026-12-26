@@ -260,7 +260,7 @@ def _writable_prop_names(
 
 
 def _snapshot_text_field(field: Any) -> tuple[str, tuple[tuple[str, Any], ...]] | None:
-    services = tuple(uno_read(lambda: field.getSupportedServiceNames(), ()) or ())
+    services: tuple[Any, ...] = tuple(uno_read(lambda: field.getSupportedServiceNames(), ()) or ())
     svc = next((str(s) for s in services if ".TextField." in str(s)), None)
     if svc is None:
         return None

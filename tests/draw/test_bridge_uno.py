@@ -13,7 +13,7 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.drawing.FillStyle import SOLID
 from com.sun.star.util import DateTime
 
-from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch, iter_page_annotations
+from plugin.draw.bridge import DrawBridge, _is_slide_sorter, _settle_view_switch, iter_page_annotations
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
@@ -542,8 +542,8 @@ def test_slide_move_fallback_preserves_named_transition_duration_and_stop_sound(
 
 @native_test
 @with_native_doc("impress")
-def test_slide_move_is_one_undo_step_and_front_add_leaves_no_move_undo(ctx, doc):
-    """Multi-command slide_move lands as one undo step, and slide_add(page=0) records no partial move step."""
+def test_slide_move_and_front_add_are_each_one_undo_step(ctx, doc):
+    """Multi-command slide_move is one undo step, and so is slide_add(page=0) with a native or fallback move."""
     pages = doc.getDrawPages()
     while pages.getCount() < 4:
         pages.insertNewByIndex(pages.getCount() - 1)
@@ -563,14 +563,26 @@ def test_slide_move_is_one_undo_step_and_front_add_leaves_no_move_undo(ctx, doc)
     assert _names(pages) == ["A", "B", "C", "D"]
     assert tuple(um.getAllUndoActionTitles() or ()) == ()
 
-    um.clear()
-    added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
-    assert added.get("status") == "ok", added
-    assert pages.getCount() == 5
-    assert pages.getByIndex(1).Name == "A"
-    assert tuple(um.getAllUndoActionTitles() or ()) == (), (
-        f"slide_add(page=0) should not leave a Move slides undo step, got {tuple(um.getAllUndoActionTitles() or ())!r}"
-    )
+    for native in (True, False):
+        um.clear()
+        if native:
+            added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+        else:
+            with patch.object(DrawBridge, "_try_native_move", return_value=False):
+                added = _exec(doc, ctx, "slide_add", {"page": 0, "layout": "blank"})
+        assert added.get("status") == "ok", added
+        assert pages.getCount() == 5
+        assert pages.getByIndex(1).Name == "A"
+        titles = tuple(um.getAllUndoActionTitles() or ())
+        assert len(titles) == 1, f"expected 1 undo step after slide_add(page=0), native={native}, got {titles!r}"
+
+        um.undo()
+        assert _names(pages) == ["A", "B", "C", "D"], native
+        um.redo()
+        assert pages.getCount() == 5
+        assert pages.getByIndex(1).Name == "A"
+        um.undo()
+        assert _names(pages) == ["A", "B", "C", "D"], native
 
 
 @native_test

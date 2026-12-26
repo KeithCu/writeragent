@@ -15,7 +15,7 @@ from plugin.draw.designs import enumerate_impress_designs
 from plugin.draw.masters import iter_masters
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
-from tests.draw.draw_tool_helpers import settled_shapes
+from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 from tests.edit_checks.impress import open_draw_doc
 try:
     from plugin.tests.testing_utils import (  # ty: ignore[unresolved-import]
@@ -384,8 +384,7 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
 
         def _boxes(page):
             rows = []
-            for i in range(int(page.getCount())):
-                shp = page.getByIndex(i)
+            for shp in settled_shapes(page):
                 pos = shp.getPosition()
                 sz = shp.getSize()
                 rows.append((
@@ -472,6 +471,12 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         assert tuple(um.getAllUndoActionTitles() or ()) == before_noop
 
 
+def _title_position(page):
+    """Read the title position after URP wrapper releases settle; a raced read returns (0, 0)."""
+    pos = settled_shape(page, 0).getPosition()
+    return pos.X, pos.Y
+
+
 @native_test
 def test_design_apply_and_reapply_undo_redo_uno(ctx):
     """design_apply and reapplying the same design each record one undo step with full Undo and Redo."""
@@ -488,7 +493,7 @@ def test_design_apply_and_reapply_undo_redo_uno(ctx):
         um.clear()
 
         default_master = str(p0.MasterPage.Name or "")
-        title_before = (p0.getByIndex(0).getPosition().X, p0.getByIndex(0).getPosition().Y)
+        title_before = _title_position(p0)
         masters_before = [m_name for _i, _m, m_name in iter_masters(doc)]
 
         first = _exec(doc, ctx, "design_apply", {"design": design_id})
@@ -496,16 +501,16 @@ def test_design_apply_and_reapply_undo_redo_uno(ctx):
         applied_name = first["applied_master"]
         assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
         assert p0.MasterPage.Name == applied_name
-        title_after = (p0.getByIndex(0).getPosition().X, p0.getByIndex(0).getPosition().Y)
+        title_after = _title_position(p0)
 
         um.undo()
         assert [m_name for _i, _m, m_name in iter_masters(doc)] == masters_before
         assert p0.MasterPage.Name == default_master
-        assert (p0.getByIndex(0).getPosition().X, p0.getByIndex(0).getPosition().Y) == title_before
+        assert _title_position(p0) == title_before
 
         um.redo()
         assert p0.MasterPage.Name == applied_name
-        assert (p0.getByIndex(0).getPosition().X, p0.getByIndex(0).getPosition().Y) == title_after
+        assert _title_position(p0) == title_after
 
         # Reapplying the same design replaces the old master in one undo step; Undo/Redo keep master count intact.
         um.clear()
