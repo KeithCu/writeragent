@@ -7975,3 +7975,28 @@ def test_apply_content_stores_web_pictures_uno(ctx: Any, doc: Any) -> None:
         server.server_close()
         thread.join()
         shutil.rmtree(served, ignore_errors=True)
+
+
+@native_test
+@with_native_doc("writer")
+def test_search_replace_inline_tag_keeps_surrounding_font_uno(ctx: Any, doc: Any) -> None:
+    """An inline tag keeps the direct font around it; a font set by the HTML itself wins."""
+    tctx = native_writer_tool_context(doc, ctx)
+    for html, font in (("<b>Rep</b>", "Courier New"), ('<span style="font-family:Arial">Rep</span>', "Arial")):
+        reset_body(doc, ctx, "The letter makes a point.")
+        cur = doc.getText().createTextCursor()
+        cur.gotoEnd(True)
+        # A font name and family set directly, as a Word import leaves them.
+        cur.setPropertyValue("CharFontName", "Courier New")
+        cur.setPropertyValue("CharFontFamily", 5)
+        with without_edit_review():
+            res = ApplyDocumentContent().execute(tctx, target="search", old_content="makes", content=html)
+        assert res.get("status") == "ok", res
+        [para] = body_paragraphs(doc.getText())
+        assert para.getString() == "The letter Rep a point."
+        word = doc.getText().createTextCursorByRange(para.getStart())
+        word.goRight(len("The letter "), False)
+        word.goRight(len("Rep"), True)
+        assert word.getString() == "Rep"
+        assert word.getPropertyValue("CharFontName") == font, html
+        assert word.getPropertyValue("CharWeight") == (BOLD if html.startswith("<b>") else 100.0), html

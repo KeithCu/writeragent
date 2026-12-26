@@ -1146,12 +1146,13 @@ def _apply_missing_char_props(
                     continue
                 if text_obj.compareRegionStarts(portion, end) != 1:
                     continue
-                for name, value in names.items():
-                    if (
-                        portion.getPropertyState(name).value != "DIRECT_VALUE"
-                        and portion.getPropertyValue(name) != value
-                    ):
-                        portion.setPropertyValue(name, value)
+                # All states are read before any write: LibreOffice keeps the font name, family,
+                # charset and pitch in one item (SvxFontItem, editeng/source/items/textitem.cxx),
+                # so setting one makes the others direct with the paragraph style's values.
+                keys = tuple(names)
+                for name, state in zip(keys, portion.getPropertyStates(keys)):
+                    if state.value != "DIRECT_VALUE" and portion.getPropertyValue(name) != names[name]:
+                        portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
         log.debug("apply surviving neighbor char props failed: %s", exc)
