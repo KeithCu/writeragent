@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 from unittest.mock import patch
+import zipfile
 
 import uno
 from com.sun.star.awt import Size
@@ -18,6 +19,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
+from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
@@ -41,7 +43,7 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
-from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
+from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -3325,6 +3327,266 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
             settle_after_draw_family_close()
 
 
+def _write_theme_text_pptx(path: str) -> None:
+    """Minimal .pptx with a text box named 'Box' whose run uses <a:schemeClr val='accent2'/>."""
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+            '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+            '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+            "</Types>"
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/presentation.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+            '<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>'
+            '<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/><p:notesSz cx="6858000" cy="9144000"/>'
+            "</p:presentation>"
+        ),
+        "ppt/_rels/presentation.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>'
+            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slides/slide1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            "<p:cSld><p:spTree>"
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            "<p:sp>"
+            '<p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+            '<p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="3657600" cy="914400"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+            "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>"
+            '<a:rPr lang="en-US" sz="2400"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr>'
+            "<a:t>Accent Text</a:t></a:r></a:p></p:txBody>"
+            "</p:sp></p:spTree></p:cSld></p:sld>"
+        ),
+        "ppt/slides/_rels/slide1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slideLayouts/slideLayout1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">'
+            '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+            "</p:sldLayout>"
+        ),
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slideMasters/slideMaster1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+            '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2"'
+            ' accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+            '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+            "</p:sldMaster>"
+        ),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/theme/theme1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">'
+            '<a:themeElements><a:clrScheme name="Office">'
+            '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+            '<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+            '<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+            '<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>'
+            '<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>'
+            '<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>'
+            "</a:clrScheme>"
+            '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont>'
+            '<a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+            '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+            '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+            "</a:themeElements></a:theme>"
+        ),
+    }
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in files.items():
+            zf.writestr(name, body)
+
+
+@native_test
+def test_shape_text_color_clears_theme_pptx_roundtrip_uno(ctx):
+    """Editing text_color on a .pptx shape clears schemeClr in saved slide XML and survives reload."""
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_path = os.path.join(tmpdir, "themed_text.pptx")
+        out_path = os.path.join(tmpdir, "saved_text.pptx")
+        _write_theme_text_pptx(src_path)
+        doc = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(src_path),
+            "_blank",
+            0,
+            (PropertyValue(Name="Hidden", Value=True),),
+        )
+        try:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+            res = UpsertShape().execute(tctx, action="edit", page=0, name="Box", text_color="#0000FF")
+            assert res.get("status") == "ok", res
+
+            out_url = uno.systemPathToFileUrl(out_path)
+            doc.storeToURL(
+                out_url,
+                (PropertyValue(Name="FilterName", Value="Impress MS PowerPoint 2007 XML"),),
+            )
+            with zipfile.ZipFile(out_path) as zf:
+                slide_xml = zf.read("ppt/slides/slide1.xml").decode("utf-8")
+            assert "0000FF" in slide_xml.upper(), slide_xml
+            assert 'sz="2400"' in slide_xml, slide_xml
+            assert "schemeClr" not in slide_xml, slide_xml
+            assert "accent2" not in slide_xml, slide_xml
+
+            reloaded = desktop.loadComponentFromURL(
+                out_url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),)
+            )
+            try:
+                rshape = reloaded.getDrawPages().getByIndex(0).getByIndex(0)
+                rcur = rshape.getText().createTextCursor()
+                rcur.gotoStart(False)
+                rcur.gotoEnd(True)
+                assert rcur.getPropertyValue("CharColor") == 0x0000FF
+                assert rcur.getPropertyValue("CharColorTheme") == -1
+            finally:
+                rcur = rshape = None
+                close_draw_family_doc(reloaded)
+                reloaded = None
+                settle_after_draw_family_close()
+        finally:
+            tctx = None
+            close_draw_family_doc(doc)
+            doc = None
+            settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
+    """Editing text_color on a Writer TextBox=True shape leaves runs untouched and records no redlines."""
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    doc.getDrawPage().add(shape)
+    shape.Name = "Box"
+    shape.setPropertyValue("TextBox", True)
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    doc.setPropertyValue("RecordChanges", True)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Box", text_color="#0000FF")
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            runs.append((por.getString(), por.getPropertyValue("CharColor")))
+    assert ("red", 0xFF0000) in runs, runs
+    assert ("green", 0x00FF00) in runs, runs
+    assert doc.getRedlines().getCount() == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_character_properties_apply_to_existing_runs_uno(ctx, doc):
+    """Editing character properties on an Impress shape changes runs that carry their own formatting."""
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    page.add(shape)
+    shape.setSize(Size(6000, 2000))
+    shape.Name = "TwoColorBox"
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.setPropertyValue("CharHeight", 24.0)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cur.setPropertyValue("CharFontName", "Courier New")
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    res = UpsertShape().execute(
+        tctx,
+        action="edit",
+        page=0,
+        name="TwoColorBox",
+        text_color="#0000FF",
+        font_size=40,
+        bold=False,
+        italic=True,
+        font_name="Liberation Serif",
+    )
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            if por.getString():
+                props = ("CharColor", "CharHeight", "CharWeight", "CharFontName", "CharPosture")
+                runs.append((por.getString(), *(por.getPropertyValue(p) for p in props)))
+    assert runs, "expected text runs in shape"
+    expected = (0x0000FF, 40.0, 100.0, "Liberation Serif", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    assert all(run[1:] == expected for run in runs), runs
+
+
 def _roundtrip_writer(ctx, doc, suffix, filter_name):
     fd, path = tempfile.mkstemp(suffix=suffix)
     os.close(fd)
@@ -4129,3 +4391,301 @@ def test_writer_shapes_inside_content_controls_stay_listed_uno(ctx, doc):
             assert (addr, err) == (slots[name][-1], None), (name, ref, addr, err)
     for i in slots["Twin"]:
         assert find_shape_on_page(page, index=i)[0] == i, slots
+
+
+def _writer_caption_box(doc, *paragraphs):
+    """A Writer text box named CaptionBox that holds *paragraphs*; returns (shape, box XText)."""
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(6000, 4000))
+    shape.Name = "CaptionBox"
+    doc.getDrawPage().add(shape)
+    shape.setPropertyValue("TextBox", True)
+    text = shape.getPropertyValue("TextBoxContent").getText()
+    cursor = text.createTextCursor()
+    for i, paragraph in enumerate(paragraphs):
+        if i:
+            text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        text.insertString(cursor, paragraph, False)
+    return shape, text
+
+
+def _anchor_picture(doc, text, name, anchor):
+    """Anchor a small picture at the start of *text*."""
+    with tempfile.TemporaryDirectory() as tmp:
+        img_path = os.path.join(tmp, "dot.png")
+        with open(img_path, "wb") as f:
+            f.write(png_bytes(4, 4, (20, 80, 200)))
+        cursor = text.createTextCursor()
+        cursor.gotoStart(False)
+        pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        pic.setName(name)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        pic.setPropertyValue("AnchorType", anchor)
+        pic.setPropertyValue("Width", 500)
+        pic.setPropertyValue("Height", 500)
+        text.insertTextContent(cursor, pic, False)
+
+
+_TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
+
+
+def _edit_caption_box(ctx, doc, new_text, *, warnings=()):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="CaptionBox", text=new_text)
+    assert res["status"] == "ok", res
+    assert res.get("warnings", []) == list(warnings), res
+
+
+def _text_weights(text):
+    """``(string, CharWeight)`` for every non-empty text run in *text*."""
+    return [
+        (portion.getString(), portion.CharWeight)
+        for para in iter_elements(text.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text" and portion.getString()
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pictures_uno(ctx, doc):
+    """Editing text on a Writer text box keeps pictures anchored inside the box."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "PicInline", AS_CHARACTER)
+    _anchor_picture(doc, text, "PicPara", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("PicInline")
+    assert doc.getGraphicObjects().hasByName("PicPara")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_blank_formatted_run_uno(ctx, doc):
+    """A differently formatted blank run before the caption does not take the new text with it."""
+    shape, text = _writer_caption_box(doc, "  Old caption")
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(2, True)
+    cursor.CharWeight = 150.0
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert _text_weights(text) == [("New words", 100.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_replaces_sequence_caption_uno(ctx, doc):
+    """A SEQ field and the text around it are all replaced by the new caption."""
+    shape, text = _writer_caption_box(doc, "", "Figure ")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    masters = doc.getTextFieldMasters()
+    field = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+    field.attachTextFieldMaster(masters.getByName("com.sun.star.text.fieldmaster.SetExpression.Figure"))
+    field.setPropertyValue("Content", "Figure+1")
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    text.insertTextContent(cursor, field, False)
+    text.insertString(cursor, ": Old caption", False)
+    doc.getTextFields().refresh()
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "\nNew words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_paragraph_anchored_picture_uno(ctx, doc):
+    """The only picture of a one-paragraph caption, anchored to that paragraph, survives."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_caption_formatting_after_picture_uno(ctx, doc):
+    """A bold caption after an inline picture stays bold."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(True)
+    cursor.CharWeight = 150.0
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    cursor.gotoStart(False)
+    cursor.goRight(1, True)
+    cursor.CharWeight = 100.0
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert _text_weights(text) == [("New words", 150.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_drops_emptied_paragraphs_uno(ctx, doc):
+    """Old paragraphs do not stay as blank lines, and blank lines in the new text do."""
+    shape, text = _writer_caption_box(doc, "One", "Two", "Three")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "A\n\nB")
+
+    assert shape.getString() == "A\n\nB"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_drops_whitespace_paragraphs_uno(ctx, doc):
+    """A box with no text run does not keep the blank paragraphs the edit emptied."""
+    shape, text = _writer_caption_box(doc, "  ", "  ", "  ")
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "\nNew words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+def _edit_blank_box_with_anchored_picture(ctx, doc, paragraph):
+    """Edit a one-paragraph box holding *paragraph* and a picture anchored to it."""
+    shape, text = _writer_caption_box(doc, paragraph)
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_empty_paragraph_uno(ctx, doc):
+    """A box that holds only a logo keeps it when a caption is added."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_blank_paragraph_uno(ctx, doc):
+    """The same, when the logo's paragraph holds only spaces."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "  ")
+
+
+def _append_table(doc, text):
+    """Add a paragraph break and a one-cell table at the end of *text*; an empty paragraph follows the table."""
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    return table
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_followed_by_text_uno(ctx, doc):
+    """A table with text under it is still there after the edit, a save to ODT, and a reopen."""
+    _shape, text = _writer_caption_box(doc, "", "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    _append_table(doc, text).getCellByName("A1").setString("cell")
+    text.insertString(text.getEnd(), "Tail", False)
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmp:
+        url = uno.systemPathToFileUrl(os.path.join(tmp, "box.odt"))
+        doc.storeToURL(url, ())
+        reopened = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+        try:
+            assert reopened.getTextTables().getCount() == 1
+        finally:
+            TestingFactory.close_doc(reopened)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_in_table_cell_uno(ctx, doc):
+    """A picture laid out in a table cell of the box survives an edit of the caption."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert "New words" in shape.getString()
+    assert doc.getGraphicObjects().hasByName("CellPic")
+    assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_warns_about_caption_in_table_cell_uno(ctx, doc):
+    """A caption inside a table cell is not rewritten, and the result says so."""
+    _shape, text = _writer_caption_box(doc, "")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("Old caption")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert cell.getString() == "Old caption"
+    assert doc.getGraphicObjects().hasByName("CellPic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pending_deleted_picture_uno(ctx, doc):
+    """A picture whose deletion is still pending stays, so rejecting the deletion can bring it back."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    doc.RecordChanges = True
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(1, True)
+    cursor.setString("")
+    doc.RecordChanges = False
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_replaces_very_long_run_uno(ctx, doc):
+    """An old run longer than a UNO short (32767) is removed whole."""
+    shape, text = _writer_caption_box(doc, "x" * 40000)
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ctx, doc):
+    """shape_upsert on a Writer TextFrame returns an error pointing to frame_set_properties."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("Frame1")
+    frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 3000, 2000))
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Frame1", width=5000)
+    assert res["status"] == "error", res
+    assert res["code"] == "TEXT_FRAME_OBJECT"
+    assert "frame_set_properties" in res["message"]

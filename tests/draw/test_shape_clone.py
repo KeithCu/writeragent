@@ -548,16 +548,24 @@ def test_read_prop_fallback_and_disposal():
 def test_clone_shape_clears_complex_colors_after_copying_rgb():
     source = FakeShape(
         "com.sun.star.drawing.RectangleShape",
-        {"FillColor": 0xCC3300, "LineColor": 0x0055AA},
+        {"FillColor": 0xCC3300, "LineColor": 0x0055AA, "CharColor": 0x112233},
     )
 
     class ComplexColorFakeShape(FakeShape):
+        def __init__(self, shape_type: str, props: dict[str, Any] | None = None, *, text_obj: Any = None) -> None:
+            super().__init__(shape_type, props)
+            self._text_obj = text_obj
+
         def getPropertySetInfo(self) -> Any:
             info = MagicMock()
-            info.hasPropertyByName.side_effect = lambda name: name in {"FillComplexColor", "LineComplexColor"}
+            info.hasPropertyByName.side_effect = lambda name: name in {
+                "FillComplexColor",
+                "LineComplexColor",
+                "CharColorTheme",
+            }
             return info
 
-    dest = ComplexColorFakeShape("com.sun.star.drawing.RectangleShape")
+    dest = ComplexColorFakeShape("com.sun.star.drawing.RectangleShape", {"CharColorTheme": 4})
     doc = MagicMock()
     doc.createInstance.return_value = dest
 
@@ -574,7 +582,87 @@ def test_clone_shape_clears_complex_colors_after_copying_rgb():
 
     assert dest.props["FillColor"] == 0xCC3300
     assert dest.props["LineColor"] == 0x0055AA
+    assert dest.props["CharColor"] == 0x112233
+    assert dest.props["CharColorTheme"] == -1
     assert cleared == {
         (dest, "setPropertyValue", ("FillComplexColor", ("any", "com.sun.star.util.XComplexColor", None))),
         (dest, "setPropertyValue", ("LineComplexColor", ("any", "com.sun.star.util.XComplexColor", None))),
     }
+
+    # Text-bearing shape: both the post-setString clone CharColor pass and portion CharColor pass clear CharColorTheme.
+    class FakePortion:
+        def __init__(self, props: dict[str, Any]) -> None:
+            self.props = dict(props)
+
+        def getPropertySetInfo(self) -> Any:
+            info = MagicMock()
+            info.hasPropertyByName.side_effect = lambda name: name == "CharColorTheme"
+            return info
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name not in self.props:
+                raise AttributeError(name)
+            return self.props[name]
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            self.props[name] = value
+
+    class FakeText:
+        def __init__(self, string: str, portions: list[FakePortion], on_set_string: Any = None) -> None:
+            self._string = string
+            self._portions = portions
+            self._on_set_string = on_set_string
+
+        def getString(self) -> str:
+            return self._string
+
+        def setString(self, value: str) -> None:
+            self._string = value
+            if self._on_set_string is not None:
+                self._on_set_string()
+
+        def createEnumeration(self) -> Any:
+            items = iter(self._portions)
+            buf: list[Any] = []
+
+            class _Enum:
+                def hasMoreElements(self) -> bool:
+                    if buf:
+                        return True
+                    try:
+                        buf.append(next(items))
+                        return True
+                    except StopIteration:
+                        return False
+
+                def nextElement(self) -> Any:
+                    return buf.pop(0)
+
+            return _Enum()
+
+    src_portion = FakePortion({"CharColor": 0x445566})
+    dst_portion = FakePortion({"CharColorTheme": 5})
+
+    class TextFakeShape(ComplexColorFakeShape):
+        def getText(self) -> Any:
+            return self._text_obj
+
+    src_with_text = TextFakeShape(
+        "com.sun.star.drawing.RectangleShape",
+        {"CharColor": 0x112233},
+        text_obj=FakeText("Hello", [src_portion]),
+    )
+    dst_with_text = TextFakeShape("com.sun.star.drawing.RectangleShape", {"CharColorTheme": 4})
+    # Reset CharColorTheme on setString so the post-setString TEXT_CHAR_PROPS pass must clear it again.
+    dst_with_text._text_obj = FakeText(
+        "",
+        [dst_portion],
+        on_set_string=lambda: dst_with_text.props.__setitem__("CharColorTheme", 4),
+    )
+    doc.createInstance.return_value = dst_with_text
+    clone_shape(doc, FakePage(), src_with_text)
+
+    assert dst_with_text.props["CharColor"] == 0x112233
+    assert dst_with_text.props["CharColorTheme"] == -1
+    assert dst_portion.props["CharColor"] == 0x445566
+    assert dst_portion.props["CharColorTheme"] == -1

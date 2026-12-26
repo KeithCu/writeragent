@@ -81,16 +81,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         for fmt in (".ods", ".xlsx")
         for addr in ("J3", "K3", "J4", "K4")
     ),
-    ("set_size_color", "landed"): ("edit did not land for args=",),
-    ("set_style_multi", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "save"): ("[.xlsx] by_sheet.Sales.cells.B1.look.CharColor:",),
-    ("set_themed_fill_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_fill_color", "save"): ("[.xlsx] by_sheet.Sales.cells.C1.look.CellBackColor:",),
-    ("set_themed_range_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_range_color", "save"): tuple(
-        f"[.xlsx] by_sheet.Sales.cells.{addr}.look.CharColor:" for addr in ("C3", "D3", "C4", "D4")
-    ),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (

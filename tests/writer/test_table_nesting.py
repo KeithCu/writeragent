@@ -234,3 +234,15 @@ def test_ensure_beginning_paragraph_inserts_before_leading_table_or_enclosing_se
     assert ensure_beginning_paragraph(_make_doc([tbl_in_sec])) is True
     assert inserted == [(para_marker, outer_sec)]
     assert para_sets == []
+
+    # Leading index or protected section: inserted before it, taking the first paragraph's page style.
+    inserted.clear()
+    state = {"PageDescName": "First Page", "PageNumberOffset": None, "BreakType": BREAK_NONE}
+    para = _Paragraph("Contents")
+    para.getPropertyValue = lambda k: state[k]  # type: ignore[attr-defined]
+    para.setPropertyValue = lambda k, v: state.__setitem__(k, v)  # type: ignore[attr-defined]
+    para.getPropertyState = lambda _k: SimpleNamespace(value="DIRECT_VALUE")  # type: ignore[attr-defined]
+    assert ensure_beginning_paragraph(_make_doc([para]), outer_sec) is True
+    assert inserted == [(para_marker, outer_sec)]
+    assert para_sets == [("PageDescName", "First Page")]
+    assert state["PageDescName"] == ""

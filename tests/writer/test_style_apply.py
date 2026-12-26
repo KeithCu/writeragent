@@ -963,3 +963,32 @@ def test_style_format_text_mixed_caret_flags_untracked_char_property():
     assert res["pending_review"] is True
     assert res["style_unreviewed"] is True
     assert "CharWeight" in res["warning"]
+
+
+def test_style_format_text_char_color_clears_char_color_theme():
+    cursor = _noncollapsed_cursor()
+    cursor.getPropertyValue.return_value = 0xCC3300
+    ctx = _style_ctx()
+    with patch("plugin.writer.style_apply.resolve_target_cursor", return_value=cursor):
+        res = StyleFormatText().execute(ctx, target="selection", properties={"CharColor": "#CC3300"})
+    assert res["status"] == "ok"
+    cursor.setPropertyValues.assert_called_once_with(("CharColor", "CharColorTheme"), (0xCC3300, -1))
+    cursor.setPropertyValue.assert_not_called()
+
+    # An explicit CharColorTheme in the same call must win.
+    cursor.reset_mock()
+    with patch("plugin.writer.style_apply.resolve_target_cursor", return_value=cursor):
+        res_theme = StyleFormatText().execute(
+            ctx, target="selection", properties={"CharColorTheme": 5, "CharColor": "#ED7D31"}
+        )
+    assert res_theme["status"] == "ok"
+    cursor.setPropertyValues.assert_called_once_with(("CharColorTheme", "CharColor"), (5, 0xED7D31))
+
+    # Resetting CharColor must not stamp CharColorTheme = -1 as a direct override.
+    cursor.reset_mock()
+    cursor.getPropertyState.return_value = MagicMock(value="DEFAULT_VALUE")
+    with patch("plugin.writer.style_apply.resolve_target_cursor", return_value=cursor):
+        res_reset = StyleFormatText().execute(ctx, target="selection", reset=["CharColor"])
+    assert res_reset["status"] == "ok"
+    assert all("CharColorTheme" not in c.args[0] for c in cursor.setPropertyValues.call_args_list)
+    cursor.setPropertyValue.assert_not_called()
