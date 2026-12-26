@@ -26,6 +26,7 @@ from plugin.writer.range_copy import BookmarkPortionKind, bookmark_portion_kind
 from plugin.writer.record_changes import follows_own_insertion, is_recording_changes
 from plugin.writer.recorded_edit import run_in_undo_group
 from plugin.writer.search_normalize import is_word_char, project_lenient_replacement
+from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
 
 log = logging.getLogger(__name__)
@@ -726,8 +727,13 @@ def record_preserve_replace(
         return report.formatting
 
     def _whole() -> write_report.FormattingOutcome:
-        if before_write is not None:
+        if recording and before_write is not None:
             before_write([found])
+        untracked_before = (
+            None
+            if recording or before_write is None
+            else functools.partial(before_write, [found])
+        )
         remapped: list[Any] = []
         flattened: list[Any] = []
         edit_para = _paired_paragraph_words(doc, split_author, flattened, allow_host_cell=allow_host_cell)
@@ -740,7 +746,8 @@ def record_preserve_replace(
                         in_undo_context=True, split_author=split_author,
                         deleted_notes=deleted_notes, edit_paragraph=edit_para,
                         flattened=flattened, remapped=remapped,
-                        allow_host_cell=allow_host_cell),
+                        allow_host_cell=allow_host_cell,
+                        before_write=untracked_before),
                     original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text)),
                 enter_session=False,
                 title=next_surgical_undo_title(),
@@ -752,7 +759,8 @@ def record_preserve_replace(
                     in_undo_context=False, split_author=split_author,
                     deleted_notes=deleted_notes, edit_paragraph=edit_para,
                     flattened=flattened, remapped=remapped,
-                    allow_host_cell=allow_host_cell),
+                    allow_host_cell=allow_host_cell,
+                    before_write=untracked_before),
                 original_preview=bounded_preview(old_vis), proposed_preview=bounded_preview(new_text))
         if wrote is False:
             return write_report.FORMATTING_UNCHANGED
@@ -796,6 +804,8 @@ def record_preserve_replace(
             log.debug("surgical_replace: surgical pre-flight offset mismatch; falling back to whole-block")
             return _whole()
         subs.append(sub)
+    if not allow_host_cell:
+        raise_if_range_hosts_nested_table(found)
     if before_write is not None:
         before_write(subs)
 
