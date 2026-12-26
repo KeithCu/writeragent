@@ -49,7 +49,9 @@ from plugin.tests.testing_utils import (
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.writer.roundtrip import (
+    ACCENT1_RGB,
     ACCENT2_RGB,
+    THEME_ACCENT1,
     THEME_ACCENT2,
     complex_color_theme,
     differences as roundtrip_differences,
@@ -1568,7 +1570,12 @@ def _add_connected_boxes_and_group(
     box_a.setSize(Size(5000, 3000))
     box_a.Name = box_names[0]
     box_a.setString(box_texts[0])
-    # Keep the new rectangle's default Accent 1 theme fill and line, and give its text Accent 2.
+    # Give BoxA/DrawBoxA Accent 1 theme fill/line explicitly (LO < 26.8 default drawing style has
+    # no theme fill/line; commit 6b3ba34d3ae7 added it in 26.8) and Accent 2 text.
+    box_a.setPropertyValue("FillColor", ACCENT1_RGB)
+    box_a.setPropertyValue("FillColorTheme", THEME_ACCENT1)
+    box_a.setPropertyValue("LineColor", ACCENT1_RGB)
+    box_a.setPropertyValue("LineComplexColor", box_a.getPropertyValue("FillComplexColor"))
     box_a.setPropertyValue("CharColor", ACCENT2_RGB)
     box_a.setPropertyValue("CharColorTheme", THEME_ACCENT2)
 
