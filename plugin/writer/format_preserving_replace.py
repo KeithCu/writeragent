@@ -48,6 +48,7 @@ from .edit_locks import (
     classify_portion,
     note_label,
     note_labels_in,
+    raise_if_breaks_dropped,
     portion_only_at_char_frames,
 )
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
@@ -1161,6 +1162,8 @@ def _replace_untracked_multi_para(
 ) -> list[Any]:
     """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects.
 
+    A write that would lose a paragraph's direct break or page style is refused.
+
     When *deleted_notes* is a list, notes covered by a changed span or deleted paragraph are
     allowed: if any surviving paragraph covers a note, returns the note portions the caller must
     delete before re-planning (including notes in deleted paragraphs) without mutating; otherwise
@@ -1172,6 +1175,7 @@ def _replace_untracked_multi_para(
         for p in parsed_paras:
             if (label := _kept_object_label(p, allow_notes)) is not None:
                 raise _object_in_replace_error(label)
+        raise_if_breaks_dropped([p.para for p in parsed_paras[1:]])
         if deleted_notes is not None:
             deleted_notes.extend(_note_labels(_note_portions(parsed_paras)))
         text.createTextCursorByRange(target_range).setString("")
@@ -1188,6 +1192,14 @@ def _replace_untracked_multi_para(
     for idx in sorted(pairing.deletes):
         if (label := _kept_object_label(parsed_paras[idx], allow_notes)) is not None:
             raise _object_in_replace_error(label)
+    # The first paragraph's break always stays. When that paragraph is removed, the next surviving
+    # one takes its attributes (_removed_paragraph_spans deletes up to that one's start), so the
+    # survivor loses its own break along with the removed paragraphs.
+    lost = {idx for idx in pairing.deletes if idx}
+    survivor = next(idx for idx in range(len(parsed_paras) + 1) if idx not in pairing.deletes)
+    if 0 < survivor < len(parsed_paras):
+        lost.add(survivor)
+    raise_if_breaks_dropped([parsed_paras[idx].para for idx in sorted(lost)])
     gone = _note_portions(parsed_paras[idx] for idx in sorted(pairing.deletes))
     if doomed:
         # The caller deletes the returned portions and re-plans with deleted_notes=None;
