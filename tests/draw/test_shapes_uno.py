@@ -13,6 +13,8 @@ from unittest.mock import patch
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
@@ -20,6 +22,8 @@ from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
     AlignShapes,
+    ConnectShapes,
+    CreateDiagram,
     DeleteShape,
     DeleteShapesMany,
     DistributeShapes,
@@ -37,7 +41,7 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
-from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
+from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -1372,8 +1376,14 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     prep = prepare_tool_call(connect, tctx, "shape_connect", {"start": 0, "end": 1, "line_end": "arrow"})
     assert prep.error is None, prep.error
     assert not prep.ignored, prep.ignored
+    titles_before = undo_titles(doc)
+    assert titles_before is not None
     res_conn = connect.execute(tctx, **prep.kwargs)
     assert res_conn.get("status") == "ok", f"connect shapes: {res_conn!r}"
+    titles_after = undo_titles(doc)
+    assert titles_after is not None
+    new_titles = titles_after[: len(titles_after) - len(titles_before)]
+    assert "WriterAgent: Shape" not in new_titles, new_titles
 
     conn_shape = settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"
@@ -3313,3 +3323,390 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
         finally:
             close_draw_family_doc(reloaded)
             settle_after_draw_family_close()
+
+
+def _roundtrip_writer(ctx, doc, suffix, filter_name):
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    url = uno.systemPathToFileUrl(path)
+    doc.storeToURL(url, (PropertyValue(Name="FilterName", Value=filter_name),))
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+    ctrl = reloaded.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+    return reloaded, path
+
+
+def _writer_frame_rects_by_name(doc):
+    ctrl = doc.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+    dp = doc.getDrawPage()
+    out = {}
+    for i in range(dp.getCount()):
+        s = dp.getByIndex(i)
+        fr = s.getPropertyValue("FrameRect")
+        out[str(s.getName())] = (int(fr.X), int(fr.Y), int(fr.Width), int(fr.Height))
+    return out
+
+
+def _assert_horizontal_connector_touches(rects, conn_name, left_name, right_name, *, label, tol=50):
+    cx, cy, cw, ch = rects[conn_name]
+    lx, ly, lw, lh = rects[left_name]
+    rx, ry, _rw, rh = rects[right_name]
+    left_right = lx + lw
+    left_mid_y = ly + lh // 2
+    right_mid_y = ry + rh // 2
+    exp_top = min(left_mid_y, right_mid_y)
+    exp_bottom = max(left_mid_y, right_mid_y)
+    assert abs(cx - left_right) <= tol, f"{label}: {conn_name} left={cx} != {left_name} right={left_right} ({rects})"
+    assert abs((cx + cw) - rx) <= tol, f"{label}: {conn_name} right={cx + cw} != {right_name} left={rx} ({rects})"
+    assert abs(cy - exp_top) <= tol, f"{label}: {conn_name} top={cy} != expected {exp_top} ({rects})"
+    assert abs((cy + ch) - exp_bottom) <= tol, f"{label}: {conn_name} bottom={cy + ch} != expected {exp_bottom} ({rects})"
+
+
+def _assert_vertical_connector_touches(rects, conn_name, top_name, bottom_name, *, label, tol=50):
+    cx, cy, cw, ch = rects[conn_name]
+    tx, ty, tw, th = rects[top_name]
+    bx, by, bw, _bh = rects[bottom_name]
+    top_bottom = ty + th
+    top_mid_x = tx + tw // 2
+    bot_mid_x = bx + bw // 2
+    exp_left = min(top_mid_x, bot_mid_x)
+    exp_right = max(top_mid_x, bot_mid_x)
+    assert abs(cy - top_bottom) <= tol, f"{label}: {conn_name} top={cy} != {top_name} bottom={top_bottom} ({rects})"
+    assert abs((cy + ch) - by) <= tol, f"{label}: {conn_name} bottom={cy + ch} != {bottom_name} top={by} ({rects})"
+    assert abs(cx - exp_left) <= tol, f"{label}: {conn_name} left={cx} != expected {exp_left} ({rects})"
+    assert abs((cx + cw) - exp_right) <= tol, f"{label}: {conn_name} right={cx + cw} != expected {exp_right} ({rects})"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_connector_geometry_and_roundtrip_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    # Case 1: Box1 -> Oval (right and slightly below), default STANDARD connector.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="Box1", x=1000, y=9000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="ellipse", name="Oval", x=6000, y=9500, width=3000, height=1500)["status"] == "ok"
+    conn1 = connect.execute(tctx, start="Box1", end="Oval", line_end="arrow")
+    assert conn1["status"] == "ok", conn1
+    c1_name = conn1["name"]
+
+    # Case 2: End shape above and left of start shape (OvalAboveLeft <- BoxBelowRight).
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="BoxBelowRight", x=6000, y=4000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="ellipse", name="OvalAboveLeft", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    conn2 = connect.execute(tctx, start="BoxBelowRight", end="OvalAboveLeft", line_end="arrow")
+    assert conn2["status"] == "ok", conn2
+    c2_name = conn2["name"]
+
+    # Case 3: Straight (LINE) and curved (CURVE) connectors on Writer.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="L1", x=1000, y=13000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="L2", x=6000, y=13500, width=3000, height=1500)["status"] == "ok"
+    conn_line = connect.execute(tctx, start="L1", end="L2", line_end="arrow")
+    assert conn_line["status"] == "ok", conn_line
+    conn_curve = connect.execute(tctx, start="L1", end="L2", line_end="arrow")
+    assert conn_curve["status"] == "ok", conn_curve
+    dp = doc.getDrawPage()
+    dp.getByIndex(conn_line["index"]).setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "LINE"))
+    dp.getByIndex(conn_curve["index"]).setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "CURVE"))
+    # Trigger resync via a real edit so both EdgeKinds sync before roundtrip.
+    assert upsert.execute(tctx, action="edit", name="L2", x=6500, y=14000)["status"] == "ok"
+
+    def _check_all(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_horizontal_connector_touches(rects, c1_name, "Box1", "Oval", label=f"{tag} Box1->Oval")
+        _assert_horizontal_connector_touches(rects, c2_name, "OvalAboveLeft", "BoxBelowRight", label=f"{tag} above+left")
+        _assert_horizontal_connector_touches(rects, conn_line["name"], "L1", "L2", label=f"{tag} LINE")
+        _assert_horizontal_connector_touches(rects, conn_curve["name"], "L1", "L2", label=f"{tag} CURVE")
+
+    _check_all(doc, "LIVE")
+
+    for tag, suffix, filt in (("ODT", ".odt", "writer8"), ("DOCX", ".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, suffix, filt)
+        try:
+            _check_all(reloaded, tag)
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_diagram_connectors_roundtrip_uno(ctx, doc):
+    from plugin.draw.shapes import CreateDiagram
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    out = CreateDiagram().execute(
+        tctx,
+        layout="horizontal_flow",
+        nodes=[
+            {"id": "a", "text": "Step 1"},
+            {"id": "b", "text": "Step 2"},
+            {"id": "c", "text": "Step 3"},
+        ],
+        connections=[
+            {"from": "a", "to": "b", "line_end": "arrow"},
+            {"from": "b", "to": "c", "line_end": "arrow"},
+        ],
+    )
+    assert out["status"] == "ok", out
+    node_names = [n["name"] for n in out["nodes"]]
+    dp = doc.getDrawPage()
+    conn_names = [str(dp.getByIndex(c["index"]).getName()) for c in out["connections"]]
+
+    def _check_diagram(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_horizontal_connector_touches(rects, conn_names[0], node_names[0], node_names[1], label=f"{tag} a->b")
+        _assert_horizontal_connector_touches(rects, conn_names[1], node_names[1], node_names[2], label=f"{tag} b->c")
+
+    _check_diagram(doc, "LIVE")
+
+    for tag, suffix, filt in (("ODT", ".odt", "writer8"), ("DOCX", ".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, suffix, filt)
+        try:
+            _check_diagram(reloaded, tag)
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_move_connected_shape_updates_docx_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=5000, y=6000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="C", x=11000, y=5500, width=2000, height=1500)["status"] == "ok"
+    c1 = connect.execute(tctx, start="A", end="B", line_end="arrow")
+    c2 = connect.execute(tctx, start="B", end="C", line_end="arrow")
+    assert c1["status"] == "ok" and c2["status"] == "ok"
+
+    # Move B with shape_upsert and verify the .docx reflects the updated connector bounds.
+    assert upsert.execute(tctx, action="edit", name="B", x=7000, y=7000)["status"] == "ok"
+    reloaded1, path1 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects1 = _writer_frame_rects_by_name(reloaded1)
+        _assert_horizontal_connector_touches(rects1, c1["name"], "A", "B", label="DOCX after shape_upsert")
+        _assert_horizontal_connector_touches(rects1, c2["name"], "B", "C", label="DOCX after shape_upsert")
+    finally:
+        TestingFactory.close_doc(reloaded1)
+        if os.path.exists(path1):
+            os.unlink(path1)
+
+    # Align and distribute A, B, C and verify the .docx reflects those moves too.
+    assert AlignShapes().execute(tctx, indices=["A", "B", "C"], alignment="top")["status"] == "ok"
+    assert DistributeShapes().execute(tctx, indices=["A", "B", "C"], axis="horizontal")["status"] == "ok"
+    reloaded2, path2 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects2 = _writer_frame_rects_by_name(reloaded2)
+        _assert_horizontal_connector_touches(rects2, c1["name"], "A", "B", label="DOCX after align+distribute")
+        _assert_horizontal_connector_touches(rects2, c2["name"], "B", "C", label="DOCX after align+distribute")
+    finally:
+        TestingFactory.close_doc(reloaded2)
+        if os.path.exists(path2):
+            os.unlink(path2)
+
+    # Partial failure in shape_upsert_many: earlier edit remains and its connector still updates in .docx.
+    batch_res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "edit", "name": "B", "x": 6500, "y": 8000},
+            {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+        ],
+    )
+    assert batch_res["status"] == "error", batch_res
+    reloaded3, path3 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects3 = _writer_frame_rects_by_name(reloaded3)
+        _assert_horizontal_connector_touches(rects3, c1["name"], "A", "B", label="DOCX after partial shape_upsert_many")
+        _assert_horizontal_connector_touches(rects3, c2["name"], "B", "C", label="DOCX after partial shape_upsert_many")
+    finally:
+        TestingFactory.close_doc(reloaded3)
+        if os.path.exists(path3):
+            os.unlink(path3)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes, CreateDiagram
+
+    # Add a second page so user-anchored page-2 shapes can be tested in the same document.
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    text.insertString(cur, "Page 2", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    # Stacked pair: vertical exit is right live and after .odt (LibreOffice's .docx export turns vertical exits sideways).
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackTop", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1000, y=5500, width=3000, height=1500)["status"] == "ok"
+    stack_conn = connect.execute(tctx, start="StackTop", end="StackBot", line_end="arrow")
+    assert stack_conn["status"] == "ok", stack_conn
+
+    # Vertical-flow diagram: live and .odt touch both shapes.
+    vdiag = CreateDiagram().execute(
+        tctx,
+        layout="vertical_flow",
+        nodes=[
+            {"id": "v1", "text": "V1"},
+            {"id": "v2", "text": "V2"},
+            {"id": "v3", "text": "V3"},
+        ],
+        connections=[
+            {"from": "v1", "to": "v2", "line_end": "arrow"},
+            {"from": "v2", "to": "v3", "line_end": "arrow"},
+        ],
+    )
+    assert vdiag["status"] == "ok", vdiag
+    v_nodes = [n["name"] for n in vdiag["nodes"]]
+    dp = doc.getDrawPage()
+    v_conns = [str(dp.getByIndex(c["index"]).getName()) for c in vdiag["connections"]]
+
+    # Page-2 shapes: connector inherits AnchorPageNo == 2 from its start shape.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Left", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Right", x=7000, y=1500, width=3000, height=1500)["status"] == "ok"
+    by_name = {str(dp.getByIndex(i).getName()): dp.getByIndex(i) for i in range(dp.getCount())}
+    by_name["P2Left"].setPropertyValue("AnchorPageNo", 2)
+    by_name["P2Right"].setPropertyValue("AnchorPageNo", 2)
+    p2_conn = connect.execute(tctx, start="P2Left", end="P2Right", line_end="arrow")
+    assert p2_conn["status"] == "ok", p2_conn
+    p2_conn_shape = dp.getByIndex(p2_conn["index"])
+    assert p2_conn_shape.getPropertyValue("AnchorPageNo") == 2
+
+    def _check_live_and_odt(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_vertical_connector_touches(rects, stack_conn["name"], "StackTop", "StackBot", label=f"{tag} stacked")
+        _assert_vertical_connector_touches(rects, v_conns[0], v_nodes[0], v_nodes[1], label=f"{tag} vflow v1->v2")
+        _assert_vertical_connector_touches(rects, v_conns[1], v_nodes[1], v_nodes[2], label=f"{tag} vflow v2->v3")
+        _assert_horizontal_connector_touches(rects, p2_conn["name"], "P2Left", "P2Right", label=f"{tag} page2")
+
+    _check_live_and_odt(doc, "LIVE")
+
+    odt_doc, odt_path = _roundtrip_writer(ctx, doc, ".odt", "writer8")
+    try:
+        _check_live_and_odt(odt_doc, "ODT")
+    finally:
+        TestingFactory.close_doc(odt_doc)
+        if os.path.exists(odt_path):
+            os.unlink(odt_path)
+
+    docx_doc, docx_path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects_docx = _writer_frame_rects_by_name(docx_doc)
+        _assert_horizontal_connector_touches(rects_docx, p2_conn["name"], "P2Left", "P2Right", label="DOCX page2")
+    finally:
+        TestingFactory.close_doc(docx_doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+def _setup_writer_grouped_connector(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G1", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G2", x=1000, y=9000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="T", x=9000, y=5500, width=2000, height=1500)["status"] == "ok"
+    grp = GroupShapes().execute(tctx, indices=["G1", "G2"], name="Grp")
+    assert grp["status"] == "ok", grp
+    conn = ConnectShapes().execute(tctx, start="G1", end="T", line_end="arrow")
+    assert conn["status"] == "ok", conn
+    return tctx, conn["name"]
+
+
+def _assert_docx_rect_matches_live(ctx, doc, name, *, tol=50):
+    live = _writer_frame_rects_by_name(doc)[name]
+    reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        docx = _writer_frame_rects_by_name(reloaded)[name]
+    finally:
+        TestingFactory.close_doc(reloaded)
+        if os.path.exists(path):
+            os.unlink(path)
+    for axis, live_v, docx_v in zip(("X", "Y", "Width", "Height"), live, docx):
+        assert abs(docx_v - live_v) <= tol, f"{name} {axis}: docx={docx} live={live}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_edit_grouped_child_resyncs_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[{"action": "edit", "name": "G1", "x": 4500, "y": 8500}],
+    )
+    assert res["status"] == "ok", res
+    edited_index = res["shapes"][0]["index"]
+    assert isinstance(edited_index, str) and "." in edited_index, res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_move_group_resyncs_member_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShape().execute(tctx, action="edit", name="Grp", x=4500, y=8500)
+    assert res["status"] == "ok", res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_docx_roundtrip_matches_live_uno(ctx, doc):
+    _setup_writer_grouped_connector(ctx, doc)
+    _assert_docx_rect_matches_live(ctx, doc, "Grp")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_diagram_sync_error_rolls_back_shapes_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = CreateDiagram().execute_safe(
+            tctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b", "line_end": "arrow"}],
+        )
+    assert res["status"] == "error", res
+    assert doc.getDrawPage().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_sync_error_preserves_item_failure_details_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=5000, y=5500, width=2000, height=1500)["status"] == "ok"
+    conn = ConnectShapes().execute(tctx, start="A", end="B", line_end="arrow")
+    assert conn["status"] == "ok", conn
+
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = UpsertShapesMany().execute_safe(
+            tctx,
+            shapes=[
+                {"action": "edit", "name": "B", "x": 6500, "y": 7000},
+                {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+            ],
+        )
+    assert res["status"] == "error", res
+    assert res["details"]["item"] == 1, res
+    assert res["details"]["applied_edits"] == ["B"], res
