@@ -482,23 +482,37 @@ def _edited_cell_els(
         if idx == cell_pos:
             if b_cell[:2] != a_cell[:2]:
                 return None
-        elif b_cell != a_cell and not _is_recalculated_cell(b_cell, a_cell):
+        elif b_cell != a_cell and not (b_cell[0] == a_cell[0] and _is_recalculated_cell(b_cell[1:], a_cell[1:])):
             return None
     return a_cells[cell_pos][2]
 
 
-def _is_formula_cell(cell: tuple[str, dict[str, Any], list[dict[str, Any]]]) -> bool:
-    return cell[1].get("ctype") == "FORMULA"
+def _is_formula_cell(props: Mapping[str, Any]) -> bool:
+    return props.get("ctype") == "FORMULA"
 
 
 def _is_recalculated_cell(before: tuple[Any, ...], after: tuple[Any, ...]) -> bool:
-    """True when only the shown value of a formula cell changed: a total follows the cells an edit writes."""
-    if not _is_formula_cell(before) or before[:2] != after[:2] or len(before[2]) != len(after[2]):
+    """True when only the shown value of a formula cell changed: a total follows the cells an edit writes.
+
+    *before* and *after* are ``(properties, elements)`` of one cell.
+    """
+    before_props, before_els = before
+    after_props, after_els = after
+    if not _is_formula_cell(before_props) or before_props != after_props or len(before_els) != len(after_els):
         return False
     return all(
         _para_unchanged_except(b, a, frozenset({"text", "runs"}))
         and [run[:-1] for run in b["runs"]] == [run[:-1] for run in a["runs"]]
-        for b, a in zip(before[2], after[2], strict=True)
+        for b, a in zip(before_els, after_els, strict=True)
+    )
+
+
+def _same_kept_cells(expected: Sequence[Sequence[_GridCell]], grid: Sequence[Sequence[_GridCell]]) -> bool:
+    """True when *grid* holds the *expected* cells; a total may follow the row or column that was deleted."""
+    return [len(row) for row in grid] == [len(row) for row in expected] and all(
+        a == b or _is_recalculated_cell(b, a)
+        for expected_row, row in zip(expected, grid, strict=True)
+        for b, a in zip(expected_row, row, strict=True)
     )
 
 
@@ -1055,7 +1069,7 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
         b_props = before["body"][table_idx]["row_props"]
         a_props = after["body"][table_idx]["row_props"]
         return (
-            a_grid == b_grid[:row_idx] + b_grid[row_idx + 1 :]
+            _same_kept_cells(b_grid[:row_idx] + b_grid[row_idx + 1 :], a_grid)
             and a_props == b_props[:row_idx] + b_props[row_idx + 1 :]
         )
 
@@ -1110,7 +1124,7 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
         b_grid, a_grid = grids
         if len(a_grid) != len(b_grid):
             return False
-        return all(a_row == b_row[:col_idx] + b_row[col_idx + 1 :] for b_row, a_row in zip(b_grid, a_grid))
+        return _same_kept_cells([row[:col_idx] + row[col_idx + 1 :] for row in b_grid], a_grid)
 
     return Call(
         args={"action": "delete", "axis": "column", "name": table_block["table_name"], "index": col_idx},
@@ -1124,7 +1138,7 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
     for table_idx, table_block in _body_tables(view):
         for cell_pos, cell in enumerate(table_block["cells"]):
             # A nested table takes the place of the formula that works out the cell's value.
-            if any("cells" in el for el in cell[2]) or _is_formula_cell(cell):
+            if any("cells" in el for el in cell[2]) or _is_formula_cell(cell[1]):
                 continue
             choices.append((table_idx, table_block, cell_pos, cell[0]))
     if not choices:
@@ -1400,15 +1414,24 @@ def _keeps_or_recolours(
     before_runs: Sequence[tuple[Any, ...]],
     after_runs: Sequence[tuple[Any, ...]],
     recoloured: Callable[[Sequence[tuple[Any, ...]]], list[tuple[Any, ...]]],
+    own_color: frozenset[int],
 ) -> bool:
-    """True when every character of *after_runs* looks as before or as *recoloured* paints it."""
+    """True when *after_runs* look as *recoloured* paints them, or as before at the *own_color* text offsets."""
 
     def characters(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
         return [(run[0], run[1], char) if run[0] == "text" else run for run in runs for char in (run[2] if run[0] == "text" else " ")]
 
     before, after = characters(before_runs), characters(after_runs)
     new = characters(recoloured(before_runs))
-    return len(after) == len(before) and all(a in (b, n) for a, b, n in zip(after, before, new, strict=True))
+    if len(after) != len(before):
+        return False
+    offset = 0
+    for a, b, n in zip(after, before, new, strict=True):
+        is_text = b[0] == "text"
+        if a != n and not (a == b and is_text and offset in own_color):
+            return False
+        offset += is_text
+    return True
 
 
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -1449,7 +1472,7 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
         return _merge_text_runs(out)
 
     # Text with a colour of its own keeps it, even when it equals the style's old one.
-    own_color = view["own_color_blocks"]()
+    own_color = view["own_color_chars"]()
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
@@ -1466,8 +1489,8 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             after_para = after["body"][idx]
             if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
                 return False
-            if after_para["runs"] != recoloured(before_para["runs"]) and not (
-                idx in own_color and _keeps_or_recolours(before_para["runs"], after_para["runs"], recoloured)
+            if after_para["runs"] != recoloured(before_para["runs"]) and not _keeps_or_recolours(
+                before_para["runs"], after_para["runs"], recoloured, own_color.get(idx, frozenset())
             ):
                 return False
         return True

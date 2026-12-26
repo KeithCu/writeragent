@@ -260,6 +260,8 @@ def check_edits(
     undo_broken = False
     last_edit_action = ""
     skip_formats: set[str] = set()
+    # Asked of the unedited document: an edit can delete what breaks Undo while Undo stays broken.
+    can_undo = app.can_undo(doc)
 
     for action in actions:
         rng = edit_rng(seed, action.name, uses[action.name])
@@ -393,7 +395,7 @@ def check_edits(
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
-        if not app.can_undo(doc):
+        if not can_undo:
             if end_snapshot is not None:
                 end_snapshot.append(current)
         elif not undo_broken and undo_actions:

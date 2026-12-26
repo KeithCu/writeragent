@@ -108,7 +108,7 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
         "header_table_kinds": {},
         "first_page_style": "Standard",
         "parts": parts,
-        "own_color_blocks": frozenset,
+        "own_color_chars": dict,
         "before_without_cells": lambda _table_name, _cell_names: None,
         "before_without_header_bookmarks": lambda _style: None,
     }
@@ -1236,14 +1236,43 @@ def test_formula_cells_are_recalculated_and_take_no_nested_table() -> None:
 
 def test_themed_style_update_lets_text_with_its_own_color_keep_it() -> None:
     doc = _themed_heading_doc()
-    doc["own_color_blocks"] = lambda: frozenset({0})
+    # Only "linked" (offsets 8-14) has a colour of its own, here the same one the style had.
+    doc["own_color_chars"] = lambda: {0: frozenset(range(8, 15))}
+    themed = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    doc["body"][0]["runs"][1] = ("text", themed, "linked ")
     call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
     assert call is not None
 
     kept = copy.deepcopy(doc)
     kept["parts"]["styles"]["ParagraphStyles"]["Heading 1"].update(CharColor=0xC00000, CharColorTheme=-1)
+    assert not call.landed(doc, kept), "the text without its own colour must take the new one"
+    kept["body"][0]["runs"][0] = ("text", (("CharColor", 0xC00000),), "Charter ")
     assert call.landed(doc, kept)
 
     other_change = copy.deepcopy(kept)
-    other_change["body"][0]["runs"][0] = ("text", (("CharColor", 0x123456),), "Charter ")
+    other_change["body"][0]["runs"][1] = ("text", (("CharColor", 0x123456),), "linked ")
     assert not call.landed(doc, other_change)
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_deleting_a_band_lets_its_total_follow(axis: str) -> None:
+    names = ("A1", "A2", "A3") if axis == "row" else ("A1", "B1", "C1")
+    formula = {names[2]: {"ctype": "FORMULA"}}
+    shape = (3, 1) if axis == "row" else (1, 3)
+    doc = _snap([_table("T1", *shape, [(n, [_para(t)]) for n, t in zip(names, ("1", "2", "3"))], cell_props=formula)])
+    name = f"delete a {axis}"
+    call = next(
+        call
+        for seed in range(30)
+        if (call := ACTIONS_BY_NAME[name].make(doc, random.Random(seed))) is not None and call.args["index"] == 0
+    )
+
+    def after(first: str, total: str) -> dict[str, Any]:
+        kept = names[:2]
+        cells = [(kept[0], [_para(first)]), (kept[1], [_para(total)])]
+        props = {kept[1]: {"ctype": "FORMULA"}}
+        table = _table("T1", *((2, 1) if axis == "row" else (1, 2)), cells, cell_props=props)
+        return _snap([table])
+
+    assert call.landed(doc, after("2", "2"))
+    assert not call.landed(doc, after("9", "2"))

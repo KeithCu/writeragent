@@ -697,8 +697,10 @@ def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> Non
     for can_undo, expected in ((True, ["undo"]), (False, [])):
         doc = _FakeDoc(["a", "b"])
         end: list[list[str]] = []
-        app = replace(_make_fake_app(), can_undo=lambda _doc, can=can_undo: can)
+        asked: list[list[str]] = []
+        app = replace(_make_fake_app(), can_undo=lambda d, can=can_undo: asked.append(list(d.lines)) is None and can)
         with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
             failures = check_edits(None, doc, app, [_edit_line_action(0, "x")], end_snapshot=end)
         assert [f.check for f in failures] == expected
         assert end == [doc.lines]
+        assert asked == [["a", "b"]], "asked once, of the unedited document"

@@ -575,6 +575,9 @@ def _build_shape_dict(
     }
     if raw_idx is not None:
         entry["page_index"] = raw_idx
+    # The .pptx exporter picks automatic text's color from FillColor under every fill style but NONE.
+    if fill is not None and fill["style"] != "NONE":
+        entry["dark_fill"] = _is_dark_color(_plain(prop_map["FillColor"]))
 
     if short_type == "GroupShape":
         entry["children"] = [_build_shape_dict(child, flat_shapes, is_master=is_master) for child in child_nodes]
@@ -751,7 +754,8 @@ UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True, table_size_tol=2)
 
 
 def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in shape.items() if k != "page_index"}
+    # ``dark_fill`` follows the fill; only ``_as_written_to_pptx`` reads it.
+    out = {k: v for k, v in shape.items() if k not in ("page_index", "dark_fill")}
     if "children" in out:
         out["children"] = [_strip_shape_index(c) for c in out["children"]]
     return out
@@ -814,6 +818,8 @@ def _shape_diff_with_fields(
     table_cell: tuple[int, int] | None,
     label: str,
 ) -> list[str]:
+    if "fill" in allowed_fields:
+        allowed_fields = allowed_fields | {"dark_fill"}
     b_cmp = {k: v for k, v in before_s.items() if k not in allowed_fields}
     a_cmp = {k: v for k, v in after_s.items() if k not in allowed_fields}
     if table_cell is not None and "table" in before_s and "table" in after_s:
@@ -1506,14 +1512,17 @@ def _match_slides(
 
 
 def _is_dark_color(color: int) -> bool:
-    """LibreOffice's ``Color::IsDark`` (tools/source/generic/color.cxx) for a fill color other than the default."""
+    """LibreOffice's ``Color::IsDark`` (tools/source/generic/color.cxx)."""
+    if color == 0x729FCF:  # COL_DEFAULT_SHAPE_FILLING is judged by its plain luminance.
+        return ((color & 0xFF) * 29 + ((color >> 8) & 0xFF) * 151 + ((color >> 16) & 0xFF) * 76) >> 8 <= 62
 
     def linear(channel: int) -> float:
         value = channel / 255
         return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
     red, green, blue = (linear((color >> shift) & 0xFF) for shift in (16, 8, 0))
-    return round(255 * (0.2126 * red + 0.7152 * green + 0.0722 * blue)) <= 87
+    # ``GetWCAGLuminance`` returns a byte, so the fraction is cut off.
+    return int(255 * (0.2126 * red + 0.7152 * green + 0.0722 * blue)) <= 87
 
 
 def _resolve_auto_text(value: Any, color: int) -> Any:
@@ -1535,14 +1544,16 @@ def _as_written_to_pptx(slide: dict[str, Any]) -> dict[str, Any]:
     PowerPoint has no automatic color, so the exporter writes white on a dark fill or page and
     black otherwise (``DrawingML::WriteRunProperties``, oox/source/export/drawingml.cxx).
     """
-    shapes = []
-    for shape in slide["shapes"]:
-        fill = shape.get("fill")
-        dark = slide["dark_background"]
-        if fill and "color" in fill:
-            dark = _is_dark_color(fill["color"])
-        shapes.append(_resolve_auto_text(shape, 0xFFFFFF if dark else 0))
-    return {**slide, "shapes": shapes}
+
+    def written(shape: dict[str, Any]) -> dict[str, Any]:
+        color = 0xFFFFFF if shape.get("dark_fill", slide["dark_background"]) else 0
+        # A group's children each have their own fill.
+        return {
+            key: [written(child) for child in value] if key == "children" else _resolve_auto_text(value, color)
+            for key, value in shape.items()
+        }
+
+    return {**slide, "shapes": [written(shape) for shape in slide["shapes"]]}
 
 
 def impress_save_differences(

@@ -10,11 +10,14 @@ import copy
 import random
 from typing import Any
 
+import pytest
+
 from tests.edit_checks.impress import (
     NO_CHANGE,
     SHAPE_TEXT_COLOR,
     UNDO_VIEW_ONLY,
     ImpressSnap,
+    _is_dark_color,
     impress_differences,
     impress_save_differences,
 )
@@ -380,3 +383,34 @@ def test_impress_save_pptx_writes_automatic_text_color_as_shown_on_a_dark_backgr
     assert saved_as(0xFFFFFF) == []
     assert saved_as(0xFF0000) != []
     assert saved_as(0) != []
+
+
+@pytest.mark.parametrize(
+    ("color", "dark"),
+    [(0x729FCF, False), (0x000000, True), (0xFFFFFF, False), (0x00A8F3, True)],  # 0x00A8F3: luminance 87.9
+)
+def test_is_dark_color_follows_libreoffice(color: int, dark: bool) -> None:
+    assert _is_dark_color(color) is dark
+
+
+@pytest.mark.parametrize("kind", ["group", "gradient"])
+def test_impress_save_pptx_takes_automatic_text_color_from_each_shapes_own_fill(kind: str) -> None:
+    """On a dark page, a light box keeps black text, whether it sits in a group or has a gradient fill."""
+
+    def deck(color: int, *, dark: bool) -> ImpressSnap:
+        box = _shape("Box", text="Results", fill_color=0xEEEEEE)
+        box["text"][0]["runs"] = [("Results", (("CharColor", color),))]
+        box["dark_fill"] = False
+        if kind == "gradient":
+            box["fill"] = {"style": "GRADIENT", "gradient": "Blue Touch", "transparency": 0}
+            shape = box
+        else:
+            shape = {**_shape("Group"), "type": "GroupShape", "fill": None, "children": [box]}
+        return _snap([{**_slide("One", shapes=[shape]), "dark_background": dark}])
+
+    def saved_as(color: int) -> list[str]:
+        open_0, open_1 = deck(-1, dark=False), deck(-1, dark=True)
+        return impress_save_differences([open_0, open_1], _pptx(deck(0, dark=False)), _pptx(deck(color, dark=True)))
+
+    assert saved_as(0) == []
+    assert saved_as(0xFFFFFF) != []

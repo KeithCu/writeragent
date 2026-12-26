@@ -97,6 +97,10 @@ def _table_with_anchors(doc: Any) -> None:
     for name in table.getCellNames():
         cell = table.getCellByName(name)
         _anchor_everything(doc, cell, cell.getEnd(), name)
+    note = doc.getFootnotes().getByIndex(0)
+    inner = doc.createInstance("com.sun.star.text.Bookmark")
+    inner.setName("mark_in_note")
+    note.insertTextContent(note.getEnd(), inner, False)
     cell = table.getCellByName("A1")
     picture = doc.createInstance("com.sun.star.text.TextGraphicObject")
     picture.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
@@ -163,11 +167,14 @@ def test_header_table_allows_the_bookmark_on_the_replaced_text_uno(ctx: Any) -> 
 @native_test(timeout=180)
 def test_snapshot_marks_a_docx_contents_title_uno(ctx: Any) -> None:
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
-        build(doc, Recipe("toc", (Part("heading", "body", {"text": "Alder"}), Part("toc", "body"), Part("paragraph", "body"))))
+        parts = (Part("heading", "body", {"text": "Alder"}), Part("toc", "body"), Part("section", "body"), Part("paragraph", "body"))
+        build(doc, Recipe("toc", parts))
         with reloaded_as_docx(ctx, doc) as reloaded:
             snap = writer_snapshot(reloaded)
             index_texts = [b["text"] for b, section in zip(snap["body"], snap["body_sections"]) if section == "<index>"]
             assert len(index_texts) == 2, list(zip(snap["body_sections"], snap["body"]))
+            # A section outside the index keeps its own name.
+            assert [s for s in snap["body_sections"] if s not in (None, "<index>")], snap["body_sections"]
 
 
 @native_test(timeout=120)
@@ -194,7 +201,7 @@ def test_snapshot_ignores_a_page_number_in_marked_text_uno(ctx: Any) -> None:
 
 
 @native_test(timeout=120)
-def test_own_color_blocks_uno(ctx: Any) -> None:
+def test_own_color_chars_uno(ctx: Any) -> None:
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         seed_styled_body(doc, [("Heading 1", "plain"), ("Heading 1", "whole paragraph"), ("Heading 1", "one word")])
         paras = body_paragraphs(doc.getText())
@@ -202,4 +209,4 @@ def test_own_color_blocks_uno(ctx: Any) -> None:
         word = select_phrase(doc.getText(), paras[2], "one")
         word.setPropertyValue("CharColor", 0x123456)
         view = writer_prepare_view(ctx, doc, writer_snapshot(doc))
-        assert view["own_color_blocks"]() == {1, 2}
+        assert view["own_color_chars"]() == {1: frozenset(range(len("whole paragraph"))), 2: frozenset(range(3))}

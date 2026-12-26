@@ -16,6 +16,7 @@ import pytest
 from tests.edit_checks.writer import (
     EMPTY_ANCHORS,
     EMPTY_DOC_OBJECTS,
+    _anchored_in_cells,
     _mask_field_results,
     heading_style_differences,
     normalise_raw_snapshot,
@@ -25,7 +26,7 @@ from tests.edit_checks.writer import (
     writer_save_differences,
 )
 from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, Allowed
-from tests.writer.roundtrip import CHART_CLSID, is_range_anchor, visible
+from tests.writer.roundtrip import CHART_CLSID, SnapshotParts, is_range_anchor, visible
 
 
 def _para(
@@ -402,7 +403,11 @@ def test_save_matches_converted_page_styles_by_content() -> None:
 
     def pages(first: str, second: str) -> dict[str, Any]:
         snap = _with_header_props(_snap([_para("One."), _para("Two.", break_type="PAGE_BEFORE", page_desc=first)]))
-        snap["parts"]["page"]["styles"] = {first: {"LeftMargin": 1000}, second: {"LeftMargin": 3000}}
+        # A page style follows itself by default.
+        snap["parts"]["page"]["styles"] = {
+            first: {"LeftMargin": 1000, "FollowStyle": first},
+            second: {"LeftMargin": 3000, "FollowStyle": second},
+        }
         return snap
 
     open_0 = pages("Converted1", "Converted2")
@@ -486,3 +491,46 @@ def test_a_bookmark_without_a_text_is_a_point() -> None:
     anchor.getText.return_value = MagicMock()
     anchor.getText.return_value.createTextCursorByRange.return_value.isCollapsed.return_value = False
     assert is_range_anchor(anchor) is True
+
+
+def test_mask_field_results_takes_the_characters_where_the_mark_starts() -> None:
+    def number_marked(number: str) -> str:
+        runs = [("text", (), "Big page "), ("Bookmark", "", True, False), ("TextField", ("PageNumber",), number, ())]
+        return _mask_field_results(number, [{"runs": runs}])
+
+    assert number_marked("B") == number_marked("C")
+
+    def plain_marked(number: str) -> str:
+        runs = [
+            ("text", (), "Page "),
+            ("TextField", ("PageNumber",), number, ()),
+            ("text", (), ", item "),
+            ("Annotation", "Ada", "note", False, False),
+            ("text", (), "1"),
+        ]
+        return _mask_field_results("1", [{"runs": runs}])
+
+    assert plain_marked("1") == plain_marked("2") == "1"
+
+
+def test_cells_leave_out_keeps_page_anchored_objects_and_takes_footnote_contents() -> None:
+    doc = MagicMock()
+    table = doc.getTextTables.return_value.getByName.return_value
+    table.getName.return_value = "T1"
+    table.getCellByName.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+    inside = _anchored_in_cells(doc, "T1", ["A1"])
+    assert inside(None, SnapshotParts()) is False
+
+    in_cell = MagicMock()
+    text = in_cell.getText.return_value
+    text.getImplementationName.return_value = "SwXCell"
+    cursor = text.createTextCursorByRange.return_value
+    cursor.getPropertyValue.side_effect = lambda name: MagicMock(
+        getName=lambda: "T1", getPropertyValue=lambda _cell_name: "A1"
+    )
+    in_note = MagicMock()
+    in_note.getText.return_value.getImplementationName.return_value = "SwXFootnote"
+    in_note.getText.return_value.getAnchor.return_value = in_cell
+    assert inside(in_note, SnapshotParts()) is True
+    in_note.getText.return_value.getAnchor.return_value = None
+    assert inside(in_note, SnapshotParts()) is False

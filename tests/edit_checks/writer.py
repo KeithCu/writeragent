@@ -260,35 +260,46 @@ def _mask_field_results(marked: str, blocks: Sequence[dict[str, Any]]) -> str:
 
     A page number follows the layout, so the covered text changes when its paragraph moves to another page.
     """
-    with_fields = [p for p in _paragraphs_in(blocks) if any(
-        r[0] == "TextField" and _is_dynamic_field(r[1], r[3]) for r in p["runs"]
-    )]
-    if not with_fields:
+    paragraphs: list[tuple[str, set[int], list[tuple[int, int, str]]]] = []
+    for para in _paragraphs_in(blocks):
+        shown = ""
+        # Where a range bookmark or comment starts in *shown*.
+        starts: set[int] = set()
+        fields: list[tuple[int, int, str]] = []
+        for run in para["runs"]:
+            if run[0] == "text":
+                shown += run[2]
+            elif run[0] == "Footnote":
+                shown += run[1]
+            elif run[0] == "Annotation" or (run[0] == "Bookmark" and run[2]):
+                starts.add(len(shown))
+            elif run[0] == "TextField":
+                if _is_dynamic_field(run[1], run[3]):
+                    fields.append((len(shown), len(shown) + len(run[2]), f"\x00field:{','.join(run[1])}\x00"))
+                shown += run[2]
+        paragraphs.append((shown, starts, fields))
+    if not any(fields for _shown, _starts, fields in paragraphs):
         return marked
     lines = marked.split("\n")
     for idx, line in enumerate(lines):
-        for para in with_fields:
-            shown = ""
-            fields: list[tuple[int, int, str]] = []
-            for run in para["runs"]:
-                if run[0] == "text":
-                    shown += run[2]
-                elif run[0] == "Footnote":
-                    shown += run[1]
-                elif run[0] == "TextField":
-                    if _is_dynamic_field(run[1], run[3]):
-                        fields.append((len(shown), len(shown) + len(run[2]), f"\x00field:{','.join(run[1])}\x00"))
-                    shown += run[2]
-            start = shown.find(line) if line else -1
-            if start < 0:
-                continue
-            end = start + len(line)
-            # From the right, so the positions of the fields still to replace do not move.
-            for lo, hi, marker in reversed(fields):
-                if lo < end and hi > start:
-                    line = line[: max(lo - start, 0)] + marker + line[hi - start :]
-            lines[idx] = line
-            break
+        if not line:
+            continue
+        hits = [
+            # The same characters can occur twice: the mark's are those where it starts, and every
+            # later line of it starts its paragraph.
+            (match.start() not in (starts if idx == 0 else {0}), not fields, match.start(), fields)
+            for shown, starts, fields in paragraphs
+            for match in re.finditer(f"(?={re.escape(line)})", shown)
+        ]
+        if not hits:
+            continue
+        _elsewhere, _plain, start, fields = min(hits, key=lambda hit: hit[:2])
+        end = start + len(line)
+        # From the right, so the positions of the fields still to replace do not move.
+        for lo, hi, marker in reversed(fields):
+            if lo < end and hi > start:
+                line = line[: max(lo - start, 0)] + marker + line[hi - start :]
+        lines[idx] = line
     return "\n".join(lines)
 
 
@@ -879,6 +890,9 @@ def _anchored_in_cells(doc: Any, table_name: str, cell_names: Sequence[str]) -> 
     add(doc.getTextTables().getByName(table_name), cell_names)
 
     def inside(anchor: Any, parts: SnapshotParts) -> bool:
+        # An object anchored to a page has no anchor range (``SwXFrame::getSwAnchor``, unoframe.cxx).
+        if anchor is None:
+            return False
         text = anchor.getText()
         if text is None:
             return False
@@ -890,6 +904,8 @@ def _anchored_in_cells(doc: Any, table_name: str, cell_names: Sequence[str]) -> 
         if impl == "SwXTextFrame":
             frame = text.createTextCursorByRange(anchor.getStart()).getPropertyValue("TextFrame")
             return frame is not None and inside(frame.getAnchor(), parts)
+        if impl == "SwXFootnote":  # Footnote and endnote texts; the note goes where its anchor goes.
+            return inside(text.getAnchor(), parts)
         return False
 
     return inside
@@ -921,19 +937,28 @@ def writer_snapshot(doc: Any, drop: _Drop | None = None) -> WriterSnap:
     )
 
 
-def _own_color_blocks(doc: Any) -> frozenset[int]:
-    """Body block indexes of paragraphs holding text whose colour does not come from the paragraph style."""
-    out: set[int] = set()
+def _own_color_chars(doc: Any) -> dict[int, frozenset[int]]:
+    """Per body block index, the offsets into its plain text whose colour does not come from the paragraph style.
+
+    Offsets count the characters of ``Text`` portions only, as the snapshot's ``text`` runs do.
+    """
+    out: dict[int, frozenset[int]] = {}
     for idx, el in enumerate(body_elements(doc.getText())):
         if not el.supportsService("com.sun.star.text.Paragraph"):
             continue
-        if el.getPropertyState("CharColor").value == "DIRECT_VALUE" or any(
-            portion.getPropertyState("CharColor").value == "DIRECT_VALUE" or portion.getPropertyValue("CharStyleName")
-            for portion in iter_elements(el.createEnumeration())
-            if portion.getString()
-        ):
-            out.add(idx)
-    return frozenset(out)
+        whole = el.getPropertyState("CharColor").value == "DIRECT_VALUE"
+        own: set[int] = set()
+        offset = 0
+        for portion in iter_elements(el.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text":
+                continue
+            end = offset + len(portion.getString())
+            if whole or portion.getPropertyState("CharColor").value == "DIRECT_VALUE" or portion.getPropertyValue("CharStyleName"):
+                own.update(range(offset, end))
+            offset = end
+        if own:
+            out[idx] = frozenset(own)
+    return out
 
 
 def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
@@ -951,7 +976,7 @@ def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
 
     view = dict(snap)
     view["get_content"] = _get_content
-    view["own_color_blocks"] = lambda: _own_color_blocks(doc)
+    view["own_color_chars"] = lambda: _own_color_chars(doc)
     view["before_without_cells"] = lambda table_name, cell_names: writer_snapshot(
         doc, _anchored_in_cells(doc, table_name, cell_names)
     )
@@ -1596,6 +1621,10 @@ def _renumbered_page_styles(initial: WriterSnap, final: WriterSnap) -> WriterSna
     def name_of(style: Any) -> Any:
         return renames.get(style, style)
 
+    def followed(props: dict[str, Any]) -> dict[str, Any]:
+        # A page style follows itself unless told otherwise, so the name is inside its properties too.
+        return {**props, "FollowStyle": name_of(props["FollowStyle"])} if "FollowStyle" in props else props
+
     def by_region(entries: Mapping[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key, value in entries.items():
@@ -1607,7 +1636,7 @@ def _renumbered_page_styles(initial: WriterSnap, final: WriterSnap) -> WriterSna
     page = parts["page"]
     parts["page"] = {
         "first": (name_of(page["first"][0]), page["first"][1]),
-        "styles": {name_of(s): props for s, props in page["styles"].items()},
+        "styles": {name_of(s): followed(props) for s, props in page["styles"].items()},
     }
     for name in ("header", "footer"):
         parts[name] = {key: by_region(value) for key, value in parts[name].items()}
@@ -2252,7 +2281,7 @@ def sample_writer_snapshot() -> WriterSnap:
         "header_table_kinds": {},
         "first_page_style": "Standard",
         "get_content": lambda: {"status": "ok", "content": content_html},
-        "own_color_blocks": frozenset,
+        "own_color_chars": dict,
         "before_without_cells": lambda _table_name, _cell_names: None,
         "before_without_header_bookmarks": lambda _style: None,
         "parts": {
