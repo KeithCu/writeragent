@@ -4923,7 +4923,7 @@ def test_table_insert_above_total_notes_range_excludes_new_row_uno(ctx, doc):
     assert tbl.getCellByName("B6").getFormula() == "sum <B2:B4>"
     assert tbl.getCellByName("B6").getString() == "60"
     warnings = " ".join(res.get("warnings") or [])
-    assert "B6" in warnings and "B2:B4" in warnings and "5" in warnings, res
+    assert "B6" in warnings and "B2:B4" in warnings and "new row 5" in warnings, res
 
 
 def _merge_cells(table, first: str, last: str) -> None:
@@ -5014,6 +5014,17 @@ def _field_weight(cell) -> float:
         for por in iter_elements(para.createEnumeration()):
             if por.TextPortionType == "TextField":
                 return float(por.getPropertyValue("CharWeight"))
+    raise AssertionError("no field in cell %r" % cell.getString())
+
+
+def _word_formula_content(cell) -> str:
+    """Content of the TableFormula field in *cell*."""
+    for para in iter_elements(cell.createEnumeration()):
+        if not hasattr(para, "createEnumeration"):
+            continue
+        for por in iter_elements(para.createEnumeration()):
+            if por.TextPortionType == "TextField":
+                return str(por.TextField.Content)
     raise AssertionError("no field in cell %r" % cell.getString())
 
 
@@ -5340,6 +5351,52 @@ def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
     finally:
         TestingFactory.close_doc(heading)
 
+    labeled = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "USD 1,200.00"],
+            ["b", "USD 300.50"],
+            ["c", "USD 10.00"],
+            ["Total", _word_run("Total ") + _word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=labeled, ctx=ctx, env="native")
+        tbl = labeled.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "Total 0", tbl.getCellByName("B4").getString()
+        warnings = res.get("warnings") or []
+        assert len(warnings) == 1, res
+        assert "now 0" in warnings[0] and "$1,510.50" in warnings[0], res
+    finally:
+        TestingFactory.close_doc(labeled)
+
+    mixed = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["Total", _word_run("EUR ") + _word_field("=SUM(B2:B2)", "10") + _word_run(" net")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=mixed, ctx=ctx, env="native")
+        tbl = mixed.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B2").getString() == "EUR 0 net", tbl.getCellByName("B2").getString()
+        warnings = res.get("warnings") or []
+        assert len(warnings) == 1, res
+        assert "now 0" in warnings[0] and "error" not in warnings[0], res
+    finally:
+        TestingFactory.close_doc(mixed)
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -5357,7 +5414,7 @@ def test_table_insert_column_merged_header_notes_excluded_range_uno(ctx, doc):
     )
     assert res["status"] == "ok", res
     warnings = " ".join(res.get("warnings") or [])
-    assert "F2" in warnings, res
+    assert "F2" in warnings and "first cell" in warnings, res
 
 
 @native_test
@@ -5494,6 +5551,64 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         assert tbl.getCellByName("B3").getString() == "10", tbl.getCellByName("B3").getString()
     finally:
         TestingFactory.close_doc(only)
+
+    retyped = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=B2*2", "20")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=retyped, ctx=ctx, env="native")
+        tbl = retyped.getTextTables().getByIndex(0)
+        um = retyped.getUndoManager()
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        tbl.getCellByName("B4").setString("20 + x")
+        um.undo()
+        um.undo()
+        assert tbl.getCellByName("B5").getString() == "20", tbl.getCellByName("B5").getString()
+        assert "<B2>*2" in _word_formula_content(tbl.getCellByName("B5"))
+    finally:
+        TestingFactory.close_doc(retyped)
+
+    dropped = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=B2*2", "20")],
+            ["Note", "x"],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=dropped, ctx=ctx, env="native")
+        tbl = dropped.getTextTables().getByIndex(0)
+        um = dropped.getUndoManager()
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        gone = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=3
+        )
+        assert gone["status"] == "ok", gone
+        um.undo()
+        um.undo()
+        assert tbl.getCellByName("B5").getString() == "20", tbl.getCellByName("B5").getString()
+        assert "<B2>*2" in _word_formula_content(tbl.getCellByName("B5"))
+    finally:
+        TestingFactory.close_doc(dropped)
 
 
 @native_test
