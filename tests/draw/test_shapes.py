@@ -2865,3 +2865,78 @@ def test_upsert_create_records_undo_only_for_draw_documents(service, expect_acti
         assert shape.getPropertyValue("ZOrder") == 2
     else:
         um.addUndoAction.assert_not_called()
+
+
+def test_connect_shapes_writer_syncs_and_draw_stays_untouched():
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
+
+    for service, expect_writer in ((TEXT_DOCUMENT_SERVICE, True), (DRAW_DOCUMENT_SERVICE, False)):
+        s0, s1, conn = MagicMock(), MagicMock(), MagicMock()
+        conn.Name = ""
+        page = MagicMock()
+        page.getCount.return_value = 3
+        page.getByIndex.side_effect = lambda i, items=(s0, s1, conn): items[i]
+        doc = MagicMock()
+        doc.supportsService.side_effect = lambda s, target=service: s == target
+        doc.hasControllersLocked.return_value = False
+        doc.getUndoManager.return_value.isLocked.return_value = False
+        ctx = MagicMock(doc=doc, active_page_index=0)
+
+        with (
+            patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+            patch("plugin.draw.shapes.create_shape", return_value=conn),
+            patch("plugin.draw.shapes._try_writer_at_page_shape_finalize") as mock_fin,
+            patch("plugin.draw.shapes._sync_writer_connector") as mock_sync,
+            patch("plugin.draw.shapes._try_writer_invalidate_and_pump") as mock_inv,
+            patch("plugin.draw.shapes.ensure_shape_name", return_value="Shape3"),
+            patch("plugin.draw.shapes.flag_untracked"),
+        ):
+            bridge_cls.return_value.resolve_page.return_value = (page, 0)
+            res = ConnectShapes().execute(ctx, start=0, end=1)
+
+        assert res["status"] == "ok"
+        if expect_writer:
+            mock_fin.assert_called_once_with(conn, 0, 7)
+            mock_sync.assert_called_once_with(doc, conn, page_idx=0)
+            mock_inv.assert_called_once_with(doc)
+        else:
+            mock_fin.assert_not_called()
+            mock_sync.assert_not_called()
+            mock_inv.assert_not_called()
+
+
+def test_resync_writer_connectors_for_only_syncs_attached_connectors():
+    from plugin.draw.shapes import _resync_writer_connectors_for
+    from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+
+    moved, other, third = MagicMock(), MagicMock(), MagicMock()
+    moved.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    other.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    third.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+
+    attached_conn = MagicMock()
+    attached_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    attached_conn.getPropertyValue.side_effect = lambda p: moved if p == "StartShape" else other
+
+    unrelated_conn = MagicMock()
+    unrelated_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    unrelated_conn.getPropertyValue.side_effect = lambda p: other if p == "StartShape" else third
+
+    items = [moved, other, third, attached_conn, unrelated_conn]
+    page = MagicMock()
+    page.getCount.return_value = len(items)
+    page.getByIndex.side_effect = lambda i: items[i]
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == TEXT_DOCUMENT_SERVICE
+    doc.hasControllersLocked.return_value = False
+
+    with (
+        patch("plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b),
+        patch("plugin.draw.shapes._flush_writer_layout") as mock_flush,
+        patch("plugin.draw.shapes._sync_writer_connector") as mock_sync,
+    ):
+        _resync_writer_connectors_for(doc, page, [moved])
+
+    mock_flush.assert_called_once_with(doc)
+    mock_sync.assert_called_once_with(doc, attached_conn, flush=False)
