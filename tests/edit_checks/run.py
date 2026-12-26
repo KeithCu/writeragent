@@ -443,7 +443,7 @@ def _partition_contiguous(items: Sequence[_Job], workers: int) -> list[list[_Job
     return buckets
 
 
-def _reconcile_jobs(
+def reconcile_worker_results(
     jobs: Sequence[_Job],
     buckets: Sequence[Sequence[_Job]],
     worker_records: Sequence[Sequence[SequenceRecord]],
@@ -502,30 +502,6 @@ def _reconcile_jobs(
         if matches:
             ordered.append(matches.pop(0))
     return ordered
-
-
-def reconcile_worker_results(
-    sequences: Sequence[list[str]],
-    buckets: Sequence[Sequence[list[str]]],
-    worker_records: Sequence[Sequence[SequenceRecord]],
-    worker_rcs: Sequence[int],
-    *,
-    seed: int = 0,
-    app: str = DEFAULT_APP,
-    interrupted: bool = False,
-) -> list[SequenceRecord]:
-    """Assemble one record per planned sequence, marking dead-worker failures and unrun tails."""
-    jobs: list[_Job] = [(seq, None) for seq in sequences]
-    job_buckets: list[list[_Job]] = [[(seq, None) for seq in bucket] for bucket in buckets]
-    return _reconcile_jobs(
-        jobs,
-        job_buckets,
-        worker_records,
-        worker_rcs,
-        seed=seed,
-        app=app,
-        interrupted=interrupted,
-    )
 
 
 def load_jsonl(path: Path) -> list[SequenceRecord]:
@@ -610,11 +586,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     app_name = str(plan.get("app", DEFAULT_APP))
     target = TARGETS[app_name]
     by_name = {act.name: act for act in target.actions}
-    jobs: list[_Job]
-    if "jobs" in plan:
-        jobs = [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
-    else:
-        jobs = [([str(n) for n in seq], None) for seq in plan["sequences"]]
+    jobs: list[_Job] = [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
 
@@ -643,11 +615,9 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         try:
-            current_recipe_json: str | None = None
-            current_recipe_obj: Recipe | None = None
-            has_default_job = any(r_json is None for _seq, r_json in jobs)
-            base_open: Any = target.app.snapshot(doc) if has_default_job else None
-            base_saved: Any = target.app.save_snapshots(ctx, doc) if has_default_job else None
+            is_recipe_plan = bool(jobs) and jobs[0][1] is not None
+            base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
+            base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
 
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
@@ -676,18 +646,10 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     failures: list[Failure] = []
                     try:
                         if recipe_json is not None:
-                            if recipe_json != current_recipe_json:
-                                current_recipe_json = recipe_json
-                                current_recipe_obj = Recipe.from_json(recipe_json)
-                                build_recipe(ctx, doc, current_recipe_obj)
-                                base_open = target.app.snapshot(doc)
-                                base_saved = target.app.save_snapshots(ctx, doc)
-                            else:
-                                assert current_recipe_obj is not None
-                                build_recipe(ctx, doc, current_recipe_obj)
-                        elif idx > 0 or current_recipe_json is not None:
-                            current_recipe_json = None
-                            current_recipe_obj = None
+                            build_recipe(doc, Recipe.from_json(recipe_json))
+                            base_open = target.app.snapshot(doc)
+                            base_saved = target.app.save_snapshots(ctx, doc)
+                        elif idx > 0:
                             reset_doc()
                         failures = check_edits(
                             ctx,
@@ -801,20 +763,12 @@ def run_sequences(
         for idx, bucket in enumerate(job_buckets, start=1):
             worker_tmp = uno_parallel.make_worker_tempdir(idx)
             plan_path = worker_tmp / "plan.json"
-            if recipes is None:
-                plan_payload: dict[str, Any] = {
-                    "app": app,
-                    "sequences": [seq for seq, _r in bucket],
-                    "seed": seed,
-                    "timeout": timeout,
-                }
-            else:
-                plan_payload = {
-                    "app": app,
-                    "jobs": [{"names": seq, "recipe": r_json} for seq, r_json in bucket],
-                    "seed": seed,
-                    "timeout": timeout,
-                }
+            plan_payload = {
+                "app": app,
+                "jobs": [{"names": seq, "recipe": r_json} for seq, r_json in bucket],
+                "seed": seed,
+                "timeout": timeout,
+            }
             plan_path.write_text(json.dumps(plan_payload), encoding="utf-8")
             out_path = results_dir / f"worker-{idx}.jsonl"
             out_paths.append(out_path)
@@ -856,7 +810,7 @@ def run_sequences(
         rc_by_index = {res.index: res.returncode for res in worker_results}
         worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(job_buckets) + 1)]
         worker_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
-        ordered = _reconcile_jobs(
+        ordered = reconcile_worker_results(
             jobs,
             job_buckets,
             worker_recs,
@@ -871,7 +825,7 @@ def run_sequences(
     finally:
         if interrupted and out_file is not None:
             partial_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
-            partial = _reconcile_jobs(
+            partial = reconcile_worker_results(
                 jobs,
                 job_buckets,
                 partial_recs,

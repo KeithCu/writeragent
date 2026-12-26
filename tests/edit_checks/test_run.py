@@ -161,11 +161,12 @@ def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_l
 
 def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
     seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
-    buckets = [seqs]
+    jobs = [(seq, None) for seq in seqs]
+    buckets = [jobs]
     done = [SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=2)]
 
     # Dead worker: first unfinished sequence becomes a worker failure, rest are marked not_run.
-    reconciled = reconcile_worker_results(seqs, buckets, [done], [1], seed=2, interrupted=False)
+    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], seed=2, interrupted=False)
     assert len(reconciled) == 3
     assert reconciled[0].names == ["set a cell"] and not reconciled[0].failures
     assert reconciled[1].names == ["insert a row"]
@@ -188,7 +189,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
                 seed=2,
             )
         ]
-        after_stop = reconcile_worker_results(seqs, buckets, [stopped], [rc], seed=2, interrupted=False)
+        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], seed=2, interrupted=False)
         assert len(after_stop) == 3
         assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
@@ -303,8 +304,8 @@ def test_run_sequences_reaps_stale_worker_dirs_and_uses_shared_worker_prefix(
                 write_jsonl(
                     out_path,
                     [
-                        SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0)
-                        for seq in plan["sequences"]
+                        SequenceRecord(names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0)
+                        for j in plan["jobs"]
                     ],
                 )
                 results.append(WorkerResult(index=spec.index, files=[], returncode=0))
@@ -443,7 +444,10 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
                 seen_plans.append(plan)
                 write_jsonl(
                     out_path,
-                    [SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0, app=plan["app"]) for seq in plan["sequences"]],
+                    [
+                        SequenceRecord(names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0, app=plan["app"])
+                        for j in plan["jobs"]
+                    ],
                 )
             return [WorkerResult(index=1, files=[], returncode=0)], None
         finally:
@@ -600,7 +604,10 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
     """Close-time RuntimeError after all sequences finish is logged, not fatal; errors before the loop still fail."""
     plan_path = tmp_path / "plan.json"
     out_path = tmp_path / "out.jsonl"
-    plan_path.write_text(json.dumps({"app": "draw", "sequences": [["shape_rename"]], "seed": 0, "timeout": 30}), encoding="utf-8")
+    plan_path.write_text(
+        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None}], "seed": 0, "timeout": 30}),
+        encoding="utf-8",
+    )
 
     @contextmanager
     def _close_aborts(_ctx: Any) -> Iterator[tuple[Any, Any]]:
@@ -659,6 +666,70 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
         pytest.raises(RuntimeError, match="Binary URP bridge disposed|baseline failed"),
     ):
         _run_worker(plan_path, out_path)
+
+
+def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each recipe job rebuilds the doc and takes fresh base_open and base_saved snapshots before check_edits."""
+    recipe_json = RECIPES[0].to_json()
+    plan_path = tmp_path / "recipe-plan.json"
+    out_path = tmp_path / "recipe-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": recipe_json},
+                {"names": ["add a comment"], "recipe": recipe_json},
+            ],
+            "seed": 3,
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    @contextmanager
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        yield MagicMock(), lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.open_doc = _open_fake
+    fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
+    fake_target.app.save_snapshots.side_effect = [{".odt": {"saved": 1}}, {".odt": {"saved": 2}}]
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    seen_calls: list[tuple[Any, Any]] = []
+
+    def _capture_check(_ctx: Any, _doc: Any, _app: Any, _actions: Any, **kw: Any) -> list[Any]:
+        seen_calls.append((kw["initial_snapshot"], kw["initial_saved"]))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.build_recipe") as mock_build,
+        patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert mock_build.call_count == 2
+    assert seen_calls == [
+        ({"open": 1}, {".odt": {"saved": 1}}),
+        ({"open": 2}, {".odt": {"saved": 2}}),
+    ]
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:

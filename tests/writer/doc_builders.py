@@ -338,6 +338,23 @@ def insert_watermark_shape(
     return shape
 
 
+# Paragraph and run properties reset when wiping or advancing past direct formatting.
+RESET_PARA_PROPS: tuple[str, ...] = (
+    "ParaAdjust",
+    "ParaBottomMargin",
+    "ParaTopMargin",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "CharWeight",
+    "CharHeight",
+    "CharColor",
+    "HyperLinkURL",
+    "BreakType",
+    "PageDescName",
+    "PageNumberOffset",
+)
+
+
 def wipe_writer_doc(doc: Any) -> None:
     """Clear comments, notes, bookmarks, indexes, sections, objects, draw shapes, headers/footers, body text, and direct overrides from *doc*."""
     doc.setPropertyValue("RecordChanges", False)
@@ -374,10 +391,8 @@ def wipe_writer_doc(doc: Any) -> None:
             collection.getByIndex(0).dispose()
 
     page = doc.getDrawPage()
-    for idx in range(page.getCount() - 1, -1, -1):
-        shp = page.getByIndex(idx)
-        if shp is not None:
-            shp.dispose()
+    while page.getCount() > 0:
+        page.getByIndex(0).dispose()
 
     page_styles = doc.getStyleFamilies().getByName("PageStyles")
     for idx in range(page_styles.getCount()):
@@ -408,21 +423,12 @@ def wipe_writer_doc(doc: Any) -> None:
     cur.setString("")
     cur.setPropertyValue("ParaStyleName", "Standard")
     cur.setPropertyValue("NumberingStyleName", "")
-    for prop in (
-        "ParaAdjust",
-        "ParaBottomMargin",
-        "ParaTopMargin",
-        "ParaLeftMargin",
-        "ParaRightMargin",
-        "CharWeight",
-        "CharHeight",
-        "CharColor",
-        "HyperLinkURL",
-        "BreakType",
-        "PageDescName",
-        "PageNumberOffset",
-    ):
+    for prop in RESET_PARA_PROPS:
         cur.setPropertyToDefault(prop)
+    # LibreOffice's lcl_RstAttr (sw/source/core/doc/docfmt.cxx:153-164, 214-220) preserves RES_BREAK
+    # and RES_PAGEDESC during setPropertyToDefault, so clear them explicitly.
+    cur.setPropertyValue("BreakType", uno.Enum("com.sun.star.style.BreakType", "NONE"))
+    cur.setPropertyValue("PageDescName", "")
 
 
 def insert_named_table(

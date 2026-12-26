@@ -1398,7 +1398,7 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 
 def basic_document(doc: Any) -> None:
     """Populate *doc* via :data:`BASIC_RECIPE` with short, unique elements covering all Writer edit actions."""
-    build_recipe(None, doc, BASIC_RECIPE)
+    build_recipe(doc, BASIC_RECIPE)
 
 
 @contextmanager

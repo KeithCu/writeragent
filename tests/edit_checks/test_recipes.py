@@ -26,6 +26,7 @@ from tests.edit_checks.recipes import (
     problems,
     random_recipe,
 )
+from tests.edit_checks.run import main as run_main
 from tests.edit_checks.writer import EMPTY_ANCHORS
 
 
@@ -75,10 +76,13 @@ def _make_snap(
     graphics: list[Any] | None = None,
     shapes: tuple[dict[str, Any], ...] = (),
     indexes: int = 0,
+    index_section_count: int = 0,
 ) -> dict[str, Any]:
+    resolved_body_sections = body_sections if body_sections else (None,) * len(body)
     return {
         "body": body,
-        "body_sections": body_sections,
+        "body_sections": resolved_body_sections,
+        "index_section_count": index_section_count,
         "first_page_style": "Standard",
         "parts": {
             "header": {
@@ -167,6 +171,29 @@ def test_refused_pairs_and_invalid_recipes() -> None:
     bad_json = '{"name":"bad","parts":[{"kind":"footnote","place":"header"}]}'
     with pytest.raises(ValueError, match="cannot hold"):
         Recipe.from_json(bad_json)
+
+
+def test_validation_rejects_bad_option_types_empty_cells_and_numbered_list_mismatches(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Bad option types raise ValueError (not TypeError), and numbered_list / cells invariants are enforced."""
+    bad_json_specs = (
+        '{"name":"x","parts":[{"kind":"table","options":{"rows":[2]}}]}',
+        '{"name":"x","parts":[{"kind":"table","options":{"cols":null}}]}',
+        '{"name":"x","parts":[{"kind":"table","options":{"cells":{}}}]}',
+        '{"name":"x","parts":[{"kind":"heading","options":{"level":true}}]}',
+        '{"name":"x","parts":[{"kind":"numbered_list","options":{"levels":[null]}}]}',
+        '{"name":"x","parts":[{"kind":"numbered_list","options":{"items":4}}]}',
+        '{"name":"x","parts":[{"kind":"numbered_list","options":{"items":["a","b","c"],"levels":[0,1]}}]}',
+        '{"name":"x","parts":[{"kind":"picture","options":{"width":null}}]}',
+        '{"name":"x","parts":[{"kind":"frame","options":{"height":0}}]}',
+        '{"name":"x","parts":[{"kind":"bullet_list","options":{"items":null}}]}',
+    )
+    for raw in bad_json_specs:
+        with pytest.raises(ValueError):
+            Recipe.from_json(raw)
+        assert run_main(["--actions", "replace a word", "--recipe", raw]) == 2
+        assert "error:" in capsys.readouterr().err
 
 
 def test_random_recipe_200_seeds_valid_deterministic_and_full_coverage() -> None:
@@ -272,6 +299,7 @@ def test_problems_detects_doubled_part() -> None:
     recipe, base_snap = _sample_two_place_recipe_and_snap()
     doubled_snap = copy.deepcopy(base_snap)
     doubled_snap["body"].append(copy.deepcopy(doubled_snap["body"][0]))
+    doubled_snap["body_sections"] = (*doubled_snap["body_sections"], None)
 
     errs = problems(doubled_snap, recipe)
     assert errs
@@ -284,7 +312,47 @@ def test_problems_detects_wrong_place() -> None:
     moved_snap = copy.deepcopy(base_snap)
     hdr_para = moved_snap["parts"]["header"]["regions"]["Standard/HeaderText"].pop(0)
     moved_snap["body"].append(hdr_para)
+    moved_snap["body_sections"] = (*moved_snap["body_sections"], None)
 
     errs = problems(moved_snap, recipe)
     assert errs
     assert any("wrong place" in e and "paragraph@header" in e for e in errs), errs
+
+
+def test_problems_keeps_section_lists_out_of_list_item_and_header_frames_out_of_text_frame() -> None:
+    """A list inside a section does not count as list_item, and a header frame's text does not count as text_frame."""
+    # Finding 8: list item inside a section is classified under section, not list_item.
+    sec_list_recipe = Recipe("sec_list_pic", (Part("bullet_list", "section"), Part("picture", "list_item")))
+    sec_specs = _recipe_specs(sec_list_recipe)
+    pic_spec = sec_specs[1]
+    sec_snap = _make_snap(
+        body=[
+            _para(
+                sec_specs[0].items[0],
+                numbering="List 1",
+                level=0,
+                list_label="•",
+                anchored=[("graphic", "AT_PARAGRAPH", pic_spec.width, pic_spec.height, "")],
+            ),
+            _para(sec_specs[0].items[1], numbering="List 1", level=0, list_label="•"),
+        ],
+        body_sections=("Sec1", "Sec1"),
+        sections=[{"IsVisible": True, "TextColumns": {"count": 2}}],
+        graphics=[("AT_PARAGRAPH", pic_spec.width, pic_spec.height, {"Title": pic_spec.title, "graphic": ("image/png", (32, 32), "abc")})],
+    )
+    sec_errs = problems(sec_snap, sec_list_recipe)
+    assert any("picture@list_item" in e and "wrong place" in e and "section" in e for e in sec_errs), sec_errs
+
+    # Finding 10: paragraph inside a header-anchored frame does not satisfy paragraph@text_frame.
+    hdr_frame_recipe = Recipe("hdr_frame", (Part("frame", "header"), Part("paragraph", "text_frame")))
+    hf_specs = _recipe_specs(hdr_frame_recipe)
+    hdr_frame_snap = _make_snap(
+        body=[_para("Body host")],
+        header_objects={
+            "Standard/HeaderText": (
+                ("frame", ("AT_PARAGRAPH", {}, [_para(hf_specs[0].text), _para(hf_specs[1].text)])),
+            )
+        },
+    )
+    hf_errs = problems(hdr_frame_snap, hdr_frame_recipe)
+    assert any("paragraph@text_frame" in e and "missing" in e for e in hf_errs), hf_errs

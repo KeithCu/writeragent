@@ -16,9 +16,11 @@ from typing import Any
 import uno
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
+from plugin.framework.uno_context import enum_has_more
 from tests.edit_checks.writer_actions import WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
+    RESET_PARA_PROPS,
     add_comment,
     add_range_bookmark,
     body_elements,
@@ -57,6 +59,7 @@ _ALL_PLACES = frozenset(PLACES)
 _FLOW_PLACES = _ALL_PLACES - frozenset({"list_item"})
 _BODY_LIKE_PLACES = frozenset({"body", "section", "table_cell", "nested_table_cell"})
 _NOTE_HOST_PLACES = frozenset({"body", "list_item", "table_cell", "nested_table_cell", "section"})
+_HF_PLACES = frozenset({"header", "first_page_header", "footer"})
 
 # Single compatibility table of what LibreOffice Writer can hold in each place.
 # Both Recipe validation and random_recipe() draw exclusively from this table.
@@ -97,20 +100,15 @@ _WORDS: tuple[str, ...] = (
     "mirth", "mocha", "moose", "myrtle", "nectar", "newt", "nickel", "nutmeg", "ochre", "olive",
 )
 
-_RESET_PARA_PROPS = (
-    "ParaAdjust",
-    "ParaBottomMargin",
-    "ParaTopMargin",
-    "ParaLeftMargin",
-    "ParaRightMargin",
-    "CharWeight",
-    "CharHeight",
-    "CharColor",
-    "HyperLinkURL",
-    "BreakType",
-    "PageDescName",
-    "PageNumberOffset",
-)
+
+def _int_option(opts: Mapping[str, Any], key: str, default: int, *, kind: str) -> int:
+    """Read an integer option from *opts*, raising ``ValueError`` for non-int values (including bool/None)."""
+    if key not in opts:
+        return default
+    val = opts[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{kind} option {key!r} must be an integer, got {val!r}")
+    return val
 
 
 def _alpha_code(num: int) -> str:
@@ -177,38 +175,62 @@ def validate_part(part: Part) -> None:
 
     opts = part.options
     if part.kind == "heading":
-        level = int(opts.get("level", 1))
+        level = _int_option(opts, "level", 1, kind=part.kind)
         if level not in (1, 2, 3):
             raise ValueError(f"heading level must be 1, 2, or 3, got {level!r}")
     elif part.kind in ("table", "nested_table"):
-        rows = int(opts.get("rows", 2))
-        cols = int(opts.get("cols", 2))
+        rows = _int_option(opts, "rows", 2, kind=part.kind)
+        cols = _int_option(opts, "cols", 2, kind=part.kind)
         if rows < 1 or cols < 1:
             raise ValueError(f"{part.kind} requires rows >= 1 and cols >= 1, got {rows}x{cols}")
         if opts.get("merged") and cols < 2:
             raise ValueError(f"merged {part.kind} requires cols >= 2, got {cols}")
         if opts.get("repeat_heading") and rows < 2:
             raise ValueError(f"repeated heading {part.kind} requires rows >= 2, got {rows}")
+        if "cells" in opts:
+            raw_cells = opts["cells"]
+            if not isinstance(raw_cells, Mapping) or not raw_cells:
+                raise ValueError(f"{part.kind} option 'cells' must be a non-empty mapping, got {raw_cells!r}")
     elif part.kind == "section":
-        columns = int(opts.get("columns", 2))
+        columns = _int_option(opts, "columns", 2, kind=part.kind)
         if columns < 1:
             raise ValueError(f"section columns must be >= 1, got {columns}")
     elif part.kind == "comment":
-        paragraphs = int(opts.get("paragraphs", 1))
+        paragraphs = _int_option(opts, "paragraphs", 1, kind=part.kind)
         if paragraphs not in (1, 2):
             raise ValueError(f"comment paragraphs must be 1 or 2, got {paragraphs}")
         if paragraphs == 2 and part.place not in _BODY_LIKE_PLACES:
             raise ValueError(f"two-paragraph comment cannot be placed in {part.place!r}")
+    elif part.kind in ("picture", "frame"):
+        for dim in ("width", "height"):
+            if dim in opts and _int_option(opts, dim, 1, kind=part.kind) < 1:
+                raise ValueError(f"{part.kind} option {dim!r} must be >= 1, got {opts[dim]!r}")
     elif part.kind == "bullet_list":
-        items = opts.get("items", 2)
-        if isinstance(items, int) and items < 1:
-            raise ValueError(f"bullet_list requires at least 1 item, got {items}")
-        if isinstance(items, list) and not items:
-            raise ValueError("bullet_list items list cannot be empty")
+        if "items" in opts:
+            items = opts["items"]
+            if isinstance(items, list):
+                if not items:
+                    raise ValueError("bullet_list items list cannot be empty")
+            elif _int_option(opts, "items", 2, kind=part.kind) < 1:
+                raise ValueError(f"bullet_list requires at least 1 item, got {items!r}")
     elif part.kind == "numbered_list":
-        levels = opts.get("levels")
-        if levels is not None and (not isinstance(levels, list) or not levels or any(int(v) < 0 for v in levels)):
-            raise ValueError(f"numbered_list levels must be a non-empty list of non-negative ints, got {levels!r}")
+        raw_levels = opts.get("levels")
+        if "levels" in opts:
+            if not isinstance(raw_levels, list) or not raw_levels:
+                raise ValueError(f"numbered_list levels must be a non-empty list of non-negative ints, got {raw_levels!r}")
+            for entry in raw_levels:
+                if isinstance(entry, bool) or not isinstance(entry, int) or entry < 0:
+                    raise ValueError(
+                        f"numbered_list option 'levels' entries must be non-negative integers, got {entry!r}"
+                    )
+        if "items" in opts:
+            raw_items = opts["items"]
+            if not isinstance(raw_items, list) or not raw_items:
+                raise ValueError(f"numbered_list option 'items' must be a non-empty list, got {raw_items!r}")
+            if raw_levels is not None and len(raw_items) != len(raw_levels):
+                raise ValueError(
+                    f"numbered_list items ({len(raw_items)}) and levels ({len(raw_levels)}) must have equal length"
+                )
 
 
 @dataclass(frozen=True)
@@ -409,9 +431,27 @@ def _reset_cursor_props(cur: Any, default_style: str, dirty: set[str]) -> None:
         cur.setPropertyValue("NumberingStyleName", "")
     if "ParaStyleName" in dirty:
         cur.setPropertyValue("ParaStyleName", default_style)
-    for prop in _RESET_PARA_PROPS:
+    for prop in RESET_PARA_PROPS:
         if prop in dirty:
             cur.setPropertyToDefault(prop)
+
+
+def _configure_table(tbl: Any, cols: int, *, merged: bool = False, repeat_heading: bool = False) -> None:
+    """Apply optional row-0 merge and repeated-heading settings to *tbl*."""
+    if merged and cols >= 2:
+        tcur = tbl.createCursorByCellName("A1")
+        tcur.goRight(cols - 1, True)
+        tcur.mergeRange()
+    if repeat_heading:
+        tbl.setPropertyValue("RepeatHeadline", True)
+        tbl.setPropertyValue("HeaderRowCount", 1)
+
+
+def _nested_host_cell(outer: Any) -> Any:
+    """Pick the cell of *outer* where nested tables live (avoiding A1 when another cell exists)."""
+    cell_names = outer.getCellNames()
+    host_name = "A2" if "A2" in cell_names else ("B1" if "B1" in cell_names else cell_names[0])
+    return outer.getCellByName(host_name)
 
 
 def _apply_cursor_content(
@@ -455,8 +495,7 @@ def _apply_cursor_content(
     if numbering_style is not None:
         cur.setPropertyValue("NumberingStyleName", numbering_style)
         dirty.add("NumberingStyleName")
-        if numbering_level:
-            uno.invoke(cur, "setPropertyValue", ("NumberingLevel", uno.Any("short", numbering_level)))
+        uno.invoke(cur, "setPropertyValue", ("NumberingLevel", uno.Any("short", numbering_level)))
     return dirty
 
 
@@ -487,8 +526,6 @@ class _TextFlow:
         cur.gotoEnd(False)
         if self.unused_tail:
             self.unused_tail = False
-            if self.dirty:
-                _reset_cursor_props(cur, style or self.default_style, self.dirty)
         else:
             self.text.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
             _reset_cursor_props(cur, style or self.default_style, self.dirty)
@@ -528,23 +565,57 @@ class _TextFlow:
     ) -> Any:
         at = self._ensure_unused_tail()
         tbl = insert_named_table(self.doc, name, rows, cols, cells, at=at)
-        if merged and cols >= 2:
-            tcur = tbl.createCursorByCellName("A1")
-            tcur.goRight(cols - 1, True)
-            tcur.mergeRange()
-        if repeat_heading:
-            tbl.setPropertyValue("RepeatHeadline", True)
-            tbl.setPropertyValue("HeaderRowCount", 1)
+        _configure_table(tbl, cols, merged=merged, repeat_heading=repeat_heading)
         return tbl
 
     def append_toc(self, title: str) -> Any:
         at = self._ensure_unused_tail()
         return insert_toc(self.doc, at, title=title)
 
-    def ensure_host_para(self, fallback_text: str = "") -> Any:
-        if not self.has_para and fallback_text:
+    def ensure_host_para(self, fallback_text: str) -> Any:
+        if self.unused_tail:
             self.append_paragraph(fallback_text)
         return body_paragraphs(self.text)[-1]
+
+
+class _SectionFlow:
+    """Block-appender view over the active ``TextSection`` in :class:`_RecipeBuilder`."""
+
+    def __init__(self, builder: _RecipeBuilder) -> None:
+        self._builder = builder
+
+    def append_paragraph(
+        self,
+        content: str,
+        *,
+        style: str | None = None,
+        bold_phrase: str | None = None,
+        direct_format: bool = False,
+        numbering_style: str | None = None,
+        numbering_level: int = 0,
+    ) -> None:
+        self._builder._append_section_paragraph(
+            content,
+            style=style,
+            bold_phrase=bold_phrase,
+            direct_format=direct_format,
+            numbering_style=numbering_style,
+            numbering_level=numbering_level,
+        )
+
+    def append_table(
+        self,
+        name: str,
+        rows: int,
+        cols: int,
+        cells: dict[str, str],
+        *,
+        merged: bool = False,
+        repeat_heading: bool = False,
+    ) -> Any:
+        return self._builder._append_section_table(
+            name, rows, cols, cells, merged=merged, repeat_heading=repeat_heading
+        )
 
 
 class _RecipeBuilder:
@@ -613,9 +684,7 @@ class _RecipeBuilder:
     def _ensure_nested_table(self) -> Any:
         if self.last_nested_table is None:
             outer = self._ensure_body_table()
-            cell_names = outer.getCellNames()
-            host_name = "A2" if "A2" in cell_names else ("B1" if "B1" in cell_names else cell_names[0])
-            host_cell = outer.getCellByName(host_name)
+            host_cell = _nested_host_cell(outer)
             host_flow = _TextFlow(self.doc, host_cell, default_style="Standard", unused_tail=False)
             tag = self._next_host_label("Nested")
             inner = host_flow.append_table(tag, 1, 1, {"A1": f"{tag} a1"})
@@ -629,7 +698,7 @@ class _RecipeBuilder:
 
     def _ensure_list_para(self) -> Any:
         for para in reversed(body_paragraphs(self.body.text)):
-            if para.getPropertyValue("NumberingStyleName"):
+            if para.getPropertyValue("NumberingStyleName") and para.getPropertyValue("TextSection") is None:
                 return para
         self.body.append_paragraph(self._next_host_label("List"), numbering_style="List 1")
         return body_paragraphs(self.body.text)[-1]
@@ -694,6 +763,7 @@ class _RecipeBuilder:
         content: str,
         *,
         style: str | None = None,
+        bold_phrase: str | None = None,
         direct_format: bool = False,
         numbering_style: str | None = None,
         numbering_level: int = 0,
@@ -703,12 +773,13 @@ class _RecipeBuilder:
         last_sec_para = self._section_paras()[-1]
         cur = body_text.createTextCursorByRange(last_sec_para.getEnd())
         body_text.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
-        _reset_cursor_props(cur, style or "Standard", set(_RESET_PARA_PROPS) | {"ParaStyleName", "NumberingStyleName"})
+        _reset_cursor_props(cur, style or "Standard", set(RESET_PARA_PROPS) | {"ParaStyleName", "NumberingStyleName"})
         _apply_cursor_content(
             body_text,
             cur,
             content,
             style=style,
+            bold_phrase=bold_phrase,
             direct_format=direct_format,
             numbering_style=numbering_style,
             numbering_level=numbering_level,
@@ -729,21 +800,15 @@ class _RecipeBuilder:
         last_sec_para = self._section_paras()[-1]
         cur = body_text.createTextCursorByRange(last_sec_para.getEnd())
         body_text.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
-        _reset_cursor_props(cur, "Standard", set(_RESET_PARA_PROPS) | {"ParaStyleName", "NumberingStyleName"})
+        _reset_cursor_props(cur, "Standard", set(RESET_PARA_PROPS) | {"ParaStyleName", "NumberingStyleName"})
         tbl = insert_named_table(self.doc, name, rows, cols, cells, at=cur.getStart())
-        if merged and cols >= 2:
-            tcur = tbl.createCursorByCellName("A1")
-            tcur.goRight(cols - 1, True)
-            tcur.mergeRange()
-        if repeat_heading:
-            tbl.setPropertyValue("RepeatHeadline", True)
-            tbl.setPropertyValue("HeaderRowCount", 1)
+        _configure_table(tbl, cols, merged=merged, repeat_heading=repeat_heading)
         return tbl
 
     def _flow_for(self, place: str) -> _TextFlow:
         if place == "body":
             return self.body
-        if place in ("header", "first_page_header", "footer"):
+        if place in _HF_PLACES:
             return self._hf_flow(place)
         if place == "table_cell":
             self._ensure_body_table()
@@ -759,22 +824,23 @@ class _RecipeBuilder:
             return self._ensure_frame_flow()
         raise ValueError(f"no text flow for place {place!r}")
 
-    def _host_para_for(self, place: str, *, need_text: bool = False) -> tuple[Any, Any]:
-        """Return ``(xtext, paragraph)`` to attach an inline or anchored part in *place*."""
+    def _block_flow_for(self, place: str) -> _TextFlow | _SectionFlow:
+        return _SectionFlow(self) if place == "section" else self._flow_for(place)
+
+    def _host_para_for(self, place: str) -> tuple[Any, Any]:
+        """Return ``(xtext, paragraph)`` with non-empty text to attach an inline or anchored part in *place*."""
         if place == "list_item":
             return self.body.text, self._ensure_list_para()
         if place == "section":
             self._ensure_section()
-            sec_paras = self._section_paras()
-            para = sec_paras[-1]
-            if need_text and not para.getString().strip():
+            para = self._section_paras()[-1]
+            if not para.getString().strip():
                 self._append_section_paragraph(self._next_host_label("SecPara"))
                 para = self._section_paras()[-1]
             return self.body.text, para
         flow = self._flow_for(place)
-        fallback = self._next_host_label("Para") if need_text else ""
-        para = flow.ensure_host_para(fallback)
-        if need_text and not para.getString().strip():
+        para = flow.ensure_host_para(self._next_host_label("Para"))
+        if not para.getString().strip():
             flow.append_paragraph(self._next_host_label("Para"))
             para = body_paragraphs(flow.text)[-1]
         return flow.text, para
@@ -783,31 +849,58 @@ class _RecipeBuilder:
         """Return ``(xtext, first_para, second_para)`` for a two-paragraph comment in *place*."""
         if place == "section":
             self._ensure_section()
+            all_els = body_elements(self.body.text)
+            sec_indices = [
+                i
+                for i, el in enumerate(all_els)
+                if el.supportsService("com.sun.star.text.Paragraph")
+                and el.getPropertyValue("TextSection") is not None
+                and el.getPropertyValue("TextSection").getName() == self.last_section_name
+            ]
+            if (
+                len(sec_indices) >= 2
+                and sec_indices[-1] == sec_indices[-2] + 1
+                and all_els[sec_indices[-2]].getString().strip()
+                and all_els[sec_indices[-1]].getString().strip()
+            ):
+                return self.body.text, all_els[sec_indices[-2]], all_els[sec_indices[-1]]
+            self._append_section_paragraph(self._next_host_label("SecSpanA"))
+            self._append_section_paragraph(self._next_host_label("SecSpanB"))
             sec_paras = self._section_paras()
-            while len(sec_paras) < 2:
-                self._append_section_paragraph(self._next_host_label("SecSpan"))
-                sec_paras = self._section_paras()
             return self.body.text, sec_paras[-2], sec_paras[-1]
+
         flow = self._flow_for(place)
-        paras = [p for p in body_paragraphs(flow.text) if p.getString().strip()]
-        while len(paras) < 2:
-            flow.append_paragraph(self._next_host_label("Span"))
-            paras = [p for p in body_paragraphs(flow.text) if p.getString().strip()]
-        return flow.text, paras[-2], paras[-1]
+
+        def _usable_para(el: Any) -> bool:
+            if not el.supportsService("com.sun.star.text.Paragraph") or not el.getString().strip():
+                return False
+            if place == "body" and el.getPropertyValue("TextSection") is not None:
+                return False
+            return True
+
+        els = body_elements(flow.text)
+        if len(els) >= 2 and _usable_para(els[-2]) and _usable_para(els[-1]):
+            return flow.text, els[-2], els[-1]
+        flow.append_paragraph(self._next_host_label("SpanA"))
+        flow.append_paragraph(self._next_host_label("SpanB"))
+        els = body_elements(flow.text)
+        return flow.text, els[-2], els[-1]
 
     def _select_target_range(self, xtext: Any, para: Any, phrase: str) -> Any:
         if phrase:
             return select_phrase(xtext, para, phrase)
-        # Select plain leading text (stopping before any field/footnote) so bookmarks and comments always have a clean span.
-        text_str = para.getString()
-        if not text_str.strip():
-            host = self._next_host_label("Mark")
-            cur = xtext.createTextCursorByRange(para.getEnd())
-            xtext.insertString(cur, host, False)
-            return select_phrase(xtext, para, host)
-        end_cur = xtext.createTextCursorByRange(para.getStart())
-        end_cur.goRight(len(text_str), True)
-        return end_cur
+        # Select the first non-empty Text portion so footnotes and fields are never pulled into the anchor.
+        enum = para.createEnumeration()
+        while enum_has_more(enum):
+            portion = enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString().strip():
+                cur = xtext.createTextCursorByRange(portion.getStart())
+                cur.gotoRange(portion.getEnd(), True)
+                return cur
+        host = self._next_host_label("Mark")
+        cur = xtext.createTextCursorByRange(para.getEnd())
+        xtext.insertString(cur, host, False)
+        return select_phrase(xtext, para, host)
 
     def build_all(self) -> None:
         wipe_writer_doc(self.doc)
@@ -820,70 +913,49 @@ class _RecipeBuilder:
             opts = part.options
 
             if kind == "paragraph":
-                style = opts.get("style")
-                bold = opts.get("bold")
-                if place == "section":
-                    self._append_section_paragraph(spec.text, style=style)
-                else:
-                    self._flow_for(place).append_paragraph(spec.text, style=style, bold_phrase=bold)
+                self._block_flow_for(place).append_paragraph(
+                    spec.text, style=opts.get("style"), bold_phrase=opts.get("bold")
+                )
 
             elif kind == "formatted_paragraph":
-                if place == "section":
-                    self._append_section_paragraph(spec.text, direct_format=True)
-                else:
-                    self._flow_for(place).append_paragraph(spec.text, direct_format=True)
+                self._block_flow_for(place).append_paragraph(spec.text, direct_format=True)
 
             elif kind == "heading":
-                style = f"Heading {int(opts.get('level', 1))}"
-                if place == "section":
-                    self._append_section_paragraph(spec.text, style=style)
-                else:
-                    self._flow_for(place).append_paragraph(spec.text, style=style)
+                style = f"Heading {_int_option(opts, 'level', 1, kind=kind)}"
+                self._block_flow_for(place).append_paragraph(spec.text, style=style)
 
             elif kind == "bullet_list":
+                flow = self._block_flow_for(place)
                 for item in spec.items:
-                    if place == "section":
-                        self._append_section_paragraph(item, numbering_style="List 1")
-                    else:
-                        self._flow_for(place).append_paragraph(item, numbering_style="List 1")
+                    flow.append_paragraph(item, numbering_style="List 1")
 
             elif kind == "numbered_list":
+                flow = self._block_flow_for(place)
                 for item, lvl in zip(spec.items, spec.levels):
-                    if place == "section":
-                        self._append_section_paragraph(
-                            item, numbering_style="Numbering 123", numbering_level=lvl
-                        )
-                    else:
-                        self._flow_for(place).append_paragraph(
-                            item, numbering_style="Numbering 123", numbering_level=lvl
-                        )
+                    flow.append_paragraph(item, numbering_style="Numbering 123", numbering_level=lvl)
 
             elif kind == "table":
-                rows = int(opts.get("rows", 2))
-                cols = int(opts.get("cols", 2))
-                merged = bool(opts.get("merged", False))
-                repeat_heading = bool(opts.get("repeat_heading", False))
-                if place == "section":
-                    self._append_section_table(
-                        spec.name, rows, cols, spec.cells, merged=merged, repeat_heading=repeat_heading
-                    )
-                else:
-                    tbl = self._flow_for(place).append_table(
-                        spec.name, rows, cols, spec.cells, merged=merged, repeat_heading=repeat_heading
-                    )
-                    if place == "body":
-                        self._register_body_table(tbl)
+                rows = _int_option(opts, "rows", 2, kind=kind)
+                cols = _int_option(opts, "cols", 2, kind=kind)
+                tbl = self._block_flow_for(place).append_table(
+                    spec.name,
+                    rows,
+                    cols,
+                    spec.cells,
+                    merged=bool(opts.get("merged", False)),
+                    repeat_heading=bool(opts.get("repeat_heading", False)),
+                )
+                if place == "body":
+                    self._register_body_table(tbl)
 
             elif kind == "nested_table":
                 outer = self._ensure_body_table()
-                cell_names = outer.getCellNames()
-                host_name = "A2" if "A2" in cell_names else ("B1" if "B1" in cell_names else cell_names[0])
-                host_cell = outer.getCellByName(host_name)
+                host_cell = _nested_host_cell(outer)
                 host_flow = _TextFlow(self.doc, host_cell, default_style="Standard", unused_tail=False)
                 inner = host_flow.append_table(
                     spec.name,
-                    int(opts.get("rows", 2)),
-                    int(opts.get("cols", 2)),
+                    _int_option(opts, "rows", 2, kind=kind),
+                    _int_option(opts, "cols", 2, kind=kind),
                     spec.cells,
                     merged=bool(opts.get("merged", False)),
                     repeat_heading=bool(opts.get("repeat_heading", False)),
@@ -923,23 +995,23 @@ class _RecipeBuilder:
                 insert_page_number_field(self.doc, para.getEnd())
 
             elif kind == "footnote":
-                _xtext, para = self._host_para_for(place, need_text=True)
+                _xtext, para = self._host_para_for(place)
                 fn = insert_footnote(self.doc, para.getEnd(), spec.text)
                 self._register_footnote(fn)
 
             elif kind == "comment":
-                paragraphs = int(opts.get("paragraphs", 1))
+                paragraphs = _int_option(opts, "paragraphs", 1, kind=kind)
                 if paragraphs == 2:
                     xtext, p1, p2 = self._two_host_paras(place)
                     cur = xtext.createTextCursorByRange(p1.getStart())
                     cur.gotoRange(p2.getEnd(), True)
                 else:
-                    xtext, para = self._host_para_for(place, need_text=True)
+                    xtext, para = self._host_para_for(place)
                     cur = self._select_target_range(xtext, para, spec.phrase)
                 add_comment(self.doc, cur, spec.author, spec.content)
 
             elif kind == "bookmark":
-                xtext, para = self._host_para_for(place, need_text=True)
+                xtext, para = self._host_para_for(place)
                 cur = self._select_target_range(xtext, para, spec.phrase)
                 add_range_bookmark(self.doc, xtext, cur.getStart(), cur.getEnd(), spec.name)
 
@@ -948,6 +1020,9 @@ class _RecipeBuilder:
 
             elif kind == "page_break":
                 page_style = opts.get("page_style")
+                # Keep the first body paragraph on Standard so headers/footers stay in the snapshot.
+                if page_style and not self.body.has_para:
+                    self.body.append_paragraph(self._next_host_label("FirstPage"))
                 self.body.append_paragraph(
                     spec.text,
                     break_type="PAGE_BEFORE",
@@ -955,7 +1030,7 @@ class _RecipeBuilder:
                 )
 
             elif kind == "section":
-                self._create_section(spec.name, spec.text, columns=int(opts.get("columns", 2)))
+                self._create_section(spec.name, spec.text, columns=_int_option(opts, "columns", 2, kind=kind))
 
             elif kind == "frame":
                 _xtext, para = self._host_para_for(place)
@@ -970,7 +1045,8 @@ class _RecipeBuilder:
                     title=spec.title,
                     surround=uno.Enum("com.sun.star.text.WrapTextMode", "PARALLEL"),
                 )
-                self._register_frame(frame)
+                if place not in _HF_PLACES:
+                    self._register_frame(frame)
 
             elif kind == "watermark":
                 _xtext, para = self._host_para_for(place)
@@ -981,7 +1057,7 @@ class _RecipeBuilder:
         self.doc.getUndoManager().clear()
 
 
-def build(_ctx: Any, doc: Any, recipe: Recipe) -> None:
+def build(doc: Any, recipe: Recipe) -> None:
     """Empty *doc* and build *recipe* into it."""
     _RecipeBuilder(doc, recipe).build_all()
 
@@ -1001,9 +1077,9 @@ def _partition_snapshot(
     objs_by_place: dict[str, list[Any]] = {p: [] for p in PLACES}
     index_blocks: list[dict[str, Any]] = []
 
-    body_sections: Sequence[str | None] = snap.get("body_sections", ())
+    body_sections: Sequence[str | None] = snap["body_sections"]
     for idx, block in enumerate(snap["body"]):
-        sec_name = body_sections[idx] if idx < len(body_sections) else block.get("section")
+        sec_name = body_sections[idx]
         if sec_name == "<index>":
             index_blocks.append(block)
             continue
@@ -1016,7 +1092,7 @@ def _partition_snapshot(
                     if "cells" in cell_el:
                         for _icname, _icprops, inner_els in cell_el["cells"]:
                             by_place["nested_table_cell"].extend(inner_els)
-        elif _is_list_para(block):
+        elif target_place == "body" and _is_list_para(block):
             by_place["list_item"].append(block)
 
     parts = snap["parts"]
@@ -1051,10 +1127,6 @@ def _partition_snapshot(
 
     for _anchor, _fprops, fels in parts["frames"]:
         by_place["text_frame"].extend(fels)
-    for place_key in ("header", "first_page_header", "footer"):
-        for obj_kind, obj_val in objs_by_place[place_key]:
-            if obj_kind == "frame":
-                by_place["text_frame"].extend(obj_val[2])
 
     return by_place, objs_by_place, index_blocks
 
@@ -1098,6 +1170,51 @@ def _count_in_places(
         if c:
             counts[place] = c
     return counts
+
+
+def _count_para_matches(
+    by_place: Mapping[str, list[dict[str, Any]]],
+    expected_place: str,
+    predicate: Any,
+) -> dict[str, int]:
+    """Count matching paragraphs per place, separating ``list_item`` from non-list ``body`` when requested."""
+    if expected_place != "list_item":
+        return _count_in_places(by_place, lambda el: "cells" not in el and predicate(el))
+    counts: dict[str, int] = {}
+    for p_name, els in by_place.items():
+        paras = _paras_in(els)
+        if p_name == "body":
+            paras = [p for p in paras if not _is_list_para(p)]
+        c = sum(1 for p in paras if predicate(p))
+        if c:
+            counts[p_name] = c
+    return counts
+
+
+def _count_anchored_objects(
+    by_place: Mapping[str, list[dict[str, Any]]],
+    expected_place: str,
+    cand_places: Sequence[str],
+    obj_kind: str,
+    width: int,
+    height: int,
+) -> dict[str, int]:
+    """Pin non-header/footer anchored objects to places by matching ``(kind, width, height)`` within ±2."""
+    places = ("list_item", *cand_places) if expected_place == "list_item" else cand_places
+    hits_by_place: dict[str, int] = {}
+    for cand_place in places:
+        paras = _paras_in(by_place[cand_place])
+        if cand_place == "body" and expected_place == "list_item":
+            paras = [p for p in paras if not _is_list_para(p)]
+        hits = sum(
+            1
+            for p in paras
+            for anc in p.get("anchored", ())
+            if anc[0] == obj_kind and abs(int(anc[2]) - width) <= 2 and abs(int(anc[3]) - height) <= 2
+        )
+        if hits:
+            hits_by_place[cand_place] = hits
+    return hits_by_place
 
 
 def _report_count(
@@ -1193,7 +1310,7 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
     expected_sections = len(section_specs) + (1 if first_sec_place < first_sec_kind else 0)
     # ContentIndex creates internal TextSections ("<name>" and "<name>_Head") listed in doc.getTextSections().
     actual_sections = parts_snap.get("sections", [])
-    index_section_count = int(snap.get("index_section_count", actual_indexes))
+    index_section_count = int(snap["index_section_count"])
     real_section_count = max(0, len(actual_sections) - index_section_count)
     if real_section_count != expected_sections:
         errs.append(f"sections: expected {expected_sections}, got {real_section_count}")
@@ -1259,8 +1376,14 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                 )
                 _report_count(errs, f"{label}[{item_idx}]", place, counts)
                 here = [p for p in _paras_in(by_place[place]) if _contains_token(p["text"], item_text)]
-                if len(here) == 1 and not _is_list_para(here[0]):
-                    errs.append(f"{label}[{item_idx}]: paragraph is not a list item")
+                if len(here) == 1:
+                    p = here[0]
+                    if not _is_list_para(p):
+                        errs.append(f"{label}[{item_idx}]: paragraph is not a list item")
+                    elif p.get("NumberingLevel") != 0:
+                        errs.append(
+                            f"{label}[{item_idx}]: expected NumberingLevel=0, got {p.get('NumberingLevel')!r}"
+                        )
 
         elif kind == "numbered_list":
             for item_idx, (item_text, lvl) in enumerate(zip(spec.items, spec.levels)):
@@ -1338,27 +1461,14 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
             if body_gfxs:
                 for g in body_gfxs:
                     matched_gprops.append(g[3])
-                # Pin exact non-header place by matching anchored (w, h) on that place's paragraphs.
-                non_hf_places = (
-                    ("list_item", "body", "section", "table_cell", "nested_table_cell", "text_frame", "footnote")
-                    if place == "list_item"
-                    else ("body", "section", "table_cell", "nested_table_cell", "text_frame", "footnote")
+                anchored_hits = _count_anchored_objects(
+                    by_place,
+                    place,
+                    ("body", "section", "table_cell", "nested_table_cell", "text_frame", "footnote"),
+                    "graphic",
+                    spec.width,
+                    spec.height,
                 )
-                anchored_hits: dict[str, int] = {}
-                for cand_place in non_hf_places:
-                    paras = _paras_in(by_place[cand_place])
-                    if cand_place == "body" and place == "list_item":
-                        paras = [p for p in paras if not _is_list_para(p)]
-                    hits = sum(
-                        1
-                        for p in paras
-                        for anc in p.get("anchored", ())
-                        if anc[0] == "graphic"
-                        and abs(int(anc[2]) - spec.width) <= 2
-                        and abs(int(anc[3]) - spec.height) <= 2
-                    )
-                    if hits:
-                        anchored_hits[cand_place] = hits
                 if anchored_hits:
                     for p_key, c_val in anchored_hits.items():
                         pic_counts[p_key] = pic_counts.get(p_key, 0) + c_val
@@ -1374,37 +1484,13 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     errs.append(f"{label}: expected embedded picture, got missing graphic")
 
         elif kind == "link":
-            if place == "list_item":
-                counts: dict[str, int] = {}
-                for p_name, els in by_place.items():
-                    paras = _paras_in(els)
-                    if p_name == "body":
-                        paras = [p for p in paras if not _is_list_para(p)]
-                    c = sum(1 for p in paras if _para_has_link(p, spec.phrase, spec.url))
-                    if c:
-                        counts[p_name] = c
-            else:
-                counts = _count_in_places(
-                    by_place,
-                    lambda el, ph=spec.phrase, u=spec.url: "cells" not in el and _para_has_link(el, ph, u),
-                )
+            counts = _count_para_matches(
+                by_place, place, lambda p, ph=spec.phrase, u=spec.url: _para_has_link(p, ph, u)
+            )
             _report_count(errs, label, place, counts)
 
         elif kind == "page_number":
-            if place == "list_item":
-                counts = {}
-                for p_name, els in by_place.items():
-                    paras = _paras_in(els)
-                    if p_name == "body":
-                        paras = [p for p in paras if not _is_list_para(p)]
-                    c = sum(1 for p in paras if _para_has_page_number(p, spec.text))
-                    if c:
-                        counts[p_name] = c
-            else:
-                counts = _count_in_places(
-                    by_place,
-                    lambda el, t=spec.text: "cells" not in el and _para_has_page_number(el, t),
-                )
+            counts = _count_para_matches(by_place, place, lambda p, t=spec.text: _para_has_page_number(p, t))
             _report_count(errs, label, place, counts)
 
         elif kind == "footnote":
@@ -1417,20 +1503,7 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
             elif len(note_matches) > 1:
                 errs.append(f"{label}: footnote body doubled in parts['notes'] ({len(note_matches)}x)")
 
-            if place == "list_item":
-                counts = {}
-                for p_name, els in by_place.items():
-                    paras = _paras_in(els)
-                    if p_name == "body":
-                        paras = [p for p in paras if not _is_list_para(p)]
-                    c = sum(1 for p in paras if _para_has_footnote(p, spec.text))
-                    if c:
-                        counts[p_name] = c
-            else:
-                counts = _count_in_places(
-                    by_place,
-                    lambda el, t=spec.text: "cells" not in el and _para_has_footnote(el, t),
-                )
+            counts = _count_para_matches(by_place, place, lambda p, t=spec.text: _para_has_footnote(p, t))
             _report_count(errs, label, place, counts)
 
         elif kind == "comment":
@@ -1493,9 +1566,9 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                 if "cells" not in b and _contains_token(b["text"], spec.text)
             ]
             if len(positions) == 1:
-                b_idx, para = positions[0]
+                _b_idx, para = positions[0]
                 page_style = opts.get("page_style")
-                actual_pdesc = snap["first_page_style"] if b_idx == 0 else para.get("PageDescName")
+                actual_pdesc = para.get("PageDescName")
                 if page_style:
                     if actual_pdesc != page_style:
                         errs.append(f"{label}: expected PageDescName={page_style!r}, got {actual_pdesc!r}")
@@ -1531,26 +1604,9 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
 
             body_frames = [f for f in parts_snap.get("frames", ()) if _frame_has_text(f[2])]
             if body_frames:
-                non_hf_places = (
-                    ("list_item", "body", "section", "table_cell")
-                    if place == "list_item"
-                    else ("body", "section", "table_cell")
+                anchored_hits = _count_anchored_objects(
+                    by_place, place, ("body", "section", "table_cell"), "frame", spec.width, spec.height
                 )
-                anchored_hits = {}
-                for cand_place in non_hf_places:
-                    paras = _paras_in(by_place[cand_place])
-                    if cand_place == "body" and place == "list_item":
-                        paras = [p for p in paras if not _is_list_para(p)]
-                    hits = sum(
-                        1
-                        for p in paras
-                        for anc in p.get("anchored", ())
-                        if anc[0] == "frame"
-                        and abs(int(anc[2]) - spec.width) <= 2
-                        and abs(int(anc[3]) - spec.height) <= 2
-                    )
-                    if hits:
-                        anchored_hits[cand_place] = hits
                 if anchored_hits:
                     for p_key, c_val in anchored_hits.items():
                         frame_counts[p_key] = frame_counts.get(p_key, 0) + c_val
