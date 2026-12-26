@@ -3926,27 +3926,22 @@ def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
     cnt_h = ShapeCount().execute(tctx, match="H*")
     assert cnt_h["status"] == "ok" and cnt_h["count"] == 2, cnt_h
 
+    def _rows(result):
+        return sorted((s["name"], s["index"], s.get("location")) for s in result["shapes"])
+
+    expected_rows = [("FT", ft_master, "footer"), ("HL", hl_master, "header"), ("HT", ht_master, "header")]
+
     # shape_get_summary reports each shape once with its working index and header/footer location.
     summary = GetDrawSummary().execute(tctx)
     assert summary["status"] == "ok", summary
-    rows = {r["name"]: (r["index"], r.get("location")) for r in summary["shapes"]}
-    assert rows == {
-        "HL": (hl_master, "header"),
-        "HT": (ht_master, "header"),
-        "FT": (ft_master, "footer"),
-    }, summary
+    assert _rows(summary) == expected_rows, summary
 
     # page_get_objects reports each shape once per page with its working index and location.
     pgo = GetPageObjects()
     for pg in (0, 1, 2):
         res = pgo.execute(tctx, page=pg)
         assert res["status"] == "ok", res
-        got = {s["name"]: (s["index"], s.get("location")) for s in res["shapes"]}
-        assert got == {
-            "HL": (hl_master, "header"),
-            "HT": (ht_master, "header"),
-            "FT": (ft_master, "footer"),
-        }, f"page {pg}: {res}"
+        assert _rows(res) == expected_rows, f"page {pg}: {res}"
 
     # Different first-page header separates page 0 from pages 1 and 2 while keeping working indices.
     style.setPropertyValue("FirstIsShared", False)
@@ -3990,7 +3985,7 @@ def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
     assert res_dup["status"] == "ok", res_dup
     assert DeleteShape().execute(tctx, index=second_copy_idx)["status"] == "ok"
     _flush_pages(doc)
-    assert len(_named_draw_shapes(doc, "HL")) == 3
+    _assert_all_copies_size(doc, "HL", 8000, 10, label="original HL survives")
 
     # Align, distribute, connect, and group go through the same real-shape lookup (rejecting copy+master duplicate).
     ht2 = doc.createInstance("com.sun.star.drawing.TextShape")

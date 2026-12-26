@@ -823,6 +823,23 @@ def _patch_writer_uno(monkeypatch):
     return tree_mod
 
 
+def test_writer_copy_resolves_by_geometry_when_z_order_interleaves(monkeypatch):
+    """Bringing a header shape to the front moves its master past another same-name shape's slots."""
+    tree_mod = _patch_writer_uno(monkeypatch)
+    header = _AnchorText()
+
+    def _line(width):
+        return _WriterShape("com.sun.star.drawing.LineShape", "HL", header, size=(width, 10))
+
+    long_copy, long_master = _line(8000), _line(8000)
+    short_copy, short_master = _line(3000), _line(3000)
+    header.paragraphs = [_Para([long_master, short_master])]
+    page = _WriterDrawPage([long_copy, short_copy, short_master, long_master])
+
+    assert tree_mod.find_shape_on_page(page, index=0) == (3, long_master, page, None)
+    assert tree_mod.find_shape_on_page(page, index=1) == (2, short_master, page, None)
+
+
 def test_writer_header_copies_resolved_and_deduplicated(monkeypatch):
     tree_mod = _patch_writer_uno(monkeypatch)
 

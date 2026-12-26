@@ -338,6 +338,9 @@ class PageSetWatermark(ToolWriterPageBase):
                 ("Color", expected["color"]),
             )
         )
+        # Look for the shapes themselves: SwEditShell::GetWatermark (sw/source/core/edit/edfcol.cxx) reports
+        # no watermark when an earlier page's style has its header off.
+        had_watermark = text == "" and bool(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX))
         # Do not wrap in WriterCompoundUndo: SwXPageStyle::SetPropertyValues_Impl calls DelAllUndoObj()
         # on every page-style property write (i64460), so LibreOffice empties the undo stack itself.
         execute_dispatch(uno_ctx, ctx.doc.getCurrentController(), WATERMARK_COMMAND, args)
@@ -358,10 +361,8 @@ class PageSetWatermark(ToolWriterPageBase):
         # (sw/source/core/doc/docdesc.cxx SwDoc::ChgPageDesc). On a verified removal any remaining
         # shape with this prefix is one of those copies; on a verified set, update inactive copies
         # in place with the active watermark's text and look.
-        removed_text_shapes = 0
         if text == "":
-            removed_text_shapes = _dispose_shapes(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX))
-            if removed_text_shapes:
+            if _dispose_shapes(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX)):
                 # Each dispose records a "Delete frame" undo entry, and one Undo would bring a
                 # single stale copy back. Clear instead of locking undo around the dispose: when
                 # every header is off the dispatch leaves older entries on the stack, and deleting
@@ -384,7 +385,7 @@ class PageSetWatermark(ToolWriterPageBase):
             "picture_watermarks_removed": removed_pictures,
             "picture_watermark": bool(_watermark_shapes(ctx.doc, PICTURE_WATERMARK_PREFIX)),
         }
-        if text == "" and (current["text"] or removed_text_shapes):
+        if had_watermark:
             result["warning"] = _(
                 "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
             )

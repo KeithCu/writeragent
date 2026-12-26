@@ -535,7 +535,8 @@ def test_remove_warns_that_undo_will_not_restore_watermark() -> None:
             "Angle": 45,
             "Transparency": 50,
             "Color": 0xC0C0C0,
-        }
+        },
+        shapes=[_FakeShape("PowerPlusWaterMarkObject")],
     )
     set_res = PageSetWatermark().execute(tool_ctx, text="CONFIDENTIAL")
     assert set_res["status"] == "ok"
