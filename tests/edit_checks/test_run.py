@@ -213,6 +213,20 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
         assert after_stop[2].names == ["delete a row"] and not after_stop[2].failures and after_stop[2].not_run is True
 
+    # A recipe-build ``worker`` record does not stop the worker, so a later crash is blamed on the next job.
+    build_failed = [
+        SequenceRecord(
+            names=["set a cell"],
+            failures=[{"check": "worker", "action": "set a cell", "details": "RuntimeError: build"}],
+            seconds=0.0,
+            skipped=[],
+            seed=2,
+        )
+    ]
+    after_crash = reconcile_worker_results(jobs, buckets, [build_failed], [-6], seed=2, interrupted=False)
+    assert after_crash[1].failures[0]["details"] == "worker exited -6 before completing sequence"
+    assert after_crash[2].names == ["delete a row"] and after_crash[2].not_run is True
+
     # Interrupt during run_workers still writes completed + not_run records to --out and cleans up worker tempdirs.
     out_file = tmp_path / "interrupted.jsonl"
 
@@ -486,10 +500,10 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
 
 def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     records = [
-        # Direct known failure on insert_html_other_sheet.
+        # Direct known failure on pivot_refresh.
         SequenceRecord(
-            names=["insert_html_other_sheet", "write_value"],
-            failures=[{"check": "neighbours", "action": "insert_html_other_sheet", "details": "active_sheet: 'Sales' -> 'Costs'"}],
+            names=["pivot_refresh", "write_value"],
+            failures=[{"check": "undo", "action": "pivot_refresh", "details": "undo list is empty after edit"}],
             seconds=0.5,
             skipped=[],
             app="calc",
@@ -542,7 +556,7 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
     filtered, omitted = filter_known_failures(records)
     assert omitted == 5
     assert filtered[0].failures == [] and filtered[0].omitted_known == 1
-    assert format_record_line(filtered[0]).startswith("KNOWN  insert_html_other_sheet, write_value (1 omitted;")
+    assert format_record_line(filtered[0]).startswith("KNOWN  pivot_refresh, write_value (1 omitted;")
     assert filtered[1].failures == [] and filtered[1].omitted_known == 1
     assert [f["action"] for f in filtered[2].failures] == ["shape_delete"]
     assert len(filtered[3].failures) == 1
@@ -609,10 +623,10 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
 
     # Live run with --known exits 0 when all failures were known, prints KNOWN line and omitted count.
     with patch("tests.edit_checks.run.run_sequences", return_value=(records[:1], 0)):
-        rc_live = main(["--app", "calc", "--actions", "insert_html_other_sheet,write_value", "--known"])
+        rc_live = main(["--app", "calc", "--actions", "pivot_refresh,write_value", "--known"])
     assert rc_live == 0
     live_out = capsys.readouterr().out
-    assert "KNOWN  insert_html_other_sheet, write_value (1 omitted;" in live_out
+    assert "KNOWN  pivot_refresh, write_value (1 omitted;" in live_out
     assert "Known failures omitted: 1" in live_out
 
 
@@ -750,6 +764,84 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         ({"open": 1}, {".odt": {"saved": 1}}),
         ({"open": 2}, {".odt": {"saved": 2}}),
     ]
+
+
+def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-disposal recipe build error records a worker failure, opens a fresh doc, and runs later recipes."""
+    recipe_a = RECIPES[0].to_json()
+    recipe_b = RECIPES[1].to_json()
+    plan_path = tmp_path / "recipe-recover-plan.json"
+    out_path = tmp_path / "recipe-recover-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": recipe_a},
+                {"names": ["add a comment"], "recipe": recipe_b},
+            ],
+            "seed": 3,
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    opened_docs: list[str] = []
+    closed_docs: list[str] = []
+
+    @contextmanager
+    def _fresh_doc(*_a: Any, **_k: Any) -> Iterator[Any]:
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        try:
+            yield doc_id
+        finally:
+            closed_docs.append(doc_id)
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
+    fake_target.app.snapshot.return_value = {"open": 2}
+    fake_target.app.save_snapshots.return_value = {".odt": {"saved": 2}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    build_docs: list[str] = []
+
+    def _build_side_effect(doc: Any, recipe: Any) -> None:
+        build_docs.append(str(doc))
+        if recipe.name == RECIPES[0].name:
+            raise RuntimeError("IndexOutOfBoundsException during wipe")
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.build_recipe", side_effect=_build_side_effect),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+        patch("plugin.tests.testing_utils.TestingFactory.native_doc", side_effect=_fresh_doc),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
+    assert closed_docs == ["doc-1", "doc-2"]
+    assert build_docs == ["doc-1", "doc-2"]
+    records = load_jsonl(out_path)
+    assert len(records) == 2
+    assert records[0].failures and records[0].failures[0]["check"] == "worker"
+    assert "IndexOutOfBoundsException" in records[0].failures[0]["details"]
+    assert records[1].failures == [] and not records[1].not_run
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:

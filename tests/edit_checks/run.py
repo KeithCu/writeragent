@@ -833,7 +833,9 @@ def reconcile_worker_results(
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
-        last_recorded_stop = bool(done) and any(
+        # ``_run_worker`` exits 1 or 124 when it stops on purpose. A failed recipe build also writes a
+        # ``worker`` record but the worker goes on, so any other exit code means a later job killed it.
+        last_recorded_stop = rc in (1, 124) and bool(done) and any(
             fail["check"] in ("timeout", "worker") for fail in done[-1].failures
         )
         if not interrupted and not last_recorded_stop:
@@ -1881,13 +1883,16 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                         watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                         raised: Exception | None = None
                         raised_tb = ""
+                        building_recipe = False
                         failures: list[Failure] = []
                         try:
                             if app_name == "writer":
                                 # A fresh document keeps style_update / style_import from leaking into the next sequence.
                                 with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as writer_doc:
                                     if recipe_json is not None:
+                                        building_recipe = True
                                         build_recipe(writer_doc, Recipe.from_json(recipe_json))
+                                        building_recipe = False
                                         open_snap = target.app.snapshot(writer_doc)
                                         saved_snap = target.app.save_snapshots(ctx, writer_doc)
                                     else:
@@ -1964,6 +1969,9 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                     }
                                 ]
                             )
+                            if building_recipe and not is_disposal(raised):
+                                # Report the broken recipe build and continue; the next Writer job opens a fresh document.
+                                continue
                             worker_failed = True
                             break
                         _write_record([_failure_to_dict(f) for f in failures])

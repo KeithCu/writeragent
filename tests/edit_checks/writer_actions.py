@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from tests.edit_checks.core import Action, Call, CheckName
-from tests.edit_checks.writer_types import Allowed, WriterSnap
+from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 from tests.edit_checks.writer_helpers import (
@@ -30,6 +31,7 @@ from tests.edit_checks.writer_helpers import (
     field_spans,
     grid_body_tables,
     is_empty_cell,
+    is_index_block,
     marker_spans,
     para_matches_word_replace,
     para_unchanged_except,
@@ -151,13 +153,17 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
         for els in view["parts"][region_part]["regions"].values():
             collect_block_texts(els, non_body_texts)
 
-    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in non-plain blocks or tables/notes/headers.
+    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers.
     word_blocks: dict[str, set[int]] = {}
     disqualified: set[str] = set()
     for idx, block in enumerate(view["body"]):
         if "cells" in block:
             continue
         text = block["text"]
+        if is_index_block(view, idx):
+            for match in WORD_RE.finditer(text):
+                disqualified.add(match.group(0))
+            continue
         has_special = "\x00" in text
         blocked = [*field_spans(block["runs"])[0], *protected_char_spans(text, protected)]
         for match in WORD_RE.finditer(text):
@@ -325,8 +331,18 @@ def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[Writ
     if not view["body"]:
         return None
     added_text = f"Start paragraph {rng.randrange(1000, 9999)}."
+    args = {"target": "beginning", "content": f"<p>{added_text}</p>"}
+    # A body starting with a document index (TOC) is inside a protected index section and refuses by design.
+    if is_index_block(view, 0):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="PROTECTED_SECTION",
+        )
     # apply_content target="beginning" writes into an empty first paragraph rather than inserting a second one.
-    reuses_empty = _is_empty_para(view["body"][0])
+    reuses_empty = view["body_starts_empty"]
     expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -337,7 +353,7 @@ def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[Writ
         )
 
     return Call(
-        args={"target": "beginning", "content": f"<p>{added_text}</p>"},
+        args=args,
         allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
@@ -348,7 +364,7 @@ def _make_add_paragraph_end(view: WriterSnap, rng: random.Random) -> Call[Writer
         return None
     added_text = f"End paragraph {rng.randrange(1000, 9999)}."
     # apply_content target="end" writes into an empty last paragraph rather than inserting a second one.
-    reuses_empty = _is_empty_para(view["body"][-1])
+    reuses_empty = view["body_ends_empty"]
     expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -653,18 +669,30 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
             return False
         before_host = [comparable_block(e) for e in before["body"][table_idx]["cells"][cell_pos][2]]
         n_host = len(before_host)
-        if len(after_els) <= n_host or after_els[:n_host] != before_host:
+        # When the cell ends with an empty paragraph, Writer places the nested table in its slot
+        # (with a trailing empty paragraph after it) rather than appending past it.
+        candidate_positions = [n_host]
+        if before_host and _is_empty_para(before_host[-1]):
+            candidate_positions.insert(0, n_host - 1)
+        table_pos = next(
+            (
+                pos
+                for pos in candidate_positions
+                if len(after_els) > pos and after_els[:pos] == before_host[:pos] and "cells" in after_els[pos]
+            ),
+            None,
+        )
+        if table_pos is None:
             return False
-        nested = after_els[n_host]
+        nested = after_els[table_pos]
         if not (
-            "cells" in nested
-            and nested["rows"] == 2
+            nested["rows"] == 2
             and nested["cols"] == 2
             and plain_cell_texts(nested) == flat
         ):
             return False
         # Writer appends an empty trailing paragraph when a nested table is inserted at cell end.
-        tail = after_els[n_host + 1 :]
+        tail = after_els[table_pos + 1 :]
         return not tail or is_empty_cell(tail)
 
     return Call(
@@ -680,22 +708,75 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
     )
 
 
+def _trim_lines(text: str) -> str:
+    """*text* with every line trimmed, so a note's raw string compares with its joined snapshot paragraphs."""
+    return "\n".join(line.strip() for line in text.replace("\xa0", " ").split("\n"))
+
+
+def _table_footnote_texts(table_block: Mapping[str, Any]) -> Counter[str]:
+    """Count footnotes anchored inside *table_block* (recursing into nested tables) by trimmed text."""
+    counts: Counter[str] = Counter()
+
+    def _walk(blocks: Sequence[Mapping[str, Any]]) -> None:
+        for block in blocks:
+            if "cells" in block:
+                for _cname, _cprops, els in block["cells"]:
+                    _walk(els)
+            else:
+                for run in block.get("runs", ()):
+                    if run[0] == "Footnote" and len(run) >= 2:
+                        counts[_trim_lines(str(run[1]))] += 1
+
+    _walk([table_block])
+    return counts
+
+
+def _note_plain_text(note: tuple[str, str, Sequence[dict[str, Any]]]) -> str:
+    return _trim_lines("\n".join(el["text"] for el in note[2] if "cells" not in el))
+
+
+def _notes_dropped_only(
+    before_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+    after_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+    expected_removed: Counter[str],
+) -> bool:
+    """True when *after_notes* keeps every other note untouched in order and drops only *expected_removed*.
+
+    A dropped note whose text holds a ``\\x00`` field or footnote marker cannot match the table's raw
+    string, so only the number of dropped notes accounts for it.
+    """
+    removed_texts: list[str] = []
+    after_idx = 0
+    for note in before_notes:
+        if after_idx < len(after_notes) and after_notes[after_idx] == note:
+            after_idx += 1
+        else:
+            removed_texts.append(_note_plain_text(note))
+    unexpected = Counter(text for text in removed_texts if "\x00" not in text) - expected_removed
+    return after_idx == len(after_notes) and len(removed_texts) == expected_removed.total() and not unexpected
+
+
 def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     tables = body_tables(view)
     if not tables:
         return None
     table_idx, table_block = rng.choice(tables)
     table_name = table_block["table_name"]
+    table_notes = _table_footnote_texts(table_block)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return (
+        if not (
             len(after["body"]) == len(before["body"]) - 1
             and all(b.get("table_name") != table_name for b in after["body"])
-        )
+        ):
+            return False
+        if table_notes:
+            return _notes_dropped_only(before["parts"]["notes"], after["parts"]["notes"], table_notes)
+        return True
 
     return Call(
         args={"name": table_name},
-        allowed=Allowed(removed=1),
+        allowed=Allowed(removed=1, parts=frozenset({"notes"})) if table_notes else Allowed(removed=1),
         landed=landed,
     )
 
@@ -938,11 +1019,37 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
 # --- Header and footer actions ----------------------------------------------
 
 
+def _header_table_blocks_replace(
+    view: WriterSnap,
+    region_key: str,
+    *,
+    new_rows: int = 0,
+    new_cols: int = 0,
+) -> bool:
+    """True when ``page_set_header_footer_text`` refuses to put a ``new_rows x new_cols`` table (or no table) in *region_key*."""
+    kinds = view["header_table_kinds"].get(region_key, ())
+    if "unpreservable" in kinds:
+        return True
+    if "formatted" not in kinds:
+        return False
+    tables = [el for el in view["parts"]["header"]["regions"][region_key] if "cells" in el]
+    return len(tables) != 1 or (tables[0]["rows"], tables[0]["cols"]) != (new_rows, new_cols)
+
+
 def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     """Build a ``page_set_header_footer_text`` call replacing the first page style's header text."""
     style = view["first_page_style"] or "Standard"
     new_text = f"Updated header {rng.randrange(1000, 9999)}"
     region_key = f"{style}/HeaderText"
+    args = {"style": style, "region": "header", "content": f"<p>{new_text}</p>"}
+    if _header_table_blocks_replace(view, region_key):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="OBJECT_IN_REPLACE_RANGE",
+        )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_hdr = before["parts"]["header"]
@@ -964,7 +1071,7 @@ def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSna
         }
 
     return Call(
-        args={"style": style, "region": "header", "content": f"<p>{new_text}</p>"},
+        args=args,
         allowed=Allowed(parts=frozenset({"header"})),
         landed=landed,
     )
@@ -975,6 +1082,19 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
     tag = rng.randrange(100, 999)
     left, right = f"HdrLeft {tag}", f"HdrRight {tag}"
     region_key = f"{style}/HeaderText"
+    args = {
+        "style": style,
+        "region": "header",
+        "content": f"<table><tr><td>{left}</td><td>{right}</td></tr></table>",
+    }
+    if _header_table_blocks_replace(view, region_key, new_rows=1, new_cols=2):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="OBJECT_IN_REPLACE_RANGE",
+        )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_hdr = before["parts"]["header"]
@@ -999,11 +1119,7 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
         }
 
     return Call(
-        args={
-            "style": style,
-            "region": "header",
-            "content": f"<table><tr><td>{left}</td><td>{right}</td></tr></table>",
-        },
+        args=args,
         allowed=Allowed(parts=frozenset({"header"})),
         landed=landed,
     )

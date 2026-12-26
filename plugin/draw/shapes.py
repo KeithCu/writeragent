@@ -37,6 +37,7 @@ from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SE
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
+from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -334,8 +335,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
         if is_group(shape):
             moved.extend(child for _addr, child, _parent in iter_shape_addresses(shape))
     connectors: list[Any] = []
-    for idx in range(int(page.getCount())):
-        candidate = page.getByIndex(idx)
+    for _idx, candidate in iter_children(page):
         if candidate.getShapeType() != _CONNECTOR_SHAPE_TYPE:
             continue
         start = candidate.getPropertyValue("StartShape")
@@ -424,20 +424,27 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         keep = {"index", *fields} if fields is not None else None
         writer = is_writer(ctx.doc)
 
+        hf_lookup = WriterHeaderFooterLookup(ctx.doc) if writer else None
+        top_location: str | None = None
         shapes = []
         for addr, s, _parent in iter_shape_addresses(page):
-            if top_level_only and "." in addr:
+            is_child = "." in addr
+            if not is_child:
+                top_location = hf_lookup.location(s) if hf_lookup is not None else None
+            if top_level_only and is_child:
                 continue
             shape_name = uno_read(lambda: str(s.Name or ""), "")
             if pattern is not None and not fnmatch.fnmatchcase(shape_name, pattern):
                 continue
-            row_index: int | str = int(addr) if "." not in addr else addr
+            row_index: int | str = int(addr) if not is_child else addr
             shape_type = s.getShapeType()
             info: dict[str, Any] = {
                 "index": row_index,
                 "name": shape_name,
                 "type": shape_type,
             }
+            if top_location is not None:
+                info["location"] = top_location
             # Writer pictures, frames and embedded objects have no draw-page position (SwXFrame::getPosition in
             # sw/source/core/unocore/unoframe.cxx always throws), so their rows carry no geometry, as in shape_get_tree.
             info.update(shape_geometry(s) or {})
@@ -2202,7 +2209,12 @@ class ShapeCount(_AnyDocumentShapeTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         pattern = kwargs.get("match")
-        count = len(_matching_addresses(page, pattern)) if pattern is not None else int(page.getCount())
+        if pattern is not None:
+            count = len(_matching_addresses(page, pattern))
+        elif is_writer(ctx.doc):
+            count = sum(1 for _unused in iter_children(page))
+        else:
+            count = int(page.getCount())
         return {"status": "ok", "page": actual_idx, "count": count}
 
 

@@ -12,8 +12,8 @@ import random
 import re
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,13 +26,14 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
+from plugin.writer.edit_locks import HORI_FULL, PARA_ADJUST_LEFT, PARA_ADJUST_START, TD_PARA_STYLE
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, App, AppTarget, Call
+from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, KNOWN_FAILURES
 from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
-from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
+from tests.edit_checks.writer_types import Allowed, HeaderTableKind, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
     body_elements,
@@ -79,6 +80,17 @@ _DYNAMIC_FIELDS = frozenset({
     "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
+# Portions ``apply_content`` disregards when it decides whether to reuse an empty boundary paragraph. At the
+# end, ``_cursor_paragraph_has_content`` (plugin/writer/html_insert.py) ignores ``Redline`` (the raw snapshot
+# already drops ``SoftPageBreak``). At the start, ``_should_insert_into_empty_paragraph`` asks whether the
+# cursor is at both ends of the paragraph, so a bookmark, which has no width, is disregarded too.
+_END_EMPTY_PORTIONS = frozenset({"Redline"})
+_START_EMPTY_PORTIONS = frozenset({"Redline", "Bookmark"})
+# com.sun.star.text.HoriOrientation LEFT (3), and FULL, as ``table_has_formatting`` accepts them.
+_PLAIN_TABLE_HORI_ORIENT = frozenset({3, HORI_FULL})
+_PLAIN_CELL_STYLES = frozenset({"", TD_PARA_STYLE, "Standard"})
+_PLAIN_CELL_ADJUST = frozenset({PARA_ADJUST_LEFT, PARA_ADJUST_START})
+_CELL_BORDER_PROPS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _HEADER_PAGE_PROPS = frozenset({
     "HeaderIsOn",
     "HeaderHeight",
@@ -570,6 +582,66 @@ def _collect_region_heights(doc: Any, raw: dict[str, Any]) -> dict[str, tuple[in
     return heights
 
 
+def _starts_empty(item: Mapping[str, Any]) -> bool:
+    """True when ``apply_content`` at the beginning writes into raw first block *item* instead of adding one.
+
+    An at-character object takes no character either, so the cursor is still at both ends of its paragraph.
+    """
+    return (
+        "table" not in item
+        and item["text"] == ""
+        and all(
+            run[0] in _START_EMPTY_PORTIONS or (run[0] == "object" and run[3] == "AT_CHARACTER")
+            for run in item["runs"]
+        )
+    )
+
+
+def _ends_empty(item: Mapping[str, Any]) -> bool:
+    """True when ``apply_content`` at the end writes into raw last block *item* instead of adding one."""
+    return "table" not in item and item["text"] == "" and all(run[0] in _END_EMPTY_PORTIONS for run in item["runs"])
+
+
+def _header_table_kind(table: Mapping[str, Any]) -> HeaderTableKind:
+    """How ``page_set_header_footer_text`` treats raw header table *table* when Track Changes is off.
+
+    ``unpreservable`` (nested table, or value or formula cell) is refused whatever replaces it
+    (``_refuse_unpreservable_tables``, plugin/writer/html_replace.py). ``formatted`` is refused when the
+    table count or shape changes, and mirrors ``table_has_formatting`` (plugin/writer/edit_locks.py) or any
+    visible cell border (``_table_has_visible_border``, plugin/writer/html_replace.py).
+    """
+    cells = table["cells"]
+    if any(
+        cprops["ctype"] in ("VALUE", "FORMULA") or any("table" in el for el in els)
+        for _name, _text, cprops, els in cells
+    ):
+        return "unpreservable"
+    if (
+        table["RepeatHeadline"]
+        or table["HeaderRowCount"] > 0
+        or table["TableTemplateName"]
+        or table["BackColor"] != -1
+        or table["KeepTogether"]
+        or not table["Split"]
+        or table["HoriOrient"] not in _PLAIN_TABLE_HORI_ORIENT
+        or any(table[m] > 0 for m in ("TopMargin", "BottomMargin", "LeftMargin", "RightMargin"))
+        or len(table["cell_names"]) != table["rows"] * table["cols"]
+    ):
+        return "formatted"
+    for _name, _text, cprops, els in cells:
+        # A border line is (Color, InnerLineWidth, OuterLineWidth, ...).
+        if (
+            cprops["BackColor"] != -1
+            or any(cprops[b][1] > 0 or cprops[b][2] > 0 for b in _CELL_BORDER_PROPS)
+            or any(
+                el["ParaStyleName"] not in _PLAIN_CELL_STYLES or el["ParaAdjust"] not in _PLAIN_CELL_ADJUST
+                for el in els
+            )
+        ):
+            return "formatted"
+    return "plain"
+
+
 def normalise_raw_snapshot(
     raw: dict[str, Any],
     vis: dict[str, Any],
@@ -706,11 +778,19 @@ def normalise_raw_snapshot(
         return sec_name
 
     body_sections = tuple(_raw_block_section(item) for item in raw["body"])
+    header_table_kinds = {
+        region_key: tuple(_header_table_kind(item) for item in els if "table" in item)
+        for region_key, els in raw["page_regions"].items()
+        if "/Header" in region_key
+    }
     index_section_count = sum(1 for sname in raw["sections"] if sname in index_section_names)
 
     return {
         "body": body,
         "body_sections": body_sections,
+        "body_starts_empty": _starts_empty(raw["body"][0]),
+        "body_ends_empty": _ends_empty(raw["body"][-1]),
+        "header_table_kinds": header_table_kinds,
         "index_section_count": index_section_count,
         "first_page_style": first_style,
         "parts": parts,
@@ -1643,6 +1723,64 @@ def _style_prop_equal_for_save(prop: str, a: Any, b: Any, tol: int = _STYLE_LENG
     return False
 
 
+def _comparable_save_regions(regions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Drop table and list names from untouched header/footer regions on save.
+
+    ``.docx`` reload renumbers those names. ``.odt`` is compared the same way, as the body comparison is,
+    so a save that loses only a header table's name passes in either format.
+    """
+    return {k: [comparable_block(b, for_save=True) for b in els] for k, els in regions.items()}
+
+
+def _comparable_save_frames(frames: Sequence[tuple[Any, Any, Sequence[dict[str, Any]]]]) -> list[tuple[Any, Any, list[dict[str, Any]]]]:
+    """Drop table and list names from untouched frame elements on save, for ``.odt`` as well as ``.docx``."""
+    return [(anc, props, [comparable_block(b, for_save=True) for b in els]) for anc, props, els in frames]
+
+
+def _comparable_save_notes(notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]]) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """Drop table and list names from untouched note elements on save, for ``.odt`` as well as ``.docx``."""
+    return [(kind, lbl, [comparable_block(b, for_save=True) for b in els]) for kind, lbl, els in notes]
+
+
+def _sections_match_except_footnote_balance(
+    s_init: Sequence[dict[str, Any]],
+    s_final: Sequence[dict[str, Any]],
+) -> bool:
+    """True when *s_final* differs from *s_init* only by ``DontBalanceTextColumns`` flipping False -> True on multi-column sections.
+
+    On ``.docx`` reload, ``SectionPropertyMap::CloseSectionGroup``
+    (``sw/source/writerfilter/dmapper/PropertyMap.cxx:1864-1889``) runs for the footnote stream
+    without checking ``!rDM_Impl.IsInFootOrEndnote()`` before calling
+    ``pPrevSection->DontBalanceTextColumns()``, flipping ``DontBalanceTextColumns`` to ``True``
+    on a preceding multi-column continuous section whenever a footnote is added after it.
+
+    A swap between two otherwise identical sections cannot be seen: ``parts["sections"]`` is sorted, so
+    such sections are compared by how many of them have the flag set.
+    """
+    if len(s_init) != len(s_final):
+        return False
+    by_base_init: dict[str, list[bool]] = {}
+    by_base_final: dict[str, list[bool]] = {}
+    multi_col_by_base: dict[str, bool] = {}
+    for secs, target in ((s_init, by_base_init), (s_final, by_base_final)):
+        for sec in secs:
+            base = repr({k: v for k, v in sec.items() if k != "DontBalanceTextColumns"})
+            target.setdefault(base, []).append(bool(sec.get("DontBalanceTextColumns")))
+            cols = sec.get("TextColumns")
+            multi_col_by_base[base] = isinstance(cols, dict) and int(cols.get("count") or 0) > 1
+    if set(by_base_init) != set(by_base_final):
+        return False
+    for base, init_vals in by_base_init.items():
+        final_vals = by_base_final[base]
+        if len(init_vals) != len(final_vals):
+            return False
+        if init_vals == final_vals:
+            continue
+        if not multi_col_by_base[base] or sum(final_vals) < sum(init_vals):
+            return False
+    return True
+
+
 def _save_style_diffs(a: Any, b: Any, path: str, out: list[str]) -> None:
     """Compare untouched style mappings/level-tuples on saved copies, tolerating 1/100 mm length rounding."""
     if a == b:
@@ -1772,14 +1910,32 @@ def writer_save_differences(
                     _save_style_diffs(s_init["styles"], s_final["styles"], "page.styles", diffs)
                 elif part_name in ("header", "footer"):
                     for sub in ("on", "regions", "objects"):
-                        if s_init[sub] != s_final[sub]:
+                        left_sub = _comparable_save_regions(s_init[sub]) if sub == "regions" else s_init[sub]
+                        right_sub = _comparable_save_regions(s_final[sub]) if sub == "regions" else s_final[sub]
+                        if left_sub != right_sub:
                             diffs.extend(
                                 roundtrip_differences(
-                                    {f"{part_name}.{sub}": s_init[sub]},
-                                    {f"{part_name}.{sub}": s_final[sub]},
+                                    {f"{part_name}.{sub}": left_sub},
+                                    {f"{part_name}.{sub}": right_sub},
                                 )
                             )
                     _save_style_diffs(s_init["props"], s_final["props"], f"{part_name}.props", diffs)
+                elif part_name == "frames":
+                    left_f = _comparable_save_frames(s_init)
+                    right_f = _comparable_save_frames(s_final)
+                    if left_f != right_f:
+                        diffs.extend(roundtrip_differences({"frames": left_f}, {"frames": right_f}))
+                elif part_name == "notes":
+                    left_n = _comparable_save_notes(s_init)
+                    right_n = _comparable_save_notes(s_final)
+                    if left_n != right_n:
+                        diffs.extend(roundtrip_differences({"notes": left_n}, {"notes": right_n}))
+                elif (
+                    part_name == "sections"
+                    and open_final["parts"]["notes"] != open_0["parts"]["notes"]
+                    and _sections_match_except_footnote_balance(s_init, s_final)
+                ):
+                    continue
                 else:
                     diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):
@@ -2271,6 +2427,10 @@ def sample_writer_snapshot() -> WriterSnap:
     # remaining-action helpers succeed without moving a real view cursor.
     return {
         "body": body,
+        "body_sections": (None,) * len(body),
+        "body_starts_empty": False,
+        "body_ends_empty": False,
+        "header_table_kinds": {},
         "first_page_style": "Standard",
         "get_content": lambda: {"status": "ok", "content": content_html},
         "select_phrase": lambda _phrase, caret=False, after=False: True,
@@ -2327,35 +2487,44 @@ def sample_writer_snapshot() -> WriterSnap:
     }
 
 
+def _sync_sample_body_flags(snap: WriterSnap) -> WriterSnap:
+    """Keep ``body_sections`` and empty-boundary flags aligned after a fixture reshapes ``body``."""
+    body = snap["body"]
+    snap["body_sections"] = (None,) * len(body)
+    snap["body_starts_empty"] = bool(body) and "cells" not in body[0] and body[0]["text"] == "" and not body[0]["runs"]
+    snap["body_ends_empty"] = bool(body) and "cells" not in body[-1] and body[-1]["text"] == "" and not body[-1]["runs"]
+    return snap
+
+
 def sample_writer_snapshot_for(action_name: str) -> WriterSnap:
     """Sample snapshot shaped like the fixture *action_name* needs, so ``make()`` can return a call."""
     snap = sample_writer_snapshot()
     if action_name == "replace the full document starting with a paragraph":
         snap["body"] = [snap["body"][1], snap["body"][2]]
         _clear_protected_parts(snap)
-        return snap
+        return _sync_sample_body_flags(snap)
     if action_name == "replace the full document starting with a table":
         table = next(block for block in snap["body"] if block.get("table_name") == "ScheduleTable")
         snap["body"] = [table, snap["body"][1]]
         _clear_protected_parts(snap)
-        return snap
+        return _sync_sample_body_flags(snap)
     if action_name == "replace the full document starting with a section":
         snap["body"] = [snap["body"][1], snap["body"][2]]
         _clear_protected_parts(snap)
         snap["parts"]["sections"] = [("LeadSec",)]
-        return snap
+        return _sync_sample_body_flags(snap)
     if action_name == "insert text at the beginning into an empty paragraph":
         empty = dict(snap["body"][-2])
         empty["text"] = ""
         empty["runs"] = []
         snap["body"] = [empty, snap["body"][1]]
-        return snap
+        return _sync_sample_body_flags(snap)
     if action_name == "insert text at the end into an empty paragraph":
         empty = dict(snap["body"][-2])
         empty["text"] = ""
         empty["runs"] = []
         snap["body"] = [snap["body"][1], empty]
-        return snap
+        return _sync_sample_body_flags(snap)
     return snap
 
 
@@ -2368,3 +2537,66 @@ def _clear_protected_parts(snap: WriterSnap) -> None:
     parts["graphics"] = []
     parts["embedded"] = []
     parts["sections"] = []
+
+
+# --- Fresh-document heading style check (avoids snapshot style materialization) -
+
+FRESH_HEADING_STYLES: tuple[str, ...] = (
+    "Heading 1",
+    "Heading 2",
+    "Heading 3",
+    "Heading 4",
+    "Heading 5",
+    "Heading 6",
+)
+FRESH_HEADING_PROPS: tuple[str, ...] = ("CharFontName", "CharHeight", "NumberingStyleName")
+# Known-failure table while WA-WRITER-HEADING-LOOK is open; classify_known_failures reports XPASS once fixed.
+FRESH_HEADING_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("add heading in fresh blank doc", "neighbours"): "WA-WRITER-HEADING-LOOK",
+    ("add heading in fresh word file", "neighbours"): "WA-WRITER-HEADING-LOOK",
+}
+
+
+def heading_style_looks(doc: Any) -> dict[str, dict[str, Any]]:
+    """Read font, size, and ``NumberingStyleName`` for ``Heading 1``..``Heading 6`` on *doc*.
+
+    Call only after the edit finishes (or on a separate untouched fresh copy), because reading
+    unmaterialized built-in heading styles beforehand causes LibreOffice to materialize them and
+    hides HTML-import mutations of unmaterialized heading styles.
+    """
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    out: dict[str, dict[str, Any]] = {}
+    for name in FRESH_HEADING_STYLES:
+        if fam.hasByName(name):
+            st = fam.getByName(name)
+            vals = st.getPropertyValues(FRESH_HEADING_PROPS)
+            out[name] = {prop: val for prop, val in zip(FRESH_HEADING_PROPS, vals)}
+    return out
+
+
+def heading_style_differences(
+    fresh_looks: Mapping[str, Mapping[str, Any]],
+    edited_looks: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    """Compare ``Heading 1``..``Heading 6`` looks between an untouched fresh copy and an edited copy."""
+    return roundtrip_differences(dict(fresh_looks), dict(edited_looks))
+
+
+def check_fresh_heading_styles(
+    ctx: Any,
+    open_fresh: Callable[[], AbstractContextManager[Any]],
+    action_name: str,
+    args: dict[str, Any],
+) -> list[Failure]:
+    """Run ``apply_content`` with *args* in a fresh doc whose styles were never read, then compare Heading 1..6 against another fresh copy."""
+    with open_fresh() as edited_doc:
+        res = TestingFactory.execute_tool(edited_doc, ctx, "apply_content", args, doc_type="writer")
+        if res.get("status") != "ok":
+            return [Failure("landed", action_name, f"apply_content failed: {res!r}")]
+        edited_looks = heading_style_looks(edited_doc)
+    with open_fresh() as fresh_doc:
+        fresh_looks = heading_style_looks(fresh_doc)
+    diffs = heading_style_differences(fresh_looks, edited_looks)
+    if diffs:
+        return [Failure("neighbours", action_name, "\n".join(diffs))]
+    return []

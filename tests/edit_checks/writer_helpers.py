@@ -190,6 +190,11 @@ def ranges_overlap(start: int, end: int, spans: Sequence[tuple[int, int]]) -> bo
     return any(start < s_end and s_start < end for s_start, s_end in spans)
 
 
+def is_index_block(view: WriterSnap, idx: int) -> bool:
+    """True when body block *idx* sits inside a Writer document index (e.g. Table of Contents)."""
+    return view["body_sections"][idx] == "<index>"
+
+
 def _outline_link_targets(view: WriterSnap) -> set[str]:
     """Heading texts that a body hyperlink points at as ``#<text>|outline``."""
     targets: set[str] = set()
@@ -223,8 +228,8 @@ def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) 
             include_form_fields=skip_form_fields,
             initial_form_depth=form_depth,
         )
-        # Skip paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
-        if "\x00" in block["text"]:
+        # Skip index blocks (TOC) and paragraphs with footnotes/dynamic fields (\x00 markers).
+        if is_index_block(view, idx) or "\x00" in block["text"]:
             continue
         # LibreOffice rewrites a heading's outline link when that heading's text changes.
         if block["text"] in linked_headings:
@@ -258,7 +263,7 @@ def plain_unique_paragraphs(
         anchors.extend(bookmark_texts(view))
     out: list[tuple[int, dict[str, Any]]] = []
     for idx, block in enumerate(view["body"]):
-        if "cells" in block or not block["text"] or "\x00" in block["text"]:
+        if "cells" in block or is_index_block(view, idx) or not block["text"] or "\x00" in block["text"]:
             continue
         if skip_lists and (block["ListLabelString"] or block["NumberingStyleName"]):
             continue

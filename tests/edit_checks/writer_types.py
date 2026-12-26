@@ -11,9 +11,11 @@ modules need ``Allowed`` while they load. Keeping the types here lets either sid
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 WriterSnap = dict[str, Any]
+# How a header replace treats one header table; ``writer._header_table_kind`` decides it from the raw snapshot.
+HeaderTableKind = Literal["plain", "formatted", "unpreservable"]
 
 
 @dataclass(frozen=True)

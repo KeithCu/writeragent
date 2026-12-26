@@ -7,10 +7,21 @@
 from __future__ import annotations
 
 import copy
+import random
 from typing import Any
 
-from tests.edit_checks.writer import EMPTY_ANCHORS, sample_writer_snapshot, writer_differences, writer_save_differences
+from tests.edit_checks.writer import (
+    EMPTY_ANCHORS,
+    EMPTY_DOC_OBJECTS,
+    heading_style_differences,
+    normalise_raw_snapshot,
+    sample_writer_snapshot,
+    writer_differences,
+    writer_save_differences,
+)
+from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
 from tests.edit_checks.writer_types import Allowed
+from tests.writer.roundtrip import visible
 
 
 def _set_cell_text(snap: dict[str, Any], table_name: str, cell_name: str, text: str) -> None:
@@ -211,3 +222,169 @@ def test_save_style_length_rounding_tolerated_only_in_saved_copies() -> None:
     open_1["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 115)
     saved_prop_ls["parts"]["styles"]["ParagraphStyles"]["Normal"]["ParaLineSpacing"] = (0, 116)
     assert writer_save_differences([open_0, open_1], saved_0, saved_prop_ls) != []
+
+
+def test_save_ignores_docx_header_table_rename_but_catches_header_text_change() -> None:
+    """Untouched header tables whose .docx reload renumbers table_name pass, while real header text changes fail."""
+    hdr_tbl = {
+        "table_name": "Table1",
+        "rows": 1,
+        "cols": 2,
+        "cell_names": ("A1", "B1"),
+        "row_props": [{}],
+        "cells": [("A1", {}, [_para("Left header")]), ("B1", {}, [_para("Right header")])],
+    }
+    open_0 = _snap([_para("Body one.")])
+    open_0["parts"]["header"] = {
+        "on": {"Standard": True},
+        "props": {"Standard": {}},
+        "regions": {"Standard/HeaderText": [hdr_tbl]},
+        "objects": {},
+    }
+    open_0["parts"]["footer"] = {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}, "objects": {}}
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("Body edited.")
+
+    saved_0 = copy.deepcopy(open_0)
+    saved_1 = copy.deepcopy(open_1)
+    saved_1["parts"]["header"]["regions"]["Standard/HeaderText"][0]["table_name"] = "Table2"
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) == []
+
+    # Real text change inside that same header table still fails save.
+    saved_bad = copy.deepcopy(saved_1)
+    saved_bad["parts"]["header"]["regions"]["Standard/HeaderText"][0]["cells"][0][2][0] = _para("Corrupted header")
+    assert writer_save_differences([open_0, open_1], saved_0, saved_bad) != []
+
+
+def test_save_allows_footnote_section_column_balance_flip_only_when_notes_change() -> None:
+    """Adding a footnote allows .docx DontBalanceTextColumns False -> True on a multi-column section, catching all other drifts."""
+    sec_two_col = {
+        "IsVisible": True,
+        "SectionLeftMargin": 0,
+        "DontBalanceTextColumns": False,
+        "TextColumns": {"count": 2, "columns": ((32767, 0, 250), (32768, 250, 0))},
+    }
+    sec_one_col = {
+        "IsVisible": True,
+        "SectionLeftMargin": 0,
+        "DontBalanceTextColumns": False,
+        "TextColumns": {"count": 0, "columns": ()},
+    }
+    open_0 = _snap([_para("Intro.")])
+    open_0["parts"]["header"] = {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}, "objects": {}}
+    open_0["parts"]["footer"] = {"on": {"Standard": False}, "props": {"Standard": {}}, "regions": {}, "objects": {}}
+    open_0["parts"]["sections"] = [copy.deepcopy(sec_one_col), copy.deepcopy(sec_two_col)]
+
+    open_with_note = copy.deepcopy(open_0)
+    open_with_note["parts"]["notes"] = [("Footnotes", "", [_para("Added note.")])]
+    saved_0 = copy.deepcopy(open_0)
+    saved_flipped = copy.deepcopy(open_with_note)
+    saved_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
+    assert writer_save_differences([open_0, open_with_note], saved_0, saved_flipped) == []
+
+    # Without a footnote change, the same DontBalanceTextColumns flip still fails.
+    open_no_note = copy.deepcopy(open_0)
+    open_no_note["body"][0] = _para("Intro edited.")
+    saved_no_note_flipped = copy.deepcopy(open_no_note)
+    saved_no_note_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
+    assert writer_save_differences([open_0, open_no_note], saved_0, saved_no_note_flipped) != []
+
+    # Flipping True -> False, changing a 1-column section, or changing another section property still fails.
+    saved_other_prop = copy.deepcopy(saved_flipped)
+    saved_other_prop["parts"]["sections"][1]["SectionLeftMargin"] = 300
+    assert writer_save_differences([open_0, open_with_note], saved_0, saved_other_prop) != []
+
+    saved_one_col = copy.deepcopy(open_with_note)
+    saved_one_col["parts"]["sections"][0]["DontBalanceTextColumns"] = True
+    assert writer_save_differences([open_0, open_with_note], saved_0, saved_one_col) != []
+
+
+def test_heading_style_differences_catches_font_size_and_numbering_changes() -> None:
+    """heading_style_differences passes when Heading 1..6 match and flags font, size, or NumberingStyleName drift."""
+    fresh = {
+        "Heading 1": {"CharFontName": "Liberation Sans", "CharHeight": 18.0, "NumberingStyleName": "Outline"},
+        "Heading 2": {"CharFontName": "Liberation Sans", "CharHeight": 16.0, "NumberingStyleName": "Outline"},
+    }
+    assert heading_style_differences(fresh, copy.deepcopy(fresh)) == []
+
+    changed = copy.deepcopy(fresh)
+    changed["Heading 2"] = {"CharFontName": "Liberation Serif", "CharHeight": 18.0, "NumberingStyleName": ""}
+    diffs = heading_style_differences(fresh, changed)
+    assert any("Heading 2.CharFontName" in d for d in diffs)
+    assert any("Heading 2.CharHeight" in d for d in diffs)
+    assert any("Heading 2.NumberingStyleName" in d for d in diffs)
+
+
+def _raw_paragraph(text: str, runs: list[tuple[Any, ...]]) -> dict[str, Any]:
+    return {
+        "text": text,
+        "ParaStyleName": "Standard",
+        "NumberingStyleName": "",
+        "NumberingLevel": None,
+        "ListLabelString": "",
+        "ParaLineSpacing": (0, 100),
+        "ParaTopMargin": 0,
+        "ParaBottomMargin": 0,
+        "ParaBackColor": -1,
+        "ParaAdjust": 0,
+        "ParaLeftMargin": 0,
+        "ParaRightMargin": 0,
+        "ParaFirstLineIndent": 0,
+        "ParaTabStops": (),
+        "WritingMode": 4,
+        "PageDescName": "",
+        "BreakType": "NONE",
+        "PageNumberOffset": 0,
+        "runs": runs,
+        "anchored": [],
+    }
+
+
+def _normalised(body: list[dict[str, Any]]) -> dict[str, Any]:
+    raw = {
+        "body": body,
+        "notes": [],
+        "note_settings": {},
+        "bookmarks": {},
+        "sections": {},
+        "frames": [],
+        "graphics": [],
+        "embedded": [],
+        "shapes": (),
+        "indexes": (),
+        "fields": [],
+        "comments": [],
+        "first_page_style": "Standard",
+        "page_styles": {},
+        "page_regions": {},
+        "styles": {"PageStyles": {}},
+        "document": {},
+        "redlines": 0,
+    }
+    return normalise_raw_snapshot(raw, visible(raw), EMPTY_DOC_OBJECTS)
+
+
+def test_add_paragraph_start_and_end_judge_empty_boundary_paragraphs_like_apply_content() -> None:
+    """A bookmark is content at the end only; a content control at both ends; an at-character object at the end only."""
+    bookmark = ("Bookmark", "", True, True)
+    control = ("ContentControl", "", None, None)
+    floating = ("object", "graphic", "Image1", "AT_CHARACTER", 1000, 1000, "")
+    inline = ("object", "graphic", "Image2", "AS_CHARACTER", 1000, 1000, "")
+
+    # (boundary paragraph) -> blocks added at the start, at the end; 0 means the paragraph is reused.
+    for text, runs, added_at_start, added_at_end in (
+        ("", [], 0, 0),
+        ("", [("Redline", "", True, False)], 0, 0),
+        ("", [bookmark], 0, 1),
+        ("", [control], 1, 1),
+        ("", [floating], 0, 1),
+        ("", [inline], 1, 1),
+        ("\t\t", [], 1, 1),
+    ):
+        boundary = _raw_paragraph(text, runs)
+        middle = _raw_paragraph("Middle.", [])
+        snap = _normalised([boundary, middle, copy.deepcopy(boundary)])
+        for name, added in (("add a paragraph at the start", added_at_start), ("add a paragraph at the end", added_at_end)):
+            call = ACTIONS_BY_NAME[name].make(snap, random.Random(0))
+            assert call is not None
+            assert call.allowed == (Allowed(added=1) if added else Allowed(replaced=1)), (runs, name)
