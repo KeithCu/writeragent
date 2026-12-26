@@ -230,8 +230,7 @@ def test_duplicate_slide_native_path_skips_api_duplicate():
         with patch("plugin.draw.pages.shape_names", return_value=["Box1"]), patch("plugin.draw.pages.restore_shape_names") as restore:
             out = DuplicateSlide().execute(ctx, page=1, activate=True)
     assert out["status"] == "ok"
-    restore.assert_called_once_with(bridge.get_pages.return_value.getByIndex.return_value, ["Box1"])
-    bridge.get_pages.return_value.getByIndex.assert_called_with(2)
+    restore.assert_called_once_with(copy_page, ["Box1"])
     assert out["active_page_index"] == 2
     bridge.duplicate_slide.assert_not_called()
     bridge.set_current_page_index.assert_called_once_with(2)

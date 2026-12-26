@@ -183,6 +183,7 @@ def test_sheet_move_and_copy_report_chart_names_and_keep_shape_names_uno(ctx, do
     copied = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Sheet1", "new_name": "Copy"})
     assert copied.get("status") == "ok", copied
     assert copied["renamed_charts"] == dict(zip(moved_names, chart_names_of("Copy"))), copied
+    # LibreOffice's own copy keeps shape names, which is why sheet_copy has no restore.
     assert shape_names_of("Copy") == before
 
 

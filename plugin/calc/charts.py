@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Literal, Na
 
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, add_undo_action, unlocked_undo_manager
 from plugin.framework.color import parse_color_to_uno_int
-from plugin.doc.visual_helpers import color_param
+from plugin.doc.visual_helpers import color_param, flush_writer_layout
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -197,7 +197,8 @@ def _chart_document_from_host(host: Any) -> Any | None:
     return None
 
 
-# Largest gap, in 1/100 mm, that LibreOffice's own rounding leaves between the two chart sizes.
+# Tolerance in 1/100 mm, above the gap of 1 seen between chart and frame size in Word files; a larger
+# difference is left alone.
 _CHART_SIZE_ROUNDING = 10
 
 
@@ -217,10 +218,10 @@ def _start_writer_chart(doc: Any, chart_obj: Any) -> None:
             size = chart_obj.Size
             if 0 < max(abs(area.Width - size.Width), abs(area.Height - size.Height)) <= _CHART_SIZE_ROUNDING:
                 chart_obj.Size = area
-            # Reading the view cursor's page lays the document out now. Left to idle time, the
-            # layout resizes the started chart with undo recording on (SwOleClient::ViewChanged,
+            # Lay the whole document out now, while undo is locked. Left to idle time, the layout
+            # resizes the started chart with undo recording on (SwOleClient::ViewChanged,
             # sw/source/uibase/uiview/swcli.cxx).
-            doc.getCurrentController().getViewCursor().getPage()
+            flush_writer_layout(doc)
     if not modified:
         doc.setModified(False)
 

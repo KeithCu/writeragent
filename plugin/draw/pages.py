@@ -460,8 +460,9 @@ class DuplicateSlide(_SlideMutationTool):
         switch_view = kwargs["activate"]
         # One group, so the shape renames below undo together with the new slide.
         with UndoStepOrRollback(ctx.doc, _("WriterAgent: Duplicate slide")):
-            if bridge.duplicate_slide_with_undo(page_idx) is not None:
-                restore_shape_names(bridge.get_pages().getByIndex(page_idx + 1), names)
+            new_page = bridge.duplicate_slide_with_undo(page_idx)
+            if new_page is not None:
+                restore_shape_names(new_page, names)
                 if switch_view:
                     bridge.set_current_page_index(page_idx + 1)
             else:

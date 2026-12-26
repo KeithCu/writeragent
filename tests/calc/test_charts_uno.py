@@ -412,28 +412,43 @@ def test_writer_chart_insert_is_one_undo_step_uno(ctx, doc):
     assert doc.getText().getString() == "Alpha one."
 
 
+def _word_chart_file(ctx, doc, folder):
+    """Save a .docx holding one chart whose frame is 0.01 mm larger than the chart."""
+    res = _execute_writer(ctx, doc, "chart_upsert", chart_type="column", headers=["k", "a"], rows=[["x", 1], ["y", 2]])
+    assert res.get("status") == "ok", res
+    written = os.path.join(folder, "written.docx")
+    doc.storeToURL(uno.systemPathToFileUrl(written), (create_property_value("FilterName", "MS Word 2007 XML"),))
+    word_file = os.path.join(folder, "word.docx")
+    # 4399280 x 2651760 EMU is 12220 x 7366 as a frame and 12219 x 7365 as a chart.
+    with zipfile.ZipFile(written) as source, zipfile.ZipFile(word_file, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "word/document.xml":
+                data, count = re.subn(rb'extent cx="\d+" cy="\d+"', b'extent cx="4399280" cy="2651760"', data)
+                assert count == 1, count
+            target.writestr(name, data)
+    return word_file
+
+
+def _load_hidden(ctx, path, *props):
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    return desktop.loadComponentFromURL(uno.systemPathToFileUrl(path), "_blank", 0, (create_property_value("Hidden", True), *props))
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_reading_a_word_chart_keeps_undo_working_uno(ctx, doc):
     """A .docx chart 0.01 mm off its frame made every save add "Change style" steps after chart_list."""
-    res = _execute_writer(ctx, doc, "chart_upsert", chart_type="column", headers=["k", "a"], rows=[["x", 1], ["y", 2]])
-    assert res.get("status") == "ok", res
     with tempfile.TemporaryDirectory() as folder:
-        written = os.path.join(folder, "written.docx")
-        doc.storeToURL(uno.systemPathToFileUrl(written), (create_property_value("FilterName", "MS Word 2007 XML"),))
-        word_file = os.path.join(folder, "word.docx")
-        # 4399280 x 2651760 EMU is 12220 x 7366 as a frame and 12219 x 7365 as a chart.
-        with zipfile.ZipFile(written) as source, zipfile.ZipFile(word_file, "w") as target:
-            for name in source.namelist():
-                data = source.read(name)
-                if name == "word/document.xml":
-                    data, count = re.subn(rb'extent cx="\d+" cy="\d+"', b'extent cx="4399280" cy="2651760"', data)
-                    assert count == 1, count
-                target.writestr(name, data)
-        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-        loaded = desktop.loadComponentFromURL(uno.systemPathToFileUrl(word_file), "_blank", 0, (create_property_value("Hidden", True),))
+        loaded = _load_hidden(ctx, _word_chart_file(ctx, doc, folder))
         try:
-            listed = _execute_writer(ctx, loaded, "chart_list")
+            # The extension runs a tool on LibreOffice's main thread, where no idle layout runs until it
+            # returns. Over the test's pipe one can run between calls, so the lock holds layout back.
+            loaded.lockControllers()
+            try:
+                listed = _execute_writer(ctx, loaded, "chart_list")
+            finally:
+                loaded.unlockControllers()
             assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
             assert not loaded.isModified(), "chart_list marked the document as changed"
             assert undo_titles(loaded) == (), undo_titles(loaded)
@@ -445,5 +460,19 @@ def test_reading_a_word_chart_keeps_undo_working_uno(ctx, doc):
             loaded.getUndoManager().undo()
             assert "NEWPARA" not in text.getString()
             assert undo_titles(loaded) == (), undo_titles(loaded)
+        finally:
+            loaded.close(True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_chart_list_works_in_print_preview_uno(ctx, doc):
+    """Print Preview's controller has neither a view cursor nor a page count."""
+    with tempfile.TemporaryDirectory() as folder:
+        # View 7 is Writer's Print Preview.
+        loaded = _load_hidden(ctx, _word_chart_file(ctx, doc, folder), create_property_value("ViewId", 7))
+        try:
+            listed = _execute_writer(ctx, loaded, "chart_list")
+            assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
         finally:
             loaded.close(True)

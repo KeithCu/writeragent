@@ -54,8 +54,7 @@ def test_start_writer_chart_sizes_frame_only_for_rounding_gap(area, modified, re
     new_size = MagicMock(Width=area[0], Height=area[1])
     chart.ExtendedControlOverEmbeddedObject.getVisualAreaSize.return_value = new_size
     _start_writer_chart(doc, chart)
-    # Without the forced layout, an idle one adds a "Change style" undo step about one time in four.
-    doc.getCurrentController.return_value.getViewCursor.return_value.getPage.assert_called_once_with()
+    doc.getCurrentController.return_value.getPropertyValue.assert_called_once_with("PageCount")
     assert chart.Size is (new_size if resized else old_size)
     if not modified:
         doc.setModified.assert_called_once_with(False)

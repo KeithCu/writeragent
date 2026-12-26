@@ -651,8 +651,11 @@ def _format_report_items(items: list[str]) -> str:
 def _renamed_charts(old_names: tuple[str, ...], sheet: Any) -> dict[str, dict[str, str]]:
     """``renamed_charts`` for a tool result: chart names on *sheet* that differ from *old_names*, in order.
 
-    LibreOffice names the charts of a moved or copied sheet ``Object N``, and ``setName`` on a
-    chart has no effect, so the caller is told the new names instead.
+    LibreOffice names the charts of a moved or copied sheet ``Object N``: each OLE object on a
+    page put back or cloned reconnects (``SdrPage::SetInserted``, ``svx/source/svdraw/svdpage.cxx``)
+    and enters the container under a new name (``SdrOle2Obj::Connect_Impl``,
+    ``svx/source/svdraw/svdoole2.cxx``). ``setName`` on a chart has no effect, so the caller is
+    told the new names instead.
     """
     renamed = {old: new for old, new in zip(old_names, sheet.getCharts().getElementNames()) if old != new}
     return {"renamed_charts": renamed} if renamed else {}
@@ -701,7 +704,11 @@ class SheetCopy(ToolCalcSheetBase):
             msg += f" Could not adjust shifted references in: {_format_report_items(unfixed)}."
         if unchecked:
             msg += f" Could not check formula thresholds in: {_format_report_items(unchecked)} (UNO does not expose them)."
-        return make_tool_ok(message=msg, **_renamed_charts(charts, copy))
+        renamed = _renamed_charts(charts, copy)
+        if renamed:
+            # The keys are the source's names, which the source keeps.
+            msg += f" Charts on '{new_name}' are named as in renamed_charts."
+        return make_tool_ok(message=msg, **renamed)
 
 
 class SheetMove(ToolCalcSheetBase):

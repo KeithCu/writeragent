@@ -45,7 +45,7 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -244,23 +244,6 @@ def _try_writer_invalidate_and_pump(doc: Any) -> None:
 _CONNECTOR_SHAPE_TYPE = "com.sun.star.drawing.ConnectorShape"
 
 
-def _flush_writer_layout(doc: Any) -> None:
-    """Run ``SwEditShell::CalcLayout()`` synchronously via ``PageCount``.
-
-    ``unlockControllers()`` runs ``SwLayAction`` with ``SetComplete(false)``
-    (``sw/source/core/view/viewsh.cxx:344-349``), which shortcuts pages outside
-    ``VisArea()`` (``sw/source/core/layout/layact.cxx:577, 1094-1104``) — always
-    true on hidden 0x0 windows and off-screen pages — leaving layout to async
-    ``SwLayIdle``. Reading ``PageCount`` runs ``CalcLayout()`` synchronously
-    (``sw/source/uibase/uno/unotxvw.cxx:752-766``,
-    ``sw/source/core/edit/edws.cxx:86-98``) so ``AnchorPosition`` and
-    ``FrameRect`` reflect laid-out shapes.
-    """
-    ctrl = doc.getCurrentController()
-    if ctrl is not None:
-        uno_read(lambda: ctrl.getPropertyValue("PageCount"), None)
-
-
 def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end_shape: Any) -> None:
     """Shrink Writer's 5 mm connector node margin when the gap between shapes is narrower.
 
@@ -316,7 +299,7 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bo
     spacing is left alone.
     """
     if flush:
-        _flush_writer_layout(doc)
+        flush_writer_layout(doc)
 
     start_shape = conn.getPropertyValue("StartShape")
     end_shape = conn.getPropertyValue("EndShape")
@@ -386,7 +369,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
             connectors.append(candidate)
     if not connectors:
         return
-    _flush_writer_layout(doc)
+    flush_writer_layout(doc)
     for conn in connectors:
         try:
             _sync_writer_connector(doc, conn, flush=False, clamp=clamp)
@@ -2532,7 +2515,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                 conn_entries = tracked[len(created):]
                 if writer:
                     if conn_entries:
-                        _flush_writer_layout(ctx.doc)
+                        flush_writer_layout(ctx.doc)
                         for conn_shape, conn_name in conn_entries:
                             live_conn = _live_shape(page, conn_shape, conn_name)
                             _sync_writer_connector(ctx.doc, live_conn, flush=False)
@@ -2830,7 +2813,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             writer = is_writer(ctx.doc)
             if writer:
                 if created_shapes and failed_result is None:
-                    _flush_writer_layout(ctx.doc)
+                    flush_writer_layout(ctx.doc)
                     # Invalidate once after unlock so Writer paints the whole batch in one pass.
                     _try_writer_invalidate_and_pump(ctx.doc)
                 if edited_shapes:
