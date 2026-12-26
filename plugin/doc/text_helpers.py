@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import logging
 import os
 from collections import deque
@@ -392,10 +393,54 @@ def enter_paragraph_after_break(cursor: Any) -> None:
     cursor.goRight(1, False)
 
 
+class ElementAnchor:
+    """Insert anchor kept as the insert paragraph's position among *text_obj*'s paragraphs and tables.
+
+    It serves an insert point that no cursor one character to the left leads back to, as after a
+    table that follows a contents list. An import adds elements at *index* and after, so the
+    element at *index* is where the imported content starts.
+    """
+
+    def __init__(self, text_obj: Any, index: int) -> None:
+        self._text_obj: Any = text_obj
+        self.index: int = index
+
+    def getStart(self) -> Any:
+        """Start of the first paragraph at or after *index*; a cursor cannot start at a table."""
+        return next(
+            el
+            for el in itertools.islice(iter_elements(self._text_obj.createEnumeration()), self.index, None)
+            if supports_service(el, "com.sun.star.text.Paragraph")
+        ).getStart()
+
+    def isEndOfParagraph(self) -> bool:
+        """False: the anchor adds no old paragraph before the imported content."""
+        return False
+
+
 def insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
-    """Cursor one character before the insert point, or ``None`` at the start of the text."""
-    anchor = text_obj.createTextCursorByRange(cursor.getStart())
-    return anchor if anchor.goLeft(1, False) else None
+    """Anchor for the start of content about to be imported at *cursor*.
+
+    Usually a cursor one character before the insert point; ``None`` when the insert paragraph is
+    the text's first element. A cursor one step left and back does not reach the insert point when
+    a table lies before the paragraph and the table follows a protected or hidden area (contents
+    list, section) or starts the text (``SwUnoCursor::IsSelOvr``,
+    ``sw/source/core/unocore/unocrsr.cxx``). Those give an ``ElementAnchor``.
+    """
+    point = cursor.getStart()
+    anchor = text_obj.createTextCursorByRange(point)
+    if anchor.goLeft(1, False):
+        probe = text_obj.createTextCursorByRange(anchor.getStart())
+        probe.goRight(1, False)
+        # 1 or -1 means the step right landed before or after the insert point.
+        if text_obj.compareRegionStarts(probe.getStart(), point) not in (1, -1):
+            return anchor
+    index = next(
+        i
+        for i, el in enumerate(iter_elements(text_obj.createEnumeration()))
+        if supports_service(el, "com.sun.star.text.Paragraph") and text_obj.compareRegionStarts(el.getStart(), point) == 0
+    )
+    return ElementAnchor(text_obj, index) if index else None
 
 
 def insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
@@ -404,7 +449,8 @@ def insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
         if anchor is None:
             return text_obj.getStart()
         start = text_obj.createTextCursorByRange(anchor.getStart())
-        start.goRight(1, False)
+        if not isinstance(anchor, ElementAnchor):
+            start.goRight(1, False)
         return start
     except Exception as exc:
         reraise_if_disposed(exc)
