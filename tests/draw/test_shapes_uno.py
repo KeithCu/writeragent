@@ -3653,6 +3653,8 @@ def test_writer_batch_edit_grouped_child_resyncs_connector_docx_uno(ctx, doc):
         shapes=[{"action": "edit", "name": "G1", "x": 4500, "y": 8500}],
     )
     assert res["status"] == "ok", res
+    edited_index = res["shapes"][0]["index"]
+    assert isinstance(edited_index, str) and "." in edited_index, res
     _assert_docx_rect_matches_live(ctx, doc, conn_name)
 
 

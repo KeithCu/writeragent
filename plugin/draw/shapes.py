@@ -2329,6 +2329,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     else:
                         _addr, edited, _parent, _err = find_shape_on_page(page, index=idx_val)
                         edited_shapes.append((edited, res["name"]))
+                        # Keep dotted group-child addresses out of tracked_entries, which
+                        # overwrites entry["index"] with a page-level ZOrder after the batch.
                         shape_obj = edited if isinstance(idx_val, int) else None
                         applied_edits.append(res.get("name") or idx_val)
                     entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
