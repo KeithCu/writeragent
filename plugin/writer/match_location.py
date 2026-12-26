@@ -192,12 +192,12 @@ class WriterHeaderFooterLookup:
         if self._table_regions is None:
             self._table_regions = []
             for kind, xtext in self._load_regions():
-                enum = uno_read(lambda xt=xtext: xt.createEnumeration(), None)
+                enum = uno_read(lambda: xtext.createEnumeration(), None)
                 if enum is None:
                     continue
                 while enum_has_more(enum):
                     el = enum.nextElement()
-                    if uno_read(lambda e=el: e.supportsService("com.sun.star.text.TextTable"), False):
+                    if uno_read(lambda: el.supportsService("com.sun.star.text.TextTable"), False):
                         self._table_regions.append((kind, xtext, el))
         for kind, xtext, candidate in self._table_regions:
             if uno_same(candidate, table):

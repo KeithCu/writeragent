@@ -518,7 +518,7 @@ def _writer_copied_masters(shape: Any, anchor_text: Any, cache: list[tuple[Any, 
     return [
         m for m in masters
         if _safe_attr(m, "Name") == name
-        and uno_read(lambda m=m: str(m.getShapeType()), "") == shape_type
+        and uno_read(lambda: str(m.getShapeType()), "") == shape_type
     ]
 
 
