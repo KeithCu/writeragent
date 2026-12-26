@@ -1666,3 +1666,32 @@ def test_extract_block_lo_styles_pre_in_list_keeps_list_attrs_on_first_line() ->
     assert len(recs) == 2
     assert [r.in_list for r in recs] == [True, True]
     assert [r.list_level for r in recs] == [0, None]
+
+
+def test_extract_block_lo_styles_records_inline_para_props() -> None:
+    """Inline paragraph CSS properties are recorded per block slot and merged across shared wrappers."""
+    extract = html_import_styles.extract_block_lo_styles
+
+    html = (
+        '<p style="margin-left:2cm; margin-top:1cm; text-indent:1cm; line-height:200%; '
+        'border:1pt solid #000000; break-before:page">One</p>'
+        '<blockquote style="margin-right:1cm"><p style="break-after:page">Two</p></blockquote>'
+        '<p style="font-weight:bold">Three</p>'
+    )
+    recs = extract(html).records
+    assert len(recs) == 3
+    assert {
+        "ParaLeftMargin",
+        "ParaTopMargin",
+        "ParaFirstLineIndent",
+        "ParaLineSpacing",
+        "TopBorder",
+        "BottomBorder",
+        "LeftBorder",
+        "RightBorder",
+        "BreakType",
+    } <= recs[0].inline_para_props
+    assert {"ParaRightMargin", "BreakType"} <= recs[1].inline_para_props
+    assert recs[2].inline_para_props == frozenset()
+    # Inline CSS alone does not mark a block as needing data-lo-* style application.
+    assert [r.has_attrs() for r in recs] == [False, False, False]

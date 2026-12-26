@@ -347,6 +347,22 @@ def test_restore_host_para_props_clears_stamped_values():
     assert e0.reset == []
     assert e1.direct == {"ParaLeftMargin": 400}
 
+    # 2e. Inline style="..." paragraph overrides win over kept host layout while unmentioned host props survive.
+    i0 = _FakePara(
+        "Standard",
+        {"ParaLeftMargin": 2000, "ParaTopMargin": 1000, "ParaBottomMargin": 0},
+    )
+    _run_restore(
+        [i0],
+        (host_para_props.HostPara("Standard", {"ParaLeftMargin": 500, "ParaTopMargin": 0, "ParaBottomMargin": 499}),),
+        '<p style="margin-left:2cm; margin-top:1cm">New</p>',
+        stamped={"ParaLeftMargin": 500, "ParaTopMargin": 0, "ParaBottomMargin": 499},
+        first_host_kept=True,
+    )
+    assert i0.direct["ParaLeftMargin"] == 2000
+    assert i0.direct["ParaTopMargin"] == 1000
+    assert i0.direct["ParaBottomMargin"] == 499
+
 
 def test_hosts_have_props_ignores_style_only_hosts():
     """A style with no saved properties must not count: a HostPara tuple is always truthy."""

@@ -1645,29 +1645,42 @@ def test_prep_import_html_inline_matches_block_stage_off() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "expected"),
+    ("body", "allow_list", "expected"),
     [
-        ("<ul><li>One</li><li>Two</li></ul>", True),
-        ('<ol start="2"><li>Two</li></ol>', True),
-        ("<div><!-- note --><ul><li>One</li></ul></div>", True),
-        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", True),
-        ("<li>One</li><li>Two</li>", True),
-        ('<a name="x"></a><ol><li>One</li></ol>', True),
-        ("<UL><LI>Upper</LI></UL>", True),
-        ("<menu><li>One</li></menu>", True),
-        ("<ul></ul>", False),
-        ("<dir><li>One</li></dir>", False),
-        ("<p>Intro</p><ul><li>One</li></ul>", False),
-        ("<strong>Hi</strong><ol><li>One</li></ol>", False),
-        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", False),
-        ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", False),
-        ("<u>Underlined</u>", False),
+        ("<ul><li>One</li><li>Two</li></ul>", True, True),
+        ('<ol start="2"><li>Two</li></ol>', True, True),
+        ("<div><!-- note --><ul><li>One</li></ul></div>", True, True),
+        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", True, True),
+        ("<li>One</li><li>Two</li>", True, True),
+        ('<a name="x"></a><ol><li>One</li></ol>', True, True),
+        ("<UL><LI>Upper</LI></UL>", True, True),
+        ("<menu><li>One</li></menu>", True, True),
+        ("<ul><li>One</li></ul>", False, False),
+        ("<ol><li>One</li></ol>", False, False),
+        ("<ul></ul>", True, False),
+        ("<dir><li>One</li></dir>", True, False),
+        ("<p>Intro</p><ul><li>One</li></ul>", True, False),
+        ("<strong>Hi</strong><ol><li>One</li></ol>", True, False),
+        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", True, False),
+        ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", True, False),
+        ('<table style="margin-left:2cm"><tr><td>A</td></tr></table>', True, False),
+        ('<hr style="margin-top:1cm">', True, False),
+        ("<u>Underlined</u>", True, False),
+        ('<p style="margin-left:2cm">Indented</p>', True, True),
+        ('<p style="margin-left:2cm">Indented</p>', False, True),
+        ('<h2 style="page-break-before:always">Head</h2>', True, True),
+        ('<h2 style="break-before:page">Head</h2>', True, True),
+        ('<div><p style="border:1pt solid #000">Box</p></div>', True, True),
+        ('<div style="margin-left:2cm"><p>Wrapped</p></div>', True, True),
+        ('<p style="margin-left:2cm"></p>', True, False),
+        ('<p style="font-weight:bold">Char only</p>', True, False),
+        ('<p>Plain</p><p style="margin-left:2cm">Second</p>', True, False),
     ],
 )
-def test_inject_leading_list_guard(body: str, expected: bool) -> None:
+def test_inject_leading_block_guard(body: str, allow_list: bool, expected: bool) -> None:
     wrapped = _HTML_SHELL.format(body=body)
-    marker = "[[WA-LIST:deadbeef]]"
-    res = html_import._inject_leading_list_guard(wrapped, marker)
+    marker = "[[WA-BLOCK:deadbeef]]"
+    res = html_import._inject_leading_block_guard(wrapped, marker, allow_list=allow_list)
     if expected:
         assert res is not None
         assert f"<body><p>{marker}</p>\n{body}" in res

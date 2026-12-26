@@ -140,6 +140,39 @@ def strip_export_heading_numbers(html: str) -> str:
     return _unwrap_list_heading_anchors(stripped)
 
 
+_OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
+_STYLE_ATTR_RE = re.compile(r"""(\sstyle=)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_MODERN_PAGE_BREAK_RE = re.compile(r"(?<![-\w])break-(before|after)\s*:\s*page(?![-\w])", re.IGNORECASE)
+
+
+def normalize_css_page_breaks(html: str) -> str:
+    """Rewrite modern CSS ``break-before: page`` / ``break-after: page`` inside tag ``style`` attributes.
+
+    LibreOffice's CSS1 parser (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx:3080-3137``)
+    only recognises ``page-break-before`` and ``page-break-after`` with ``always``, ignoring the
+    CSS Fragmentation spelling ``break-before: page`` / ``break-after: page``.
+    """
+    if "break-" not in html.lower() or "style" not in html.lower():
+        return html
+
+    def _rewrite_style(m: re.Match[str]) -> str:
+        css = m.group(3)
+        rewritten = _MODERN_PAGE_BREAK_RE.sub(
+            lambda b: f"page-break-{b.group(1).lower()}: always",
+            css,
+        )
+        return m.group(0) if rewritten == css else f"{m.group(1)}{m.group(2)}{rewritten}{m.group(2)}"
+
+    def _rewrite_tag(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        low = tag.lower()
+        if "style" not in low or "break-" not in low:
+            return tag
+        return _STYLE_ATTR_RE.sub(_rewrite_style, tag)
+
+    return _OPEN_TAG_RE.sub(_rewrite_tag, html)
+
+
 def strip_export_list_labels(html: str) -> str:
     """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
     if "odfLiEnd" not in html and "display:block;float:" not in html:

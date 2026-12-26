@@ -49,7 +49,7 @@ from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
-from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import (
     BLOCK as PARA_ADJUST_BLOCK,
     CENTER as PARA_ADJUST_CENTER,
@@ -7186,3 +7186,223 @@ def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
         assert p_cur.getPropertyValue("CharWeight") == 150.0
         assert p_cur.getPropertyValue("CharHeight") == 20.0
         assert int(p_cur.getPropertyValue("CharColor")) == 0xFF0000
+
+
+def _assert_inline_block_layout(para: Any, expected_break: Any, *, label: object) -> None:
+    """Assert margins, indent, line height, 4-sided border, and page break on *para*."""
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 2000) <= 5, (
+        label, para.getPropertyValue("ParaLeftMargin")
+    )
+    assert abs(int(para.getPropertyValue("ParaTopMargin")) - 1000) <= 5, (
+        label, para.getPropertyValue("ParaTopMargin")
+    )
+    assert abs(int(para.getPropertyValue("ParaFirstLineIndent")) - 1000) <= 5, (
+        label, para.getPropertyValue("ParaFirstLineIndent")
+    )
+    ls = para.getPropertyValue("ParaLineSpacing")
+    assert (int(ls.Mode), int(ls.Height)) == (0, 200), (label, ls.Mode, ls.Height)
+    for side in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+        border = para.getPropertyValue(side)
+        assert int(border.OuterLineWidth) > 0, (label, side, border.OuterLineWidth)
+    assert para.getPropertyValue("BreakType") == expected_break, (
+        label, para.getPropertyValue("BreakType"), expected_break
+    )
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
+    """First added or replaced <p style=...> keeps margins, indent, line height, border, and page breaks."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+    default_adjust = int(
+        doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard").getPropertyValue("ParaAdjust")
+    )
+
+    def _seed_three(kind: str) -> None:
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        second = body_paragraphs(text)[1]
+        if kind == "spaced":
+            second.setPropertyValue("ParaBottomMargin", 500)
+        elif kind == "centered":
+            second.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+        elif kind == "list":
+            second.setPropertyValue("NumberingStyleName", "List 1")
+        elif kind == "bold":
+            cur = text.createTextCursorByRange(second)
+            cur.setPropertyValue("CharWeight", 150.0)
+        undo_mgr.clear()
+
+    def _assert_second_formatting(para: Any, kind: str, label: object) -> None:
+        if kind == "spaced":
+            assert abs(int(para.getPropertyValue("ParaBottomMargin")) - 500) <= 5, (
+                label, para.getPropertyValue("ParaBottomMargin")
+            )
+        elif kind == "centered":
+            assert int(para.getPropertyValue("ParaAdjust")) == 3, (label, para.getPropertyValue("ParaAdjust"))
+        elif kind == "list":
+            assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == "List 1", label
+        elif kind == "bold":
+            cur = text.createTextCursorByRange(para)
+            assert float(cur.getPropertyValue("CharWeight")) == 150.0, label
+        else:
+            assert int(para.getPropertyValue("ParaBottomMargin")) == 0, label
+            assert int(para.getPropertyValue("ParaAdjust")) == default_adjust, label
+            assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == "", label
+
+    break_specs = (
+        ("page-break-before:always", PAGE_BEFORE),
+        ("page-break-after:always", PAGE_AFTER),
+        ("break-before:page", PAGE_BEFORE),
+        ("break-after:page", PAGE_AFTER),
+    )
+
+    for kind in ("plain", "spaced", "centered", "list", "bold"):
+        for position in ("after", "replace"):
+            for break_css, expected_break in break_specs:
+                label = (kind, position, break_css)
+                _seed_three(kind)
+                content = (
+                    '<p style="margin-left:2cm; margin-top:1cm; text-indent:1cm; line-height:200%; '
+                    f'border:1pt solid #000000; {break_css}">New</p>'
+                )
+                res = tool.execute(
+                    tctx,
+                    target="search",
+                    old_content="second",
+                    position=position,
+                    content=content,
+                )
+                assert res.get("status") == "ok", (label, res)
+                paras = body_paragraphs(text)
+                if position == "after":
+                    assert [p.getString() for p in paras] == ["first", "second", "New", "third"], label
+                    _assert_second_formatting(paras[1], kind, label)
+                    new_para = paras[2]
+                    if kind == "list":
+                        assert numbering_style_name(new_para.getPropertyValue("NumberingStyleName")) == "", label
+                    third = paras[3]
+                else:
+                    assert [p.getString() for p in paras] == ["first", "New", "third"], label
+                    new_para = paras[1]
+                    if kind == "list":
+                        assert numbering_style_name(new_para.getPropertyValue("NumberingStyleName")) == "List 1", label
+                    elif kind == "centered":
+                        assert int(new_para.getPropertyValue("ParaAdjust")) == 3, label
+                    elif kind == "spaced":
+                        assert abs(int(new_para.getPropertyValue("ParaBottomMargin")) - 500) <= 5, label
+                    third = paras[2]
+
+                _assert_inline_block_layout(new_para, expected_break, label=label)
+                assert paras[0].getPropertyValue("BreakType") == BREAK_NONE, label
+                assert third.getPropertyValue("BreakType") == BREAK_NONE, label
+                assert int(paras[0].getPropertyValue("ParaLeftMargin")) == 0, label
+                assert int(third.getPropertyValue("ParaLeftMargin")) == 0, label
+
+                undo_mgr.undo()
+                undone = body_paragraphs(text)
+                assert [p.getString() for p in undone] == ["first", "second", "third"], label
+                _assert_second_formatting(undone[1], kind, (label, "undo"))
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_first_heading_and_data_lo_style_layout_uno(ctx: Any, doc: Any) -> None:
+    """First <h2> and <p data-lo-style='Heading2'> keep page breaks, margins, and line height on every target."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    targets = (
+        ("before", {"target": "search", "old_content": "second", "position": "before"}, ["first", "New chapter", "second", "third"], 1),
+        ("after", {"target": "search", "old_content": "second", "position": "after"}, ["first", "second", "New chapter", "third"], 2),
+        ("end", {"target": "end"}, ["first", "second", "third", "New chapter"], 3),
+        ("beginning", {"target": "beginning"}, ["New chapter", "first", "second", "third"], 0),
+        ("full_document", {"target": "full_document"}, ["New chapter"], 0),
+    )
+    variants = (
+        ("h2_legacy", '<h2 style="margin-left:2cm; margin-top:1cm; line-height:200%; page-break-before:always">New chapter</h2>', PAGE_BEFORE),
+        ("h2_modern", '<h2 style="margin-left:2cm; margin-top:1cm; line-height:200%; break-before:page">New chapter</h2>', PAGE_BEFORE),
+        ("lo_style_legacy", '<p data-lo-style="Heading2" style="margin-left:2cm; margin-top:1cm; line-height:200%; page-break-before:always">New chapter</p>', PAGE_BEFORE),
+        ("lo_style_modern", '<p data-lo-style="Heading2" style="margin-left:2cm; margin-top:1cm; line-height:200%; break-after:page">New chapter</p>', PAGE_AFTER),
+    )
+
+    for variant, content, expected_break in variants:
+        for place, kwargs, expected_texts, heading_idx in targets:
+            label = (variant, place)
+            seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+            # Format every neighbor so both plain and formatted neighbor paths are exercised.
+            body_paragraphs(text)[1].setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+            undo_mgr.clear()
+
+            res = tool.execute(tctx, content=content, **kwargs)
+            assert res.get("status") == "ok", (label, res)
+            paras = body_paragraphs(text)
+            assert [p.getString() for p in paras] == expected_texts, label
+            heading = paras[heading_idx]
+            assert heading.getPropertyValue("ParaStyleName") == "Heading 2", label
+            assert heading.getPropertyValue("BreakType") == expected_break, (
+                label, heading.getPropertyValue("BreakType")
+            )
+            assert abs(int(heading.getPropertyValue("ParaLeftMargin")) - 2000) <= 5, (
+                label, heading.getPropertyValue("ParaLeftMargin")
+            )
+            assert abs(int(heading.getPropertyValue("ParaTopMargin")) - 1000) <= 5, (
+                label, heading.getPropertyValue("ParaTopMargin")
+            )
+            ls = heading.getPropertyValue("ParaLineSpacing")
+            assert (int(ls.Mode), int(ls.Height)) == (0, 200), (label, ls.Mode, ls.Height)
+            if place != "full_document":
+                second_para = next(p for p in paras if p.getString() == "second")
+                assert int(second_para.getPropertyValue("ParaAdjust")) == 3, label
+
+            undo_mgr.undo()
+            undone = body_paragraphs(text)
+            assert [p.getString() for p in undone] == ["first", "second", "third"], label
+            assert int(undone[1].getPropertyValue("ParaAdjust")) == 3, (label, "undo")
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_first_list_after_formatted_paragraph_keeps_layout_and_undo_uno(ctx: Any, doc: Any) -> None:
+    """Content opening with a list after a formatted paragraph keeps numbering, break, margins, and single Undo."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    second = body_paragraphs(text)[1]
+    second.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    second.setPropertyValue("ParaBottomMargin", 500)
+    undo_mgr.clear()
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="after",
+        content='<ul><li style="margin-left:2cm; break-before:page">Item 1</li><li>Item 2</li></ul>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["first", "second", "Item 1", "Item 2", "third"]
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 3
+    assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 500) <= 5
+    assert numbering_style_name(paras[1].getPropertyValue("NumberingStyleName")) == ""
+
+    num1 = numbering_style_name(paras[2].getPropertyValue("NumberingStyleName"))
+    num2 = numbering_style_name(paras[3].getPropertyValue("NumberingStyleName"))
+    assert num1 and num1 == num2, (num1, num2)
+    assert paras[2].getPropertyValue("ListId") == paras[3].getPropertyValue("ListId")
+    assert paras[2].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert abs(int(paras[2].getPropertyValue("ParaLeftMargin")) - 2000) <= 5
+
+    undo_mgr.undo()
+    undone = body_paragraphs(text)
+    assert [p.getString() for p in undone] == ["first", "second", "third"]
+    assert int(undone[1].getPropertyValue("ParaAdjust")) == 3
+    assert abs(int(undone[1].getPropertyValue("ParaBottomMargin")) - 500) <= 5
