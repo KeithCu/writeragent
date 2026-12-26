@@ -34,6 +34,7 @@ from tests.edit_checks.writer_helpers import (
     is_empty_cell,
     is_index_block,
     marker_spans,
+    merge_text_runs,
     para_matches_word_replace,
     para_unchanged_except,
     plain_unique_paragraphs,
@@ -50,8 +51,6 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("apply a paragraph style to the whole document", "undo"): "undo of full_document apply_style changes NumberingLevel on five list paragraphs (one 1 to 0, four 0 to 2)",
     ("apply Text body to the whole document", "save"): ".docx save after full_document Text body no longer writes the milestones heading's _toc bookmark, so the link to that heading changes target",
     ("apply Text body to the whole document", "undo"): "undo of full_document Text body changes NumberingLevel on a list paragraph (1 to 0)",
-    ("create a paragraph style", "undo"): "style_create records two undo steps (create, then change)",
-    ("create a character style", "undo"): "style_create records two undo steps (create, then change)",
     ("create a conditional paragraph style", "undo"): "style_create of a conditional style records three undo steps",
     ("clone a page style with its headers", "undo"): "style_clone of a page style leaves an empty undo list",
     ("import styles and overwrite", "undo"): "undo of overwrite import leaves Heading 1 CharColor changed and drops HyperLinkURL from the milestones heading",
@@ -963,6 +962,22 @@ def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> C
     )
 
 
+def _without_color(props: Any) -> dict[str, Any]:
+    return {k: v for k, v in dict(props).items() if k not in ("CharColor", "CharColorTheme")}
+
+
+def _runs_without_color(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return merge_text_runs(
+        [("text", tuple(_without_color(run[1]).items()), run[2]) if run[0] == "text" else run for run in runs]
+    )
+
+
+def _styles_without_paragraph_color(snap: WriterSnap) -> dict[str, Any]:
+    """Style part without paragraph-style colors, which child styles inherit from the edited style."""
+    styles = snap["parts"]["styles"]
+    return {**styles, "ParagraphStyles": {name: _without_color(props) for name, props in styles["ParagraphStyles"].items()}}
+
+
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     para_styles = view["parts"]["styles"]["ParagraphStyles"]
     candidates = [
@@ -986,12 +1001,16 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             return False
         if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
             return False
+        if _styles_without_paragraph_color(after) != _styles_without_paragraph_color(before):
+            return False
         for idx in affected_idxs:
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
             before_para = before["body"][idx]
             after_para = after["body"][idx]
             if not para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+                return False
+            if _runs_without_color(after_para["runs"]) != _runs_without_color(before_para["runs"]):
                 return False
             for run in after_para["runs"]:
                 if run[0] == "text" and run[2].strip():

@@ -356,3 +356,59 @@ def test_problems_keeps_section_lists_out_of_list_item_and_header_frames_out_of_
     )
     hf_errs = problems(hdr_frame_snap, hdr_frame_recipe)
     assert any("paragraph@text_frame" in e and "missing" in e for e in hf_errs), hf_errs
+
+
+def test_recipe_specs_name_writer_column_27_as_a1() -> None:
+    """Writer names column 27 ``a1``, so a 27-column recipe table uses that cell name."""
+    recipe = Recipe("wide", (Part("table", "body", {"rows": 1, "cols": 27}),))
+    cells = _recipe_specs(recipe)[0].cells
+    assert "a1" in cells
+
+
+def test_problems_accepts_empty_paragraph_in_table_cell() -> None:
+    """A single empty paragraph in a table cell is valid even when a body paragraph follows the host table."""
+    recipe = Recipe("empty_cell", (Part("paragraph", "table_cell", {"empty": True}),))
+    snap = _make_snap(
+        body=[
+            {
+                "table_name": "Host",
+                "rows": 1,
+                "cols": 1,
+                "cell_names": ("A1",),
+                "cells": [("A1", {}, [_para("")])],
+            },
+            _para("After table"),
+        ],
+    )
+    assert problems(snap, recipe) == []
+
+
+def test_problems_detects_swapped_table_cells() -> None:
+    """Swapped cell texts fail the named-cell check on an unmerged table."""
+    recipe = Recipe(
+        "swap_cells",
+        (Part("table", "body", {"rows": 1, "cols": 2, "cells": {"A1": "Left", "B1": "Right"}}),),
+    )
+    snap = _make_snap(
+        body=[
+            {
+                "table_name": "Swap",
+                "rows": 1,
+                "cols": 2,
+                "cell_names": ("A1", "B1"),
+                "cells": [("A1", {}, [_para("Right")]), ("B1", {}, [_para("Left")])],
+            },
+        ],
+    )
+    errs = problems(snap, recipe)
+    assert any("A1" in e for e in errs) and any("B1" in e for e in errs), errs
+
+
+def test_problems_detects_heading_moved_before_paragraph() -> None:
+    """Reversing body blocks reports a body-order problem when a heading moves before its paragraph."""
+    recipe, base_snap = _sample_two_place_recipe_and_snap()
+    reversed_snap = copy.deepcopy(base_snap)
+    reversed_snap["body"] = list(reversed(reversed_snap["body"]))
+    reversed_snap["body_sections"] = tuple(reversed(reversed_snap["body_sections"]))
+    errs = problems(reversed_snap, recipe)
+    assert any("body order" in e for e in errs), errs

@@ -34,6 +34,7 @@ from plugin.doc.text_helpers import (
     insert_start_from_anchor,
     iter_elements,
     language_at_start,
+    paragraph_at,
     reset_direct_char_formatting,
     uniform_font,
 )
@@ -404,7 +405,7 @@ def _deletion_shape(
                 # predecessor's end before the struck break, so the predecessor keeps its objects.
                 if has_comments or (
                     not prefer_following
-                    and not anchors_paragraph_objects(html_import.paragraph_at(text_obj, prev))
+                    and not anchors_paragraph_objects(paragraph_at(text_obj, prev))
                 ):
                     return "previous", doomed, False
                 # The fallbacks below open the new paragraph at this paragraph's start, where

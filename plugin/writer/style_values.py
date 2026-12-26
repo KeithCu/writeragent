@@ -138,6 +138,52 @@ def _para_adjust_from_uno(raw: Any | None) -> str | None:
     return None
 
 
+# com.sun.star.style.BreakType (offapi/com/sun/star/style/BreakType.idl).
+# SvxFormatBreakItem::PutValue (editeng/source/items/frmitems.cxx) accepts sal_Int32 or the
+# BreakType enum, rejects strings, and silently maps unknown integers to NONE.
+_BREAK_TYPE_TO_UNO: dict[str, int] = {
+    "NONE": 0,
+    "COLUMN_BEFORE": 1,
+    "COLUMN_AFTER": 2,
+    "COLUMN_BOTH": 3,
+    "PAGE_BEFORE": 4,
+    "PAGE_AFTER": 5,
+    "PAGE_BOTH": 6,
+}
+_BREAK_TYPE_FROM_INT: dict[int, str] = {v: k for k, v in _BREAK_TYPE_TO_UNO.items()}
+
+
+def break_type_to_uno(value: Any) -> int:
+    """BreakType name (any case), integer 0..6, or UNO enum -> UNO integer."""
+    if isinstance(value, str):
+        key = value.strip().upper()
+        if key in _BREAK_TYPE_TO_UNO:
+            return _BREAK_TYPE_TO_UNO[key]
+    elif isinstance(value, int) and not isinstance(value, bool):
+        if value in _BREAK_TYPE_FROM_INT:
+            return value
+    elif getattr(value, "typeName", None) == "com.sun.star.style.BreakType":
+        name = getattr(value, "value", None)
+        if isinstance(name, str) and name in _BREAK_TYPE_TO_UNO:
+            return _BREAK_TYPE_TO_UNO[name]
+    raise ValueError(
+        "BreakType must be one of %s (or 0..6), got %r"
+        % (", ".join(_BREAK_TYPE_TO_UNO), value)
+    )
+
+
+def _break_type_from_uno(raw: Any) -> str | None:
+    """UNO BreakType (int or enum) -> enum name, or None if unknown."""
+    if raw is None:
+        return None
+    name = getattr(raw, "value", None)
+    if isinstance(name, str) and name in _BREAK_TYPE_TO_UNO:
+        return name
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return _BREAK_TYPE_FROM_INT.get(raw)
+    return None
+
+
 _AUTO_COLOR_WORDS = frozenset({"automatic", "auto", "transparent", "none"})
 
 
@@ -169,9 +215,11 @@ def font_slant_to_int(raw: Any) -> Any:
 
 
 def schema_prop_value(prop_name: str, raw: Any) -> Any:
-    """Read-back form that matches the write schema (ParaAdjust as a word, structs as objects)."""
+    """Read-back form that matches the write schema (ParaAdjust/BreakType as names, structs as objects)."""
     if prop_name == "ParaAdjust":
         return _para_adjust_from_uno(raw)
+    if prop_name == "BreakType":
+        return _break_type_from_uno(raw)
     if prop_name == "CharPosture":
         return font_slant_to_int(raw)
     if prop_name == "ParaTabStops" and isinstance(raw, (list, tuple)):
@@ -336,10 +384,12 @@ def typed_property_value(prop_name: str, value: Any) -> Any:
 
 
 def normalize_property_updates(property_updates: Any) -> dict[str, Any]:
-    """Copy updates and translate ParaAdjust and UNO structs."""
+    """Copy updates and translate ParaAdjust, BreakType and UNO structs."""
     updates = dict(property_updates)
     if "ParaAdjust" in updates:
         updates["ParaAdjust"] = para_adjust_to_uno(updates["ParaAdjust"])
+    if "BreakType" in updates:
+        updates["BreakType"] = break_type_to_uno(updates["BreakType"])
     for name, struct_name in STRUCT_PROPERTIES.items():
         if name in updates:
             val = updates[name]
