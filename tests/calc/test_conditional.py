@@ -493,6 +493,21 @@ def test_read_conditional_format_checks_source_position():
         g.getByIndex.return_value.getCellByPosition.return_value.getPropertyValue.return_value = fmt
         return g
 
+    def _sheet_format() -> MagicMock:
+        entry = MagicMock()
+        entry.getType.return_value = 0
+        entry.getPropertyValue.side_effect = {
+            "Operator": 24,
+            "Formula1": "A1>5",
+            "Formula2": "",
+            "StyleName": "Good",
+        }.__getitem__
+        fmt = MagicMock()
+        fmt.getCount.return_value = 1
+        fmt.getByIndex.return_value = entry
+        fmt.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
+        return fmt
+
     def _range_with_groups(mixed: MagicMock, groups: list[MagicMock]) -> MagicMock:
         enum = MagicMock()
         enum.hasMoreElements.side_effect = [True] * len(groups) + [False]
@@ -500,6 +515,7 @@ def test_read_conditional_format_checks_source_position():
         rng = MagicMock()
         rng.getPropertyValue.return_value = mixed
         rng.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+        rng.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [_sheet_format()]
         return rng
 
     # Distinct SourcePositions must NOT collapse into the first group's container.

@@ -89,7 +89,8 @@ File: [`plugin/calc/conditional.py`](../../plugin/calc/conditional.py).
    - If `getPropertyValue("ConditionalFormat")` returns **`None`**, we **`createInstanceWithContext("com.sun.star.sheet.TableConditionalFormat", ctx)`** via the document’s component context (see **`_ensure_table_conditional_format`**). This avoids a rare first-rule failure on some paths.
 
 5. **`conditional_formatting_remove` and Undo**  
-   - Safer behavior when the container is missing or empty (clear is a no-op if no cell in the range carries a rule, leaving no empty undo step).
+   - Clear-all checks `sheet.ConditionalFormats` intersection (`_sheet_formats_on`), so it also removes color scales, data bars, and icon sets, while remaining a no-op (no undo step) when no format touches the range.
+   - Split-ID recovery (`_read_conditional_format`) verifies that every sheet-level format touching the range holds the same classic rules, so a range with overlapping, different rules (or non-classic entries) lists none and refuses `rule_index` with `INVALID_PARAM`.
    - Both `conditional_formatting_add` and `conditional_formatting_remove` read `ConditionalFormat`, mutate the detached snapshot, then run `setPropertyToDefault("ConditionalFormat")` and write `ConditionalFormat` back inside `UndoStepOrRollback` (`_replace_conditional_format`). Because Calc's `SC_WID_UNO_CONDFMT` setter removes old rules without recording undo (and skips `ReplaceConditionalFormat` when cleared), the `setPropertyToDefault` reset records the prior rules for Ctrl+Z while the trailing write updates `sheet.ConditionalFormats` (and an extra redo action repeats the empty write when all rules are removed so Redo also clears `sheet.ConditionalFormats`).
 
 6. **Tests**  

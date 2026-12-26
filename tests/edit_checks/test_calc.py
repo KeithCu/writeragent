@@ -272,6 +272,20 @@ def test_calc_differences_compares_conditional_formatting_by_cell() -> None:
     extra_rule["by_sheet"]["Sales"]["conditional"][2]["rules"].append({**rule, "formula1": "3", "style": "Bad"})
     assert calc_differences(before, extra_rule, None) != []
 
+    # Duplicate rules inside a later overlapping entry stay distinct from a single copy.
+    other_rule = {**rule, "formula1": "1", "style": "Bad"}
+    dup_expected = copy.deepcopy(before)
+    dup_expected["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B2"], "rules": [copy.deepcopy(other_rule)]},
+        {"ranges": ["B2"], "rules": [copy.deepcopy(rule), copy.deepcopy(rule)]},
+    ]
+    dup_lost = copy.deepcopy(before)
+    dup_lost["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B2"], "rules": [copy.deepcopy(other_rule)]},
+        {"ranges": ["B2"], "rules": [copy.deepcopy(rule)]},
+    ]
+    assert calc_differences(dup_expected, dup_lost, None) != []
+
 
 def _wb(sales_cells: dict[str, dict[str, Any]], **sheet_extra: Any) -> dict[str, Any]:
     return {

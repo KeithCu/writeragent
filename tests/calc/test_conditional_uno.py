@@ -283,3 +283,72 @@ def test_conditional_formatting_undo_cases_uno(ctx, doc):
         {"range": ["A1:A6"], "operator": "EQUAL", "formula1": "9", "style": "Warning"},
     )
     assert res_third.get("status") == "ok" and res_third.get("rule_count") == 3, res_third
+
+
+def _touching_sheet_formats(sheet, range_name: str) -> list:
+    addr = sheet.getCellRangeByName(range_name).getRangeAddress()
+    return [
+        fmt
+        for fmt in sheet.ConditionalFormats.getConditionalFormats()
+        if fmt.getPropertyValue("Range").queryIntersection(addr).getCount()
+    ]
+
+
+def _create_sheet_format(doc, sheet, range_name: str, entry_type: int):
+    ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    ranges.addRangeAddress(sheet.getCellRangeByName(range_name).getRangeAddress(), False)
+    cf_id = sheet.ConditionalFormats.createByRange(ranges)
+    fmt = next(cf for cf in sheet.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_id))
+    fmt.createEntry(entry_type, 0)
+    return fmt
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_clear_removes_color_scale_and_data_bar_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR.
+    for range_name, entry_type in (("G1:G4", 1), ("H1:H4", 2)):
+        _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": [range_name]})
+        _create_sheet_format(doc, sheet, range_name, entry_type)
+        before_touching = _touching_sheet_formats(sheet, range_name)
+        assert len(before_touching) == 1 and int(before_touching[0].getByIndex(0).getType()) == entry_type
+
+        res = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": [range_name]})
+        assert res.get("status") == "ok", res
+        assert _touching_sheet_formats(sheet, range_name) == []
+
+        doc.getUndoManager().undo()
+        restored = _touching_sheet_formats(sheet, range_name)
+        assert len(restored) == 1 and int(restored[0].getByIndex(0).getType()) == entry_type
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"]})
+
+    # Rule R on A1:A6 via tool, then rule S on overlapping A4:A6 via XConditionalFormats.
+    res_add = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    )
+    assert res_add.get("status") == "ok", res_add
+
+    fmt_s = _create_sheet_format(doc, sheet, "A4:A6", 0)  # ConditionEntryType.CONDITION
+    entry_s = fmt_s.getByIndex(0)
+    entry_s.setPropertyValue("Operator", 1)  # ConditionFormatOperator.LESS
+    entry_s.setPropertyValue("Formula1", "5")
+    entry_s.setPropertyValue("StyleName", "Bad")
+
+    assert len(_touching_sheet_formats(sheet, "A1:A6")) == 2
+
+    res_list = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A6"]})
+    assert res_list.get("status") == "ok" and res_list.get("rules") == [], res_list
+
+    res_rem = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
+    assert res_rem.get("status") == "error" and res_rem.get("code") == "INVALID_PARAM", res_rem
+    assert len(_touching_sheet_formats(sheet, "A1:A6")) == 2

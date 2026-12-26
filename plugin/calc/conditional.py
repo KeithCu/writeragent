@@ -81,9 +81,10 @@ def _entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
 def _format_rule_signature(formats: Any) -> tuple[tuple[int, str, str, str, int, int], ...]:
     """Comparable tuple of rules in a ``TableConditionalFormat``.
 
-    ``getConditionOperator`` returns ``NONE`` for modes ``lcl_ConditionModeToOperatorNew``
-    (``sc/source/ui/unoobj/fmtuno.cxx``) cannot name, so two such rules with equal
-    formula text, style, and source position still compare equal.
+    Captures the legacy view's operator, formulas, style, and ``SourcePosition``.
+    Modes that ``lcl_ConditionModeToOperatorNew`` (``sc/source/ui/unoobj/fmtuno.cxx``)
+    maps to ``NONE`` are distinguished separately by ``_sheet_rule_signature`` via
+    sheet-level ``ConditionFormatOperator``.
     """
     out: list[tuple[int, str, str, str, int, int]] = []
     for idx in range(formats.getCount()):
@@ -100,17 +101,58 @@ def _format_rule_signature(formats: Any) -> tuple[tuple[int, str, str, str, int,
     return tuple(out)
 
 
+def _sheet_formats_on(cell_range: Any) -> list[Any]:
+    """Return the ``sheet.ConditionalFormats`` entries that touch *cell_range*.
+
+    Unlike the range's ``ConditionalFormat`` property, these include color scales,
+    data bars and icon sets, and every format on a cell covered by several.
+    """
+    addr = cell_range.getRangeAddress()
+    return [
+        fmt
+        for fmt in cell_range.getSpreadsheet().ConditionalFormats.getConditionalFormats()
+        if fmt.getPropertyValue("Range").queryIntersection(addr).getCount()
+    ]
+
+
+def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
+    """Comparable tuple of classic rules in a sheet-level ``ConditionalFormat``.
+
+    Returns ``None`` if any entry is not a classic condition
+    (``ConditionEntryType.CONDITION == 0``), so color scales, data bars, icon
+    sets, and date conditions are never flattened into a single legacy format.
+    """
+    out: list[tuple[int, str, str, str]] = []
+    for idx in range(fmt.getCount()):
+        entry = fmt.getByIndex(idx)
+        if int(entry.getType()) != 0:
+            return None
+        out.append((
+            int(entry.getPropertyValue("Operator")),
+            str(entry.getPropertyValue("Formula1") or ""),
+            str(entry.getPropertyValue("Formula2") or ""),
+            str(entry.getPropertyValue("StyleName") or ""),
+        ))
+    return tuple(out)
+
+
 def _read_conditional_format(cell_range: Any) -> Any:
     """Read ``ConditionalFormat`` for *cell_range*, recovering split-ID ranges with identical rules.
 
     After Undo of a partial-overlap edit, LibreOffice can leave cells in a range
     carrying the exact same rules under distinct ``ATTR_CONDITIONAL`` IDs, which
     makes ``ScCellRangesBase::GetOnePropertyValue`` return an empty container
-    (``SfxItemState::DONTCARE``). When every format group in *cell_range* has the
-    same non-empty rule list, return that group's container.
+    (``SfxItemState::DONTCARE``). Recover the first format group's container only
+    when every sheet-level format touching *cell_range* holds the same classic
+    rules (distinguishing overlapping formats, non-classic entries, and
+    ``ConditionFormatOperator`` modes the legacy view reports as ``NONE``) and
+    every cell format group shares that rule list and source position.
     """
     formats = cell_range.getPropertyValue("ConditionalFormat")
     if formats is None or formats.getCount() > 0:
+        return formats
+    signatures = {_sheet_rule_signature(fmt) for fmt in _sheet_formats_on(cell_range)}
+    if len(signatures) != 1 or None in signatures:
         return formats
     grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
     common: Any = None
@@ -129,21 +171,6 @@ def _read_conditional_format(cell_range: Any) -> Any:
         elif sig != common_sig:
             return formats
     return common if common is not None else formats
-
-
-def _range_has_conditional_format(cell_range: Any, formats: Any) -> bool:
-    """True when *formats* or any unique format group in *cell_range* carries a rule."""
-    if formats.getCount() > 0:
-        return True
-    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
-    while enum_has_more(grp_enum):
-        group = grp_enum.nextElement()
-        if group.getCount() == 0:
-            continue
-        rep_formats = group.getByIndex(0).getCellByPosition(0, 0).getPropertyValue("ConditionalFormat")
-        if rep_formats is not None and rep_formats.getCount() > 0:
-            return True
-    return False
 
 
 def _ensure_table_conditional_format(ctx: Any, cell_range: Any) -> Any:
@@ -387,7 +414,7 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
                 _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
                 return make_tool_ok(range=range_str, removed_index=index)
             return self._tool_error(f"Rule index {index} not found on {range_str}.", code="INVALID_PARAM")
-        if formats is not None and _range_has_conditional_format(cell_range, formats):
+        if formats is not None and _sheet_formats_on(cell_range):
             formats.clear()
             _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
         return make_tool_ok(range=range_str, cleared=True)

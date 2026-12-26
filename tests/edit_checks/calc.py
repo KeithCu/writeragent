@@ -1299,12 +1299,7 @@ def _conditional_by_cell(entries: Sequence[dict[str, Any]]) -> dict[str, list[di
         rules = item.get("rules", [])
         for addr in sorted(merged_addrs(item.get("ranges", []))):
             cell_rules = by_cell.setdefault(addr, [])
-            if not cell_rules:
-                cell_rules.extend(rules)
-            else:
-                for rule in rules:
-                    if rule not in cell_rules:
-                        cell_rules.append(rule)
+            cell_rules.extend([rule for rule in rules if rule not in cell_rules])
     return by_cell
 
 

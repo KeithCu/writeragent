@@ -544,3 +544,61 @@ def test_named_range_rename_cf_validation_and_shadow_conflicts_uno(ctx):
         assert "shadow" in res_local_shadow.get("message", "").lower()
         assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("GlobalRate")
         assert sales.getCellRangeByName("G1").getValue() == 20.0
+
+
+@native_test
+def test_named_range_rename_refuses_other_scope_spelling_conflicts_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("CFOnly", 1)
+        cf_only = sheets.getByName("CFOnly")
+
+        # 1. Global Derived = Qty*2 anchored on Sales, local Amount on Sales, no formula cells.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Derived", "content": "Qty*2"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Amount", "content": "$Sales.$A$2", "scope": "Sales"}
+        ).get("status") == "ok"
+
+        res_global = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"}
+        )
+        assert res_global.get("status") == "error" and res_global.get("code") == "INVALID_PARAM", res_global
+        assert "shadow" in res_global.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty") and not doc.NamedRanges.hasByName("Amount")
+
+        # 2. Sheet whose only use of the global name is a conditional format and which has a local target spelling.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Metric", "content": "$Sales.$B$1"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["CFOnly.B1:B3"], "operator": "GREATER", "formula1": "Metric", "style": "Good"},
+        ).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Target", "content": "$CFOnly.$A$1", "scope": "CFOnly"}
+        ).get("status") == "ok"
+
+        res_cf = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "Metric", "new_name": "Target", "scope": "global"}
+        )
+        assert res_cf.get("status") == "error" and res_cf.get("code") == "INVALID_PARAM", res_cf
+        assert "shadow" in res_cf.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Metric") and not doc.NamedRanges.hasByName("Target")
+        assert cf_only.NamedRanges.hasByName("Target")
+
+        # 3. Sheet-local rename onto a global name used only by another global name.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Rate", "content": "0.1"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Twice", "content": "Rate*2"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "LocalRate", "content": "0.5", "scope": "Sales"}
+        ).get("status") == "ok"
+
+        res_local = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "LocalRate", "new_name": "Rate", "scope": "Sales"}
+        )
+        assert res_local.get("status") == "error" and res_local.get("code") == "INVALID_PARAM", res_local
+        assert "shadow" in res_local.get("message", "").lower()
+        assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("Rate")

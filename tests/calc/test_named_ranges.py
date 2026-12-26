@@ -587,8 +587,6 @@ def test_named_range_create_from_titles_two_ranges_is_invalid_param():
 
 
 def test_named_range_delete_refuses_when_formulas_break_until_confirm():
-    from unittest.mock import patch
-
     nr = _nr("TaxRate", "0.1")
     ctx = _workbook("Sheet1", [_sheet("Sheet1", {})], {"TaxRate": nr})
 
@@ -634,23 +632,18 @@ def test_edit_rename_refuses_shadow_conflicts():
     global_rate = _nr("GlobalRate", "$Sales.$C$1")
     ctx = _workbook("Sales", [sales, summary], {"Qty": nr, "GlobalRate": global_rate})
 
-    # Global rename shadowed by an existing local name on a using sheet.
-    with patch("plugin.calc.named_ranges.refs_to_named_range", return_value=([("Summary", 1, 0)], [])):
-        res_global = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
+    # Global rename shadowed by an existing local name on any sheet.
+    res_global = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
     assert res_global["status"] == "error"
     assert res_global["code"] == "INVALID_PARAM"
     assert "shadow" in res_global["message"]
     nr.setName.assert_not_called()
 
-    # Sheet-local rename onto a global name's spelling when this sheet uses that global name.
+    # Sheet-local rename onto a global name's spelling.
     local_rate = sales.NamedRanges.getByName("LocalRate")
-    with patch(
-        "plugin.calc.named_ranges.refs_to_named_range",
-        side_effect=[([], []), ([("Sales", 2, 0)], [])],
-    ):
-        res_local = calc_tool("named_range_edit").execute_safe(
-            ctx, name="LocalRate", new_name="GlobalRate", scope="Sales"
-        )
+    res_local = calc_tool("named_range_edit").execute_safe(
+        ctx, name="LocalRate", new_name="GlobalRate", scope="Sales"
+    )
     assert res_local["status"] == "error"
     assert res_local["code"] == "INVALID_PARAM"
     assert "shadow" in res_local["message"]

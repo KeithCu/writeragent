@@ -434,34 +434,26 @@ class NamedRangeEdit(ToolCalcRangeBase):
         scalar_writes: list[tuple[Any, Any]] = []
         array_writes: list[tuple[Any, Any, Any]] = []
         if new_clean:
-            target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
-            used_cells, used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
+            # Refuse any same-spelled name in the other scope without checking uses:
+            # a conditional format, a data validation, or a named range whose base
+            # cell is on another sheet would switch to the same-spelled name when
+            # the file is reloaded or a name is edited.
             if sheet_obj is None:
-                # Tokens stay bound by index now, but a reload or any later name edit recompiles
-                # from text and a same-spelled local name on a using sheet would win.
-                using_sheets = {s for s, _c, _r in used_cells} | {
-                    sc for sc, _nm in used_names if sc != "global"
-                }
                 sheets = doc.getSheets()
-                for s_name in sorted(using_sheets):
-                    if sheets.getByName(s_name).NamedRanges.hasByName(new_clean):
+                for idx in range(sheets.getCount()):
+                    sh = sheets.getByIndex(idx)
+                    if sh.NamedRanges.hasByName(new_clean):
                         return self._tool_error(
-                            f"Cannot rename '{old_name}' to '{new_clean}': sheet '{s_name}' already has a local named range '{new_clean}', which would shadow it.",
+                            f"Cannot rename '{old_name}' to '{new_clean}': sheet '{sh.getName()}' already has a local named range '{new_clean}', which would shadow it.",
                             code="INVALID_PARAM",
                         )
             elif doc.NamedRanges.hasByName(new_clean):
-                # Renaming a sheet-local name onto a global name's spelling would make
-                # PreprocessRangeNameUpdate + CompileHybridFormula rebind formulas on this sheet
-                # from the global name to the newly renamed local name.
-                global_nr = doc.NamedRanges.getByName(new_clean)
-                g_cells, g_names = refs_to_named_range(doc, global_nr, None, "global")
-                if any(s == effective_scope for s, _c, _r in g_cells) or any(
-                    sc == effective_scope for sc, _nm in g_names
-                ):
-                    return self._tool_error(
-                        f"Cannot rename '{old_name}' to '{new_clean}': sheet '{effective_scope}' uses the global named range '{new_clean}', which the renamed local name would shadow.",
-                        code="INVALID_PARAM",
-                    )
+                return self._tool_error(
+                    f"Cannot rename '{old_name}' to '{new_clean}': a global named range '{new_clean}' exists, which the renamed local name would shadow.",
+                    code="INVALID_PARAM",
+                )
+            target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
+            used_cells, _used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
             if used_cells:
                 sheets = doc.getSheets()
                 seen_arrays: set[tuple[str, int, int, int, int]] = set()
