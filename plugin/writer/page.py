@@ -1660,18 +1660,25 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
     return style_name, restart
 
 
-def _table_behind(text: Any, position: Any) -> Any | None:
+def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
     """The table right behind the paragraph of *text* that holds *position*, else None.
 
     ``gotoNextParagraph`` steps over a table, so only the enumeration of the text
-    shows one there. *position* must not be inside a table cell.
+    shows one there. Tables pending a tracked deletion are skipped, because accepting
+    the deletion removes them and the break can go with them. *position* must not be
+    inside a table cell.
     """
     elements = iter_elements(text.createEnumeration())
     for element in elements:
         # The first paragraph that ends at or after *position* is the one that holds it.
         if not is_text_table(element) and text.compareRegionEnds(element.getEnd(), position) <= 0:
-            behind = next(elements, None)
-            return behind if is_text_table(behind) else None
+            deletions = TrackedDeletions(doc)
+            for behind in elements:
+                if not is_text_table(behind):
+                    return None
+                if not table_is_struck(doc, behind, deletions.state_at(behind)):
+                    return behind
+            return None
     return None
 
 
@@ -1785,7 +1792,7 @@ class PageInsertBreak(ToolWriterPageBase):
         # after_text -> the paragraph or table that FOLLOWS the match's paragraph.
         cursor = text.createTextCursorByRange(found.getStart() if before_text else found.getEnd())
         if not before_text and not _in_text_table(cursor):
-            table = _table_behind(text, cursor)
+            table = _table_behind(doc, text, cursor)
             if table is not None:
                 _apply_page_break(doc, table, page_style, restart)
                 message = "Page break inserted after the anchor; the table that follows it starts the new page."

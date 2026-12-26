@@ -33,7 +33,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
-from tests.writer.doc_builders import accept_all_changes, list_redlines, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -2041,6 +2041,52 @@ def test_page_insert_break_after_text_styles_the_following_table_uno(ctx, doc):
     behind = _para_with_text(doc, "z")
     assert behind is not None
     assert not behind.getPropertyValue("PageDescName")
+
+
+def _strike_first_table(ctx, doc):
+    """Delete the only table as a tracked change and return it."""
+    from plugin.writer.specialized.tables import TableDelete
+
+    table = doc.getTextTables().getByIndex(0)
+    with recording_as(doc, ctx):
+        res = TableDelete().execute(writer_services_tool_context(doc, ctx), name=table.getName())
+    assert res["status"] == "ok", res
+    return table
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_skips_a_struck_table_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    _build_around_table(doc, paragraph_behind=True)
+    struck = _strike_first_table(ctx, doc)
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    assert struck.getPropertyValue("BreakType") == NONE
+    assert _para_with_text(doc, "z").getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_breaks_the_live_table_behind_a_struck_one_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    _build_around_table(doc, paragraph_behind=True)
+    live = doc.createInstance("com.sun.star.text.TextTable")
+    live.initialize(1, 1)
+    text = doc.getText()
+    text.insertTextContent(_para_with_text(doc, "z").getAnchor().getStart(), live, False)
+    _strike_first_table(ctx, doc)
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    accept_all_changes(doc, ctx)
+
+    assert doc.getTextTables().getCount() == 1
+    assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == PAGE_BEFORE
+    assert _para_with_text(doc, "z").getPropertyValue("BreakType") == NONE
 
 
 @native_test
