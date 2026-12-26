@@ -138,6 +138,7 @@ def _make_fake_app() -> App[dict[str, Any], dict[str, Any]]:
         history: list[dict[str, Any]],
         init_saved: dict[str, Any],
         final_saved: dict[str, Any],
+        _fmt: str = "",
     ) -> list[str]:
         if final_saved != history[-1] or init_saved != history[0]:
             return [f"saved={final_saved!r} != open={history[-1]!r}"]
