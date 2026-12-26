@@ -514,6 +514,9 @@ def _set_axis_title(diagram: Any, axis: str, value: Any, warnings: list[str]) ->
         return
 
     def _set_axis() -> None:
+        # An empty string needs no flag off: an axis title with empty text already reads as off
+        # (WrappedAxisTitleExistenceProperty::getPropertyValue,
+        # chart2/source/controller/chartapiwrapper/WrappedAxisAndGridExistenceProperties.cxx).
         setattr(diagram, f"Has{axis}AxisTitle", True)
         getter = getattr(diagram, f"get{axis}AxisTitle")
         written = _axis_title_shape_string(getter(), value)
@@ -545,7 +548,10 @@ def _apply_chart_styling(chart_doc: Any, **kwargs: Any) -> list[str]:
     # 3. Titles
     def _apply_chart_title(prop: str, getter: str, text: str, label: str) -> None:
         def _set() -> None:
-            # An empty title is switched off: LibreOffice fills in a placeholder when it loads one.
+            # An empty title or subtitle is switched off, because its flag only asks whether a title
+            # object exists. Loading a file switches the main title on, which creates it with the text
+            # "main-title" (WrappedHasMainTitleProperty::setPropertyValue,
+            # chart2/source/controller/chartapiwrapper/ChartDocumentWrapper.cxx).
             setattr(chart_doc, prop, bool(text))
             if text:
                 getattr(chart_doc, getter)().String = text
@@ -1518,7 +1524,7 @@ def _read_chart_state(ref: ChartRef, chart_doc: Any, *, save_data: bool) -> dict
         state["headers"] = (ref.host.getHasColumnHeaders(), ref.host.getHasRowHeaders())
     if save_data:
         data = chart_doc.getData()
-        state["data"] = (data.getData(), data.getRowDescriptions(), data.getColumnDescriptions())
+        state["data"] = (data.getData(), data.getAnyRowDescriptions(), data.getAnyColumnDescriptions())
     return state
 
 
@@ -1539,8 +1545,8 @@ def _write_chart_state(doc: Any, name: str, sheet: str | None, page: int | None,
         values, rows, columns = state["data"]
         data = chart_doc.getData()
         data.setData(values)
-        data.setRowDescriptions(rows)
-        data.setColumnDescriptions(columns)
+        data.setAnyRowDescriptions(rows)
+        data.setAnyColumnDescriptions(columns)
     # A clone each time, so a later edit does not change the saved copy.
     chart_doc.setFirstDiagram(state["diagram"].createClone())
     if chart_doc.hasInternalDataProvider():
@@ -1578,7 +1584,8 @@ def _edit_chart_with_undo(doc: Any, is_calc: bool, ref: ChartRef, chart_name: st
 
     # Calc records a new data_range itself and re-derives the series when that step is undone or
     # redone. A group undoes its entries last to first and redoes them first to last, so one entry
-    # before the edit and one after it make our write run last in both directions.
+    # before the edit and one after it make our write run last in both directions
+    # (ScUndoChartData::Undo and ScUndoChartData::Redo, sc/source/ui/undo/undodat.cxx).
     with WriterCompoundUndo(doc, title):
         result = _edit_chart(doc, is_calc, ref, chart_name, before_change=record_before, **kwargs)
         add_undo_action(um, title, on_redo=partial(write, read()))

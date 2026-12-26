@@ -851,17 +851,19 @@ def without_sheet_index_off_calc(params: dict[str, Any], doc_type: str | None) -
     return out
 
 
-def remove_shapes(page: Any, shapes: list[Any], *, doc: Any) -> None:
+def remove_shapes(page: Any, shapes: list[Any], *, doc: Any, record: bool = False) -> None:
     """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
 
     In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
     ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
-    (``svx/source/unodraw/unopage.cxx:278-291``). ``UndoLock`` keeps failed
-    creates off the undo stack without re-enabling undo when it is already off.
+    (``svx/source/unodraw/unopage.cxx:278-291``). By default ``UndoLock`` keeps
+    failed creates off the undo stack without re-enabling undo when it is
+    already off. With *record* True no lock is taken, so LibreOffice records the
+    delete, for shapes whose insert is already on the stack.
     """
     if not shapes:
         return
-    guard = contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
+    guard = contextlib.nullcontext() if record or is_writer(doc) else UndoLock(doc)
     with guard:
         for shape in reversed(shapes):
             try:

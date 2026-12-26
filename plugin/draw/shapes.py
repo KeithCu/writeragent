@@ -261,7 +261,7 @@ def _flush_writer_layout(doc: Any) -> None:
         uno_read(lambda: ctrl.getPropertyValue("PageCount"), None)
 
 
-def _clamp_writer_connector_node_dist(conn: Any, start_shape: Any, end_shape: Any) -> None:
+def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end_shape: Any) -> None:
     """Shrink Writer's 5 mm connector node margin when the gap between shapes is narrower.
 
     Writer defaults ``SDRATTR_EDGENODE{1,2}{HORZ,VERT}DIST`` to 500 1/100 mm
@@ -270,9 +270,10 @@ def _clamp_writer_connector_node_dist(conn: Any, start_shape: Any, end_shape: An
     ``2 * dist`` exceeds the gap (such as ``diagram_node_boxes`` ``gap=800``),
     ``SdrEdgeObj::ImpCalcEdgeTrack`` routes over the top of both shapes, which
     also produces a degenerate zero-height arch in ``.docx`` export. The clamp
-    runs on every re-sync, for any attached connector including ones the user
-    drew, and only lowers the value, because a later move can narrow the gap
-    below twice the distance.
+    runs on the re-sync of an edit, not of Undo or Redo, for any attached
+    connector including ones the user drew. It only lowers the value, because a
+    later move can narrow the gap below twice the distance, and it records each
+    value it lowers so that Undo restores it.
     """
     s_fr = start_shape.getPropertyValue("FrameRect")
     e_fr = end_shape.getPropertyValue("FrameRect")
@@ -288,10 +289,16 @@ def _clamp_writer_connector_node_dist(conn: Any, start_shape: Any, end_shape: An
         limit_twips = int(gap * 1440 / 2540) // 3
         for prop in props:
             if int(conn.getPropertyValue(prop)) > limit_twips:
-                conn.setPropertyValue(prop, limit_twips)
+                edit_with_property_undo(
+                    doc,
+                    _("Edit shape"),
+                    [(conn, (prop,))],
+                    partial(conn.setPropertyValue, prop, limit_twips),
+                    after_write=partial(_sync_writer_connector, doc, conn, clamp=False),
+                )
 
 
-def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
+def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bool = True) -> None:
     """Sync a Writer ``ConnectorShape``'s logic rect and frame-format position to its routed track.
 
     ``SdrEdgeObj::ImpRecalcEdgeTrack`` (``svx/source/svdraw/svdoedge.cxx:574``)
@@ -305,7 +312,8 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
     auto-route. For ``AT_PAGE`` connectors, ``HoriOrientRelation`` and
     ``VertOrientRelation`` are set to ``PAGE_FRAME`` (7) with positions
     ``FrameRect - AnchorPosition`` (from the paper corner) so live display,
-    ``.odt`` and ``.docx`` agree.
+    ``.odt`` and ``.docx`` agree. With *clamp* False the connector's node
+    spacing is left alone.
     """
     if flush:
         _flush_writer_layout(doc)
@@ -322,8 +330,8 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
         )
         _try_writer_at_page_shape_finalize(conn, max(1, page_no) - 1, _ORIGIN_RELATION["page"])
 
-    if start_shape is not None and end_shape is not None:
-        _clamp_writer_connector_node_dist(conn, start_shape, end_shape)
+    if clamp and start_shape is not None and end_shape is not None:
+        _clamp_writer_connector_node_dist(doc, conn, start_shape, end_shape)
 
     # Force ImpRecalcEdgeTrack before reading the routed track and FrameRect.
     conn.getPropertyValue("BoundRect")
@@ -357,7 +365,7 @@ def _edit_moves_shape(kwargs: dict[str, Any]) -> bool:
     return any(kwargs.get(key) is not None for key in ("x", "y", "width", "height", "points", "rotation_angle"))
 
 
-def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any]) -> None:
+def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, clamp: bool = True) -> None:
     """Re-sync any Writer connectors on *page* attached to one of *moved_shapes* or a shape inside a moved group."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
         return
@@ -381,7 +389,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
     _flush_writer_layout(doc)
     for conn in connectors:
         try:
-            _sync_writer_connector(doc, conn, flush=False)
+            _sync_writer_connector(doc, conn, flush=False, clamp=clamp)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -1611,7 +1619,7 @@ def _record_shape_edit_undo(
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
         if geo_pairs:
-            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live])
+            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], clamp=False)
 
     add_undo_action(
         um,
@@ -2196,7 +2204,7 @@ class GroupShapes(_AnyDocumentShapeTool):
         for shape in resolved_shapes:
             shape_collection.add(shape)
         # Grouping, the group's Name and Writer's connector style changes are one undo step.
-        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Group shapes")):
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Group shapes")):
             return self._group(ctx, page, actual_idx, shape_collection, resolved_shapes, wanted)
 
     def _group(self, ctx: ToolContext, page: Any, actual_idx: int, shape_collection: Any, resolved_shapes: list[Any], wanted: str) -> dict[str, Any]:
@@ -2204,7 +2212,7 @@ class GroupShapes(_AnyDocumentShapeTool):
         if um is not None:
             # Writer's own Undo of a group can leave a connector on a member mis-routed. Undo runs
             # a step's entries last first, so this one is added before the group to run after it.
-            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes)
+            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes, clamp=False)
             add_undo_action(um, _("WriterAgent: Group shapes"), resync_members, lambda: None)
 
         # page.group is the first page mutation; failure propagates to execute_safe.
@@ -2212,7 +2220,7 @@ class GroupShapes(_AnyDocumentShapeTool):
         # SwFmDrawPage::group (sw/source/core/unocore/unodraw.cxx) returns null when none of the
         # shapes can be marked (SdrPageView::IsObjMarkable skips hidden shapes and locked layers).
         if group is None:
-            return self._tool_error("None of these shapes can be grouped (hidden shapes and shapes on locked layers cannot).")
+            raise ToolExecutionError("None of these shapes can be grouped (hidden shapes and shapes on locked layers cannot).")
         if is_writer(ctx.doc) and group.getPropertyValue("AnchorType") == AT_PAGE:
             # SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:260-262) creates the group
             # format from defaults, leaving HoriOrientRelation/VertOrientRelation at FRAME (0)
@@ -2234,7 +2242,7 @@ class GroupShapes(_AnyDocumentShapeTool):
 
         if um is not None:
             # Writer's own Redo of a group leaves a connector on a member mis-routed too.
-            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group]))
+            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group], clamp=False))
 
         grouped = group.getCount()
         if grouped < len(resolved_shapes):
@@ -2307,7 +2315,7 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
         resync = partial(_resync_writer_connectors_for, ctx.doc, page, shapes)
-        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=resync)
+        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, clamp=False))
         resync()
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
@@ -2665,11 +2673,11 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     return shape
 
 
-def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any) -> None:
+def _remove_live_shapes(page: Any, shapes: list[tuple[Any, str]], *, doc: Any, record: bool = False) -> None:
     """Re-fetch any detached proxies in *shapes* and remove them from *page*."""
     if not shapes:
         return
-    remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc)
+    remove_shapes(page, [_live_shape(page, s_obj, name) for s_obj, name in shapes], doc=doc, record=record)
 
 
 # Strict providers (Groq) reject keys an object schema does not declare, so items must list
@@ -2691,7 +2699,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
         "Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. "
-        "In Writer one Ctrl+Z removes the whole batch. If an item fails, the shapes this call created are removed; "
+        "One Ctrl+Z undoes the whole batch. If an item fails, the shapes this call created are removed; "
         "edits before it stay."
     )
     parameters: dict[str, Any] | None = {
@@ -2731,7 +2739,6 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         created_shapes: list[tuple[Any, str]] = []
         edited_shapes: list[tuple[Any, str]] = []
         applied_edits: list[Any] = []
-        inserted: list[Any] = []
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
@@ -2739,17 +2746,26 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         taken_names = set(page_shape_names(page))
 
         failed_result: dict[str, Any] | None = None
-        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
+        undo = WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes"))
+
+        def drop_created() -> None:
+            # Recorded, so that Undo finds the page as it was when the edits that stay were made.
+            _remove_live_shapes(page, created_shapes, doc=ctx.doc, record=True)
+            if not applied_edits:
+                undo.close()
+                undo.rollback_if_top()
+
+        with undo:
             with ControllerLock(ctx.doc):
                 for idx_item, item in enumerate(kwargs["shapes"]):
                     try:
-                        res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False, inserted=inserted)
+                        res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
                     except Exception as exc:
                         if not is_disposal(exc):
-                            _remove_live_shapes(page, created_shapes, doc=ctx.doc)
+                            drop_created()
                         raise
                     if res.get("status") != "ok":
-                        _remove_live_shapes(page, created_shapes, doc=ctx.doc)
+                        drop_created()
                         details = dict(res.get("details") or {})
                         details["item"] = idx_item
                         details["applied_edits"] = applied_edits
@@ -2800,7 +2816,6 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
 
             if failed_result is not None:
                 return failed_result
-            _record_shape_inserts(ctx, _("WriterAgent: Shapes"), inserted)
 
         # Read each object's own ZOrder; a Name->slot map (_top_level_slots) can point at the wrong shape after renames.
         for entry, shape_obj in tracked_entries:
