@@ -323,17 +323,17 @@ def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], Regio
         for region, (is_on_prop, text_prop) in REGION_PROPS.items():
             if not _region_is_on(style, is_on_prop) or region_mirrors_shared(style, region):
                 continue
-            text_obj = uno_read(lambda s=style, p=text_prop: s.getPropertyValue(p), None)
+            text_obj = uno_read(lambda: style.getPropertyValue(text_prop), None)
             if text_obj is None:
                 continue
             # The region's own XText, then one per table cell in it (getString leaves cells out).
             texts = uno_read(
-                lambda t=text_obj: list(iter_nested_texts(doc, t, TrackedDeletions(doc).state_at(t))),
+                lambda: list(iter_nested_texts(doc, text_obj, TrackedDeletions(doc).state_at(text_obj))),
                 [text_obj],
             )
             strings = [uno_read(text.getString, "").strip() for text in texts]
             no_shapes: list[tuple[Any, Any]] = []
-            shapes = uno_read(lambda t=text_obj: region_shapes(doc, t)[0], no_shapes)
+            shapes = uno_read(lambda: region_shapes(doc, text_obj)[0], no_shapes)
             content = RegionContent(
                 text=" ".join(string for string in strings if string),
                 shapes=tuple(_region_shape(shape) for shape, _anchor in shapes),
