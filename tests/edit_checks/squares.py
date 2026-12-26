@@ -265,14 +265,6 @@ RULES: tuple[Rule, ...] = (
             and sq.content != "footnote"
         ),
     ),
-    Rule(
-        verdict="known_bug",
-        bug_id="LO-DOCX-FRAME",
-        check="save",
-        save_format=".docx",
-        reason="After saving as .docx, LibreOffice reloads text frames as drawing shapes so frames cannot be found again",
-        match=lambda sq: sq.place == "text_frame",
-    ),
 )
 
 
