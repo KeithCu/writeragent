@@ -845,6 +845,7 @@ class MockXDispatch: pass
 class MockXDispatchProvider: pass
 class MockXStatusListener: pass
 class MockXInteractionHandler: pass
+class MockPasswordRequest(Exception): pass
 class MockChangedByOthersRequest(Exception): pass
 class MockLockedOnSavingRequest(Exception): pass
 class MockOwnLockOnDocumentRequest(Exception): pass
@@ -853,6 +854,7 @@ task = _create_mock_module("com.sun.star.task")
 setattr(task, "XJobExecutor", MockXJobExecutor)
 setattr(task, "XJob", MockXJob)
 setattr(task, "XInteractionHandler", MockXInteractionHandler)
+setattr(task, "PasswordRequest", MockPasswordRequest)
 
 frame = _create_mock_module("com.sun.star.frame")
 _dispatch_result_state = _create_mock_module("com.sun.star.frame.DispatchResultState")
