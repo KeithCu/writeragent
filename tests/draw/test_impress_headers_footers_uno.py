@@ -107,3 +107,64 @@ def test_slide_footer_undo_redo_uno(ctx, doc):
     assert page.getPropertyValue("FooterText") == "Deck Footer"
     assert page.getPropertyValue("IsFooterVisible") is True
     assert page.getPropertyValue("IsPageNumberVisible") is True
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_master_header_footer_undo_redo_uno(ctx, doc):
+    """slide_set_header_footer on a master records one undo step and keeps footer CharHeight across undo/redo."""
+    um = doc.getUndoManager()
+    um.clear()
+    master = doc.getDrawPages().getByIndex(0).MasterPage
+
+    def _footer_sizes() -> tuple[float, float]:
+        footer_shape = next(
+            master.getByIndex(i)
+            for i in range(master.getCount())
+            if master.getByIndex(i).getShapeType() == "com.sun.star.presentation.FooterShape"
+        )
+        para = footer_shape.createEnumeration().nextElement()
+        port = para.createEnumeration().nextElement()
+        return float(port.getPropertyValue("CharHeight")), float(port.getPropertyValue("CharHeightAsian"))
+
+    before_sizes = _footer_sizes()
+    before = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
+    new_vis = not bool(before.get("IsFooterVisible"))
+    res = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "slide_set_header_footer",
+            {"page": 0, "is_master_page": True, "footer": "Master Undo Footer", "footer_visible": new_vis},
+        )
+    )
+    assert res.get("status") == "ok", res
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+    after = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
+    assert after["FooterText"] == "Master Undo Footer"
+    assert after["IsFooterVisible"] is new_vis
+
+    # No-op master update leaves no extra undo step.
+    res_same = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "slide_set_header_footer",
+            {"page": 0, "is_master_page": True, "footer": "Master Undo Footer", "footer_visible": new_vis},
+        )
+    )
+    assert res_same.get("status") == "ok", res_same
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles
+
+    um.undo()
+    undone = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
+    assert undone["FooterText"] == before["FooterText"]
+    assert undone["IsFooterVisible"] is before["IsFooterVisible"]
+    assert _footer_sizes() == before_sizes
+
+    um.redo()
+    redone = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
+    assert redone["FooterText"] == "Master Undo Footer"
+    assert redone["IsFooterVisible"] is new_vis
+    assert _footer_sizes() == before_sizes

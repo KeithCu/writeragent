@@ -695,6 +695,28 @@ def test_native_doc_reuses_clean_pooled_writer(monkeypatch, platform):
         tu._NATIVE_DOC_POOL.clear()
 
 
+def test_native_doc_opens_visible_calc_fresh(monkeypatch):
+    """A visible Calc document is never pooled: Calc undo only acts through the current view."""
+    from unittest.mock import MagicMock
+
+    from plugin.tests.testing_utils import TestingFactory
+    import plugin.tests.testing_utils as tu
+
+    created = []
+    monkeypatch.setattr(tu.sys, "platform", "linux")
+    monkeypatch.setattr(TestingFactory, "create_native_doc", lambda *a, **k: created.append("create") or MagicMock())
+    monkeypatch.setattr(TestingFactory, "close_doc", lambda *a, **k: created.append("close"))
+    tu._NATIVE_DOC_POOL.clear()
+    ctx = object()
+    try:
+        for _attempt in range(2):
+            with TestingFactory.native_doc(ctx, "calc", hidden=False):
+                pass
+        assert created == ["create", "close", "create", "close"]
+    finally:
+        tu._NATIVE_DOC_POOL.clear()
+
+
 @pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_native_doc_notebook_host_pool_is_separate(monkeypatch, platform):
     """Notebook suites get their own pooled Writer on every platform."""

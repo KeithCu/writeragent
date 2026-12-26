@@ -18,10 +18,17 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any, Iterator
 
-from plugin.doc.compound_undo import edit_with_property_undo
+from plugin.doc.compound_undo import add_undo_action, edit_with_property_undo, unlocked_undo_manager
+from plugin.draw.undo_helpers import (
+    capture_master_ref,
+    resolve_live_master,
+    restore_edit_text,
+    snapshot_edit_text,
+)
 from plugin.framework.errors import WriterAgentException, is_disposal, uno_read, uno_write
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
@@ -151,8 +158,20 @@ def _read_impress_master_hf_shapes(page: Any, out: dict[str, Any]) -> None:
             out[uno_prop] = _get_bool(shapes[svc], "Visible")
 
 
-def _write_impress_master_hf_shapes(page: Any, kwargs: dict[str, Any]) -> tuple[int, list[str]]:
+def _write_impress_master_hf_shapes(doc: Any, page: Any, kwargs: dict[str, Any]) -> tuple[int, list[str]]:
     shapes = _collect_hf_shapes(page)
+    um = unlocked_undo_manager(doc)
+    before: list[tuple[str, str, Any]] = []
+    if um is not None:
+        for schema_key, _uno_prop, svc, kind in _FIELDS:
+            if schema_key not in kwargs or not svc:
+                continue
+            shape = shapes[svc]
+            if shape is None:
+                continue
+            val = snapshot_edit_text(shape) if kind == "text" else _get_bool(shape, "Visible")
+            before.append((svc, kind, val))
+
     updated = 0
     failed: list[str] = []
     for schema_key, _uno_prop, svc, kind in _FIELDS:
@@ -164,6 +183,40 @@ def _write_impress_master_hf_shapes(page: Any, kwargs: dict[str, Any]) -> tuple[
             updated += 1
         else:
             failed.append(schema_key)
+
+    if um is not None and before:
+        undo_items: list[tuple[str, str, Any]] = []
+        redo_items: list[tuple[str, str, Any]] = []
+        for svc, kind, old_val in before:
+            shape = shapes[svc]
+            new_val = snapshot_edit_text(shape) if kind == "text" else _get_bool(shape, "Visible")
+            if new_val != old_val:
+                undo_items.append((svc, kind, old_val))
+                redo_items.append((svc, kind, new_val))
+        if undo_items:
+            master_ref = capture_master_ref(doc, page)
+
+            def _apply_master_hf(items: tuple[tuple[str, str, Any], ...]) -> None:
+                live_master = resolve_live_master(doc, master_ref)
+                if live_master is None:
+                    return
+                live_shapes = _collect_hf_shapes(live_master)
+                for svc_name, kind_name, val in items:
+                    live_shape = live_shapes[svc_name]
+                    if live_shape is None:
+                        continue
+                    if kind_name == "text":
+                        restore_edit_text(doc, live_shape, val)
+                    else:
+                        _set_visible(live_shape, bool(val))
+
+            add_undo_action(
+                um,
+                _("Master header and footer"),
+                partial(_apply_master_hf, tuple(undo_items)),
+                partial(_apply_master_hf, tuple(redo_items)),
+            )
+
     return updated, failed
 
 
@@ -253,7 +306,7 @@ class SetHeadersFooters(ToolDrawHeaderFooterBase):
         updated_count = 0
         failed: list[str] = []
         if is_master_page:
-            updated_count, failed = _write_impress_master_hf_shapes(page, kwargs)
+            updated_count, failed = _write_impress_master_hf_shapes(ctx.doc, page, kwargs)
         else:
             def write() -> None:
                 nonlocal updated_count

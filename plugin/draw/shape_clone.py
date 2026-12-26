@@ -11,6 +11,7 @@ import os
 import tempfile
 from typing import Any, NamedTuple
 
+from plugin.doc.compound_undo import MISSING_PROP
 from plugin.doc.text_helpers import iter_elements
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import best_effort, is_disposal
@@ -97,9 +98,6 @@ def fill_style_kind(val: Any) -> str:
     return "unknown"
 
 
-_MISSING = object()
-
-
 def read_prop(obj: Any, name: str, default: Any = None) -> Any:
     """Read a UNO property via XPropertySet, falling back to attribute access.
 
@@ -120,7 +118,7 @@ def read_prop(obj: Any, name: str, default: Any = None) -> Any:
         return default
 
 
-def _write_prop(obj: Any, name: str, value: Any) -> bool:
+def write_prop(obj: Any, name: str, value: Any) -> bool:
     """Write a UNO property via XPropertySet, falling back to attribute assignment."""
     try:
         obj.setPropertyValue(name, value)
@@ -143,10 +141,10 @@ def copy_prop(dest: Any, src: Any, name: str) -> str:
     Returns "copied", "missing", or "rejected". Properties in XPropertySet
     use getPropertyValue/setPropertyValue; geometry falls back to getattr/setattr.
     """
-    value = read_prop(src, name, _MISSING)
-    if value is _MISSING:
+    value = read_prop(src, name, MISSING_PROP)
+    if value is MISSING_PROP:
         return "missing"
-    if _write_prop(dest, name, value):
+    if write_prop(dest, name, value):
         return "copied"
     if name in ("Position", "Size"):
         raise RuntimeError("Failed to set %s on cloned shape" % name)
@@ -182,7 +180,7 @@ def reimport_graphic(
             if is_disposal(exc):
                 raise
             log.debug("GraphicProvider.queryGraphic failed url=%s", url, exc_info=True)
-        if new_graphic is not None and _write_prop(dest_shape, "Graphic", new_graphic):
+        if new_graphic is not None and write_prop(dest_shape, "Graphic", new_graphic):
             return True
 
     # 2) Round-trip the live Graphic.
@@ -206,7 +204,7 @@ def reimport_graphic(
             new_graphic = provider.queryGraphic((create_property_value("URL", url),))
             if new_graphic is None or new_graphic is graphic:
                 continue
-            if _write_prop(dest_shape, "Graphic", new_graphic):
+            if write_prop(dest_shape, "Graphic", new_graphic):
                 return True
         except Exception as exc:
             if is_disposal(exc):

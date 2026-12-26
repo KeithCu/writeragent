@@ -128,7 +128,10 @@ class AddSlide(ToolBase):
         result: dict[str, Any] = {"status": "ok", "message": "Slide added"}
         applied_layout: str | None = None
 
-        inserted = bridge.insert_slide_with_undo(page_idx, lid)
+        try:
+            inserted = bridge.insert_slide_with_undo(page_idx, lid)
+        except SlideMoveUnsupportedError as exc:
+            return self._tool_error(str(exc))
         if inserted is not None:
             new_page, landed = inserted
             if lid is not None:
