@@ -69,6 +69,7 @@ from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noq
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.saved_files import LIBRARY_PYTHON_ENV  # noqa: E402
 from tests.edit_checks.shrink import DEFAULT_TRIES, shrink  # noqa: E402
+from tests.edit_checks import two_ways  # noqa: E402
 from tests.edit_checks.squares import (  # noqa: E402
     Square,
     SquareRecord,
@@ -503,6 +504,8 @@ def filter_known_failures(
     for rec in records:
         if known is not None:
             rec_known = known
+        elif rec.names and rec.names[0] in two_ways.CASES:
+            rec_known = two_ways.KNOWN_FAILURES
         else:
             target = targets.get(rec.app)
             rec_known = target.known_for_version(rec.lo_version) if target is not None else {}
@@ -546,7 +549,12 @@ def replay_command(
     files: str | Path | None = None,
     recipe: str | None = None,
 ) -> str:
-    """Format the CLI command that replays *names* with *seed* (and *files* or *recipe* JSON when given)."""
+    """Format the CLI command that replays *names* with *seed* (and *files* or *recipe* JSON when given).
+
+    A ``--two-ways`` record holds its case id in place of action names.
+    """
+    if names[0] in two_ways.CASES:
+        return f"python tests/edit_checks/run.py --two-ways --case {shlex.quote(names[0])}"
     joined = ",".join(names)
     app_flag = f" --app {app}" if app != DEFAULT_APP else ""
     files_flag = f" --files {shlex.quote(str(files))}" if files is not None and str(files) else ""
@@ -1719,6 +1727,17 @@ class DocSession:
             self.ready = False
         return out
 
+    def run_two_ways(self, case_id: str) -> dict[str, Any]:
+        """Run one ``--two-ways`` case, which opens its own documents."""
+        out: dict[str, Any] = {"failures": []}
+
+        def _case() -> None:
+            run_variant = functools.partial(two_ways.run_in_writer, self.ctx)
+            failures = two_ways.check_case(two_ways.CASES[case_id], run_variant)
+            out["failures"] = [_failure_to_dict(f) for f in failures]
+
+        return _reply(out, _case)
+
 
 class FileSession:
     """One open copy of a real Writer file and the first snapshots taken from it."""
@@ -1839,6 +1858,9 @@ class _RemoteSession:
 
     def run_square(self, square_id: str) -> dict[str, Any]:
         return self._call("run_square", square_id)
+
+    def run_two_ways(self, case_id: str) -> dict[str, Any]:
+        return self._call("run_two_ways", case_id)
 
     def close(self) -> dict[str, Any]:
         return self._call("close")
@@ -2478,6 +2500,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     app_name = str(plan.get("app", DEFAULT_APP))
     inproc = bool(plan.get("inproc"))
     is_map_plan = "squares" in plan
+    is_two_ways = bool(plan.get("two_ways"))
     jobs: list[_Job] = (
         [([str(s)], None, int(plan["seed"])) for s in plan["squares"]]
         if is_map_plan
@@ -2501,7 +2524,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                 "seed": int(plan.get("seed", 0)),
                 "lo_ver": lo_ver,
                 # Recipe jobs and map squares build their own document and snapshot it then.
-                "first_snapshots": not is_map_plan and bool(jobs) and jobs[0][1] is None,
+                "first_snapshots": not (is_map_plan or is_two_ways) and bool(jobs) and jobs[0][1] is None,
                 "plants": str(plan.get("plants", "")),
             }
             if inproc:
@@ -2522,7 +2545,12 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     label = ",".join(names)
                     t0 = time.monotonic()
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{label}", float(timeout_sec))
-                    reply = session.run_square(names[0]) if is_map_plan else session.run(names, recipe_json, seed)
+                    if is_map_plan:
+                        reply = session.run_square(names[0])
+                    elif is_two_ways:
+                        reply = session.run_two_ways(names[0])
+                    else:
+                        reply = session.run(names, recipe_json, seed)
                     fired = watchdog.disarm()
 
                     if fired:
@@ -2749,6 +2777,27 @@ def run_chains(
         _partition_contiguous(jobs, workers),
         {"app": app, "chains": True, "timeout": timeout, "inproc": not urp, "plants": plants},
         app=app,
+        out_file=out_file,
+        lo_python=lo_python,
+    )
+
+
+def run_two_ways(
+    case_ids: Sequence[str],
+    *,
+    workers: int = 1,
+    timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
+    out_file: Path | None = None,
+    lo_python: str | None = None,
+    urp: bool = False,
+) -> tuple[list[SequenceRecord], int]:
+    """Run :mod:`tests.edit_checks.two_ways` cases across *workers* isolated LibreOffice processes."""
+    jobs: list[_Job] = [([case_id], None, 0) for case_id in case_ids]
+    return _run_jobs(
+        jobs,
+        _partition_contiguous(jobs, workers),
+        {"app": "writer", "two_ways": True, "timeout": timeout, "inproc": not urp},
+        app="writer",
         out_file=out_file,
         lo_python=lo_python,
     )
@@ -3123,6 +3172,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the Writer combination map (pairs, triples, or all).",
     )
     mode.add_argument(
+        "--two-ways",
+        action="store_true",
+        help="Run the Writer rules that make the same change in two ways and compare the results.",
+    )
+    mode.add_argument(
         "--square",
         help="Run one Writer combination-map square (place/content/action/surroundings).",
     )
@@ -3134,6 +3188,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Combine one or more combination-map --out JSONL files and print the map report.",
     )
 
+    parser.add_argument("--case", choices=tuple(two_ways.CASES), metavar="ID", help="With --two-ways: run only this case.")
     parser.add_argument(
         "--files",
         type=Path,
@@ -3224,6 +3279,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.shrink and args.chains is None and args.list_file is None and args.actions is None:
         parser.error("--shrink requires --chains, --list, or --actions")
 
+    if args.case is not None and not args.two_ways:
+        parser.error("--case requires --two-ways")
+
     if args.summary is not None:
         if args.app is not None:
             parser.error("--app cannot be combined with --summary")
@@ -3263,6 +3321,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     app_name = args.app or DEFAULT_APP
+    if args.two_ways:
+        unused = (args.files, args.tag, args.recipe, args.recipes, args.area, args.limit)
+        if app_name != "writer" or args.shuffle or args.seed != 0 or any(value is not None for value in unused):
+            parser.error("--two-ways takes only --case, --known, --workers, --timeout, --out, and --urp")
+        if args.workers < 1 or args.timeout < 1:
+            parser.error("--workers and --timeout must be >= 1")
+        case_ids = list(two_ways.CASES) if args.case is None else [args.case]
+        records, worker_rc = run_two_ways(
+            case_ids, workers=args.workers, timeout=args.timeout, out_file=args.out, urp=args.urp
+        )
+        # Before --known filters, when a record without failures still means that its case passed.
+        for rec in records:
+            if (rec.names[0], "neighbours") in two_ways.KNOWN_FAILURES and not (rec.failures or rec.not_run):
+                print(f"Known failure now passes, remove it from KNOWN_FAILURES: {rec.names[0]}")
+        omitted = 0
+        if args.known:
+            records, omitted = filter_known_failures(records)
+        for rec in records:
+            print(format_record_line(rec))
+        failed = sum(1 for r in records if r.failures)
+        not_run = sum(1 for r in records if r.not_run)
+        print(f"Summary: {failed} failed, {not_run} not run ({len(records)} case(s))")
+        if args.known:
+            print(f"Known failures omitted: {omitted}")
+        return 1 if worker_rc != 0 or failed or not_run or len(records) != len(case_ids) else 0
+
     if args.map_mode is not None or args.square is not None:
         if args.area is not None:
             parser.error("--area cannot be combined with --map or --square")

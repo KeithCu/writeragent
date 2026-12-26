@@ -1058,6 +1058,16 @@ def test_multipage_draw_charts():
             mock_style.assert_called_once()
 
 
+@pytest.mark.parametrize("kwarg, flag", [("title", "HasMainTitle"), ("subtitle", "HasSubTitle")])
+def test_empty_chart_title_is_switched_off(kwarg, flag):
+    chart_doc = MagicMock()
+    setattr(chart_doc, flag, True)
+
+    assert _apply_chart_styling(chart_doc, **{kwarg: ""}) == []
+
+    assert getattr(chart_doc, flag) is False
+
+
 def test_axis_title_setter_warning_and_no_rollback():
     class _DiagramWithAxisError:
         @property
@@ -1101,6 +1111,8 @@ def test_axis_title_setter_warning_and_no_rollback():
     pages.getCount.return_value = 1
     pages.getByIndex.return_value = page
     doc.getDrawPages.return_value = pages
+    # The fake chart has no model to copy for undo; the native tests cover that.
+    doc.getUndoManager.return_value.isLocked.return_value = True
     ctx = MagicMock(doc=doc)
 
     with (
