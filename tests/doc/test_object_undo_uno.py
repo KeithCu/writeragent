@@ -387,13 +387,12 @@ def test_chart_edit_undo_keeps_writer_table_link_uno(ctx, doc):
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(3, 3)
     doc.getText().insertTextContent(doc.getText().getEnd(), table, False)
-    table.setName("Table1")
     table.setDataArray((("k", "a", "b"), ("x", 1.0, 2.0), ("y", 3.0, 4.0)))
     _call(ctx, doc, "writer", "chart_upsert", {"chart_type": "column", "name": "Ch1", "headers": ["k", "a", "b"], "rows": [["x", 1, 2], ["y", 3, 4]]})
     model = doc.getEmbeddedObjects().getByName("Ch1").getEmbeddedObject()
     model.attachDataProvider(doc.createInstance("com.sun.star.chart2.data.DataProvider"))
     model.setArguments((
-        PropertyValue("CellRangeRepresentation", 0, "Table1.A1:C3", 0),
+        PropertyValue("CellRangeRepresentation", 0, "%s.A1:C3" % table.getName(), 0),
         PropertyValue("DataRowSource", 0, COLUMNS, 0),
         PropertyValue("FirstCellAsLabel", 0, True, 0),
         PropertyValue("HasCategories", 0, True, 0),
