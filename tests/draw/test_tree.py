@@ -718,92 +718,115 @@ def test_shape_geometry_rotation_cases():
     assert shape_geometry(plain) == {"x": 100, "y": 200, "width": 300, "height": 400}
 
 
-def test_writer_header_copies_resolved_and_deduplicated(monkeypatch):
+class _Enum:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def hasMoreElements(self):
+        return bool(self._items)
+
+    def nextElement(self):
+        return self._items.pop(0)
+
+
+class _Portion:
+    """A text portion: ``Frame`` lists anchored objects, a container portion nests more portions."""
+
+    def __init__(self, kind, objects=(), nested=()):
+        self.TextPortionType = kind
+        self._objects = objects
+        self._nested = nested
+
+    def createContentEnumeration(self, _svc):
+        return _Enum(self._objects)
+
+    def createEnumeration(self):
+        return _Enum(self._nested)
+
+    def getPropertyValue(self, _name):
+        return self
+
+    def supportsService(self, service):
+        return service == "com.sun.star.text.textfield.MetadataField"
+
+
+class _Para:
+    def __init__(self, objects=(), portions=()):
+        self._objects = objects
+        self._portions = portions
+
+    def supportsService(self, service):
+        return service == "com.sun.star.text.Paragraph"
+
+    def createContentEnumeration(self, _svc):
+        return _Enum(self._objects)
+
+    def createEnumeration(self):
+        return _Enum(self._portions)
+
+
+class _AnchorText:
+    def __init__(self, impl="SwXHeadFootText"):
+        self._impl = impl
+        self.paragraphs = []
+
+    def getImplementationName(self):
+        return self._impl
+
+    def createEnumeration(self):
+        return _Enum(self.paragraphs)
+
+
+class _Anchor:
+    def __init__(self, text):
+        self._text = text
+
+    def getText(self):
+        return self._text
+
+
+class _WriterShape(_Shape):
+    def __init__(self, shape_type, name, anchor_text, pos=(0, 0), size=(100, 100), children=None):
+        super().__init__(
+            shape_type,
+            name=name,
+            position=_Pos(*pos),
+            size=_Size(*size),
+            props={"AnchorType": "AT_PARAGRAPH"},
+            children=children,
+        )
+        self._anchor = _Anchor(anchor_text)
+
+    def getAnchor(self):
+        return self._anchor
+
+
+class _WriterDrawPage:
+    def __init__(self, items):
+        self._items = items
+
+    def getImplementationName(self):
+        return "SwFmDrawPage"
+
+    def getCount(self):
+        return len(self._items)
+
+    def getByIndex(self, idx):
+        return self._items[idx]
+
+
+def _patch_writer_uno(monkeypatch):
     from plugin.draw import tree as tree_mod
 
-    at_page = object()
-    at_para = object()
-    monkeypatch.setattr(tree_mod, "AT_PAGE", at_page)
+    monkeypatch.setattr(tree_mod, "AT_PAGE", "AT_PAGE")
     monkeypatch.setattr(tree_mod, "uno_same", lambda a, b: a is b)
+    return tree_mod
 
-    class _Enum:
-        def __init__(self, items):
-            self._it = iter(items)
-            self._next = None
-            self._has = False
-            self._advance()
 
-        def _advance(self):
-            try:
-                self._next = next(self._it)
-                self._has = True
-            except StopIteration:
-                self._has = False
+def test_writer_header_copies_resolved_and_deduplicated(monkeypatch):
+    tree_mod = _patch_writer_uno(monkeypatch)
 
-        def hasMoreElements(self):
-            return self._has
-
-        def nextElement(self):
-            val = self._next
-            self._advance()
-            return val
-
-    class _Para:
-        def __init__(self, masters):
-            self._masters = masters
-
-        def createContentEnumeration(self, _svc):
-            return _Enum(self._masters)
-
-        def createEnumeration(self):
-            return _Enum([])
-
-    class _HeaderText:
-        def __init__(self):
-            self.masters = []
-
-        def getImplementationName(self):
-            return "SwXHeadFootText"
-
-        def createEnumeration(self):
-            return _Enum([_Para(self.masters)])
-
-    class _Anchor:
-        def __init__(self, text):
-            self._text = text
-
-        def getText(self):
-            return self._text
-
-    class _WriterShape(_Shape):
-        def __init__(self, shape_type, name, anchor_text, pos=(0, 0), size=(100, 100), children=None):
-            super().__init__(
-                shape_type,
-                name=name,
-                position=_Pos(*pos),
-                size=_Size(*size),
-                props={"AnchorType": at_para},
-                children=children,
-            )
-            self._anchor = _Anchor(anchor_text)
-
-        def getAnchor(self):
-            return self._anchor
-
-    class _WriterDrawPage:
-        def __init__(self, items):
-            self._items = items
-
-        def getImplementationName(self):
-            return "SwFmDrawPage"
-
-        def getCount(self):
-            return len(self._items)
-
-        def getByIndex(self, idx):
-            return self._items[idx]
-
-    ht = _HeaderText()
+    ht = _AnchorText()
     hl_c0 = _WriterShape("com.sun.star.drawing.LineShape", "HL", ht, (0, 100), (8000, 10))
     hl_c1 = _WriterShape("com.sun.star.drawing.LineShape", "HL", ht, (0, 100), (8000, 10))
     hl_m = _WriterShape("com.sun.star.drawing.LineShape", "HL", ht, (0, 100), (8000, 10))
@@ -822,7 +845,7 @@ def test_writer_header_copies_resolved_and_deduplicated(monkeypatch):
     grp_c0 = _WriterShape("com.sun.star.drawing.GroupShape", "HGRP", ht, (0, 0), (1000, 500), children=[g1_copy])
     grp_m = _WriterShape("com.sun.star.drawing.GroupShape", "HGRP", ht, (0, 0), (1000, 500), children=[g1_master])
 
-    ht.masters = [hl_m, dup_am, dup_bm, hfrm, grp_m]
+    ht.paragraphs = [_Para([hl_m, dup_am, dup_bm, hfrm, grp_m])]
 
     page = _WriterDrawPage([
         hl_c0, hl_c1, hl_m,
@@ -855,3 +878,33 @@ def test_writer_header_copies_resolved_and_deduplicated(monkeypatch):
 
     assert tree_mod.find_shape_on_page(page, index="12.0") == ("13.0", g1_master, grp_m, None)
     assert tree_mod.find_shape_on_page(page, name="G1") == ("13.0", g1_master, grp_m, None)
+
+
+def test_writer_shapes_in_nested_portions_and_unlisted_shapes(monkeypatch):
+    tree_mod = _patch_writer_uno(monkeypatch)
+    cell = _AnchorText("SwXCell")
+    header = _AnchorText()
+
+    def _rect(name, text):
+        return _WriterShape("com.sun.star.drawing.RectangleShape", name, text)
+
+    # Two real shapes with one name, then one that no enumeration lists.
+    twin_a, twin_b = _rect("Twin", cell), _rect("Twin", cell)
+    unlisted = _rect("Unlisted", cell)
+    cell.paragraphs = [_Para(portions=[
+        _Portion("ContentControl", nested=[_Portion("Frame", [twin_a]), _Portion("Frame", [twin_b])]),
+    ])]
+
+    # Header shapes listed only inside container portions: each has one copy before it.
+    masters = [_rect(name, header) for name in ("CC", "Meta", "Field")]
+    copies = [_rect(name, header) for name in ("CC", "Meta", "Field")]
+    header.paragraphs = [_Para(portions=[
+        _Portion(kind, nested=[_Portion("Frame", [shape])])
+        for kind, shape in zip(("ContentControl", "InContentMetadata", "TextField"), masters)
+    ])]
+
+    page = _WriterDrawPage([twin_a, twin_b, unlisted, copies[0], masters[0], copies[1], masters[1], copies[2], masters[2]])
+
+    assert [i for i, _shape in tree_mod.iter_children(page)] == [0, 1, 2, 4, 6, 8]
+    for index, expected in ((0, 0), (1, 1), (2, 2), (3, 4), (5, 6), (7, 8)):
+        assert tree_mod.find_shape_on_page(page, index=index)[0] == expected, index

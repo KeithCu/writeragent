@@ -609,6 +609,7 @@ def test_scan_page_header_footer_shapes_once_with_working_index_and_location(mon
 
         def createEnumeration(self):
             para = SimpleNamespace(
+                supportsService=lambda service: service == "com.sun.star.text.Paragraph",
                 createContentEnumeration=lambda _s: _Enum(self.masters),
                 createEnumeration=lambda: _Enum([]),
             )

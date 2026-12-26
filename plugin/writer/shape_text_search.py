@@ -62,15 +62,11 @@ def shape_sweep_skip_reason(pattern: str, use_regex: bool) -> str | None:
 
 
 def iter_draw_shapes(container: Any) -> Iterator[Any]:
-    try:
-        for _i, shape in iter_children(container):
-            if is_group(shape):
-                yield from iter_draw_shapes(shape)
-            else:
-                yield shape
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise
+    for _i, shape in iter_children(container):
+        if is_group(shape):
+            yield from iter_draw_shapes(shape)
+        else:
+            yield shape
 
 
 def shape_is_text_box(shape: Any) -> bool:

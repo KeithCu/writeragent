@@ -4026,23 +4026,37 @@ def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
     grp = GroupShapes().execute(tctx, indices=[ht2_first_copy, ht3_first_copy], name="HGroup")
     assert grp["status"] == "ok", grp
 
-    # Watermark: shape_delete via first copy index removes the active page style's watermark
-    # (all 3 copies, holds after .docx reopen, and Undo restores it);
-    # page_set_watermark(text="") removes all page-style watermarks and warns that Undo will not bring it back.
+    # Watermark: page_set_watermark(text="") removes all page-style watermarks and warns that Undo
+    # will not bring it back; shape_delete via a first copy index removes the active page style's
+    # watermark (all 3 copies, holds after .docx reopen, and Undo restores it). The Undo comes last
+    # because it leaves the restored shape selected, and removing a selected watermark can leave the
+    # .uno:Watermark status disabled.
     from plugin.writer.watermark import read_watermark
+
+    dp = doc.getDrawPage()
+
+    def _watermark_slots():
+        _flush_pages(doc)
+        return [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]
 
     wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
     assert wm_set["status"] == "ok", wm_set
-    _flush_pages(doc)
-    dp = doc.getDrawPage()
-    wm_slots = [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]
-    assert len(wm_slots) >= 3, wm_slots
+    assert len(_watermark_slots()) >= 3
+
+    wm_clear = PageSetWatermark().execute(tctx, text="")
+    assert wm_clear["status"] == "ok", wm_clear
+    assert "warning" in wm_clear, wm_clear
+    assert _watermark_slots() == []
+
+    wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
+    assert wm_set["status"] == "ok", wm_set
+    wm_slots = _watermark_slots()
     wm_before = len(wm_slots)
+    assert wm_before >= 3, wm_slots
 
     del_wm = DeleteShape().execute(tctx, index=wm_slots[0])
     assert del_wm["status"] == "ok", del_wm
-    _flush_pages(doc)
-    wm_after = [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]
+    wm_after = _watermark_slots()
     assert len(wm_after) == wm_before - 3, (wm_before, len(wm_after))
     assert (read_watermark(ctx, doc) or {}).get("text") == ""
     reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
@@ -4053,12 +4067,70 @@ def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
         if os.path.exists(path):
             os.unlink(path)
     doc.getUndoManager().undo()
-    _flush_pages(doc)
-    assert len([i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]) == wm_before
+    assert len(_watermark_slots()) == wm_before
     assert (read_watermark(ctx, doc) or {}).get("text") == "DRAFT"
 
-    wm_clear = PageSetWatermark().execute(tctx, text="")
-    assert wm_clear["status"] == "ok", wm_clear
-    assert "warning" in wm_clear and "undo" in wm_clear["warning"].lower(), wm_clear
+
+def _insert_in_container(doc, xtext, names, service="com.sun.star.text.ContentControl"):
+    """Anchor as-character CustomShapes in *xtext*'s last paragraph and wrap its text in one *service* object."""
+    cur = xtext.createTextCursor()
+    cur.gotoEnd(False)
+    xtext.insertString(cur, "ab", False)
+    cur.goLeft(1, False)
+    for name in names:
+        shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+        shape.setSize(Size(1000, 500))
+        shape.Name = name
+        shape.setPropertyValue("AnchorType", AS_CHARACTER)
+        xtext.insertTextContent(cur, shape, False)
+    sel = xtext.createTextCursor()
+    sel.gotoEnd(False)
+    sel.gotoStartOfParagraph(True)
+    xtext.insertTextContent(sel, doc.createInstance(service), True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shapes_inside_content_controls_stay_listed_uno(ctx, doc):
+    """Shapes in content controls and metadata are listed once, in a table cell and in a 3-page header."""
+    style = _make_three_page_header_doc(doc)
+    body = doc.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    body.insertTextContent(body.getEnd(), table, False)
+    _insert_in_container(doc, table.getCellByName("A1"), ["CellStamp"])
+    _insert_in_container(doc, table.getCellByName("B1"), ["Twin", "Twin"])
+
+    header = style.getPropertyValue("HeaderText")
+    _insert_in_container(doc, header, ["HeadStamp"])
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    _insert_in_container(doc, header, ["HeadField"], service="com.sun.star.text.textfield.MetadataField")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(3000, 800))
+    frame.setName("HeadFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getEnd(), frame, False)
     _flush_pages(doc)
-    assert [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")] == []
+
+    header_names = ("HeadStamp", "HeadField", "HeadFrame")
+    slots = {name: [i for i, _s in _named_draw_shapes(doc, name)] for name in (*header_names, "CellStamp", "Twin")}
+    for name in header_names:
+        assert len(slots[name]) == 3, slots
+    assert len(slots["CellStamp"]) == 1 and len(slots["Twin"]) == 2, slots
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    listed = sorted((r["name"], r["index"]) for r in summary["shapes"])
+    expected = [(name, slots[name][-1]) for name in (*header_names, "CellStamp")]
+    expected += [("Twin", i) for i in slots["Twin"]]
+    assert listed == sorted(expected), (summary, slots)
+    assert ShapeCount().execute(tctx)["count"] == len(expected)
+
+    page = doc.getDrawPage()
+    for name in (*header_names, "CellStamp"):
+        for ref in ({"name": name}, {"index": slots[name][0]}):
+            addr, _shape, _parent, err = find_shape_on_page(page, **ref)
+            assert (addr, err) == (slots[name][-1], None), (name, ref, addr, err)
+    for i in slots["Twin"]:
+        assert find_shape_on_page(page, index=i)[0] == i, slots

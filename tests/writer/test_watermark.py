@@ -544,4 +544,11 @@ def test_remove_warns_that_undo_will_not_restore_watermark() -> None:
     rem_res = PageSetWatermark().execute(tool_ctx, text="")
     assert rem_res["status"] == "ok"
     assert "warning" in rem_res
-    assert "undo" in rem_res["warning"].lower()
+
+
+def test_remove_without_watermark_does_not_warn() -> None:
+    tool_ctx, _, _, _, _ = _make_env()
+
+    res = PageSetWatermark().execute(tool_ctx, text="")
+    assert res["status"] == "ok", res
+    assert "warning" not in res

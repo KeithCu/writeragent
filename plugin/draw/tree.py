@@ -442,8 +442,28 @@ def _enum_content(obj: Any) -> list[Any]:
     return out
 
 
-def _xtext_masters(xtext: Any) -> list[Any] | None:
-    """Return all real (master) anchored objects in *xtext*, never ``SwDrawVirtObj`` copies.
+def _add_portion_masters(container: Any, masters: list[Any]) -> None:
+    """Add to *masters* the anchored objects of *container*'s text portions, nested portions included.
+
+    A content control, in-content metadata or metadata field is one portion whose property value
+    enumerates the portions inside it (``sw/source/core/unocore/unoportenum.cxx:784-846``).
+    """
+    portion_enum = container.createEnumeration()
+    while enum_has_more(portion_enum):
+        portion = portion_enum.nextElement()
+        kind = portion.TextPortionType
+        if kind == "Frame":
+            masters.extend(_enum_content(portion))
+        elif kind in ("ContentControl", "InContentMetadata"):
+            _add_portion_masters(portion.getPropertyValue(kind), masters)
+        elif kind == "TextField":
+            field = portion.getPropertyValue(kind)
+            if field.supportsService("com.sun.star.text.textfield.MetadataField"):
+                _add_portion_masters(field, masters)
+
+
+def _xtext_masters(xtext: Any) -> list[Any]:
+    """Return the real (master) anchored objects listed in *xtext*, never ``SwDrawVirtObj`` copies.
 
     ``SwXParagraph::createContentEnumeration`` collects ``AT_PARAGRAPH`` objects and
     ``SwXTextPortion`` (``Frame``) collects ``AT_CHARACTER`` and ``AS_CHARACTER`` objects
@@ -451,38 +471,55 @@ def _xtext_masters(xtext: Any) -> list[Any] | None:
     ``FrameClientToXTextContent`` (``sw/source/core/unocore/unoobj2.cxx:1835-1850``),
     which queries ``SwDrawContact`` with ``sw::FindSdrObjectHint`` and always returns
     ``GetMaster()`` (``sw/source/core/draw/dcontact.cxx:422-424``).
+    A failed walk returns no masters, so every shape counts as real.
     """
     try:
         masters: list[Any] = []
         para_enum = xtext.createEnumeration()
         while enum_has_more(para_enum):
             el = para_enum.nextElement()
-            if not hasattr(el, "createContentEnumeration"):
-                continue  # TextTables have no content enumeration; cell-anchored shapes use SwXCell.
+            # Tables are skipped: a shape in a cell has the cell as its anchor text.
+            if not el.supportsService("com.sun.star.text.Paragraph"):
+                continue
             masters.extend(_enum_content(el))
-            if hasattr(el, "createEnumeration"):
-                portion_enum = el.createEnumeration()
-                while enum_has_more(portion_enum):
-                    portion = portion_enum.nextElement()
-                    if getattr(portion, "TextPortionType", "") == "Frame":
-                        masters.extend(_enum_content(portion))
+            _add_portion_masters(el, masters)
         return masters
     except Exception as exc:
         if is_disposal(exc):
             raise
-        return None
+        log.debug("Failed to list anchored objects", exc_info=True)
+        return []
 
 
 def _cached_xtext_masters(
     xtext: Any,
-    cache: list[tuple[Any, list[Any] | None]],
-) -> list[Any] | None:
+    cache: list[tuple[Any, list[Any]]],
+) -> list[Any]:
     for cached_text, cached_masters in cache:
         if uno_same(cached_text, xtext):
             return cached_masters
     masters = _xtext_masters(xtext)
     cache.append((xtext, masters))
     return masters
+
+
+def _writer_copied_masters(shape: Any, anchor_text: Any, cache: list[tuple[Any, list[Any]]]) -> list[Any]:
+    """Return the real shapes *shape* may be a layout copy of; empty when *shape* is real.
+
+    A shape counts as a copy only when its anchor text does not list it but does list a shape
+    with the same name and shape type. A shape the walk misses altogether therefore stays
+    visible and editable under its own slot.
+    """
+    masters = _cached_xtext_masters(anchor_text, cache)
+    if any(uno_same(shape, m) for m in masters):
+        return []
+    name = _safe_attr(shape, "Name")
+    shape_type = uno_read(lambda: str(shape.getShapeType()), "")
+    return [
+        m for m in masters
+        if _safe_attr(m, "Name") == name
+        and uno_read(lambda m=m: str(m.getShapeType()), "") == shape_type
+    ]
 
 
 def _raw_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
@@ -519,64 +556,28 @@ def resolve_writer_shape(page: Any, index: int, shape: Any) -> tuple[int, Any]:
     ``sw/source/core/draw/dcontact.cxx:2374-2438``) where setting ``PolyPolygon``
     crashes LibreOffice (``SvxShapePolyPolygon::SetPolygon`` casts it to ``SdrPathObj``,
     ``svx/source/unodraw/unoshap2.cxx:1155-1161``) and ``dispose()``/``setString()``
-    drop edits. Repeated ``FrameShape`` fly objects return the same UNO object on every
-    slot and resolve to the last slot.
+    drop edits. A repeated ``FrameShape`` fly returns the same UNO object on every
+    slot and resolves to the last one.
     """
     anchor_text = _writer_copy_anchor_text(shape)
+    # Body and page-anchored shapes have one slot, so they need no page walk.
     if anchor_text is None:
         return index, shape
 
-    shape_type = uno_read(lambda: str(shape.getShapeType()), "")
-    if shape_type == "FrameShape":
-        raw = list(_raw_children(page))
-        for j, other in reversed(raw):
-            if j <= index:
-                break
-            if uno_same(shape, other):
-                return j, other
-        return index, shape
+    masters = _writer_copied_masters(shape, anchor_text, [])
+    if not masters:
+        same = [(j, s) for j, s in _raw_children(page) if uno_same(s, shape)]
+        return same[-1] if same else (index, shape)
 
-    masters = _xtext_masters(anchor_text)
-    if masters is None:
-        return index, shape
-    if any(uno_same(shape, m) for m in masters):
-        return index, shape
-
-    wanted_name = _safe_attr(shape, "Name")
-    candidates = [
-        m for m in masters
-        if _safe_attr(m, "Name") == wanted_name
-        and uno_read(lambda m=m: str(m.getShapeType()), "") == shape_type
-    ]
-    if len(candidates) > 1:
+    if len(masters) > 1:
         wanted_box = _pos_size_key(shape)
         if wanted_box is not None:
-            by_box = [m for m in candidates if _pos_size_key(m) == wanted_box]
-            if by_box:
-                candidates = by_box
+            masters = [m for m in masters if _pos_size_key(m) == wanted_box] or masters
 
-    raw = list(_raw_children(page))
-    if candidates:
-        slots = [(j, s) for j, s in raw if any(uno_same(s, m) for m in candidates)]
-        after = [pair for pair in slots if pair[0] > index]
-        if after:
-            return after[0]
-        if slots:
-            return slots[-1]
-
-    # Fallback when anchor enumeration does not list the object (e.g. AT_FRAME): match same
-    # name, shape type, and anchor text, taking the last slot after index.
-    same_anchor = [
-        (j, s) for j, s in raw
-        if j > index
-        and _safe_attr(s, "Name") == wanted_name
-        and uno_read(lambda s=s: str(s.getShapeType()), "") == shape_type
-        and (other_text := _writer_copy_anchor_text(s)) is not None
-        and uno_same(other_text, anchor_text)
-    ]
-    if same_anchor:
-        return same_anchor[-1]
-    return index, shape
+    slots = [(j, s) for j, s in _raw_children(page) if any(uno_same(s, m) for m in masters)]
+    if not slots:
+        return index, shape
+    return next((pair for pair in slots if pair[0] > index), slots[-1])
 
 
 def iter_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
@@ -594,21 +595,15 @@ def iter_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
         return
 
     raw = list(_raw_children(xshapes))
-    masters_cache: list[tuple[Any, list[Any] | None]] = []
-    for pos_idx, (i, shape) in enumerate(raw):
+    # A repeated fly is one UNO object on several slots; PyUNO hashes and compares by that object.
+    last_slot = {shape: i for i, shape in raw}
+    masters_cache: list[tuple[Any, list[Any]]] = []
+    for i, shape in raw:
+        if last_slot[shape] != i:
+            continue
         anchor_text = _writer_copy_anchor_text(shape)
-        if anchor_text is None:
+        if anchor_text is None or not _writer_copied_masters(shape, anchor_text, masters_cache):
             yield i, shape
-            continue
-        if uno_read(lambda s=shape: str(s.getShapeType()), "") == "FrameShape":
-            if any(uno_same(shape, later) for _j, later in raw[pos_idx + 1 :]):
-                continue
-            yield i, shape
-            continue
-        masters = _cached_xtext_masters(anchor_text, masters_cache)
-        if masters is not None and not any(uno_same(shape, m) for m in masters):
-            continue
-        yield i, shape
 
 
 def is_group(shape: Any) -> bool:

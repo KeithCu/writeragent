@@ -358,8 +358,10 @@ class PageSetWatermark(ToolWriterPageBase):
         # (sw/source/core/doc/docdesc.cxx SwDoc::ChgPageDesc). On a verified removal any remaining
         # shape with this prefix is one of those copies; on a verified set, update inactive copies
         # in place with the active watermark's text and look.
+        removed_text_shapes = 0
         if text == "":
-            if _dispose_shapes(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX)):
+            removed_text_shapes = _dispose_shapes(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX))
+            if removed_text_shapes:
                 # Each dispose records a "Delete frame" undo entry, and one Undo would bring a
                 # single stale copy back. Clear instead of locking undo around the dispose: when
                 # every header is off the dispatch leaves older entries on the stack, and deleting
@@ -382,7 +384,7 @@ class PageSetWatermark(ToolWriterPageBase):
             "picture_watermarks_removed": removed_pictures,
             "picture_watermark": bool(_watermark_shapes(ctx.doc, PICTURE_WATERMARK_PREFIX)),
         }
-        if text == "":
+        if text == "" and (current["text"] or removed_text_shapes):
             result["warning"] = _(
                 "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
             )
