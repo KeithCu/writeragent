@@ -128,13 +128,7 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
     )
 
 
-def resolve_live_shape(
-    doc: Any,
-    ref: ShapeRef,
-    *,
-    name_override: str | None = None,
-    addr_override: int | str | None = None,
-) -> Any | None:
+def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
     """Re-locate a shape on its slide by name+ordinal (or placeholder ordinal / address).
 
     Returns None when the slide or shape no longer exists, or when the number of
@@ -145,18 +139,11 @@ def resolve_live_shape(
     if page is None:
         return None
 
-    wanted_name = ref.name if name_override is None else name_override.strip()
-    if wanted_name:
-        matches = [c for _addr, c, _parent in iter_shape_addresses(page) if _exact_shape_name(c) == wanted_name]
-        if name_override is not None and wanted_name != ref.name:
-            # Post-rename lookup: shape_upsert enforces uniqueness of the new name on the page.
-            if len(matches) != 1:
-                return None
-            candidate = matches[0]
-        else:
-            if len(matches) != ref.name_count or ref.name_ordinal is None or ref.name_ordinal >= len(matches):
-                return None
-            candidate = matches[ref.name_ordinal]
+    if ref.name:
+        matches = [c for _addr, c, _parent in iter_shape_addresses(page) if _exact_shape_name(c) == ref.name]
+        if len(matches) != ref.name_count or ref.name_ordinal is None or ref.name_ordinal >= len(matches):
+            return None
+        candidate = matches[ref.name_ordinal]
         if ref.shape_type and _shape_type_str(candidate) != ref.shape_type:
             return None
         return candidate
@@ -170,8 +157,7 @@ def resolve_live_shape(
                 seen += 1
         return None
 
-    target_addr = ref.addr if addr_override is None else addr_override
-    _idx, shape, _parent, err = find_shape_on_page(page, index=target_addr)
+    _idx, shape, _parent, err = find_shape_on_page(page, index=ref.addr)
     if err or shape is None or (ref.shape_type and _shape_type_str(shape) != ref.shape_type):
         return None
     return shape

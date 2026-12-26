@@ -18,7 +18,7 @@ import uno
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool
+from tests.draw.draw_tool_helpers import exec_tool, settled_shapes
 
 
 @native_test
@@ -110,11 +110,7 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
     """Replacing rich body text (mixed bullets, bold, link, soft break, Asian run, overline/relief, empty para) restores everything on Undo."""
     page = doc.getDrawPages().getByIndex(0)
     page.Layout = 1
-    body = next(
-        page.getByIndex(i)
-        for i in range(page.getCount())
-        if "OutlinerShape" in page.getByIndex(i).getShapeType()
-    )
+    body = next(shape for shape in settled_shapes(page) if "OutlinerShape" in shape.getShapeType())
     xtext = body.getText()
     cur = xtext.createTextCursor()
 

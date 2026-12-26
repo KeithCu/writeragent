@@ -695,6 +695,11 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _fill_color_paints_line(shape: Any) -> bool:
+    """True when ``fill_color`` sets the line colour: lines and open polylines have no area to fill."""
+    return "LineShape" in shape.getShapeType()
+
+
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -733,7 +738,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
             if color is None:
                 failed_props.append("fill_color")
             else:
-                is_line = "LineShape" in shape.getShapeType()
+                is_line = _fill_color_paints_line(shape)
                 if not is_line:
                     fill_color_set = True
 
@@ -1213,7 +1218,7 @@ _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _GEOM_EDIT_KEYS = ("x", "y", "width", "height", "rotation_angle", "points")
 
 
-def _edit_undo_props(kwargs: dict[str, Any], shape: Any, *, is_line: bool) -> tuple[str, ...]:
+def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
     """Return the UNO property names that an ``action='edit'`` call may mutate on *shape*."""
     props: list[str] = []
 
@@ -1225,7 +1230,8 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any, *, is_line: bool) -> tu
     if "index" in kwargs and _wanted_name(kwargs):
         add("Name")
     if kwargs.get("fill_color") not in (None, ""):
-        add(*(("LineColor", "LineComplexColor") if is_line else ("FillColor", "FillComplexColor", "FillStyle")))
+        # fill_color="none" writes FillStyle on line shapes too.
+        add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle")
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
             add(*names)
@@ -1264,7 +1270,7 @@ def _record_draw_shape_edit_undo(
     undo_props: tuple[str, ...],
     before_props: dict[str, Any],
     before_text: tuple[Any, ...] | None,
-    new_addr: int | str,
+    after_ref: Any,
 ) -> None:
     """Compare *shape* before/after an edit and record one undo step when anything changed.
 
@@ -1307,25 +1313,22 @@ def _record_draw_shape_edit_undo(
     redo_geo = tuple((k, v) for k, v in redo_pairs if k in geo_props)
 
     renamed = "Name" in changed_names
-    undo_name = str(after_props["Name"]).strip() if renamed else shape_ref.name
-    redo_name = shape_ref.name
-    # SvxShape::setName records its own native Rename step inside WriterCompoundUndo,
-    # so Redo can flip Name before this custom action runs; try primary then alternate name.
-    undo_names = (undo_name, redo_name) if renamed and undo_name != redo_name else (undo_name,)
-    redo_names = (redo_name, undo_name) if renamed and undo_name != redo_name else (redo_name,)
-    undo_addr = new_addr if (not undo_name and "ZOrder" in changed_names) else None
-    redo_addr = shape_ref.addr if (not redo_name and "ZOrder" in changed_names) else None
+    # Undo and Redo look the shape up as it stands when they run: after_ref holds its edited
+    # name, address and ordinals, shape_ref the original ones. SvxShape::setName records its
+    # own native Rename step inside WriterCompoundUndo, so Name may already have flipped when
+    # this action runs; a rename therefore tries both references.
+    undo_refs = (after_ref, shape_ref) if renamed else (after_ref,)
+    redo_refs = (shape_ref, after_ref) if renamed else (shape_ref,)
 
     def _apply(
-        lookup_names: tuple[str, ...],
-        lookup_addr: int | str | None,
+        refs: tuple[Any, ...],
         pre_pairs: tuple[tuple[str, Any], ...],
         text_snap: tuple[Any, ...] | None,
         geo_pairs: tuple[tuple[str, Any], ...],
     ) -> None:
         live = None
-        for candidate_name in lookup_names:
-            live = resolve_live_shape(doc, shape_ref, name_override=candidate_name, addr_override=lookup_addr)
+        for ref in refs:
+            live = resolve_live_shape(doc, ref)
             if live is not None:
                 break
         if live is None:
@@ -1340,8 +1343,8 @@ def _record_draw_shape_edit_undo(
     add_undo_action(
         um,
         _("Edit shape"),
-        partial(_apply, undo_names, undo_addr, undo_pre, before_text if text_changed else None, undo_geo),
-        partial(_apply, redo_names, redo_addr, redo_pre, after_text if text_changed else None, redo_geo),
+        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo),
+        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo),
     )
 
 
@@ -1566,7 +1569,7 @@ def _execute_upsert_shape(
         shape_ref: Any = None
         if draw_um is not None:
             shape_ref = capture_shape_ref(page, actual_idx, shape, shape_idx)
-            undo_props = _edit_undo_props(kwargs, shape, is_line=is_line)
+            undo_props = _edit_undo_props(kwargs, shape)
             before_props = {p: _read_undo_prop(shape, p) for p in undo_props}
             if shape_has_text(shape) and any(
                 k in kwargs for k in ("text", "text_color", "font_size", "font_name", "bold", "italic", "h_align")
@@ -1624,7 +1627,7 @@ def _execute_upsert_shape(
                 undo_props,
                 before_props,
                 before_text,
-                shape_idx,
+                capture_shape_ref(page, actual_idx, shape, shape_idx),
             )
 
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}

@@ -745,7 +745,14 @@ class DrawBridge:
         self.last_move_undo_recorded = self._record_fallback_move_undo(from_index, to_index)
         return True
 
-    def _record_fallback_move_undo(self, from_index: int, to_index: int) -> bool:
+    def _record_fallback_move_undo(self, from_index: int, to_index: int, inserted: Any | None = None) -> bool:
+        """Add the undo step for a fallback exchange; False when it could not be recorded.
+
+        Replay is skipped when the slide count changed. A front insert passes *inserted*, the
+        new page at index 1, and replay then only requires that page to still be there: its
+        exchange must run before LibreOffice's undo removes index 1, even after other slides
+        were added, or the original first slide goes with it.
+        """
         um = uno_read(lambda: unwrap_uno(self.doc).getUndoManager(), None)
         if um is None or is_undo_locked(um):
             return False
@@ -756,7 +763,11 @@ class DrawBridge:
             bridge = DrawBridge(doc)
             pages = bridge.get_pages()
             current_count = int(pages.getCount())
-            if current_count != expected_count:
+            if inserted is not None:
+                if current_count < 2 or not uno_same(pages.getByIndex(1), inserted):
+                    log.info("front insert exchange skipped: the inserted slide is no longer at index 1")
+                    return
+            elif current_count != expected_count:
                 log.info(
                     "move_slide undo skipped: slide count changed from %d to %d",
                     expected_count,
@@ -853,6 +864,9 @@ class DrawBridge:
             if target is None or not _shows_slides(target[1]):
                 return None
             previous = self._controller_page()
+            # Set when the failed exchange could not be reversed. The inserted page may hold the
+            # first slide's shapes, so the insertion must not be rolled back.
+            stranded: PageExchangeRollbackError | None = None
             with UndoStepOrRollback(self.doc, _("Insert slide")) as undo_group:
                 new_page = self._dispatch_new_page(0, ".uno:InsertPage", args)
                 if new_page is None:
@@ -862,20 +876,26 @@ class DrawBridge:
                 if self._try_native_move(1, 0):
                     return new_page, 0
                 pages = self.get_pages()
-                try:
-                    self._check_fallback_movable(pages, 1, 0)
-                except SlideMoveUnsupportedError:
-                    if not undo_group.entered:
-                        self._remove_page_quietly(pages, new_page)
-                    raise
                 with UndoLock(self.doc):
-                    self._bubble_page(pages, 1, 0)
+                    try:
+                        self._check_fallback_movable(pages, 1, 0)
+                        self._bubble_page(pages, 1, 0)
+                    except PageExchangeRollbackError as exc:
+                        stranded = exc
+                    except Exception as exc:
+                        # Without a group nothing rolls the insertion back.
+                        if not undo_group.entered and not is_disposal(exc):
+                            self._remove_page_quietly(pages, new_page)
+                        raise
                     # Update the view inside UndoLock so switching to page 1 (which now holds page 0's
                     # moved comments) lets AnnotationManagerImpl::UpdateTags create its AnnotationShape
                     # without recording a stray "Insert Comment" undo step (annotationmanager.cxx:1047).
-                    if previous is not None and uno_same(previous, pages.getByIndex(0)):
+                    if stranded is None and previous is not None and uno_same(previous, pages.getByIndex(0)):
                         self.set_current_page_index(1)
-                self._record_fallback_move_undo(1, 0)
+                if stranded is None:
+                    self._record_fallback_move_undo(1, 0, inserted=new_page)
+            if stranded is not None:
+                raise stranded
             return pages.getByIndex(0), 0
 
         new_page = self._dispatch_new_page(landed - 1, ".uno:InsertPage", args)

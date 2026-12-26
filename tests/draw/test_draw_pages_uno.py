@@ -7,10 +7,14 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
+from com.sun.star.awt import Point, Size
+
+from plugin.draw.bridge import DrawBridge
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool
+from tests.draw.draw_tool_helpers import exec_tool, settled_shapes
 
 
 @native_test
@@ -84,3 +88,87 @@ def test_slide_add_page0_undo_redo_draw_uno(ctx: Any, doc: Any) -> None:
     um.redo()
     assert pages.getCount() == 2
     assert pages.getByIndex(1).Name == "OriginalDrawPage"
+
+
+def _add_marked_rectangle(doc: Any) -> None:
+    """Name the only page "Orig" and put a rectangle with a known fill on it."""
+    page = doc.getDrawPages().getByIndex(0)
+    page.Name = "Orig"
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    page.add(rect)
+    rect.setPosition(Point(1000, 1000))
+    rect.setSize(Size(3000, 2000))
+    rect.Name = "Keep"
+    rect.FillColor = 0x123456
+
+
+def _marked_pages(doc: Any) -> list[int]:
+    """Indices of the pages that hold the marked rectangle."""
+    pages = doc.getDrawPages()
+    return [
+        i
+        for i in range(pages.getCount())
+        for shape in settled_shapes(pages.getByIndex(i))
+        if shape.Name == "Keep" and shape.FillColor == 0x123456
+    ]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_slide_add_page0_stranded_exchange_keeps_the_first_slides_shapes_uno(ctx: Any, doc: Any) -> None:
+    """A front insert whose exchange cannot be reversed keeps the inserted page, which holds the user's shapes."""
+    _add_marked_rectangle(doc)
+    with (
+        patch.object(DrawBridge, "_try_native_move", return_value=False),
+        patch.object(DrawBridge, "_swap_page_meta", side_effect=RuntimeError("swap failed")),
+        patch.object(DrawBridge, "_rollback_exchange", return_value=False),
+    ):
+        res = exec_tool(doc, ctx, "slide_add", {"page": 0}, doc_type="draw")
+    assert res.get("status") == "error", res
+    assert len(_marked_pages(doc)) == 1
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_slide_add_page0_failed_exchange_without_undo_removes_the_blank_page_uno(ctx: Any, doc: Any) -> None:
+    """With undo locked no group rolls the insert back, so a cleanly failed exchange removes the blank page itself."""
+    _add_marked_rectangle(doc)
+    um = doc.getUndoManager()
+    um.lock()
+    try:
+        with (
+            patch.object(DrawBridge, "_try_native_move", return_value=False),
+            patch.object(DrawBridge, "_swap_page_meta", side_effect=RuntimeError("swap failed")),
+        ):
+            res = exec_tool(doc, ctx, "slide_add", {"page": 0}, doc_type="draw")
+    finally:
+        um.unlock()
+    assert res.get("status") == "error", res
+    assert doc.getDrawPages().getCount() == 1
+    assert _marked_pages(doc) == [0]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_slide_add_page0_undo_after_unrecorded_insert_keeps_first_slide_uno(ctx: Any, doc: Any) -> None:
+    """Undoing a fallback front insert restores the first slide even after a slide was added with no undo step."""
+    _add_marked_rectangle(doc)
+    pages = doc.getDrawPages()
+    um = doc.getUndoManager()
+    um.clear()
+
+    with patch.object(DrawBridge, "_try_native_move", return_value=False):
+        res = exec_tool(doc, ctx, "slide_add", {"page": 0}, doc_type="draw")
+    assert res.get("status") == "ok", res
+    DrawBridge(doc).insert_slide_from_master(master_index=0, after_index=1, switch=False)
+    assert pages.getCount() == 3
+
+    um.undo()
+    assert pages.getCount() == 2
+    assert pages.getByIndex(0).Name == "Orig"
+    assert _marked_pages(doc) == [0]
+
+    um.redo()
+    assert pages.getCount() == 3
+    assert pages.getByIndex(1).Name == "Orig"
+    assert _marked_pages(doc) == [1]

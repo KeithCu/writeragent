@@ -46,7 +46,7 @@ _SPEED_ENUM: tuple[str, ...] = ("slow", "medium", "fast")
 # Underlying transition properties snapshotted for undo. Effect is a view of Transition*
 # (sd/source/core/EffectMigration.cxx:SetFadeEffect), Speed is a rounded view of
 # TransitionDuration (sd/source/ui/unoidl/unopage.cxx), and Duration rounds HighResDuration.
-_TRANSITION_UNDO_PROPS: tuple[str, ...] = (
+TRANSITION_UNDO_PROPS: tuple[str, ...] = (
     "TransitionType",
     "TransitionSubtype",
     "TransitionDirection",
@@ -171,7 +171,7 @@ class SetSlideTransition(ToolDrawSlideTransitionsBase):
                 updated.append(label)
 
         try:
-            edit_with_property_undo(ctx.doc, _("Slide transition"), page, _TRANSITION_UNDO_PROPS, write)
+            edit_with_property_undo(ctx.doc, _("Slide transition"), page, TRANSITION_UNDO_PROPS, write)
         except Exception as exc:
             if is_disposal(exc):
                 raise

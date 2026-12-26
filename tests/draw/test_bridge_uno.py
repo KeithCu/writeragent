@@ -575,6 +575,7 @@ def test_slide_move_and_front_add_are_each_one_undo_step(ctx, doc):
         assert pages.getByIndex(1).Name == "A"
         titles = tuple(um.getAllUndoActionTitles() or ())
         assert len(titles) == 1, f"expected 1 undo step after slide_add(page=0), native={native}, got {titles!r}"
+        assert "Insert slide" in titles[0], titles
 
         um.undo()
         assert _names(pages) == ["A", "B", "C", "D"], native

@@ -3565,3 +3565,94 @@ def test_shape_edit_same_name_and_group_delete_no_cross_slide_uno(ctx, doc):
     assert DeleteShape().execute(tctx, page=0, name="Logo").get("status") == "ok"
     um.undo()
     assert settled_shape(p1, s1_logo["index"]).getPosition().X == 2000
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_shape_edit_with_z_order_undoes_the_edited_shape_uno(ctx, doc):
+    """A fill edit that also sends one of two same-named shapes to the back undoes and redoes that shape, renamed or not."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    um = doc.getUndoManager()
+    for x, color in ((1000, 0x111111), (9000, 0x222222)):
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page.add(rect)
+        rect.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=x, Y=2000))
+        rect.setSize(Size(3000, 2000))
+        rect.Name = "Box"
+        rect.FillColor = color
+
+    def _state():
+        return [(sh.Name, sh.FillColor, sh.getPosition().X, sh.getPropertyValue("ZOrder")) for sh in settled_shapes(page)]
+
+    before = _state()
+    for rename in ({}, {"name": "Renamed"}):
+        um.clear()
+        res = UpsertShape().execute(tctx, action="edit", page=0, index=1, fill_color="#ABCDEF", z="back", **rename)
+        assert res.get("status") == "ok", res
+        edited = _state()
+        assert edited[0] == (rename.get("name", "Box"), 0xABCDEF, 9000, 0), edited
+
+        um.undo()
+        assert _state() == before, rename
+        um.redo()
+        assert _state() == edited, rename
+        um.undo()
+        assert _state() == before, rename
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_unnamed_placeholder_edit_with_z_order_undoes_the_edited_placeholder_uno(ctx, doc):
+    """Moving one of two unnamed outline placeholders to the back undoes and redoes both placeholders."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    page.Layout = 3
+    um = doc.getUndoManager()
+
+    def _state():
+        return [(sh.getShapeType(), sh.getPosition().X, sh.getSize().Width) for sh in settled_shapes(page)]
+
+    before = _state()
+    assert [row[0].rsplit(".", 1)[-1] for row in before] == ["TitleTextShape", "OutlinerShape", "OutlinerShape"], before
+    um.clear()
+
+    res = UpsertShape().execute(tctx, action="edit", page=0, index=2, x=500, z="back")
+    assert res.get("status") == "ok", res
+    edited = _state()
+    assert edited[0][1] == 500, edited
+
+    um.undo()
+    assert _state() == before
+    um.redo()
+    assert _state() == edited
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_fill_color_edit_on_open_polygon_and_line_is_undoable_uno(ctx, doc):
+    """fill_color on a line or open polygon records one step whether it recolours the line or clears the fill."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+    creations = (
+        {"shape_type": "polygon", "closed": False, "points": [[1000, 1000], [5000, 1000], [5000, 4000]]},
+        {"shape_type": "line", "x": 1000, "y": 6000, "width": 4000, "height": 1000},
+    )
+    for creation in creations:
+        created = upsert.execute(tctx, action="create", page=0, **creation)
+        assert created.get("status") == "ok", created
+        shape = settled_shape(page, created["index"])
+
+        def _paint():
+            return shape.getPropertyValue("LineColor"), shape.getPropertyValue("FillStyle").value
+
+        before = _paint()
+        for fill_color in ("#ABCDEF", "none"):
+            um.clear()
+            res = upsert.execute(tctx, action="edit", page=0, index=created["index"], fill_color=fill_color)
+            assert res.get("status") == "ok", res
+            assert _paint() != before, (creation["shape_type"], fill_color)
+            assert len(tuple(um.getAllUndoActionTitles() or ())) == 1, (creation["shape_type"], fill_color)
+            um.undo()
+            assert _paint() == before, (creation["shape_type"], fill_color)

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from plugin.doc.compound_undo import add_undo_action, unlocked_undo_manager
 from plugin.draw.bridge import DrawBridge, find_notes_shape
+from plugin.draw.transitions import TRANSITION_UNDO_PROPS
 from plugin.draw.undo_helpers import (
     capture_page_ref,
     resolve_live_notes_shape,
@@ -24,10 +25,15 @@ from plugin.draw.undo_helpers import (
     snapshot_edit_text,
 )
 from plugin.framework.doc_type import is_impress
-from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, uno_read
+from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal
 from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
+
+
+def _transition_values(page: Any) -> tuple[Any, ...]:
+    """Values of ``TRANSITION_UNDO_PROPS``; ``Effect`` alone cannot restore them (sd/source/core/EffectMigration.cxx)."""
+    return tuple(page.getPropertyValue(name) for name in TRANSITION_UNDO_PROPS)
 
 
 def apply_enhancement_project(doc: Any, project_path: Path) -> dict[str, Any]:
@@ -42,7 +48,7 @@ def apply_enhancement_project(doc: Any, project_path: Path) -> dict[str, Any]:
     impress = is_impress(doc)
     um = unlocked_undo_manager(doc)
     notes_before: dict[int, tuple[Any, tuple[Any, ...]]] = {}
-    effect_before: dict[int, tuple[Any, Any]] = {}
+    transition_before: dict[int, tuple[Any, tuple[Any, ...]]] = {}
     applied = 0
     failures: list[str] = []
     for item in plan.get("slides") or []:
@@ -80,8 +86,8 @@ def apply_enhancement_project(doc: Any, project_path: Path) -> dict[str, Any]:
             try:
                 page = pages.getByIndex(idx)
                 if "type" in trans:
-                    if um is not None and idx not in effect_before:
-                        effect_before[idx] = (capture_page_ref(page, idx), uno_read(lambda: page.getPropertyValue("Effect"), None))
+                    if um is not None and idx not in transition_before:
+                        transition_before[idx] = (capture_page_ref(page, idx), _transition_values(page))
                     page.setPropertyValue("Effect", int(trans["type"]))
                 applied += 1
             except Exception as exc:
@@ -91,7 +97,7 @@ def apply_enhancement_project(doc: Any, project_path: Path) -> dict[str, Any]:
                 failures.append(f"slide {idx} transition: {exc}")
                 log.warning("apply enhancement transition failed on slide %s: %s", idx, exc)
 
-    if um is not None and (notes_before or effect_before):
+    if um is not None and (notes_before or transition_before):
         undo_notes: list[tuple[Any, tuple[Any, ...]]] = []
         redo_notes: list[tuple[Any, tuple[Any, ...]]] = []
         for idx, (page_ref, old_snap) in notes_before.items():
@@ -103,38 +109,38 @@ def apply_enhancement_project(doc: Any, project_path: Path) -> dict[str, Any]:
                 undo_notes.append((page_ref, old_snap))
                 redo_notes.append((page_ref, new_snap))
 
-        undo_effects: list[tuple[Any, Any]] = []
-        redo_effects: list[tuple[Any, Any]] = []
-        for idx, (page_ref, old_eff) in effect_before.items():
+        undo_transitions: list[tuple[Any, tuple[Any, ...]]] = []
+        redo_transitions: list[tuple[Any, tuple[Any, ...]]] = []
+        for idx, (page_ref, old_values) in transition_before.items():
             live_page = resolve_live_page(doc, page_ref)
-            if live_page is None or old_eff is None:
+            if live_page is None:
                 continue
-            page_for_read = live_page
-            new_eff = uno_read(lambda: page_for_read.getPropertyValue("Effect"), None)
-            if new_eff is not None and new_eff != old_eff:
-                undo_effects.append((page_ref, old_eff))
-                redo_effects.append((page_ref, new_eff))
+            new_values = _transition_values(live_page)
+            if new_values != old_values:
+                undo_transitions.append((page_ref, old_values))
+                redo_transitions.append((page_ref, new_values))
 
-        if undo_notes or undo_effects:
+        if undo_notes or undo_transitions:
 
             def _apply_enhance(
                 note_ops: tuple[tuple[Any, tuple[Any, ...]], ...],
-                eff_ops: tuple[tuple[Any, Any], ...],
+                transition_ops: tuple[tuple[Any, tuple[Any, ...]], ...],
             ) -> None:
                 for p_ref, snap in note_ops:
                     live_notes = resolve_live_notes_shape(doc, p_ref)
                     if live_notes is not None:
                         restore_edit_text(doc, live_notes, snap)
-                for p_ref, eff in eff_ops:
+                for p_ref, values in transition_ops:
                     live_page = resolve_live_page(doc, p_ref)
                     if live_page is not None:
-                        live_page.setPropertyValue("Effect", eff)
+                        for name, value in zip(TRANSITION_UNDO_PROPS, values):
+                            live_page.setPropertyValue(name, value)
 
             add_undo_action(
                 um,
                 _("Enhance presentation"),
-                partial(_apply_enhance, tuple(undo_notes), tuple(undo_effects)),
-                partial(_apply_enhance, tuple(redo_notes), tuple(redo_effects)),
+                partial(_apply_enhance, tuple(undo_notes), tuple(undo_transitions)),
+                partial(_apply_enhance, tuple(redo_notes), tuple(redo_transitions)),
             )
     if failures:
         payload = format_error_payload(
