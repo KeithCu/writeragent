@@ -39,6 +39,9 @@ from ..specialized_base import ToolWriterTextFramesBase, grouped_text_box_error,
 from ..target_resolver import insert_at_target
 
 _FRAME_INFO_MAX_CHARS = 4000
+# offapi/com/sun/star/text/SizeType.idl: VARIABLE=0, FIX=1, MIN=2.
+_SIZE_TYPE_VARIABLE = 0
+_SIZE_TYPE_MIN = 2
 
 
 def _frame_size_fields(size: Any) -> dict[str, Any]:
@@ -256,12 +259,17 @@ class FrameSetProperties(ToolWriterTextFramesBase):
                 return err
 
         pending: dict[str, tuple[str, Any]] = {}
+        set_min_size_type = False
         if width_mm is not None or height_mm is not None:
             current = frame.getPropertyValue("Size")
             new_size = Size()
             new_size.Width = mm_to_unit(width_mm) if width_mm is not None else current.Width
             new_size.Height = mm_to_unit(height_mm) if height_mm is not None else current.Height
             pending["size"] = ("Size", new_size)
+            # SizeType VARIABLE (0) ignores Size.Height; promote it to MIN so height_mm
+            # acts as a minimum while leaving FIX frames fixed.
+            if height_mm is not None and frame.getPropertyValue("SizeType") == _SIZE_TYPE_VARIABLE:
+                set_min_size_type = True
 
         if anchor_type is not None:
             pending["anchor_type"] = ("AnchorType", text_content_anchor(anchor_type))
@@ -276,6 +284,8 @@ class FrameSetProperties(ToolWriterTextFramesBase):
         def _apply() -> None:
             for prop, val in pending.values():
                 frame.setPropertyValue(prop, val)
+            if set_min_size_type:
+                frame.setPropertyValue("SizeType", _SIZE_TYPE_MIN)
 
         err = commit_or_rollback_mutation(
             ctx.doc,
@@ -342,6 +352,9 @@ class FrameInsert(ToolWriterTextFramesBase):
         size.Width = mm_to_unit(width_mm)
         size.Height = mm_to_unit(height_mm)
         frame.setPropertyValue("Size", size)
+        # A new TextFrame defaults to SizeType VARIABLE (0), which ignores Size.Height;
+        # MIN matches Writer's frame dialog AutoSize (sw/source/ui/frmdlg/frmpage.cxx:1329).
+        frame.setPropertyValue("SizeType", _SIZE_TYPE_MIN)
         frame.setPropertyValue("AnchorType", text_content_anchor(anchor_type))
 
         replaced_pending = False

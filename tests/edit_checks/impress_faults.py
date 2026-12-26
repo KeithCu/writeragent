@@ -208,3 +208,19 @@ IMPRESS_PLANTED_FAULTS: tuple[PlantedFault[ImpressSnap, ImpressAllowed], ...] = 
         restore=_restore_deleted_slide,
     ),
 )
+
+
+# Kept outside IMPRESS_PLANTED_FAULTS while WA-THEME-COLORS is open: a PlantedFault runs after the
+# real tool, whose clean baseline fails until shape_upsert clears CharColorTheme on text_color edits.
+def clean_impress_char_color_clears_theme(doc: Any, slide_idx: int, name: str, rgb: int) -> None:
+    """Set ``CharColor`` on *name* and clear ``CharColorTheme``."""
+    page = doc.getDrawPages().getByIndex(slide_idx)
+    shp = _shape_by_name(page, name)
+    shp.setPropertyValue("CharColor", rgb)
+    shp.setPropertyValue("CharColorTheme", -1)
+
+
+def fault_impress_char_color_leaves_theme(doc: Any, slide_idx: int, name: str, rgb: int) -> None:
+    """Planted fault: write ``CharColor`` on a themed Impress shape while leaving ``CharColorTheme`` behind."""
+    page = doc.getDrawPages().getByIndex(slide_idx)
+    _shape_by_name(page, name).setPropertyValue("CharColor", rgb)
