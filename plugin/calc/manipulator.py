@@ -2049,7 +2049,8 @@ class CellManipulator:
         """Apply NumberFormat keys in batches, one SheetCellRanges write per distinct key.
 
         Used both to record the ``@`` text format in the write's undo group before writing
-        forced-text cells and to put snapshot keys back after a text commit (S29). Cells
+        numeric/``=`` text cells (forced or ordinary) and to put snapshot keys back after a
+        text commit (S29). Cells
         are grouped by key into one SheetCellRanges each so a 3000-cell write is a few UNO
         calls, not two per cell.
         """
@@ -2308,6 +2309,7 @@ class CellManipulator:
                     key = prior_keys.get((col, row))
                     if cell_write.kind == "text" and key is not None:
                         s29_snapshots.append((col, row, key))
+                        forced_text_candidates.append((col, row, str(data_val)))
                     if cell_write.kind == "temporal":
                         dest_cat = uno_read(lambda: categories.category(key if key is not None else 0), None)
                         dest_categories[(col, row)] = dest_cat
@@ -2330,8 +2332,9 @@ class CellManipulator:
             # action only when the text starts with '=' and is longer than one character or
             # SvNumberFormatter::IsNumberFormat accepts it under the cell's prior key
             # (sc/source/core/data/column3.cxx:2139-2150,2320-2326). Setting NumberFormat first
-            # for those cells records ScUndoSelectionAttr in this write's undo group while
-            # leaving plain labels such as 'Total with their existing format.
+            # for both forced-text and ordinary text cells records ScUndoSelectionAttr in this
+            # write's undo group so Undo restores the prior format instead of '@', while leaving
+            # plain labels such as 'Total or "note 1" with their existing format.
             resolved_locale = locale if locale is not None else resolve_document_locale(self.bridge.doc)
             text_key = int(formats.getStandardFormat(_NUMBER_FORMAT_TEXT, resolved_locale))
             to_mark: list[tuple[int, int, int]] = []

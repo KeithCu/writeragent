@@ -571,6 +571,104 @@ def test_write_apostrophe_007_undo_restores_number_format_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_write_numeric_text_undo_redo_restores_number_format_uno(ctx, doc):
+    """Writing '1,234' / '50%' records '@' before setDataArray so Undo restores old value and format in one step."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    formats = doc.getNumberFormats()
+    um = doc.getUndoManager()
+
+    # Date-formatted cells holding 41275.
+    d1 = sheet.getCellRangeByName("A1")
+    d2 = sheet.getCellRangeByName("B1")
+    _set_number_format(doc, d1, "YYYY-MM-DD")
+    _set_number_format(doc, d2, "YYYY-MM-DD")
+    d1.setValue(41275.0)
+    d2.setValue(41275.0)
+    date_key1 = int(d1.getPropertyValue("NumberFormat"))
+    date_key2 = int(d2.getPropertyValue("NumberFormat"))
+
+    # General cells holding 41275.
+    g1 = sheet.getCellRangeByName("A2")
+    g2 = sheet.getCellRangeByName("B2")
+    g1.setValue(41275.0)
+    g2.setValue(41275.0)
+    gen_key1 = int(g1.getPropertyValue("NumberFormat"))
+    gen_key2 = int(g2.getPropertyValue("NumberFormat"))
+
+    # Empty General cells.
+    e1 = sheet.getCellRangeByName("A3")
+    e2 = sheet.getCellRangeByName("B3")
+    empty_key1 = int(e1.getPropertyValue("NumberFormat"))
+    empty_key2 = int(e2.getPropertyValue("NumberFormat"))
+
+    for rng, c1, c2, old_val, key1, key2 in (
+        ("A1:B1", d1, d2, 41275.0, date_key1, date_key2),
+        ("A2:B2", g1, g2, 41275.0, gen_key1, gen_key2),
+        ("A3:B3", e1, e2, None, empty_key1, empty_key2),
+    ):
+        um.clear()
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": [rng], "values": [["1,234", "50%"]]})
+        assert res.get("status") == "ok", res
+        assert c1.getString() == "1,234"
+        assert c2.getString() == "50%"
+        after_key1 = int(c1.getPropertyValue("NumberFormat"))
+        after_key2 = int(c2.getPropertyValue("NumberFormat"))
+        assert after_key1 == key1
+        assert after_key2 == key2
+
+        um.undo()
+        assert not um.isUndoPossible(), f"write_range of {rng} should be a single undo step"
+        if old_val is None:
+            assert c1.getString() == "" and c2.getString() == ""
+            assert c1.getType().value == "EMPTY" and c2.getType().value == "EMPTY"
+        else:
+            assert c1.getType().value == "VALUE" and c2.getType().value == "VALUE"
+            assert c1.getValue() == old_val and c2.getValue() == old_val
+        assert int(c1.getPropertyValue("NumberFormat")) == key1
+        assert int(c2.getPropertyValue("NumberFormat")) == key2
+        assert formats.getByKey(int(c1.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+        assert formats.getByKey(int(c2.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
+        um.redo()
+        assert c1.getString() == "1,234"
+        assert c2.getString() == "50%"
+        assert int(c1.getPropertyValue("NumberFormat")) == after_key1
+        assert int(c2.getPropertyValue("NumberFormat")) == after_key2
+
+    # Plain words still do not touch the format and undo/redo cleanly in one step.
+    p_date = sheet.getCellRangeByName("A4")
+    p_gen = sheet.getCellRangeByName("B4")
+    _set_number_format(doc, p_date, "YYYY-MM-DD")
+    p_date.setValue(41275.0)
+    p_gen.setValue(41275.0)
+    p_date_key = int(p_date.getPropertyValue("NumberFormat"))
+    p_gen_key = int(p_gen.getPropertyValue("NumberFormat"))
+
+    um.clear()
+    res_plain = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A4:B4"], "values": [["Total", "note 1"]]})
+    assert res_plain.get("status") == "ok", res_plain
+    assert p_date.getString() == "Total"
+    assert p_gen.getString() == "note 1"
+    assert int(p_date.getPropertyValue("NumberFormat")) == p_date_key
+    assert int(p_gen.getPropertyValue("NumberFormat")) == p_gen_key
+    assert formats.getByKey(int(p_date.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+    assert formats.getByKey(int(p_gen.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
+    um.undo()
+    assert not um.isUndoPossible(), "write_range of plain words should be a single undo step"
+    assert p_date.getValue() == 41275.0 and p_gen.getValue() == 41275.0
+    assert int(p_date.getPropertyValue("NumberFormat")) == p_date_key
+    assert int(p_gen.getPropertyValue("NumberFormat")) == p_gen_key
+
+    um.redo()
+    assert p_date.getString() == "Total"
+    assert p_gen.getString() == "note 1"
+    assert int(p_date.getPropertyValue("NumberFormat")) == p_date_key
+    assert int(p_gen.getPropertyValue("NumberFormat")) == p_gen_key
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_write_apostrophe_plain_label_keeps_cell_format_uno(ctx, doc):
     """Plain apostrophe labels such as 'Total or 'n/a keep the cell's number format instead of switching to '@'."""
     sheet = doc.getCurrentController().getActiveSheet()

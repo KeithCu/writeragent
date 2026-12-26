@@ -1047,7 +1047,14 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     assert "to 2 cells" not in msg
 
 
-def _commit_text_write(sheet: MagicMock, doc: MagicMock, values: list[Any], end: tuple[int, int]) -> None:
+def _commit_text_write(
+    sheet: MagicMock,
+    doc: MagicMock,
+    values: list[Any],
+    end: tuple[int, int],
+    *,
+    formatter: Any = None,
+) -> None:
     """Plan and commit ``values`` into a mocked box starting at A1 with General as the standard key."""
     from plugin.calc.manipulator import CellManipulator
 
@@ -1057,13 +1064,14 @@ def _commit_text_write(sheet: MagicMock, doc: MagicMock, values: list[Any], end:
     metas = manip.plan_writes(values, None, 0)
     formats = MagicMock()
     formats.getByKey.return_value.getPropertyValue.return_value = 0
+    formats.getStandardFormat.return_value = 100
     # The pytest ``uno`` stub returns a MagicMock struct; keep the keyword fields readable.
     with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
-        manip.commit(sheet, (0, 0), end, metas, formats)
+        manip.commit(sheet, (0, 0), end, metas, formats, formatter=formatter)
 
 
 def test_commit_restores_text_cells_with_one_write_per_key():
-    """S29 restore groups text cells by prior key into one SheetCellRanges write each."""
+    """S29 pre-marks numeric text cells with @ and restores prior keys in one SheetCellRanges write each."""
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1074,12 +1082,17 @@ def test_commit_restores_text_cells_with_one_write_per_key():
     doc = MagicMock()
     containers: list[MagicMock] = []
     doc.createInstance.side_effect = lambda name: containers.append(MagicMock()) or containers[-1]
+    formatter = MagicMock()
 
-    _commit_text_write(sheet, doc, ["08/05/2026", "1,234", "50%", "$5"], (1, 1))
+    _commit_text_write(sheet, doc, ["08/05/2026", "1,234", "50%", "$5"], (1, 1), formatter=formatter)
 
-    assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 2
+    assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 3
+    pre_addrs, pre_merge = containers[0].addRangeAddresses.call_args.args
+    assert pre_merge is False
+    assert sorted((a.StartColumn, a.StartRow) for a in pre_addrs) == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    containers[0].setPropertyValue.assert_called_once_with("NumberFormat", 100)
     written: dict[int, list[tuple[int, int]]] = {}
-    for container in containers:
+    for container in containers[1:]:
         container.addRangeAddresses.assert_called_once()
         addrs, merge = container.addRangeAddresses.call_args.args
         assert merge is False
@@ -1094,8 +1107,61 @@ def test_commit_restores_text_cells_with_one_write_per_key():
     per_cell.getPropertyValue.assert_not_called()
 
 
+def test_commit_premarks_only_calc_numeric_text_cells():
+    """Ordinary text cells get @ before setDataArray only when detectNumberFormat accepts them."""
+    from com.sun.star.util import NotNumericException
+
+    from plugin.calc.manipulator import CellManipulator
+
+    sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    cell_range = sheet.getCellRangeByPosition.return_value
+    cell_range.getFormulaArray.return_value = (("x", "y", "z"),)
+    cell_range.getUniqueCellFormatRanges.return_value = _format_groups(
+        {37: (SimpleNamespace(Sheet=0, StartColumn=0, EndColumn=2, StartRow=0, EndRow=0),)}
+    )
+    events: list[str] = []
+    cell_range.setDataArray.side_effect = lambda data: events.append("setDataArray")
+    doc = MagicMock()
+    containers: list[MagicMock] = []
+
+    def _make_container(_name: str) -> MagicMock:
+        c = MagicMock()
+        c.setPropertyValue.side_effect = lambda prop, val: events.append(f"{prop}:{val}")
+        containers.append(c)
+        return c
+
+    doc.createInstance.side_effect = _make_container
+    formatter = MagicMock()
+
+    def _detect(_key: int, text: str) -> int:
+        if text in ("1,234", "50%"):
+            return 0
+        raise NotNumericException()
+
+    formatter.detectNumberFormat.side_effect = _detect
+
+    bridge = MagicMock()
+    bridge.doc = doc
+    manip = CellManipulator(bridge)
+    metas = manip.plan_writes(["1,234", "note 1", "50%"], None, 0)
+    formats = MagicMock()
+    formats.getStandardFormat.return_value = 10100
+    with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
+        manip.commit(sheet, (0, 0), (2, 0), metas, formats, formatter=formatter)
+
+    # A1 ("1,234") and C1 ("50%") receive @ before setDataArray; B1 ("note 1") is skipped.
+    pre_addrs, _merge = containers[0].addRangeAddresses.call_args.args
+    assert [(a.StartColumn, a.StartRow) for a in pre_addrs] == [(0, 0), (2, 0)]
+    restore_addrs, _merge2 = containers[1].addRangeAddresses.call_args.args
+    assert [(a.StartColumn, a.StartRow) for a in restore_addrs] == [(0, 0), (1, 0), (2, 0)]
+    assert events == ["NumberFormat:10100", "setDataArray", "NumberFormat:37"]
+
+
 def test_commit_restore_skips_apostrophe_and_float_cells():
     """S18 sets @ before writing numeric apostrophe literals (recording undo) and only restores plain text cells afterward."""
+    from com.sun.star.util import NotNumericException
+
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1116,6 +1182,13 @@ def test_commit_restore_skips_apostrophe_and_float_cells():
     formats.getByKey.return_value.getPropertyValue.return_value = 0
     formats.getStandardFormat.return_value = 100
     formatter = MagicMock()
+
+    def _detect(_key: int, text: str) -> int:
+        if text == "08/05/2026":
+            return 0
+        raise NotNumericException()
+
+    formatter.detectNumberFormat.side_effect = _detect
     with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
         manip.commit(sheet, (0, 0), (2, 0), metas, formats, formatter=formatter)
 
