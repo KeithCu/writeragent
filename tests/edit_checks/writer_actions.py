@@ -1268,12 +1268,11 @@ def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> C
 
 
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    para_styles = view["parts"].get("styles", {}).get("ParagraphStyles", {})
+    para_styles = view["parts"]["styles"]["ParagraphStyles"]
     candidates = [
         name
         for name, props in sorted(para_styles.items())
-        if isinstance(props, dict)
-        and props.get("CharColorTheme", -1) not in (None, -1)
+        if props.get("CharColorTheme", -1) not in (None, -1)
         and props.get("CharColor") != _FORMAT_COLOR_INT
     ]
     if not candidates:
@@ -1286,8 +1285,8 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
     ]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        after_style = after["parts"]["styles"].get("ParagraphStyles", {}).get(style_name)
-        if not isinstance(after_style, dict):
+        after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
+        if after_style is None:
             return False
         if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
             return False

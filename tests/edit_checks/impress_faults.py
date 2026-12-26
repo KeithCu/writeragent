@@ -210,6 +210,8 @@ IMPRESS_PLANTED_FAULTS: tuple[PlantedFault[ImpressSnap, ImpressAllowed], ...] = 
 )
 
 
+# Kept outside IMPRESS_PLANTED_FAULTS while WA-THEME-COLORS is open: a PlantedFault runs after the
+# real tool, whose clean baseline fails until shape_upsert clears CharColorTheme on text_color edits.
 def clean_impress_char_color_clears_theme(doc: Any, slide_idx: int, name: str, rgb: int) -> None:
     """Set ``CharColor`` on *name* and clear ``CharColorTheme``."""
     page = doc.getDrawPages().getByIndex(slide_idx)

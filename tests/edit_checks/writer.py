@@ -48,6 +48,8 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import (
+    ACCENT1_RGB,
+    THEME_ACCENT1,
     comment_fields_by_name,
     comment_tuple,
     differences as roundtrip_differences,
@@ -1377,11 +1379,6 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 # --- Basic Writer document fixture ------------------------------------------
 
 
-# Default LibreOffice theme Accent 1 (model::ThemeColorType::Accent1 = 4, #18A303).
-_THEME_ACCENT1 = 4
-_ACCENT1_RGB = 0x18A303
-
-
 def wipe_writer_doc(doc: Any) -> None:
     """Clear comments, footnotes, endnotes, bookmarks, graphics, text frames, tables, header/footer text, body text, and direct character/paragraph overrides from *doc* (sections, shapes, and embedded objects are not cleared)."""
     annotations: list[Any] = []
@@ -1478,12 +1475,12 @@ def basic_document(doc: Any) -> None:
 
     # Accent 1 theme color on Heading 1 style and on one body word ("studio").
     heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
-    heading1.setPropertyValue("CharColor", _ACCENT1_RGB)
-    heading1.setPropertyValue("CharColorTheme", _THEME_ACCENT1)
+    heading1.setPropertyValue("CharColor", ACCENT1_RGB)
+    heading1.setPropertyValue("CharColorTheme", THEME_ACCENT1)
 
     themed_cur = _select_phrase(text, paras[1], "studio")
-    themed_cur.setPropertyValue("CharColor", _ACCENT1_RGB)
-    themed_cur.setPropertyValue("CharColorTheme", _THEME_ACCENT1)
+    themed_cur.setPropertyValue("CharColor", ACCENT1_RGB)
+    themed_cur.setPropertyValue("CharColorTheme", THEME_ACCENT1)
 
     # Bold word ("crimson") in paragraph 1.
     _select_phrase(text, paras[1], "crimson").setPropertyValue("CharWeight", 150.0)
@@ -1740,7 +1737,7 @@ def sample_writer_snapshot() -> WriterSnap:
             "cells": [(cname, {}, [para(txt, "Standard")]) for cname, txt in cells],
         }
 
-    themed_look = (("CharColor", _ACCENT1_RGB), ("CharColorTheme", _THEME_ACCENT1))
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
     heading_para = para("Project Charter", "Heading 1")
     heading_para["runs"] = [("text", themed_look, "Project Charter")]
     themed_body_para = para("The vendor delivers quartz hardware on schedule.")
@@ -1796,7 +1793,7 @@ def sample_writer_snapshot() -> WriterSnap:
             "indexes": 0,
             "styles": {
                 "ParagraphStyles": {
-                    "Heading 1": {"CharColor": _ACCENT1_RGB, "CharColorTheme": _THEME_ACCENT1},
+                    "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1},
                 },
                 "CharacterStyles": {},
                 "FrameStyles": {},

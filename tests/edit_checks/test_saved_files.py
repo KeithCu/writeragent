@@ -220,3 +220,57 @@ def test_xlsx_openpyxl_check_and_new_file_problems(tmp_path: Path) -> None:
     assert any("openpyxl failed" in p for p in bad_problems), bad_problems
 
     assert new_file_problems(["old", "dup"], ["old", "dup", "dup", "new"]) == ["dup", "new"]
+
+
+def test_clr_scheme_mapping_remap_agrees_and_disagrees(tmp_path: Path) -> None:
+    # Remap bg1 -> dark1 (#000000) and t1 -> light1 (#FFFFFF) via word/settings.xml.
+    settings_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:clrSchemeMapping w:bg1="dark1" w:t1="light1" w:bg2="dark2" w:t2="light2"'
+        ' w:accent1="accent1" w:accent2="accent2" w:accent3="accent3" w:accent4="accent4"'
+        ' w:accent5="accent5" w:accent6="accent6" w:hyperlink="hyperlink"'
+        ' w:followedHyperlink="followedHyperlink"/>'
+        "</w:settings>"
+    )
+    agrees = _write_docx(
+        tmp_path,
+        "remap_agrees.docx",
+        '<w:p><w:r><w:rPr><w:color w:themeColor="text1" w:val="FFFFFF"/></w:rPr><w:t>Light</w:t></w:r></w:p>',
+        extra_parts={"word/settings.xml": settings_xml},
+    )
+    assert check_saved_file(agrees) == []
+
+    disagrees = _write_docx(
+        tmp_path,
+        "remap_disagrees.docx",
+        '<w:p><w:r><w:rPr><w:color w:themeColor="text1" w:val="000000"/></w:rPr><w:t>Wrong</w:t></w:r></w:p>',
+        extra_parts={"word/settings.xml": settings_xml},
+    )
+    assert check_saved_file(disagrees) == [
+        "theme color disagrees in word/document.xml: w:color themeColor='text1' expects #FFFFFF, got #000000"
+    ]
+
+
+def test_theme_color_none_and_missing_theme_part_are_skipped(tmp_path: Path) -> None:
+    none_path = _write_docx(
+        tmp_path,
+        "none.docx",
+        '<w:p><w:r><w:rPr><w:color w:themeColor="none" w:val="CC3300"/></w:rPr><w:t>None</w:t></w:r></w:p>',
+    )
+    assert check_saved_file(none_path) == []
+
+    no_theme = tmp_path / "notheme.docx"
+    clean_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"""
+    with zipfile.ZipFile(no_theme, "w") as zf:
+        zf.writestr("[Content_Types].xml", _CONTENT_TYPES_DOCX)
+        zf.writestr("_rels/.rels", _ROOT_RELS_DOCX)
+        zf.writestr("word/_rels/document.xml.rels", clean_rels)
+        zf.writestr(
+            "word/document.xml",
+            _wrap_body(
+                '<w:p><w:r><w:rPr><w:color w:themeColor="accent1" w:val="4472C4"/></w:rPr><w:t>A</w:t></w:r></w:p>'
+            ),
+        )
+    assert check_saved_file(no_theme) == []

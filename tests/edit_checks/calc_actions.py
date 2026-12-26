@@ -1040,33 +1040,34 @@ def _spec_themed_fill_color(view: CalcSnap, rng: random.Random) -> Call[CalcSnap
 
 
 def _spec_themed_range_color(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, Allowed] | None:
+    # Target cells must share one font theme (here Default style's theme color 1 on Sales.C3:D4,
+    # outside Sales.B2:B4's conditional format): ScCellRangesBase::SetOnePropertyValue
+    # (sc/source/ui/unoobj/cellsuno.cxx:2115-2117) calls ClearInvalidItems() on the merged pattern,
+    # and lcl_MergeDeep (sc/source/core/data/attarray.cxx:924-953) invalidates differing items, so
+    # a mixed-color range drops the theme link on its own.
     sales = view["by_sheet"].get("Sales")
     if sales is None:
         return None
     cells = sales["cells"]
-    if "B1" not in cells or "C1" not in cells:
+    target_addrs = ("C3", "D3", "C4", "D4")
+    if not all(addr in cells for addr in target_addrs):
         return None
-    if cells["B1"]["look"].get("CharColorTheme", -1) < 0 and cells["C1"]["look"].get("CellBackColorTheme", -1) < 0:
+    themes = {cells[addr]["look"].get("CharColorTheme", -1) for addr in target_addrs}
+    if len(themes) != 1 or next(iter(themes)) < 0:
         return None
-    fg, bg = "#CC3300", "#009933"
-    fg_rgb, bg_rgb = _hex_to_rgb(fg), _hex_to_rgb(bg)
+    fg = "#CC3300"
+    fg_rgb = _hex_to_rgb(fg)
 
     def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-        for addr in ("B1", "C1"):
+        for addr in target_addrs:
             look = after["by_sheet"]["Sales"]["cells"][addr]["look"]
-            if (
-                look["CharColor"] != fg_rgb
-                or look.get("CharColorTheme", -1) != -1
-                or look["CellBackColor"] != bg_rgb
-                or look.get("CellBackColorTheme", -1) != -1
-                or look["IsCellBackgroundTransparent"] is not False
-            ):
+            if look["CharColor"] != fg_rgb or look.get("CharColorTheme", -1) != -1:
                 return False
         return True
 
     return Call(
-        args={"range": ["Sales.B1:C1"], "font_color": fg, "bg_color": bg},
-        allowed=Allowed(look=frozenset({("Sales", "B1"), ("Sales", "C1")})),
+        args={"range": ["Sales.C3:D4"], "font_color": fg},
+        allowed=Allowed(look=frozenset(("Sales", addr) for addr in target_addrs)),
         landed=landed,
     )
 
@@ -2034,6 +2035,8 @@ CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("set_themed_font_color", "save"): "WA-THEME-COLORS",
     ("set_themed_fill_color", "landed"): "WA-THEME-COLORS",
     ("set_themed_fill_color", "save"): "WA-THEME-COLORS",
+    ("set_themed_range_color", "landed"): "WA-THEME-COLORS",
+    ("set_themed_range_color", "save"): "WA-THEME-COLORS",
     ("cf_add_partial_overlap", "undo"): "conditional_formatting_add on part of an older rule's range leaves the split range on undo",
     ("cf_remove_one", "undo"): "conditional_formatting_remove by rule_index clears the conditional format entry on undo",
     ("cf_remove_all", "undo"): "conditional_formatting_remove clear-all records no undo step",

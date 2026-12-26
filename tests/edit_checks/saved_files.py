@@ -230,7 +230,7 @@ def _check_docx_color_attr(
     problems: list[str],
 ) -> None:
     theme_name = attrib.get(f"{{{_W_NS}}}{theme_attr}")
-    if not theme_name:
+    if not theme_name or theme_name == "none" or not palette:
         return
     plain_hex = attrib.get(f"{{{_W_NS}}}{val_attr}")
     actual_rgb = _parse_hex_rgb(plain_hex)
@@ -264,7 +264,7 @@ def _check_docx_parts(parsed: dict[str, ET.Element], problems: list[str]) -> Non
     for part_name, root in parsed.items():
         if not part_name.startswith("word/") or part_name.lower().endswith(".rels"):
             continue
-        seen_ids: dict[str, set[str]] = {"bookmarkStart": set(), "comment": set(), "footnote": set()}
+        seen_ids: dict[str, set[str]] = {kind: set() for kind in _DUPLICATE_ID_TAGS.values()}
         for elem in root.iter():
             tag = elem.tag
             if tag == w_color_tag:

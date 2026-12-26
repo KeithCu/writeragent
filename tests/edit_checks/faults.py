@@ -17,7 +17,7 @@ from plugin.doc.compound_undo import UndoLock
 from plugin.framework.uno_context import enum_has_more, uno_any
 from tests.edit_checks.core import PlantedFault
 from tests.edit_checks.writer import Allowed, REFUSED_CALL, REPLACE_WORD, SET_TABLE_CELL, WriterSnap
-from tests.writer.doc_builders import body_elements, body_paragraphs
+from tests.writer.doc_builders import body_elements, body_paragraphs, find_first
 
 _EDITED_WORD_RE = re.compile(r"([A-Za-z]{4,})Edited\d{3}")
 _PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
@@ -544,27 +544,17 @@ SNAPSHOT_PROPERTY_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
 )
 
 
-def _select_body_phrase(doc: Any, phrase: str) -> Any:
-    text = doc.getText()
-    for para in body_paragraphs(text):
-        pos = para.getString().find(phrase)
-        if pos >= 0:
-            cur = text.createTextCursorByRange(para.getStart())
-            if pos:
-                cur.goRight(pos, False)
-            cur.goRight(len(phrase), True)
-            return cur
-    raise AssertionError(f"phrase {phrase!r} not found in body")
-
-
+# Kept outside PLANTED_FAULTS while WA-THEME-COLORS is open: a PlantedFault runs after the real
+# tool, whose clean baseline fails until style_format_text clears CharColorTheme.
 def clean_writer_char_color_clears_theme(doc: Any, word: str, rgb: int) -> None:
     """Set ``CharColor`` on *word* and clear ``CharColorTheme`` inside one undo step."""
     um = doc.getUndoManager()
     um.enterUndoContext("Set text color")
     try:
-        cur = _select_body_phrase(doc, word)
-        cur.setPropertyToDefault("CharColorTheme")
-        cur.setPropertyValue("CharColor", rgb)
+        found = find_first(doc, word)
+        assert found is not None, f"phrase {word!r} not found in document"
+        found.setPropertyToDefault("CharColorTheme")
+        found.setPropertyValue("CharColor", rgb)
     finally:
         um.leaveUndoContext()
 
@@ -574,7 +564,8 @@ def fault_writer_char_color_leaves_theme(doc: Any, word: str, rgb: int) -> None:
     um = doc.getUndoManager()
     um.enterUndoContext("Set text color")
     try:
-        cur = _select_body_phrase(doc, word)
-        cur.setPropertyValue("CharColor", rgb)
+        found = find_first(doc, word)
+        assert found is not None, f"phrase {word!r} not found in document"
+        found.setPropertyValue("CharColor", rgb)
     finally:
         um.leaveUndoContext()

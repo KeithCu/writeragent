@@ -48,7 +48,12 @@ from plugin.tests.testing_utils import (
 )
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
-from tests.writer.roundtrip import differences as roundtrip_differences
+from tests.writer.roundtrip import (
+    ACCENT2_RGB,
+    THEME_ACCENT2,
+    complex_color_theme,
+    differences as roundtrip_differences,
+)
 
 ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
@@ -239,9 +244,6 @@ _RUN_PROPS = (
     "CharUnderline",
     "CharStrikeout",
 )
-# LibreOffice model::ThemeColorType::Accent2 = 5 (#0369A3 in the default LibreOffice theme).
-_THEME_ACCENT2 = 5
-_ACCENT2_RGB = 0x0369A3
 _NON_TEXT_TYPES = frozenset({"GroupShape", "TableShape", "GraphicObjectShape", "OLE2Shape", "ChartShape"})
 # Master header/footer/date/slide-number placeholders reflect the currently active slide's text
 # whenever the active slide changes, so their dynamic text is omitted from master snapshots.
@@ -292,10 +294,6 @@ def _get_prop(obj: Any, name: str) -> Any:
         return _plain(obj.getPropertyValue(name))
     except UnknownPropertyException:
         return None
-
-
-def _complex_color_theme(cc: Any) -> int:
-    return int(cc.getThemeColorType()) if cc is not None else -1
 
 
 def _norm_fill(
@@ -350,10 +348,9 @@ def _read_background(bg: Any) -> dict[str, Any] | None:
     if bg is None:
         return None
     vals = [_get_prop(bg, name) for name in _BG_FILL_PROPS]
-    try:
-        bg_theme = _complex_color_theme(bg.getPropertyValue("FillComplexColor"))
-    except UnknownPropertyException:
-        bg_theme = -1
+    # FillComplexColor is part of FILL_PROPERTIES (include/svx/unoshprp.hxx:306) on both slide
+    # backgrounds (sd/source/ui/unoidl/unopback.cxx:41) and masters (sd/source/core/stlsheet.cxx:102).
+    bg_theme = complex_color_theme(bg.getPropertyValue("FillComplexColor"))
     return _norm_fill(*vals, color_theme=bg_theme)
 
 
@@ -507,14 +504,14 @@ def _build_shape_dict(
         _plain(prop_map["FillGradientName"]),
         _plain(prop_map["FillHatchName"]),
         _plain(prop_map["FillBitmapName"]),
-        color_theme=_complex_color_theme(prop_map["FillComplexColor"]),
+        color_theme=complex_color_theme(prop_map["FillComplexColor"]),
     )
     outline = _norm_outline(
         _plain(prop_map["LineStyle"]),
         _plain(prop_map["LineColor"]),
         _plain(prop_map["LineWidth"]),
         _plain(prop_map["LineTransparence"]),
-        color_theme=_complex_color_theme(prop_map["LineComplexColor"]),
+        color_theme=complex_color_theme(prop_map["LineComplexColor"]),
     )
     placeholder: tuple[str, bool] | None = None
     if full_type.startswith("com.sun.star.presentation."):
@@ -1493,8 +1490,8 @@ def _add_connected_boxes_and_group(
     box_a.Name = box_names[0]
     box_a.setString(box_texts[0])
     # Keep the new rectangle's default Accent 1 theme fill and line, and give its text Accent 2.
-    box_a.setPropertyValue("CharColor", _ACCENT2_RGB)
-    box_a.setPropertyValue("CharColorTheme", _THEME_ACCENT2)
+    box_a.setPropertyValue("CharColor", ACCENT2_RGB)
+    box_a.setPropertyValue("CharColorTheme", THEME_ACCENT2)
 
     box_b = doc.createInstance("com.sun.star.drawing.RectangleShape")
     page.add(box_b)

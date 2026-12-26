@@ -117,6 +117,19 @@ class RecordedOutcomeError(RoundtripMismatchError):
         self.failed = failed
 
 
+# LibreOffice model::ThemeColorType indices and default LibreOffice theme RGB values.
+THEME_DARK1 = 0
+THEME_ACCENT1 = 4
+THEME_ACCENT2 = 5
+ACCENT1_RGB = 0x18A303
+ACCENT2_RGB = 0x0369A3
+
+
+def complex_color_theme(cc: Any) -> int:
+    """Return the theme color slot index (0..11) from an ``XComplexColor``, or ``-1`` when unthemed."""
+    return int(cc.getThemeColorType()) if cc is not None else -1
+
+
 _CHAR = (
     "CharStyleName",
     "CharWeight",
@@ -1058,8 +1071,7 @@ def shape_entry(shp: Any) -> dict[str, Any]:
         for p, v in zip(present, shp.getPropertyValues(present)):
             sprops[p] = _plain(v)
     if info.hasPropertyByName("LineComplexColor"):
-        lcc = shp.getPropertyValue("LineComplexColor")
-        sprops["LineColorTheme"] = int(lcc.getThemeColorType()) if lcc is not None else -1
+        sprops["LineColorTheme"] = complex_color_theme(shp.getPropertyValue("LineComplexColor"))
     else:
         sprops["LineColorTheme"] = None
     return {

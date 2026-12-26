@@ -35,7 +35,15 @@ from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.testing_utils import reset_native_doc
 from tests.writer.doc_builders import reloaded_as
-from tests.writer.roundtrip import differences as roundtrip_differences
+from tests.writer.roundtrip import (
+    ACCENT1_RGB,
+    ACCENT2_RGB,
+    THEME_ACCENT1,
+    THEME_ACCENT2,
+    THEME_DARK1,
+    complex_color_theme,
+    differences as roundtrip_differences,
+)
 
 CalcSnap = dict[str, Any]
 
@@ -64,12 +72,6 @@ _LOOK_BATCH = (
     "CellProtection",
     "NumberFormat",
 )
-# LibreOffice model::ThemeColorType indices and default LibreOffice theme RGB values.
-_THEME_DARK1 = 0
-_THEME_ACCENT1 = 4
-_THEME_ACCENT2 = 5
-_ACCENT1_RGB = 0x18A303
-_ACCENT2_RGB = 0x0369A3
 # Sheet-qualified or bare A1 refs, including a whole A1:B2 range as one token.
 _SHEET_PREFIX_RE = r"\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\s*[.!]"
 _A1_REF_RE = r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}"
@@ -184,10 +186,6 @@ def _protection_tuple(prot: Any) -> tuple[bool, bool, bool, bool]:
     return (bool(prot.IsLocked), bool(prot.IsFormulaHidden), bool(prot.IsHidden), bool(prot.IsPrintHidden))
 
 
-def _complex_color_theme(cc: Any) -> int:
-    return int(cc.getThemeColorType()) if cc is not None else -1
-
-
 def _make_theme_complex_colors(doc: Any, sheet: Any, theme_ids: Sequence[int]) -> dict[int, Any]:
     """Borrow ``XComplexColor`` instances for *theme_ids* from a temporary rectangle on *sheet*."""
     draw_page = sheet.getDrawPage()
@@ -204,15 +202,15 @@ def _make_theme_complex_colors(doc: Any, sheet: Any, theme_ids: Sequence[int]) -
 
 
 def _cell_look(doc: Any, cell: Any, format_cache: dict[int, str]) -> dict[str, Any]:
-    raw = cell.getPropertyValues(_LOOK_BATCH)
-    look = {name: _enum_value(val) for name, val in zip(_LOOK_PROPS, raw)}
+    vals = dict(zip(_LOOK_BATCH, cell.getPropertyValues(_LOOK_BATCH)))
+    look = {name: _enum_value(vals[name]) for name in _LOOK_PROPS}
     if look["CellStyle"] == "":
         look["CellStyle"] = "Default"
-    look["CharColorTheme"] = _complex_color_theme(raw[-5])
-    look["CellBackColorTheme"] = _complex_color_theme(raw[-4])
-    look["borders"] = _border_tuple(raw[-3])
-    look["protection"] = _protection_tuple(raw[-2])
-    look["number_format"] = _format_string(doc, int(raw[-1]), format_cache)
+    look["CharColorTheme"] = complex_color_theme(vals["CharComplexColor"])
+    look["CellBackColorTheme"] = complex_color_theme(vals["CellBackgroundComplexColor"])
+    look["borders"] = _border_tuple(vals["TableBorder2"])
+    look["protection"] = _protection_tuple(vals["CellProtection"])
+    look["number_format"] = _format_string(doc, int(vals["NumberFormat"]), format_cache)
     return look
 
 
@@ -361,9 +359,9 @@ def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
                     rule["style_look"] = {
                         "CharWeight": float(st.getPropertyValue("CharWeight")),
                         "CharColor": int(st.getPropertyValue("CharColor")),
-                        "CharColorTheme": _complex_color_theme(st.getPropertyValue("CharComplexColor")),
+                        "CharColorTheme": complex_color_theme(st.getPropertyValue("CharComplexColor")),
                         "CellBackColor": int(st.getPropertyValue("CellBackColor")),
-                        "CellBackColorTheme": _complex_color_theme(st.getPropertyValue("CellBackgroundComplexColor")),
+                        "CellBackColorTheme": complex_color_theme(st.getPropertyValue("CellBackgroundComplexColor")),
                         "IsCellBackgroundTransparent": bool(st.getPropertyValue("IsCellBackgroundTransparent")),
                     }
             elif rule["type"] == 1:
@@ -1554,16 +1552,18 @@ def _learn_export_maps(open_snap: CalcSnap, saved_snap: CalcSnap) -> tuple[dict[
                             look_conflict.add(key)
                         else:
                             look_maps[key] = saved_rule.get("style")
+                    # Conditional-format <dxf> styles in .xlsx omit an inherited Default-style
+                    # font theme, so a reloaded style carries CharColorTheme=-1 instead of 0.
                     open_sl = open_rule.get("style_look")
                     saved_sl = saved_rule.get("style_look")
-                    if isinstance(open_sl, dict) and isinstance(saved_sl, dict):
-                        for field, open_val in open_sl.items():
-                            saved_val = saved_sl.get(field)
-                            sl_key = (f"cf_style_look.{field}", open_val)
-                            if sl_key in look_maps and look_maps[sl_key] != saved_val:
-                                look_conflict.add(sl_key)
-                            else:
-                                look_maps[sl_key] = saved_val
+                    if isinstance(open_sl, dict) and isinstance(saved_sl, dict) and "CharColorTheme" in open_sl:
+                        open_val = open_sl["CharColorTheme"]
+                        saved_val = saved_sl.get("CharColorTheme")
+                        sl_key = ("cf_style_look.CharColorTheme", open_val)
+                        if sl_key in look_maps and look_maps[sl_key] != saved_val:
+                            look_conflict.add(sl_key)
+                        else:
+                            look_maps[sl_key] = saved_val
     for key in look_conflict:
         look_maps.pop(key, None)
     for key in op_conflict:
@@ -1592,11 +1592,10 @@ def _align_open_to_saved(snap: CalcSnap, look_maps: dict[tuple[str, Any], Any], 
                 if mapped is not None:
                     rule["style"] = mapped
                 sl = rule.get("style_look")
-                if isinstance(sl, dict):
-                    for field, value in list(sl.items()):
-                        sl_mapped = look_maps.get((f"cf_style_look.{field}", value))
-                        if sl_mapped is not None:
-                            sl[field] = sl_mapped
+                if isinstance(sl, dict) and "CharColorTheme" in sl:
+                    sl_mapped = look_maps.get(("cf_style_look.CharColorTheme", sl["CharColorTheme"]))
+                    if sl_mapped is not None:
+                        sl["CharColorTheme"] = sl_mapped
     return aligned
 
 
@@ -1788,7 +1787,7 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
                 ol1, sl1 = c1.get("look", {}), sc1.get("look", {})
                 if (
                     ol1.get("CharColorTheme") == -1
-                    and sl1.get("CharColorTheme") == _THEME_DARK1
+                    and sl1.get("CharColorTheme") == THEME_DARK1
                     and sl1.get("CharColor") == ol1.get("CharColor")
                 ):
                     sl1["CharColorTheme"] = -1
@@ -1886,19 +1885,20 @@ def build_basic_document(ctx: Any, doc: Any) -> None:
     sales.getCellRangeByName("C2").setPropertyValue("IsCellBackgroundTransparent", False)
     sales.getCellRangeByName("D2").setPropertyValue("CellStyle", "Result")
 
-    # Excel workbooks give the Default cell style theme color 1 (Dark1 = 0 in LO's ThemeColorType);
-    # also give one cell a theme font color (Accent 1) and one cell a theme fill (Accent 2).
-    theme_ccs = _make_theme_complex_colors(doc, sales, (_THEME_DARK1, _THEME_ACCENT1, _THEME_ACCENT2))
+    # Excel workbooks give the Default cell style black RGB + theme color 1 (Dark1 = 0 in LO's
+    # ThemeColorType); also give one cell a theme font color (Accent 1) and one a theme fill (Accent 2).
+    theme_ccs = _make_theme_complex_colors(doc, sales, (THEME_DARK1, THEME_ACCENT1, THEME_ACCENT2))
     default_style = doc.getStyleFamilies().getByName("CellStyles").getByName("Default")
-    default_style.setPropertyValue("CharComplexColor", theme_ccs[_THEME_DARK1])
+    default_style.setPropertyValue("CharColor", 0x000000)
+    default_style.setPropertyValue("CharComplexColor", theme_ccs[THEME_DARK1])
 
     themed_fg = sales.getCellRangeByName("B1")
-    themed_fg.setPropertyValue("CharColor", _ACCENT1_RGB)
-    themed_fg.setPropertyValue("CharComplexColor", theme_ccs[_THEME_ACCENT1])
+    themed_fg.setPropertyValue("CharColor", ACCENT1_RGB)
+    themed_fg.setPropertyValue("CharComplexColor", theme_ccs[THEME_ACCENT1])
 
     themed_bg = sales.getCellRangeByName("C1")
-    themed_bg.setPropertyValue("CellBackColor", _ACCENT2_RGB)
-    themed_bg.setPropertyValue("CellBackgroundComplexColor", theme_ccs[_THEME_ACCENT2])
+    themed_bg.setPropertyValue("CellBackColor", ACCENT2_RGB)
+    themed_bg.setPropertyValue("CellBackgroundComplexColor", theme_ccs[THEME_ACCENT2])
     themed_bg.setPropertyValue("IsCellBackgroundTransparent", False)
     sales.getColumns().getByIndex(0).Width = 4000
     sales.getRows().getByIndex(9).IsVisible = False
@@ -2672,8 +2672,8 @@ def sample_calc_snapshot() -> CalcSnap:
             "CharWeight": 100.0,
             "CharPosture": "NONE",
             "CharUnderline": 0,
-            "CharColor": -1,
-            "CharColorTheme": _THEME_DARK1,
+            "CharColor": 0,
+            "CharColorTheme": THEME_DARK1,
             "CellBackColor": -1,
             "CellBackColorTheme": -1,
             "IsCellBackgroundTransparent": True,
@@ -2733,14 +2733,14 @@ def sample_calc_snapshot() -> CalcSnap:
         "A1:I6",
         {
             "A1": cell("Item", "Item", "Item", cell_type="TEXT", CharWeight=150.0),
-            "B1": cell("Qty", "Qty", "Qty", cell_type="TEXT", CharColor=_ACCENT1_RGB, CharColorTheme=_THEME_ACCENT1),
+            "B1": cell("Qty", "Qty", "Qty", cell_type="TEXT", CharColor=ACCENT1_RGB, CharColorTheme=THEME_ACCENT1),
             "C1": cell(
                 "Price",
                 "Price",
                 "Price",
                 cell_type="TEXT",
-                CellBackColor=_ACCENT2_RGB,
-                CellBackColorTheme=_THEME_ACCENT2,
+                CellBackColor=ACCENT2_RGB,
+                CellBackColorTheme=THEME_ACCENT2,
                 IsCellBackgroundTransparent=False,
             ),
             "D1": cell("Total", "Total", "Total", cell_type="TEXT"),

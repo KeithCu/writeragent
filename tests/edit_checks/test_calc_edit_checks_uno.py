@@ -50,7 +50,7 @@ from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, chec
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
-# Every starter action plus 10 representative extra actions run .ods/.xlsx save/reopen in CI to
+# Every starter action plus 13 representative extra actions run .ods/.xlsx save/reopen in CI to
 # stay under two minutes; the remaining 61 extra actions (including cell_comment_delete,
 # conditional_formatting_remove, evaluate_formula, named_range_create_from_titles, named_range_delete,
 # pivot_table_delete, pivot_table_refresh, sheet_protect, and sheet_switch) leave save checks to
@@ -99,6 +99,10 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("set_themed_font_color", "save"): ("[.xlsx] by_sheet.Sales.cells.B1.look.CharColor:",),
     ("set_themed_fill_color", "landed"): ("edit did not land for args=",),
     ("set_themed_fill_color", "save"): ("[.xlsx] by_sheet.Sales.cells.C1.look.CellBackColor:",),
+    ("set_themed_range_color", "landed"): ("edit did not land for args=",),
+    ("set_themed_range_color", "save"): tuple(
+        f"[.xlsx] by_sheet.Sales.cells.{addr}.look.CharColor:" for addr in ("C3", "D3", "C4", "D4")
+    ),
     ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_all", "undo"): ("undo list is empty after edit",),

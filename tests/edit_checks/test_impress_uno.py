@@ -60,6 +60,7 @@ from tests.edit_checks.impress_faults import (
     clean_impress_char_color_clears_theme,
     fault_impress_char_color_leaves_theme,
 )
+from tests.writer.roundtrip import THEME_ACCENT1, THEME_ACCENT2
 
 _SEED = 7
 
@@ -252,9 +253,9 @@ def _assert_basic_impress_snapshot(snap: ImpressSnap) -> None:
     assert s3["name"] == "Diagram"
     assert s3["visible"] is False
     box_a = s3["shapes"][0]
-    assert box_a["fill"]["theme"] == 4
-    assert box_a["outline"]["theme"] == 4
-    assert dict(box_a["text"][0]["runs"][0][1])["CharColorTheme"] == 5
+    assert box_a["fill"]["theme"] == THEME_ACCENT1
+    assert box_a["outline"]["theme"] == THEME_ACCENT1
+    assert dict(box_a["text"][0]["runs"][0][1])["CharColorTheme"] == THEME_ACCENT2
     assert s3["shapes"][2]["connector"] == {"start": (0,), "end": (1,)}
     assert len(s3["shapes"][3]["children"]) == 2
 
