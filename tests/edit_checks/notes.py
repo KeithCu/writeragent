@@ -13,8 +13,11 @@ from typing import Any
 from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call
 from tests.edit_checks.writer_helpers import (
     comparable_block,
+    expected_footnote_runs,
     list_delta,
+    paragraph_gained_field,
     same_except,
+    same_paragraph,
     select_phrase,
     token,
     unique_word_candidates,
@@ -28,7 +31,7 @@ FIXTURE_KEYS: dict[str, str] = {
 }
 LEFT_OUT: dict[str, str] = {
     "field_update_all": (
-        "fields recompute as soon as their source changes, so refreshing them changes nothing that can be checked"
+        "the snapshot drops the shown value of count fields (writer._DYNAMIC_FIELDS), so a refresh cannot be seen"
     ),
     "mail_merge_insert_field": "needs a data source registered in the LibreOffice profile",
 }
@@ -57,7 +60,14 @@ def _notes_of(view: WriterSnap, note_type: str) -> list[tuple[str, str]]:
 # --- footnote_insert, footnote_edit, footnote_delete, footnote_update_settings
 
 
-def _make_insert_note(note_type: str, *, at_caret: bool = False, with_label: bool = False) -> _Maker:
+def _body_is(before: WriterSnap, after: WriterSnap, expected: dict[int, dict[str, Any]]) -> bool:
+    """True when *after*'s body is *before*'s with the *expected* paragraphs in place of those indexes."""
+    return len(before["body"]) == len(after["body"]) and all(
+        same_paragraph(expected.get(i, block), after["body"][i]) for i, block in enumerate(before["body"])
+    )
+
+
+def make_insert_note(note_type: str, *, at_caret: bool = False, with_label: bool = False) -> _Maker:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         candidates = unique_word_candidates(view)
         if not candidates:
@@ -78,14 +88,24 @@ def _make_insert_note(note_type: str, *, at_caret: bool = False, with_label: boo
             removed, added = list_delta(_notes_of(before, note_type), _notes_of(after, note_type))
             if removed or added != [(label, text)]:
                 return False
-            para = after["body"][idx]
-            return "cells" not in para and para["text"] == before["body"][idx]["text"].replace(
-                word, f"{word}\x00fn\x00", 1
-            )
+            para = before["body"][idx]
+            runs = expected_footnote_runs(para["runs"], word, text)
+            if runs is None:
+                return False
+            expected = {**para, "text": para["text"].replace(word, f"{word}\x00fn\x00", 1), "runs": runs}
+            return _body_is(before, after, {idx: expected})
 
         return Call(args=args, allowed=Allowed(replaced=1, parts=frozenset({"notes"})), landed=landed)
 
     return make
+
+
+def _note_paragraph(view: WriterSnap, text: str) -> int | None:
+    """Index of the body paragraph holding the mark of the note with *text*."""
+    for idx, block in enumerate(view["body"]):
+        if "cells" not in block and ("Footnote", text) in block["runs"]:
+            return idx
+    return None
 
 
 def _make_edit_note(note_type: str, what: str) -> _Maker:
@@ -96,19 +116,24 @@ def _make_edit_note(note_type: str, what: str) -> _Maker:
         if not notes:
             return None
         index = len(notes) - 1
-        label, text = notes[index]
+        label, old_text = notes[index]
+        idx = _note_paragraph(view, old_text)
+        if idx is None:
+            return None
         args: dict[str, Any] = {"note": note_type, "index": index}
+        text = old_text
         if what == "text":
             text = f"{rng.choice(_ONE_LINE_TEXTS)} {token(rng, 'Ed')}"
             args["text"] = text
         else:
             label = rng.choice(_LABELS)
             args["label"] = label
-        expected = [*notes[:index], (label, text)]
+        expected_notes = [*notes[:index], (label, text)]
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            body_texts = [[b["text"] for b in snap["body"] if "cells" not in b] for snap in (before, after)]
-            return _notes_of(after, note_type) == expected and body_texts[0] == body_texts[1]
+            para = before["body"][idx]
+            runs = [("Footnote", text) if run == ("Footnote", old_text) else run for run in para["runs"]]
+            return _notes_of(after, note_type) == expected_notes and _body_is(before, after, {idx: {**para, "runs": runs}})
 
         # The note's mark in the body records the note's text, so that one paragraph changes with it.
         return Call(args=args, allowed=Allowed(replaced=1, parts=frozenset({"notes"})), landed=landed)
@@ -122,12 +147,19 @@ def _make_delete_note(note_type: str) -> _Maker:
         if not notes:
             return None
         index = len(notes) - 1
-
-        def markers(snap: WriterSnap) -> int:
-            return sum(block["text"].count("\x00fn\x00") for block in snap["body"] if "cells" not in block)
+        mark = ("Footnote", notes[index][1])
+        idx = _note_paragraph(view, mark[1])
+        if idx is None:
+            return None
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            return _notes_of(after, note_type) == notes[:index] and markers(after) == markers(before) - 1
+            para = before["body"][idx]
+            expected = {
+                **para,
+                "text": para["text"].replace("\x00fn\x00", "", 1),
+                "runs": [run for run in para["runs"] if run != mark],
+            }
+            return _notes_of(after, note_type) == notes[:index] and _body_is(before, after, {idx: expected})
 
         return Call(
             args={"note": note_type, "index": index},
@@ -190,26 +222,48 @@ def _count_field_runs(view: WriterSnap) -> int:
     return total
 
 
-def _position_target(view: WriterSnap, rng: random.Random) -> tuple[dict[str, Any], bool] | None:
-    """Draw ``beginning``, ``end`` or ``selection``, placing the caret for the last one."""
+def _position_target(view: WriterSnap, rng: random.Random) -> tuple[dict[str, Any], int, int] | None:
+    """Draw ``beginning``, ``end`` or ``selection``, placing the caret for the last one.
+
+    Returns the tool arguments and the ``(body index, text offset)`` the insert goes to.
+    """
     target = rng.choice(("beginning", "end", "selection"))
-    if target == "selection":
-        words = unique_word_candidates(view)
-        if not words or not select_phrase(view, rng.choice(words)[1], caret=True, after=True):
-            return None
-    return {"target": target}, target != "selection"
+    body = view["body"]
+    if target == "beginning":
+        return {"target": target}, 0, 0
+    if target == "end":
+        return {"target": target}, len(body) - 1, len(body[-1].get("text", ""))
+    words = unique_word_candidates(view)
+    if not words:
+        return None
+    idx, word = rng.choice(words)
+    if not select_phrase(view, word, caret=True, after=True):
+        return None
+    return {"target": target}, idx, body[idx]["text"].index(word) + len(word)
+
+
+def _one_field_at(
+    before: WriterSnap, after: WriterSnap, service: str, idx: int, at: int, replaced: int = 0
+) -> bool:
+    """True when only paragraph *idx* changed, by gaining one *service* field at *at*."""
+    return (
+        len(before["body"]) == len(after["body"])
+        and paragraph_gained_field(before["body"][idx], after["body"][idx], service, at=at, replaced=replaced)
+        and all(same_paragraph(block, after["body"][i]) for i, block in enumerate(before["body"]) if i != idx)
+    )
 
 
 def _make_insert_field(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     drawn = _position_target(view, rng)
     if drawn is None:
         return None
-    args = {"field": rng.choice(_FIELD_TYPES), **drawn[0]}
+    target, idx, at = drawn
+    field = rng.choice(_FIELD_TYPES)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return _count_field_runs(after) == _count_field_runs(before) + 1
+        return _one_field_at(before, after, field, idx, at)
 
-    return Call(args=args, allowed=Allowed(replaced=1), landed=landed)
+    return Call(args={"field": field, **target}, allowed=Allowed(replaced=1), landed=landed)
 
 
 def _make_field_over_text(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -217,17 +271,14 @@ def _make_field_over_text(view: WriterSnap, rng: random.Random) -> Call[WriterSn
     if not candidates:
         return None
     idx, word = rng.choice(candidates)
+    field = rng.choice(_FIELD_TYPES)
+    at = view["body"][idx]["text"].index(word)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        para = after["body"][idx]
-        return (
-            _count_field_runs(after) == _count_field_runs(before) + 1
-            and "cells" not in para
-            and word not in para["text"]
-        )
+        return _one_field_at(before, after, field, idx, at, len(word))
 
     return Call(
-        args={"field": rng.choice(_FIELD_TYPES), "target": "search", "old_content": word},
+        args={"field": field, "target": "search", "old_content": word},
         allowed=Allowed(replaced=1),
         landed=landed,
     )
@@ -275,9 +326,19 @@ def _index_rows(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
     ]
 
 
+def _contents_lists(view: WriterSnap) -> int:
+    return sum(1 for kind, _title in view["parts"]["index_list"] if kind == "toc")
+
+
+def _only_contents_rows(view: WriterSnap) -> list[tuple[int, dict[str, Any]]]:
+    """Rows of the document's contents list. With two lists the tools need an ``index`` argument, so none."""
+    return _index_rows(view) if _contents_lists(view) == 1 else []
+
+
 def _make_create_index(kind: str, *, over_text: bool = False) -> _Maker:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        args: dict[str, Any] = {"kind": kind, "title": f"Index {token(rng, 'Ix')}"}
+        title = f"Index {token(rng, 'Ix')}"
+        args: dict[str, Any] = {"kind": kind, "title": title}
         removed_word = ""
         if over_text:
             candidates = [
@@ -294,15 +355,17 @@ def _make_create_index(kind: str, *, over_text: bool = False) -> _Maker:
             args.update(drawn[0])
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
+            removed, added = list_delta(before["parts"]["index_list"], after["parts"]["index_list"])
             return (
-                after["parts"]["indexes"] == before["parts"]["indexes"] + 1
+                not removed
+                and added == [(kind, title)]
                 and _plain_text_outside_index(after) == _plain_text_outside_index(before).replace(removed_word, "", 1)
             )
 
         return Call(
             args=args,
             allowed=Allowed(
-                replaced=1, added=60, parts=frozenset({"indexes", "sections", "section_names"})
+                replaced=1, added=60, parts=frozenset({"indexes", "index_list", "sections", "section_names"})
             ),
             landed=landed,
         )
@@ -314,13 +377,17 @@ def _make_add_mark(kind: str) -> _Maker:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         mark = f"{rng.choice(_ONE_LINE_TEXTS)} {token(rng, 'Mk')}"
         args: dict[str, Any] = {"kind": kind, "text": mark}
+        idx, at = 0, 0
         if kind == "bibliography":
-            args.update(target=rng.choice(("beginning", "end")), author="Ada", title="On Testing", year=1999)
+            target = rng.choice(("beginning", "end"))
+            if target == "end":
+                idx, at = len(view["body"]) - 1, len(view["body"][-1].get("text", ""))
+            args.update(target=target, author="Ada", title="On Testing", year=1999)
         else:
             candidates = unique_word_candidates(view)
             if not candidates:
                 return None
-            _idx, word = rng.choice(candidates)
+            idx, word = rng.choice(candidates)
             if kind == "alphabetical":
                 args.update(target="search", old_content=word, primary_key=rng.choice(("", "Keys")))
             elif select_phrase(view, word):
@@ -330,9 +397,14 @@ def _make_add_mark(kind: str) -> _Maker:
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if kind == "bibliography":
-                return _count_field_runs(after) == _count_field_runs(before) + 1
+                return _one_field_at(before, after, "Bibliography", idx, at)
             removed, added = list_delta(before["parts"]["index_marks"], after["parts"]["index_marks"])
-            return not removed and len(added) == 1
+            text = before["body"][idx]["text"]
+            return (
+                not removed
+                and added == [(idx, text, mark)]
+                and _body_is(before, after, {})
+            )
 
         return Call(
             args=args,
@@ -344,6 +416,8 @@ def _make_add_mark(kind: str) -> _Maker:
 
 
 def _make_update_indexes(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    if not _contents_lists(view):
+        return None
     rows = _index_rows(view)
     titles = {row["text"].split("\t")[0] for _idx, row in rows}
     missing = [
@@ -372,7 +446,7 @@ def _rows_changed(before: WriterSnap, after: WriterSnap) -> tuple[list[str], lis
 
 def _make_insert_toc_entry(position: str) -> _Maker:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        rows = _index_rows(view)
+        rows = _only_contents_rows(view)
         if not rows:
             return None
         title = f"{rng.choice(_ONE_LINE_TEXTS)} {token(rng, 'Row')}"
@@ -402,7 +476,7 @@ def _make_insert_toc_entry(position: str) -> _Maker:
 
 
 def _make_refresh_toc_text(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    rows = _index_rows(view)
+    rows = _only_contents_rows(view)
     if not rows:
         return None
     idx, row = rng.choice(rows)
@@ -426,7 +500,7 @@ def _make_refresh_toc_link(view: WriterSnap, rng: random.Random) -> Call[WriterS
     # The tool retargets only an outline link.
     rows = [
         (idx, row)
-        for idx, row in _index_rows(view)
+        for idx, row in _only_contents_rows(view)
         if len(_row_links(row)) == 1 and next(iter(_row_links(row))).endswith("|outline")
     ]
     headings = [
@@ -439,6 +513,8 @@ def _make_refresh_toc_link(view: WriterSnap, rng: random.Random) -> Call[WriterS
     idx, row = rng.choice(rows)
     title = row["text"].split("\t")[0]
     others = [url for heading in headings if (url := f"#{heading}|outline") not in _row_links(row)]
+    if not others:
+        return None
     url = rng.choice(others)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -453,7 +529,7 @@ def _make_refresh_toc_link(view: WriterSnap, rng: random.Random) -> Call[WriterS
 
 
 def _make_delete_toc_entry(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    rows = _index_rows(view)
+    rows = _only_contents_rows(view)
     if not rows:
         return None
     _idx, row = rng.choice(rows)
@@ -467,6 +543,8 @@ def _make_delete_toc_entry(view: WriterSnap, rng: random.Random) -> Call[WriterS
 # --- bookmark_create, bookmark_rename, bookmark_delete, bookmark_cleanup ------
 
 _BOOKMARK_PARTS = frozenset({"bookmarks"})
+# The bookmark basic_document carries.
+_FIXTURE_BOOKMARKS = frozenset({"MarkerAnchor"})
 
 
 def _draw_bookmark_name(rng: random.Random) -> str:
@@ -493,11 +571,17 @@ def _make_create_bookmark(*, spanning: bool) -> _Maker:
     return make
 
 
-def _make_rename_bookmark(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+def _bookmark_to_change(view: WriterSnap) -> str | None:
+    """A bookmark an earlier edit made if there is one, else the fixture's own."""
     names = sorted(view["parts"]["bookmarks"])
-    if not names:
+    made = [name for name in names if name not in _FIXTURE_BOOKMARKS]
+    return (made or names)[-1] if names else None
+
+
+def _make_rename_bookmark(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    old = _bookmark_to_change(view)
+    if old is None:
         return None
-    old = names[-1]
     new = _draw_bookmark_name(rng)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -509,10 +593,9 @@ def _make_rename_bookmark(view: WriterSnap, rng: random.Random) -> Call[WriterSn
 
 
 def _make_delete_bookmark(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    names = sorted(view["parts"]["bookmarks"])
-    if not names:
+    name = _bookmark_to_change(view)
+    if name is None:
         return None
-    name = names[-1]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         return after["parts"]["bookmarks"] == {k: v for k, v in before["parts"]["bookmarks"].items() if k != name}
@@ -531,14 +614,18 @@ def _make_cleanup_bookmarks(view: WriterSnap, rng: random.Random) -> Call[Writer
     return Call(args={}, allowed=Allowed(parts=_BOOKMARK_PARTS), landed=landed)
 
 
+def _article(word: str) -> str:
+    return "an" if word[0] in "aio" else "a"
+
+
 _INDEX_KINDS = ("toc", "alphabetical", "user", "illustration", "table", "object", "bibliography")
 
 NOTE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
-    Action("add an endnote", "footnote_insert", "notes", _make_insert_note("endnote")),
-    Action("add a footnote at the caret", "footnote_insert", "notes", _make_insert_note("footnote", at_caret=True)),
-    Action("add an endnote at the caret", "footnote_insert", "notes", _make_insert_note("endnote", at_caret=True)),
-    Action("add a footnote with its own label", "footnote_insert", "notes", _make_insert_note("footnote", with_label=True)),
-    Action("add an endnote with its own label", "footnote_insert", "notes", _make_insert_note("endnote", with_label=True)),
+    Action("add an endnote", "footnote_insert", "notes", make_insert_note("endnote")),
+    Action("add a footnote at the caret", "footnote_insert", "notes", make_insert_note("footnote", at_caret=True)),
+    Action("add an endnote at the caret", "footnote_insert", "notes", make_insert_note("endnote", at_caret=True)),
+    Action("add a footnote with its own label", "footnote_insert", "notes", make_insert_note("footnote", with_label=True)),
+    Action("add an endnote with its own label", "footnote_insert", "notes", make_insert_note("endnote", with_label=True)),
     Action("edit a footnote's text", "footnote_edit", "notes", _make_edit_note("footnote", "text")),
     Action("edit an endnote's text", "footnote_edit", "notes", _make_edit_note("endnote", "text")),
     Action("give a footnote a label", "footnote_edit", "notes", _make_edit_note("footnote", "label")),
@@ -551,12 +638,12 @@ NOTE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("insert a field in place of text", "field_insert", "notes", _make_field_over_text),
     Action("delete a field", "field_delete", "notes", _make_delete_field),
     *[
-        Action(f"create a {kind} index", "index_create", "notes", _make_create_index(kind))
+        Action(f"create {_article(kind)} {kind} index", "index_create", "notes", _make_create_index(kind))
         for kind in _INDEX_KINDS
     ],
     Action("create an index in place of text", "index_create", "notes", _make_create_index("alphabetical", over_text=True)),
     *[
-        Action(f"add a {kind} index mark", "index_add_mark", "notes", _make_add_mark(kind))
+        Action(f"add {_article(kind)} {kind} index mark", "index_add_mark", "notes", _make_add_mark(kind))
         for kind in ("alphabetical", "user", "bibliography")
     ],
     Action("update the indexes", "index_update_all", "notes", _make_update_indexes),

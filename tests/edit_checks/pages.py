@@ -13,6 +13,7 @@ from typing import Any
 from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call
 from tests.edit_checks.writer_actions import REGION_TEXT_PROPS, make_change_region_word
 from tests.edit_checks.writer_helpers import (
+    columns_match,
     lines_html,
     plain_unique_paragraphs,
     same_except,
@@ -260,11 +261,13 @@ def _make_change_word_in_paired_region(view: WriterSnap, rng: random.Random) -> 
 _Change = tuple[dict[str, Any], dict[tuple[str, str], Any]]
 
 
-def _style_change(draw: Callable[[WriterSnap, random.Random], _Change | None]) -> _Maker:
+def _style_change(
+    draw: Callable[[WriterSnap, random.Random], _Change | None], *, ignore: frozenset[str] = frozenset()
+) -> _Maker:
     """Maker that sets the drawn properties of the first page style and requires only those to change.
 
     A snapshot part of ``page`` holds the layout, ``header`` and ``footer`` hold that region's
-    settings, and ``<part>.on`` is the on/off switch.
+    settings, and ``<part>.on`` is the on/off switch. The *ignore* properties may change too.
     """
 
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -297,7 +300,7 @@ def _style_change(draw: Callable[[WriterSnap, random.Random], _Change | None]) -
                 # Switching a region on or off brings its other settings with it.
                 if (part, "on") in expected:
                     continue
-                if not same_except(values(before, part), values(after, part), keys[part]):
+                if not same_except(values(before, part), values(after, part), keys[part] | ignore):
                     return False
             return True
 
@@ -342,17 +345,31 @@ def _draw_region_switch(on: bool) -> Callable[[WriterSnap, random.Random], _Chan
     return draw
 
 
-def _draw_sharing(view: WriterSnap, rng: random.Random) -> _Change:
-    switch = rng.choice(("header_is_shared", "footer_is_shared", "first_is_shared"))
-    if switch == "first_is_shared":
+def _regions_on(view: WriterSnap) -> list[str]:
+    """``header`` and ``footer`` where switched on; other settings of one that is off do nothing."""
+    return [kind for kind in ("header", "footer") if view["parts"][kind]["on"].get(_page_style(view))]
+
+
+def _draw_sharing(view: WriterSnap, rng: random.Random) -> _Change | None:
+    on = _regions_on(view)
+    switches = [f"{kind}_is_shared" for kind in on]
+    if len(on) == 2:
         # One switch, listed under both the header and the footer.
+        switches.append("first_is_shared")
+    if not switches:
+        return None
+    switch = rng.choice(switches)
+    if switch == "first_is_shared":
         return {switch: False}, {("header", "FirstIsShared"): False, ("footer", "FirstIsShared"): False}
     kind = switch.split("_")[0]
     return {switch: False}, {(kind, f"{kind.title()}IsShared"): False}
 
 
-def _draw_region_height(view: WriterSnap, rng: random.Random) -> _Change:
-    kind = rng.choice(("header", "footer"))
+def _draw_region_height(view: WriterSnap, rng: random.Random) -> _Change | None:
+    on = _regions_on(view)
+    if not on:
+        return None
+    kind = rng.choice(on)
     mm = rng.choice((8.0, 20.0, 60.0))
     return {f"{kind}_height_mm": mm}, {(kind, f"{kind.title()}Height"): _hmm(mm)}
 
@@ -371,35 +388,8 @@ def _draw_numbering(view: WriterSnap, rng: random.Random) -> _Change:
     return {"numbering_type": numbering}, {("page", "NumberingType"): numbering}
 
 
-# Properties a fill or a height setting moves along with the one asked for.
-_LINKED_PAGE_PROPS = ("FillStyle", "FillColor", "FillTransparence")
-
-
-def _make_background(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    call = _style_change(_draw_background)(view, rng)
-    if call is None:
-        return None
-    inner = call.landed
-    style = _page_style(view)
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        linked = {key: before["parts"]["page"]["styles"][style].get(key) for key in _LINKED_PAGE_PROPS}
-        aligned = {
-            **after,
-            "parts": {
-                **after["parts"],
-                "page": {
-                    **after["parts"]["page"],
-                    "styles": {
-                        **after["parts"]["page"]["styles"],
-                        style: {**after["parts"]["page"]["styles"][style], **linked},
-                    },
-                },
-            },
-        }
-        return inner(before, aligned)
-
-    return Call(args=call.args, allowed=call.allowed, landed=landed)
+# Properties a fill moves along with the colour asked for.
+_LINKED_PAGE_PROPS = frozenset({"FillStyle", "FillColor", "FillTransparence"})
 
 
 # --- page_set_columns ---------------------------------------------------------
@@ -413,7 +403,7 @@ def _make_page_columns(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         b_style = before["parts"]["page"]["styles"][style]
         a_style = after["parts"]["page"]["styles"][style]
-        return a_style["TextColumns"]["count"] == count and same_except(b_style, a_style, {"TextColumns"})
+        return columns_match(a_style["TextColumns"], count, spacing) and same_except(b_style, a_style, {"TextColumns"})
 
     return Call(
         args={"style": style, "column_count": count, "spacing_mm": spacing},
@@ -425,20 +415,11 @@ def _make_page_columns(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 # --- page_set_watermark -------------------------------------------------------
 
 
-def _header_shape_texts(view: WriterSnap) -> list[str]:
-    return [
-        obj.get("text", "")
-        for objs in view["parts"]["header"]["objects"].values()
-        for kind, obj in objs
-        if kind == "shape"
-    ]
-
-
 def _make_watermark(mode: str) -> _Maker:
     """Maker that adds, changes or removes the text watermark without touching the header text."""
 
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        old = [text for text in _header_shape_texts(view) if text]
+        old = view["parts"]["watermarks"]
         if bool(old) == (mode == "add"):
             return None
         text = "" if mode == "remove" else rng.choice(("A", "CONFIDENTIAL", "Entwurf — 草案")) + token(rng, "Wm")
@@ -450,17 +431,15 @@ def _make_watermark(mode: str) -> _Maker:
             return {key: _region_lines(snap, "header", key) for key in snap["parts"]["header"]["regions"]}
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            shown = _header_shape_texts(after)
+            shown = after["parts"]["watermarks"]
             # The watermark is an object run in the header paragraph, so only the words are compared.
             if region_texts(before) != region_texts(after):
                 return False
-            if mode == "remove":
-                return not any(word in shown for word in old)
-            return text in shown and not any(word in shown for word in old)
+            return shown == (() if mode == "remove" else (text,))
 
         # LibreOffice switches the header of every page style on for a watermark, and lists the copy in
         # each unused style's header as a body shape.
-        parts = frozenset({"header", "styles", "page", "shapes"})
+        parts = frozenset({"header", "styles", "page", "shapes", "watermarks"})
         return Call(args=args, allowed=Allowed(parts=parts), landed=landed)
 
     return make
@@ -488,7 +467,7 @@ PAGE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("switch a footer on", "page_set_style_properties", "pages", _style_change(_draw_region_switch(True))),
     Action("stop sharing a header or footer", "page_set_style_properties", "pages", _style_change(_draw_sharing)),
     Action("set the header or footer height", "page_set_style_properties", "pages", _style_change(_draw_region_height)),
-    Action("set the page background", "page_set_style_properties", "pages", _make_background),
+    Action("set the page background", "page_set_style_properties", "pages", _style_change(_draw_background, ignore=_LINKED_PAGE_PROPS)),
     Action("set the page numbering", "page_set_style_properties", "pages", _style_change(_draw_numbering)),
     Action("set the page columns", "page_set_columns", "pages", _make_page_columns),
     Action("add a watermark", "page_set_watermark", "pages", _make_watermark("add")),

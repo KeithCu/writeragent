@@ -118,7 +118,9 @@ def _make_resolve(*, with_reply: bool) -> _Maker:
                 return False
             resolved = [c for c in added if (c[_AUTHOR], c[_CONTENT]) == (target["author"], target["content"])]
             replies = [c for c in added if c[_CONTENT] == closing]
-            return bool(resolved and resolved[0][_RESOLVED] and replies and replies[0][_PARENT] is not None)
+            if not (resolved and resolved[0][_RESOLVED] and replies and replies[0][_PARENT] is not None):
+                return False
+            return replies[0][_PARENT][:2] == (target["author"], target["content"])
 
         return Call(args=args, allowed=Allowed(parts=_COMMENT_PARTS), landed=landed)
 

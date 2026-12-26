@@ -12,6 +12,7 @@ from typing import Any
 
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.writer_helpers import (
+    columns_match,
     list_delta,
     plain_unique_paragraphs,
     same_except,
@@ -26,15 +27,22 @@ LEFT_OUT: dict[str, str] = {}
 _Maker = Callable[[WriterSnap, random.Random], "Call[WriterSnap, Allowed] | None"]
 
 # The password writer.password_section_document gives CharterSection.
-_PASSWORD = "Sesame12"
+SECTION_PASSWORD = "Sesame12"
 _SECTION_PARTS = frozenset({"sections", "section_names"})
 # Layout state that follows from the others.
 _DERIVED = frozenset({"IsCurrentlyVisible"})
 
 
-def _section_names(view: WriterSnap) -> list[str]:
-    """Names of the sections that hold body text, leaving out the index sections."""
-    return sorted({name for name in view["body_sections"] if name and name != "<index>"})
+def _section_names(view: WriterSnap, *, password: bool = False) -> list[str]:
+    """Names of the sections that hold body text, leaving out the index sections.
+
+    The tools refuse to change a section with a password unless the call supplies it, so only
+    the sections whose password state is *password* are returned.
+    """
+    state = view["parts"]["section_names"]
+    return sorted(
+        {name for name in view["body_sections"] if name and name != "<index>" and state[name]["password"] is password}
+    )
 
 
 def _make_create(*, by_selection: bool) -> _Maker:
@@ -81,7 +89,9 @@ def _changed_section(before: WriterSnap, after: WriterSnap, expected: dict[str, 
     for key, value in expected.items():
         got = new.get(key)
         if key == "TextColumns":
-            got = got["count"]
+            if not columns_match(got, *value):
+                return False
+            continue
         if isinstance(value, int) and not isinstance(value, bool):
             if not isinstance(got, int) or abs(got - value) > 3:
                 return False
@@ -90,11 +100,20 @@ def _changed_section(before: WriterSnap, after: WriterSnap, expected: dict[str, 
     return same_except(old, new, set(expected) | _DERIVED)
 
 
-def _setting(draw: Callable[[random.Random], tuple[dict[str, Any], dict[str, Any]]]) -> _Maker:
-    """Maker that applies the drawn ``(arguments, expected properties)`` to the last section."""
+def _setting(
+    draw: Callable[[random.Random], tuple[dict[str, Any], dict[str, Any]]], *, only: tuple[str, bool] | None = None
+) -> _Maker:
+    """Maker that applies the drawn ``(arguments, expected properties)`` to the last section.
+
+    *only* is a ``(section_names state, value)`` pair the section must have, so the
+    setting is one it does not have yet.
+    """
 
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         names = _section_names(view)
+        state = view["parts"]["section_names"]
+        if only is not None:
+            names = [name for name in names if state[name][only[0]] is only[1]]
         if not names:
             return None
         args, expected = draw(rng)
@@ -109,7 +128,8 @@ def _setting(draw: Callable[[random.Random], tuple[dict[str, Any], dict[str, Any
 
 def _draw_columns(rng: random.Random) -> tuple[dict[str, Any], dict[str, Any]]:
     count = rng.choice((2, 3, 12))
-    return {"column_count": count, "spacing_mm": rng.choice((0.0, 5.0, 20.0))}, {"TextColumns": count}
+    spacing = rng.choice((0.0, 5.0, 20.0))
+    return {"column_count": count, "spacing_mm": spacing}, {"TextColumns": (count, spacing)}
 
 
 def _draw_margins(rng: random.Random) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -135,21 +155,24 @@ def _draw_hidden_on_condition(rng: random.Random) -> tuple[dict[str, Any], dict[
 
 def _make_password(*, remove: bool) -> _Maker:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-        keys = view["parts"]["section_names"]
-        names = [name for name in _section_names(view) if keys.get(name) is remove]
+        names = _section_names(view, password=remove)
         if not names:
             return None
         name = names[-1]
         if remove:
-            args: dict[str, Any] = {"name": name, "password": "", "current_password": _PASSWORD}
+            args: dict[str, Any] = {"name": name, "password": "", "current_password": SECTION_PASSWORD}
         else:
-            args = {"name": name, "password": rng.choice(("a", "Sesame12", "pässwörd " * 8))}
+            args = {"name": name, "password": rng.choice(("a", SECTION_PASSWORD, "pässwörd " * 8))}
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            if after["parts"]["section_names"] != {**before["parts"]["section_names"], name: not remove}:
+            state = before["parts"]["section_names"]
+            # Setting a password also protects the section; removing one leaves protection on.
+            expected = {**state[name], "password": not remove, "protected": True}
+            if after["parts"]["section_names"] != {**state, name: expected}:
                 return False
-            # Setting a password also protects the section.
-            return remove or _changed_section(before, after, {"IsProtected": True})
+            if state[name]["protected"]:
+                return after["parts"]["sections"] == before["parts"]["sections"]
+            return _changed_section(before, after, {"IsProtected": True})
 
         return Call(args=args, allowed=Allowed(parts=_SECTION_PARTS), landed=landed)
 
@@ -196,9 +219,9 @@ SECTION_ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("create a section over a selection", "section_create", "sections", _make_create(by_selection=True)),
     Action("set section columns", "section_set_columns", "sections", _setting(_draw_columns)),
     Action("set section margins", "section_set_margins", "sections", _setting(_draw_margins)),
-    Action("protect a section", "section_set_protection", "sections", _setting(_draw_protection)),
-    Action("hide a section", "section_set_visibility", "sections", _setting(_draw_hidden)),
-    Action("hide a section on a condition", "section_set_visibility", "sections", _setting(_draw_hidden_on_condition)),
+    Action("protect a section", "section_set_protection", "sections", _setting(_draw_protection, only=("protected", False))),
+    Action("hide a section", "section_set_visibility", "sections", _setting(_draw_hidden, only=("visible", True))),
+    Action("hide a section on a condition", "section_set_visibility", "sections", _setting(_draw_hidden_on_condition, only=("visible", True))),
     Action("set a section password", "section_set_password", "sections", _make_password(remove=False)),
     Action("remove a section password", "section_set_password", "sections", _make_password(remove=True)),
     Action("rename a section", "section_rename", "sections", _make_rename),

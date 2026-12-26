@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from plugin.testing_runner import native_test
@@ -18,7 +19,7 @@ from tests.edit_checks.writer_catalog import (
     CI_SAVE_SKIP,
     FIXTURE_KEYS,
     KNOWN_FAILURES,
-    PART_ACTIONS,
+    PART_CI_ACTIONS,
 )
 
 _SEED = 7
@@ -121,32 +122,32 @@ def test_writer_fresh_doc_style_actions_uno(ctx: Any) -> None:
 
 
 # One page, note, section or comment action per tool, without the save check; the other
-# actions and every save check are left to the runner, which keeps this under two minutes.
+# actions and every save check are left to the runner.
 @native_test(timeout=300)
 def test_writer_part_actions_uno(ctx: Any) -> None:
     """One action for each page, note, section and comment tool passes the checks or stands in KNOWN_FAILURES."""
-    by_tool: dict[str, Any] = {}
-    # Actions on basic_document come first, because they can share one opening snapshot.
-    for action in sorted(PART_ACTIONS, key=lambda a: a.name in FIXTURE_KEYS):
-        by_tool.setdefault(action.tool, action)
     known = {key: why for key, why in KNOWN_FAILURES.items() if key[1] != "save"}
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     skipped_actions: list[str] = []
 
-    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
-        basic_document(doc)
-        base_open = WRITER_APP.snapshot(doc)
-        for action in by_tool.values():
-            prepare_writer_document(doc, action.name)
-            act_failures, step_skipped = _run_ci_action(
-                ctx,
-                doc,
-                action,
-                initial_snapshot=None if action.name in FIXTURE_KEYS else base_open,
-                initial_saved=None,
-                check_save=False,
-            )
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as shared:
+        basic_document(shared)
+        base_open = WRITER_APP.snapshot(shared)
+        for action in PART_CI_ACTIONS:
+            # Rebuilding a document leaves page style and note settings as the last edit set
+            # them, so the edits that change those get a document of their own.
+            own_doc = action.tool.startswith("page_") or action.tool == "footnote_update_settings"
+            with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) if own_doc else nullcontext(shared) as doc:
+                prepare_writer_document(doc, action.name)
+                act_failures, step_skipped = _run_ci_action(
+                    ctx,
+                    doc,
+                    action,
+                    initial_snapshot=None if own_doc or action.name in FIXTURE_KEYS else base_open,
+                    initial_saved=None,
+                    check_save=False,
+                )
             if step_skipped:
                 skipped_actions.extend(step_skipped)
             else:

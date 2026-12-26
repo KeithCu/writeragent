@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from tests.edit_checks.core import Action, Call, CheckName
+from tests.edit_checks.notes import make_insert_note
 from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
@@ -26,7 +27,6 @@ from tests.edit_checks.writer_helpers import (
     comment_anchors,
     comparable_block,
     edited_cell_els,
-    expected_footnote_runs,
     expected_formatted_runs,
     field_spans,
     grid_body_tables,
@@ -70,35 +70,31 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("add a watermark", "undo"): "page_set_watermark leaves an empty undo list",
     ("change the watermark", "undo"): "page_set_watermark leaves an empty undo list",
     ("remove the watermark", "undo"): "page_set_watermark leaves an empty undo list",
-    ("clean up heading bookmarks", "undo"): "bookmark_cleanup records no undo step",
+    ("clean up heading bookmarks", "undo"): "by design: cleanup_mcp_bookmarks runs inside _untracked, which locks undo",
     ("delete a comment thread by name", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks",
-    ("delete comments by author", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks",
+    ("delete comments by author", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks (only when the drawn author has a threaded reply beside another comment)",
     ("set the page size", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
     ("set the page margins", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
     ("set the page columns", "save"): ".docx save after page_set_columns changes how a body table reads back",
     ("add a watermark", "save"): ".docx save does not keep the new watermark shape",
-    ("remove the watermark", "save"): ".docx save after removing the watermark changes the stacking order of another shape",
-    ("insert a page break with a page style", "save"): ".docx save loses the section entry for the new page style break",
+    ("insert a page break with a page style", "save"): ".docx save loses the section entry for the new page style break (depends on the drawn paragraph and style)",
     ("stop sharing a header or footer", "save"): ".docx save reads back a header that stopped being shared differently from the open document",
     ("add a footnote with its own label", "save"): ".docx save puts the label '*' and a tab into the footnote's text",
     ("add an endnote with its own label", "save"): ".docx save puts the label '*' and a tab into the endnote's text",
     ("give a footnote a label", "save"): ".docx save changes the body paragraph holding a relabelled footnote",
     ("give an endnote a label", "save"): ".docx save changes the body paragraph holding a relabelled endnote",
-    ("insert a field at a position", "save"): ".docx save after field_insert changes how a body table reads back",
-    ("insert a field in place of text", "save"): ".docx save after field_insert changes how a body table reads back",
     ("create a toc index", "save"): ".docx save drops the link character style from a row of the second contents list",
-    ("create a alphabetical index", "save"): ".docx save does not keep the new index",
-    ("create a illustration index", "save"): ".docx save does not keep the new index",
+    ("create an alphabetical index", "save"): ".docx save does not keep the new index",
+    ("create an illustration index", "save"): ".docx save does not keep the new index",
     ("create a table index", "save"): ".docx save does not keep the new index",
-    ("create a object index", "save"): ".docx save does not keep the new index",
+    ("create an object index", "save"): ".docx save does not keep the new index",
     ("create a user index", "save"): ".docx save does not keep the new index",
     ("create a bibliography index", "save"): ".docx save does not keep the new index",
     ("create an index in place of text", "save"): ".docx save does not keep the new index",
     ("add a bibliography index mark", "save"): ".docx save writes the citation's text where the bibliography mark stands",
-    ("delete a contents row", "save"): ".docx save after deleting a contents row moves a link character style to another row",
     ("change a contents row's link", "save"): ".docx save after changing a contents row's link drops the heading's _toc bookmark",
-    ("rename a bookmark", "save"): ".docx save replaces the spaces in a bookmark name with underscores",
-    ("create a section over a selection", "save"): ".docx save does not keep the new section",
+    ("rename a bookmark", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
+    ("create a section over a selection", "save"): ".docx save does not keep the new section (depends on the drawn paragraph)",
     ("set section margins", "save"): ".docx save does not keep section margins",
     ("hide a section", "save"): ".docx save does not keep a hidden section",
     ("hide a section on a condition", "save"): ".docx save does not keep a section's hide condition",
@@ -109,7 +105,11 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("reply to a comment", "save"): ".docx save loses which comment a new reply answers",
     ("resolve a comment with a closing reply", "save"): ".docx save loses which comment the closing reply answers",
     ("delete a comment thread by name", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply",
-    ("delete comments by author", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply",
+    ("delete comments by author", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply (only when the drawn author has a threaded reply beside another comment)",
+    ("apply a character style", "save"): ".docx save drops the Strong Emphasis character style (depends on the drawn style)",
+    ("change the watermark", "save"): ".docx save does not keep the changed watermark",
+    ("update the indexes", "save"): ".docx save adds the link character style to a contents row after index_update_all",
+    ("bookmark the caret", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
     ("rewrite one paragraph", "landed"): (
         "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
     ),
@@ -281,7 +281,8 @@ def _make_delete_paragraph(view: WriterSnap, rng: random.Random) -> Call[WriterS
     for idx, block in deletable_by_idx.items():
         prev_idx = idx - 1
         prev_block = prev_by_idx.get(prev_idx)
-        if prev_block is None:
+        # Deleting across a section boundary is refused.
+        if prev_block is None or view["body_sections"][prev_idx] != view["body_sections"][idx]:
             continue
         candidates.append((prev_idx, prev_block, block))
     if not candidates:
@@ -1257,41 +1258,6 @@ def make_change_region_word(region: str) -> Callable[[WriterSnap, random.Random]
 # --- Notes and more actions -------------------------------------------------
 
 
-def _make_add_footnote(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    candidates = unique_word_candidates(view)
-    if not candidates:
-        return None
-    target_idx, word = rng.choice(candidates)
-    note_text = f"Added footnote text {rng.randrange(1000, 9999)}."
-
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        b_notes = before["parts"]["notes"]
-        a_notes = after["parts"]["notes"]
-        if len(a_notes) != len(b_notes) + 1:
-            return False
-        has_note = any(
-            kind == "Footnotes" and len(els) == 1 and "cells" not in els[0] and els[0]["text"] == note_text
-            for kind, _lbl, els in a_notes
-        )
-        if not has_note or target_idx >= len(after["body"]) or "cells" in after["body"][target_idx]:
-            return False
-        before_para = before["body"][target_idx]
-        after_para = after["body"][target_idx]
-        expected_text = before_para["text"].replace(word, f"{word}\x00fn\x00", 1)
-        if after_para["text"] != expected_text:
-            return False
-        if not para_unchanged_except(before_para, after_para, frozenset({"text", "runs"})):
-            return False
-        expected_runs = expected_footnote_runs(before_para["runs"], word, note_text)
-        return expected_runs is not None and after_para["runs"] == expected_runs
-
-    return Call(
-        args={"note": "footnote", "text": note_text, "insert_after": word},
-        allowed=Allowed(replaced=1, parts=frozenset({"notes"})),
-        landed=landed,
-    )
-
-
 def make_add_comment(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     """Build a ``comment_add`` call anchoring a comment to a unique plain body word."""
     candidates = unique_word_candidates(view, skip_form_fields=True)
@@ -1373,7 +1339,7 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [
     Action("put a table in the header", "page_set_header_footer_text", "header_footer", _make_put_table_in_header),
     Action("change one word in the footer", "page_replace_header_footer_text", "header_footer", make_change_region_word("footer")),
     # Notes and more
-    Action("add a footnote", "footnote_insert", "notes", _make_add_footnote),
+    Action("add a footnote", "footnote_insert", "notes", make_insert_note("footnote")),
     Action("add a comment", "comment_add", "notes", make_add_comment),
     Action("insert a page break", "page_insert_break", "notes", _make_insert_page_break),
 ]

@@ -29,7 +29,7 @@ from tests.edit_checks.writer_actions import ACTIONS as FIRST_ACTIONS
 from tests.edit_checks.writer_actions import KNOWN_FAILURES
 from tests.edit_checks.writer_types import Allowed, WriterSnap
 
-# Page, note, section and comment actions. Their own native test runs one of these per tool.
+# Page, note, section and comment actions. Their own native test runs PART_CI_ACTIONS.
 PART_ACTIONS: list[Action[WriterSnap, Allowed]] = [*PAGE_ACTIONS, *NOTE_ACTIONS, *SECTION_ACTIONS, *COMMENT_ACTIONS]
 ACTIONS: list[Action[WriterSnap, Allowed]] = [
     *FIRST_ACTIONS,
@@ -88,12 +88,26 @@ CI_FRESH_DOC: frozenset[str] = frozenset(
         "import only missing styles",
     }
 )
+
+def _one_per_tool(actions: list[Action[WriterSnap, Allowed]]) -> list[Action[WriterSnap, Allowed]]:
+    """The first action of each tool, taking those on basic_document before those with their own fixture."""
+    by_tool: dict[str, Action[WriterSnap, Allowed]] = {}
+    for action in sorted(actions, key=lambda a: a.name in FIXTURE_KEYS):
+        by_tool.setdefault(action.tool, action)
+    return list(by_tool.values())
+
+
+# The part actions CI runs, without the save check.
+PART_CI_ACTIONS: list[Action[WriterSnap, Allowed]] = _one_per_tool(PART_ACTIONS)
 RUNNER_ONLY: frozenset[str] = frozenset(
     action.name
     for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS, *PART_ACTIONS)
-    if action.name not in CI_SAVE_SKIP
+    if action.name not in CI_SAVE_SKIP and action not in PART_CI_ACTIONS
 )
-CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [action for action in ACTIONS if action.name not in RUNNER_ONLY]
+# The actions on the shared first-job native tests.
+CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [
+    action for action in ACTIONS if action.name not in RUNNER_ONLY and action not in PART_ACTIONS
+]
 
 ACTIONS_BY_NAME: dict[str, Action[WriterSnap, Allowed]] = {action.name: action for action in ACTIONS}
 AREAS: tuple[str, ...] = tuple(dict.fromkeys(action.area for action in ACTIONS))
@@ -109,5 +123,6 @@ __all__ = [
     "KNOWN_FAILURES",
     "LEFT_OUT",
     "PART_ACTIONS",
+    "PART_CI_ACTIONS",
     "RUNNER_ONLY",
 ]

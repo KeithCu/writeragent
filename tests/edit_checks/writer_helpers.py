@@ -214,6 +214,12 @@ def is_index_block(view: WriterSnap, idx: int) -> bool:
     return view["body_sections"][idx] == "<index>"
 
 
+def in_protected_section(view: WriterSnap, idx: int) -> bool:
+    """True when body block *idx* sits in a protected section, where the tools refuse text edits."""
+    name = view["body_sections"][idx]
+    return bool(name) and name != "<index>" and view["parts"]["section_names"][name]["protected"]
+
+
 def _outline_link_targets(view: WriterSnap) -> set[str]:
     """Heading texts that a body hyperlink points at as ``#<text>|outline``."""
     targets: set[str] = set()
@@ -247,8 +253,8 @@ def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) 
             include_form_fields=skip_form_fields,
             initial_form_depth=form_depth,
         )
-        # Skip index blocks (TOC) and paragraphs with footnotes/dynamic fields (\x00 markers).
-        if is_index_block(view, idx) or "\x00" in block["text"]:
+        # Skip index blocks (TOC), protected sections, and paragraphs with footnotes/dynamic fields (\x00 markers).
+        if is_index_block(view, idx) or in_protected_section(view, idx) or "\x00" in block["text"]:
             continue
         # LibreOffice rewrites a heading's outline link when that heading's text changes.
         if block["text"] in linked_headings:
@@ -283,6 +289,8 @@ def plain_unique_paragraphs(
     out: list[tuple[int, dict[str, Any]]] = []
     for idx, block in enumerate(view["body"]):
         if "cells" in block or is_index_block(view, idx) or not block["text"] or "\x00" in block["text"]:
+            continue
+        if in_protected_section(view, idx):
             continue
         if skip_lists and (block["ListLabelString"] or block["NumberingStyleName"]):
             continue
@@ -742,3 +750,62 @@ def list_delta(before: Sequence[Any], after: Sequence[Any]) -> tuple[list[Any], 
 def lines_html(content: str) -> str:
     """One ``<p>`` per line of *content*."""
     return "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in content.split("\n"))
+
+
+def para_items(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """*runs* with text split into ``("char", character, look)``, so run boundaries do not matter."""
+    items: list[tuple[Any, ...]] = []
+    for run in runs:
+        if run[0] == "text":
+            items.extend(("char", char, run[1]) for char in run[2])
+        else:
+            items.append(run)
+    return items
+
+
+def same_paragraph(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when two body blocks match, however the text of a paragraph is split into runs."""
+    if "cells" in before or "cells" in after:
+        return comparable_block(before) == comparable_block(after)
+    return para_unchanged_except(before, after, frozenset({"runs"})) and para_items(before["runs"]) == para_items(
+        after["runs"]
+    )
+
+
+def paragraph_gained_field(
+    before: dict[str, Any], after: dict[str, Any], service: str, *, at: int, replaced: int = 0
+) -> bool:
+    """True when *after* is *before* with one *service* field in place of *replaced* characters at text offset *at*.
+
+    *at* counts the characters of the text runs, and ``len(before["text"])`` means the end.
+    """
+    if "cells" in before or "cells" in after:
+        return False
+    old, new = para_items(before["runs"]), para_items(after["runs"])
+    chars = [i for i, item in enumerate(old) if item[0] == "char"]
+    if at >= len(before["text"]):
+        start = end = len(old)
+    else:
+        start = chars[at] if at else 0
+        end = start + replaced
+    if start >= len(new) or new[start][0] != "TextField" or service not in new[start][1]:
+        return False
+    field = new[start]
+    shown = f"\x00field:{','.join(field[1])}\x00" if field[2] is None else field[2]
+    return (
+        new == [*old[:start], field, *old[end:]]
+        and after["text"] == before["text"][:at] + shown + before["text"][at + replaced :]
+        and para_unchanged_except(before, after, frozenset({"text", "runs"}))
+    )
+
+
+def columns_match(columns: dict[str, Any], count: int, spacing_mm: float) -> bool:
+    """True when a ``TextColumns`` entry has *count* columns with *spacing_mm* between each pair."""
+    cells = columns.get("columns", ())
+    gap = round(spacing_mm * 100)
+    return (
+        columns.get("count") == count
+        and len(cells) == count
+        # Each cell is (width, left margin, right margin), and the gap is split between neighbours.
+        and all(abs(left[2] + right[1] - gap) <= 2 for left, right in zip(cells, cells[1:]))
+    )

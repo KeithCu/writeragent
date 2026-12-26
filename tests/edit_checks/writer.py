@@ -30,9 +30,12 @@ from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.edit_locks import HORI_FULL, PARA_ADJUST_LEFT, PARA_ADJUST_START, TD_PARA_STYLE
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
+from plugin.writer.specialized.indexes import index_kind_from_uno
+from plugin.writer.watermark import TEXT_WATERMARK_PREFIX
 from tests.edit_checks.core import Action, App, AppTarget, Call, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
+from tests.edit_checks.sections import SECTION_PASSWORD
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, FIXTURE_KEYS, KNOWN_FAILURES
 from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
 from tests.edit_checks.writer_types import Allowed, HeaderTableKind, NO_CHANGE, WriterSnap
@@ -819,6 +822,8 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     snap["parts"]["formulas"] = _collect_formulas(doc)
     snap["parts"]["index_marks"] = _collect_index_marks(doc)
     snap["parts"]["section_names"] = _collect_section_names(doc)
+    snap["parts"]["index_list"] = _collect_index_list(doc)
+    snap["parts"]["watermarks"] = _collect_watermarks(doc)
     _record_conditional_style_rules(doc, snap)
     return snap
 
@@ -863,13 +868,13 @@ def _collect_formulas(doc: Any) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-def _collect_index_marks(doc: Any) -> tuple[tuple[str, str], ...]:
-    """Record every body index mark as (paragraph text, mark entry text).
+def _collect_index_marks(doc: Any) -> tuple[tuple[int, str, str], ...]:
+    """Record every body index mark as (body block index, paragraph text, mark entry text).
 
     A mark has no visible text, so ``visible`` drops it and only this part shows one added or lost.
     """
-    found: list[tuple[str, str]] = []
-    for element in body_elements(doc.getText()):
+    found: list[tuple[int, str, str]] = []
+    for index, element in enumerate(body_elements(doc.getText())):
         if not element.supportsService("com.sun.star.text.Paragraph"):
             continue
         portions = element.createEnumeration()
@@ -880,17 +885,44 @@ def _collect_index_marks(doc: Any) -> tuple[tuple[str, str], ...]:
             # A spanning mark yields a start and an end portion; a point mark yields one that is collapsed.
             if portion.getPropertyValue("IsStart") or portion.getPropertyValue("IsCollapsed"):
                 mark = portion.getPropertyValue("DocumentIndexMark")
-                found.append((element.getString(), mark.getMarkEntry()))
+                found.append((index, element.getString(), mark.getMarkEntry()))
     return tuple(found)
 
 
-def _collect_section_names(doc: Any) -> dict[str, bool]:
-    """Map each section name to whether it has a password, which the section property snapshot leaves out."""
+def _collect_section_names(doc: Any) -> dict[str, dict[str, bool]]:
+    """Map each section name to its password, protection and visibility state."""
     sections = doc.getTextSections()
-    return {
-        name: bool(sections.getByName(name).getPropertyValue("ProtectionKey"))
-        for name in sections.getElementNames()
-    }
+    out: dict[str, dict[str, bool]] = {}
+    for name in sections.getElementNames():
+        section = sections.getByName(name)
+        out[name] = {
+            # The section property snapshot leaves the password out.
+            "password": bool(section.getPropertyValue("ProtectionKey")),
+            "protected": section.getPropertyValue("IsProtected"),
+            "visible": section.getPropertyValue("IsVisible"),
+        }
+    return out
+
+
+def _collect_index_list(doc: Any) -> tuple[tuple[str, str], ...]:
+    """Record each document index as (``index_create`` kind, title), in document collection order."""
+    indexes = doc.getDocumentIndexes()
+    return tuple(
+        (index_kind_from_uno(index), index.getPropertyValue("Title"))
+        for index in (indexes.getByIndex(i) for i in range(indexes.getCount()))
+    )
+
+
+def _collect_watermarks(doc: Any) -> tuple[str, ...]:
+    """Texts of the text-watermark shapes, which LibreOffice recognises by their name."""
+    page = doc.getDrawPage()
+    texts = set()
+    for i in range(page.getCount()):
+        shape = page.getByIndex(i)
+        # The copies a header shows on later pages have no text of their own.
+        if shape.getName().startswith(TEXT_WATERMARK_PREFIX) and shape.getString():
+            texts.add(shape.getString())
+    return tuple(sorted(texts))
 
 
 def _record_conditional_style_rules(doc: Any, snap: WriterSnap) -> None:
@@ -1331,6 +1363,13 @@ def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed |
             diffs.extend(_bookmark_diffs(before, after, *_body_changes()))
         elif body_edit_allowed and part_name == "comments":
             diffs.extend(_comment_diffs(before, after, *_body_changes()))
+        elif body_edit_allowed and part_name == "index_marks":
+            # A mark is recorded with its paragraph's text, so only unchanged blocks can be compared.
+            changed_b, changed_a, b_to_a, _a_to_b = _body_changes()
+            kept = [(b_to_a[i], text, entry) for i, text, entry in b_val if i not in changed_b]
+            found = [mark for mark in a_val if mark[0] not in changed_a]
+            if kept != found:
+                diffs.extend(roundtrip_differences({part_name: kept}, {part_name: found}))
         elif part_name == "styles":
             b_st, a_st = _comparable_styles_pair(before, after)
             if b_st != a_st:
@@ -2261,7 +2300,6 @@ _UNSHARED_REGIONS = (
     ("FooterTextFirst", "Footer opening notice"),
     ("FooterTextLeft", "Footer verso notice"),
 )
-SECTION_PASSWORD = "Sesame12"
 WATERMARK_TEXT = "DRAFTCOPY"
 STALE_HEADING = "Later Heading"
 MCP_BOOKMARK_NAME = "_mcp_stale01"
@@ -2657,6 +2695,17 @@ def sample_writer_snapshot() -> WriterSnap:
         "Quarterly Project Charter\t1": "<index>",
         "Milestones and Schedules\t1": "<index>",
     }
+    # A note's mark is a run holding the note's text.
+    for block in body:
+        for prefix, note in (
+            ("Payment terms follow standard invoicing.", "Net thirty days from receipt."),
+            ("Appendix clause covers warranty", "Warranty lasts two years."),
+        ):
+            if block.get("text", "").startswith(prefix):
+                tail = " terms." if prefix.endswith("warranty") else ""
+                head = block["text"].removesuffix(f"\x00fn\x00{tail}")
+                block["text"] = f"{head}\x00fn\x00{tail}"
+                block["runs"] = [("text", (), head), ("Footnote", note), *([("text", (), tail)] if tail else [])]
     for block in body:
         if block.get("table_name") == "CalcTable":
             block["cells"] = [
@@ -2744,8 +2793,10 @@ def sample_writer_snapshot() -> WriterSnap:
             ],
             "bookmarks": {"MarkerAnchor": (True, "marker anchor")},
             "sections": [{"IsVisible": True, "IsProtected": False, "TextColumns": {"count": 1}}],
-            "section_names": {"CharterSection": False},
+            "section_names": {"CharterSection": {"password": False, "protected": False, "visible": True}},
             "index_marks": (),
+            "index_list": (("toc", "Contents"),),
+            "watermarks": (),
             "frames": [("AT_PARAGRAPH", {}, [para("Frame caption sits here.", "Standard")])],
             "graphics": [("CharterLogo", "AT_PARAGRAPH"), ("InlineLogo", "AS_CHARACTER")],
             "embedded": [],
@@ -2841,6 +2892,7 @@ def _shape_sample_for_fixture(snap: WriterSnap, fixture: str) -> None:
         parts["footer"]["regions"] = {}
     elif fixture == "watermark":
         parts["header"]["objects"] = {"Standard/HeaderText": (("shape", {"text": WATERMARK_TEXT}),)}
+        parts["watermarks"] = (WATERMARK_TEXT,)
     elif fixture in ("stale_toc", "outline_link_toc"):
         if fixture == "stale_toc":
             snap["body"].append(para_like(STALE_HEADING, snap["body"][0], "Heading 1"))
@@ -2849,12 +2901,12 @@ def _shape_sample_for_fixture(snap: WriterSnap, fixture: str) -> None:
             row = next(block for block in snap["body"] if block.get("text", "").startswith("Quarterly Project Charter\t"))
             row["runs"] = [("text", (("HyperLinkURL", "#Quarterly Project Charter|outline"),), row["text"])]
     elif fixture == "password_section":
-        parts["section_names"] = {"CharterSection": True}
+        parts["section_names"]["CharterSection"].update(password=True, protected=True)
     elif fixture == "workflow_comment":
-        parts["comments"].append(("MCP-WORKFLOW", "status: draft", None, False, "", False))
+        parts["comments"].append(("MCP-WORKFLOW", "status: drafting", None, False, "", False))
     else:
         assert fixture == "mcp_bookmark", fixture
-        parts["bookmarks"]["_mcp_stale01"] = (False, "")
+        parts["bookmarks"][MCP_BOOKMARK_NAME] = (False, "")
 
 
 def _clear_protected_parts(snap: WriterSnap) -> None:

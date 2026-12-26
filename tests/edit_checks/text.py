@@ -287,6 +287,7 @@ def _make_full_document(kind: str) -> Callable[[WriterSnap, random.Random], Call
                 and "cells" not in body_after[0]
                 and body_after[0]["text"] == new_text
                 and not after["parts"]["sections"]
+                and not after["parts"]["section_names"]
             )
 
         return Call(
@@ -295,7 +296,7 @@ def _make_full_document(kind: str) -> Callable[[WriterSnap, random.Random], Call
                 replaced=len(view["body"]),
                 added=len(view["body"]),
                 removed=len(view["body"]),
-                parts=frozenset({"sections"}),
+                parts=frozenset({"sections", "section_names"}),
             ),
             landed=landed,
         )
