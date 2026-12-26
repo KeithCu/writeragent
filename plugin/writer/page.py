@@ -36,7 +36,6 @@ from plugin.doc.text_helpers import (
     iter_elements_limited,
     iter_portions,
     keep_style_alive,
-    normalize_linebreaks,
     record_walk_cap,
     visible_range_text,
     walk_cap_warning,
@@ -52,6 +51,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service
+from .format_preserving_replace import replace_preserving_format
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
@@ -1318,9 +1318,9 @@ def _anchor_point_in_match(text: Any, anchor: Any, cursor: Any) -> bool:
 def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) -> str | None:
     """Name of an AT_CHARACTER shape whose anchor lies inside a match, if any.
 
-    setString on footer text leaves an AT_PARAGRAPH graphic and its
+    Replacing footer text leaves an AT_PARAGRAPH graphic and its
     HyperLinkURL alone. An AT_CHARACTER anchor sits in the text range, so
-    setString there can drop the image. Refuse before writing. An unreadable
+    a replace there can drop the image. Refuse before writing. An unreadable
     draw page raises, so the refuse fails closed; nothing has been written yet.
     """
     for shape, anchor in region_shapes(doc, text_obj)[0]:
@@ -1333,7 +1333,7 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
 
 
 def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: str) -> tuple[int, int]:
-    """setString from the last match backward. Returns (fields, shapes).
+    """Replace from the last match backward, keeping formatting. Returns (fields, shapes).
 
     Runs inside ``record_write``, which refuses with UNDO_UNAVAILABLE when undo is locked.
     An unrecorded replace over another author's pending insertion raises before anything is written.
@@ -1351,8 +1351,10 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
+        # The body's replace, not setString: setString gives the new text the formatting in
+        # front of the cursor and drops its link.
         for cursor in reversed(cursors):
-            cursor.setString(new_text)
+            replace_preserving_format(doc, cursor, new_text)
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
@@ -1360,6 +1362,8 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
 
     outcome = commit_or_rollback(doc, title, mutate, what="this header or footer replace")
     mut_exc = outcome.mutate_error
+    if isinstance(mut_exc, ToolExecutionError):
+        raise mut_exc
     if mut_exc is not None:
         raise ToolExecutionError(str(mut_exc)) from mut_exc
     outcome.raise_failure()
@@ -1422,8 +1426,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
         style_name = kwargs["style"]
         region = kwargs["region"]
         old_content = kwargs["old_content"]
-        # Writer's setString writes a raw \r\n as two breaks: a new paragraph, then a line break.
-        new_text = normalize_linebreaks(kwargs["content"])
+        new_text = kwargs["content"]
         if old_content == "":
             return self._tool_error("old_content must be a non-empty string.")
         if _OPAQUE_CURSOR_STEP in old_content:

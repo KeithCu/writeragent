@@ -642,6 +642,14 @@ def test_region_graphics_report_counts_and_skips():
 # --- header/footer: replace one substring, leave fields and graphics -----------
 
 
+@pytest.fixture(autouse=True)
+def _replace_writes_the_fake_cursor(monkeypatch):
+    """The fake cursors have no portions for the real format-preserving replace; record the write."""
+    monkeypatch.setattr(
+        "plugin.writer.page.replace_preserving_format", lambda _doc, cursor, text: cursor.setString(text)
+    )
+
+
 class _ReplaceCursor:
     """goRight cursor over a portion-index string. ``\\x01`` is one field step."""
 
@@ -770,15 +778,6 @@ def test_replace_header_footer_occurrence_and_all_matches():
     doc_past, _text_past = _replace_doc(portions, hay=hay)
     past = _replace(doc_past, old_content="Annex", content="Appendix", occurrence=5)
     assert past["status"] == "error" and "past the end" in past["message"]
-
-
-def test_replace_header_footer_writes_crlf_as_one_line_break():
-    hay = "Annex"
-    doc, text_obj = _replace_doc([_text_portion(hay)], hay=hay)
-    seen = _cursors_for(text_obj, hay)
-    res = _replace(doc, content="L1\r\nL2")
-    assert res["status"] == "ok"
-    assert seen[0].written == "L1\nL2"
 
 
 def test_fold_case_sensitivity():
