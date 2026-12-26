@@ -70,7 +70,6 @@ from ..match_location import LocationLabeler
 from ..replace_refusals import CROSSES_DELETION_MESSAGE, replace_refusal
 from ..search_find import find_literal_ranges
 from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, parse_non_negative_int
-from ..edit_locks import blocking_section, edge_blocking_section
 from ..target_resolver import insert_at_target
 
 log = logging.getLogger("writeragent.writer.specialized.indexes")
@@ -1383,8 +1382,6 @@ class IndexesCreate(ToolWriterIndexBase):
             index.CreateFromOutline = create_from_outline
 
         replaced_pending = False
-        # An index is a block beside its paragraph, so one opened at the edge would stay behind empty.
-        opened_edge = edge_blocking_section(doc, kwargs.get("target", "selection")) is not None
         # Read before the insert, so only changes in the text the index is built from count.
         pending_changes = document_has_tracked_insert_or_delete(doc)
 
@@ -1416,12 +1413,9 @@ class IndexesCreate(ToolWriterIndexBase):
                     cursor.setString("")
                 cursor.getText().insertTextContent(cursor, index, False)
             index.update()
-            if opened_edge:
-                section = blocking_section(index.getAnchor().getStart())
-                doc.getText().removeTextContentAfter(section)
             return None
 
-        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
+        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False, block=True)
         if error is not None:
             return error
 

@@ -68,7 +68,7 @@ def leading_tables(text: Any) -> list[Any]:
     )
 
 
-def opens_edge_paragraph(doc: Any, target: str, *, review: bool | None = None) -> bool:
+def will_open_edge_paragraph(doc: Any, target: str, *, review: bool | None = None) -> bool:
     """True when an insert at *target* will open a new paragraph (unrecorded).
 
     Matches ``open_edge_paragraph`` so pre-write protection checks are skipped only when the
@@ -216,6 +216,7 @@ def insert_at_target(
     replace_match: bool = True,
     undo_title: str | None = None,
     code: str = "TOOL_EXECUTION_ERROR",
+    block: bool = False,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Resolve `target` / `old_content` / `case_sensitive` from kwargs (the triple
     `target_params` declares), then run one undo step that deletes the search match
@@ -223,13 +224,16 @@ def insert_at_target(
 
     insert receives the resolved cursor: collapsed at the insert point when the match was
     deleted untracked, or still spanning the struck match when the deletion was recorded;
-    in both cases content attaches at the cursor's start. insert returns None on success or
+    in both cases content attaches at the cursor's start. Pass block=True when insert adds a
+    block beside the cursor's paragraph (an index), so a paragraph opened for it at an edge of
+    the body is removed again. insert returns None on success or
     an error dict to abort (the step is
     rolled back and that dict is returned unchanged). Returns ``(None, recorded)`` on
     success (where *recorded* is ``run_in_review_session``'s recording flag), else
     ``(error, False)``: the resolver's message for a bad target or a search
     miss; the protection lock (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED) when the
-    target is inside protected content; ``MATCH_CROSSES_DELETION`` or ``MATCH_IN_PENDING_INSERTION``
+    target is inside protected content (except an unrecorded ``beginning`` or ``end``, which opens
+    a paragraph outside an index or protected section there); ``MATCH_CROSSES_DELETION`` or ``MATCH_IN_PENDING_INSERTION``
     (unrecorded replace), or ``MATCH_CROSSES_FORMAT_CHANGE`` (recorded or unrecorded replace);
     UNDO_UNAVAILABLE
     (``undo_unavailable_message``); or `code` (the raised ToolExecutionError's own code when it has one) with "Failed to insert {what}; the change
@@ -251,7 +255,7 @@ def insert_at_target(
         return make_tool_error(str(exc), code="DOCUMENT_INDEX"), False
     except ValueError as ve:
         return make_tool_error(str(ve)), False
-    if not opens_edge_paragraph(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
+    if not will_open_edge_paragraph(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:
@@ -267,14 +271,19 @@ def insert_at_target(
             # would leave the document with missing text.
             cursor.setString("")
         insert_cursor = cursor
-        if open_edge_paragraph(ctx.doc, target):
+        opened = open_edge_paragraph(ctx.doc, target)
+        if opened:
             insert_cursor = resolve_target_cursor(ctx, target, None)
         # Upstream LibreOffice SwXText::insertTextContent (sw/source/core/unocore/unotext.cxx)
         # attaches content with bAbsorb=False at xRange->getStart(). When the match is deleted
         # untracked, the cursor is collapsed at the insert point; when the deletion is recorded
         # (or replace_match is False), the cursor still spans the match and the new content
         # attaches at its start.
-        return insert(insert_cursor)
+        error = insert(insert_cursor)
+        if error is None and block and opened:
+            # The cursor still stands in the opened paragraph, which the block left empty.
+            next(iter_elements(insert_cursor.createEnumeration())).dispose()
+        return error
 
     err, recording = commit_recorded_mutation(
         ctx.doc,

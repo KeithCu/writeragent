@@ -137,38 +137,41 @@ class TablesKeptApart:
         cursor.makeRedline("Insert", (create_property_value("RedlineAuthor", mark),))
 
 
-def ensure_beginning_paragraph(doc: Any) -> bool:
-    """Insert an empty paragraph before a leading body table; True when one was inserted.
+def ensure_beginning_paragraph(doc: Any, section: Any | None = None) -> bool:
+    """Insert an empty paragraph before a leading body table or *section*; True when one was inserted.
 
-    ``SwXTextCursor::gotoStart`` (``sw/source/core/unocore/unoobj.cxx``) steps past leading
-    tables, so inserting at ``gotoStart`` lands after them. When the body starts with a
-    ``TextTable`` and changes are not being recorded, ``SwXText::insertTextContentBefore``
-    (``sw/source/core/unocore/unotext.cxx``) opens an empty paragraph before it (or before its
-    outermost leading ``TextSection``, so a leading protected section is never entered) and moves
-    any ``PageDescName``, ``PageNumberOffset`` and ``BreakType`` from the table onto that
-    paragraph (matching ``SplitNode`` when pressing Enter before a leading table, so the table is
-    not pushed to a later page). While recording, ``AppendTextNode`` on the body start node is
-    unrecorded and Reject All would leave an extra empty paragraph behind, so recorded inserts
-    stay after the table. Call inside an undo step so rollback and Ctrl+Z remove the paragraph
-    and restore the table's page properties.
+    *section* is the index or protected section the body starts with, if any
+    (``edge_blocking_section``). ``SwXTextCursor::gotoStart``
+    (``sw/source/core/unocore/unoobj.cxx``) steps past leading tables and enters a leading
+    section, so inserting at ``gotoStart`` lands after the table or inside the section.
+    ``SwXText::insertTextContentBefore`` (``sw/source/core/unocore/unotext.cxx``) opens an empty
+    paragraph before *section*, or before a leading table (before its outermost leading
+    ``TextSection``, so a leading protected section is never entered). Any ``PageDescName``,
+    ``PageNumberOffset`` and ``BreakType`` move from the old first element onto that paragraph
+    (matching ``SplitNode`` when pressing Enter before it, so it is not pushed to a later page).
+    Nothing is added while recording: ``AppendTextNode`` on the body start node is unrecorded and
+    Reject All would leave an extra empty paragraph behind. Call inside an undo step so rollback
+    and Ctrl+Z remove the paragraph and restore the page properties.
     """
     if record_changes.is_recording_changes(doc):
         return False
     text = doc.getText()
     first = next(iter_elements(text.createEnumeration()), None)
-    if first is None or not is_text_table(first):
+    if first is None or (section is None and not is_text_table(first)):
         return False
     page_style = uno_read(lambda: first.getPropertyValue("PageDescName"), None)
     page_number = uno_read(lambda: first.getPropertyValue("PageNumberOffset"), None)
     break_type = uno_read(lambda: first.getPropertyValue("BreakType"), BREAK_NONE)
-    anchor = first
-    sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
-    while sec is not None:
-        anchor = sec
-        sec = uno_read(lambda: anchor.getParentSection(), None)
+    anchor: Any = section
+    if is_text_table(first):
+        anchor = first
+        sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
+        while sec is not None:
+            anchor = sec
+            sec = uno_read(lambda: anchor.getParentSection(), None)
     has_break = break_type is not None and break_type != BREAK_NONE
-    # Clear the table before inserting: undo runs in reverse, and LibreOffice keeps the wrong
-    # page layout if the table gets its page style back while the new paragraph is still in front of it.
+    # Clear the old first element before inserting: undo runs in reverse, and LibreOffice keeps the
+    # wrong page layout if it gets its page style back while the new paragraph is still in front of it.
     if page_style:
         first.setPropertyValue("PageDescName", "")
     if has_break:

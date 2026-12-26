@@ -1,7 +1,10 @@
 """UNO tests for target_resolver.insert_at_target guards."""
 from __future__ import annotations
 
-import uno  # noqa: F401
+import os
+import tempfile
+
+import uno
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
@@ -9,6 +12,7 @@ from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.edit_locks import sections_at
 from plugin.writer.specialized.fields import FieldsInsert
 from plugin.writer.specialized.indexes import IndexesCreate
+from plugin.writer.target_resolver import insert_at_target
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_texts,
@@ -129,3 +133,125 @@ def test_insert_at_end_adds_no_paragraph_without_index_uno(ctx, doc):
     )
     assert added["status"] == "ok", added
     assert body_texts(doc.getText()) == ["Intro.", "After"]
+
+
+def _wrap_protected(doc, para_index):
+    """Put body paragraph *para_index* in a protected section."""
+    text = doc.getText()
+    para = list(iter_elements(text.createEnumeration()))[para_index]
+    cursor = text.createTextCursorByRange(para.getStart())
+    cursor.gotoRange(para.getEnd(), True)
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("Guarded")
+    text.insertTextContent(cursor, section, True)
+    section.setPropertyValue("IsProtected", True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_at_end_leaves_linked_section_around_protected_one_uno(ctx, doc):
+    """A link update rewrites the whole linked section, so the new text goes outside it."""
+    with tempfile.TemporaryDirectory() as folder:
+        url = uno.systemPathToFileUrl(os.path.join(folder, "source.odt"))
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as source:
+            reset_body(source, ctx, "Src one.", "Src two.")
+            _wrap_protected(source, 1)
+            source.storeToURL(url, ())
+
+        reset_body(doc, ctx, "One.", "Two.")
+        text = doc.getText()
+        para = list(iter_elements(text.createEnumeration()))[1]
+        cursor = text.createTextCursorByRange(para.getStart())
+        cursor.gotoRange(para.getEnd(), True)
+        linked = doc.createInstance("com.sun.star.text.TextSection")
+        linked.setName("Linked")
+        text.insertTextContent(cursor, linked, True)
+        link = uno.createUnoStruct("com.sun.star.text.SectionFileLink")
+        link.FileURL = url
+        link.FilterName = "writer8"
+        linked.setPropertyValue("FileLink", link)
+        assert _body_outline(doc)[-1] == ("Src two.", "Linked")
+
+        added = TestingFactory.execute_tool(
+            doc, ctx, "apply_content", {"content": "<p>After</p>", "target": "end"}, doc_type="writer"
+        )
+        assert added["status"] == "ok", added
+        assert _body_outline(doc)[-1] == ("After", "")
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_before_leading_index_keeps_page_style_uno(ctx, doc):
+    """The new first content takes the page style and number of the index it goes before."""
+    undo = doc.getUndoManager()
+    controller = doc.getCurrentController()
+    reset_body(doc, ctx, "Intro.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    made = IndexesCreate().execute(tool_ctx, kind="toc", create_from_outline=True, target="beginning")
+    assert made["status"] == "ok", made
+
+    def first_paragraphs():
+        return [
+            (para.getString(), para.getPropertyValue("PageDescName"), para.getPropertyValue("PageNumberOffset"))
+            for para in iter_elements(doc.getText().createEnumeration())
+        ]
+
+    head = next(iter_elements(doc.getText().createEnumeration()))
+    head.setPropertyValue("PageDescName", "First Page")
+    head.setPropertyValue("PageNumberOffset", 5)
+    before = first_paragraphs()
+    pages = controller.getPropertyValue("PageCount")
+
+    for tool in ("apply_content", "index_create"):
+        if tool == "apply_content":
+            res = TestingFactory.execute_tool(
+                doc, ctx, "apply_content", {"content": "<p>Before</p>", "target": "beginning"}, doc_type="writer"
+            )
+        else:
+            res = IndexesCreate().execute(tool_ctx, kind="illustration", create_from_outline=True, target="beginning")
+        assert res["status"] == "ok", res
+        after = first_paragraphs()
+        assert after[0][1:] == ("First Page", 5), (tool, after)
+        assert all(not style for _text, style, _number in after[1:]), (tool, after)
+        assert controller.getPropertyValue("PageCount") == pages, tool
+        undo.undo()
+        assert first_paragraphs() == before, tool
+
+
+@native_test
+@with_native_doc("writer")
+def test_index_create_before_leading_table_leaves_no_empty_paragraph_uno(ctx, doc):
+    """The paragraph opened before the table is removed once the index is in place."""
+    reset_body(doc, ctx, "Intro.")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    cursor = doc.getText().createTextCursor()
+    cursor.gotoStart(False)
+    doc.getText().insertTextContent(cursor, table, False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    made = IndexesCreate().execute(tool_ctx, kind="toc", create_from_outline=True, target="beginning")
+
+    assert made["status"] == "ok", made
+    elements = list(iter_elements(doc.getText().createEnumeration()))
+    index_rows = [e for e in elements if sections_at(e)]
+    assert elements[len(index_rows)].supportsService("com.sun.star.text.TextTable"), len(index_rows)
+
+
+@native_test
+@with_native_doc("writer")
+def test_failed_insert_after_trailing_index_removes_the_paragraph_uno(ctx, doc):
+    """A write that fails takes the opened paragraph with it."""
+    reset_body(doc, ctx, "Intro.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    made = IndexesCreate().execute(tool_ctx, kind="toc", create_from_outline=True, target="end")
+    assert made["status"] == "ok", made
+    before = _body_outline(doc)
+
+    def bad_insert(cursor):
+        raise RuntimeError("boom")
+
+    res, _recorded = insert_at_target(tool_ctx, {"target": "end"}, bad_insert, what="the thing")
+
+    assert res is not None and res["status"] == "error", res
+    assert _body_outline(doc) == before

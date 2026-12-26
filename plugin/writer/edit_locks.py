@@ -511,6 +511,14 @@ def portion_only_at_char_frames(portion: Any) -> bool:
     return saw_any
 
 
+def _is_linked(sec: Any) -> bool:
+    """True when *sec* is a file or DDE link, so a link update overwrites its content."""
+    return bool(
+        uno_read(lambda: sec.getPropertyValue("FileLink").FileURL, "")
+        or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
+    )
+
+
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
 
@@ -532,12 +540,6 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         if key not in seen:
             seen.add(key)
             out.append(obj)
-
-    def _is_linked(sec: Any) -> bool:
-        return bool(
-            uno_read(lambda: sec.getPropertyValue("FileLink").FileURL, "")
-            or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
-        )
 
     def _index_name(doc_idx: Any, fallback: str) -> str:
         return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
@@ -919,17 +921,26 @@ def section_lock(
 
 
 def blocking_section(rng: Any) -> Any | None:
-    """The outermost index or protected section holding *rng* (a range, paragraph or table), else None."""
+    """The section an insert must go outside of to leave the index or protected section at *rng*.
+
+    None when no index or protected section holds *rng* (a range, paragraph or table). Otherwise
+    the outermost one that is an index, protected or linked: text beside an inner section but
+    still inside a linked one is lost at the next link update. A section that is only linked
+    gives None, so ``edit_lock`` still refuses the insert.
+    """
+    chain = sections_at(rng)
     blocking = [
         section
-        for section in sections_at(rng)
+        for section in chain
         if section.getPropertyValue("DocumentIndex") is not None or section.getPropertyValue("IsProtected")
     ]
-    return blocking[-1] if blocking else None
+    if not blocking:
+        return None
+    return [section for section in chain if section in blocking or _is_linked(section)][-1]
 
 
 def edge_blocking_section(doc: Any, target: str) -> Any | None:
-    """The index or protected section the body starts (``beginning``) or ends (``end``) with, else None."""
+    """``blocking_section`` for the start (``beginning``) or end (``end``) of the body, else None."""
     if doc.getTextSections().hasElements() is not True:
         return None
     text = doc.getText()
@@ -944,23 +955,20 @@ def edge_blocking_section(doc: Any, target: str) -> Any | None:
 def open_edge_paragraph(doc: Any, target: str) -> bool:
     """Open an empty paragraph for an insert at ``beginning`` or ``end``; True when one was added.
 
-    One is needed before a leading table (``ensure_beginning_paragraph``), and outside an index
-    or protected section at either edge of the body, where an insert would otherwise land inside
-    it. Nothing is added while changes are recorded. Call inside an undo step so rollback and
-    Ctrl+Z remove the paragraph.
+    One is needed before a leading table, and outside an index or protected section at either
+    edge of the body, where an insert would otherwise land inside it. Nothing is added while
+    changes are recorded. Call inside an undo step so rollback and Ctrl+Z remove the paragraph.
     """
     if record_changes.is_recording_changes(doc):
         return False
-    if target == "beginning" and ensure_beginning_paragraph(doc):
-        return True
     section = edge_blocking_section(doc, target)
+    if target == "beginning":
+        return ensure_beginning_paragraph(doc, section)
     if section is None:
         return False
-    text = doc.getText()
-    insert = text.insertTextContentAfter if target == "end" else text.insertTextContentBefore
-    # SwXText::insertTextContentAfter/Before (sw/source/core/unocore/unotext.cxx) accept only a
+    # SwXText::insertTextContentAfter (sw/source/core/unocore/unotext.cxx) accepts only a
     # section or table as the neighbour, so pass the index's TextSection, not the index object.
-    insert(doc.createInstance("com.sun.star.text.Paragraph"), section)
+    doc.getText().insertTextContentAfter(doc.createInstance("com.sun.star.text.Paragraph"), section)
     return True
 
 

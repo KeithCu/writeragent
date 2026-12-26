@@ -115,9 +115,9 @@ def _open_absorb_paragraph_at_end(
     StarWriter HTML import behavior (verified with headed/native UNO probes):
 
     - **Paragraph start** (``target=beginning`` after ``gotoStart``): the first block does **not**
-      merge into existing text. When the body starts with a table and changes are not recorded,
-      ``_insert_at_beginning`` opens an empty paragraph before the table via
-      ``open_edge_paragraph`` so the insert lands ahead of it; otherwise no prep is needed.
+      merge into existing text, so no prep is needed here. Unrecorded inserts into a body that
+      starts with a table, index or protected section, or ends with an index or protected
+      section, first get an empty paragraph outside it (``open_edge_paragraph``).
     - **Paragraph end** (``target=end``) when the absorb paragraph has content: the first
       imported ``<p>`` *merges* into that paragraph, so applying ``data-lo-style`` would restyle
       neighbor text. Insert ``PARAGRAPH_BREAK`` first; LibreOffice leaves the cursor in the new
