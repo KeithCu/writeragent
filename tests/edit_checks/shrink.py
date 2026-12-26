@@ -26,6 +26,8 @@ class Shrunk:
     tries: int
     # False when the chain did not fail again as it was, so nothing was dropped.
     reproduced: bool
+    # True when the limit on tries left a candidate untried, so a shorter result may exist.
+    limited: bool
 
 
 def _drop(items: list[_T], still_fails: Callable[[list[_T]], bool]) -> list[_T]:
@@ -67,13 +69,15 @@ def shrink(
     and never twice for the same chain and recipe.
     """
     tries = 0
+    limited = False
     answers: dict[tuple[tuple[str, ...], str], bool] = {}
 
     def check(edits: list[str], document: Recipe | None) -> bool:
-        nonlocal tries
+        nonlocal tries, limited
         key = (tuple(edits), "" if document is None else document.to_json())
         if key not in answers:
             if tries >= max_tries:
+                limited = True
                 return False
             tries += 1
             answers[key] = fails(edits, document)
@@ -81,11 +85,11 @@ def shrink(
 
     edits = list(names)
     if not check(edits, recipe):
-        return Shrunk(edits, recipe, tries, False)
+        return Shrunk(edits, recipe, tries, False, limited)
     edits = _drop(edits, lambda kept: check(kept, recipe))
     if recipe is not None:
         parts = _drop(list(recipe.parts), lambda kept: check(edits, replace(recipe, parts=tuple(kept))))
         recipe = replace(recipe, parts=tuple(parts))
         # A smaller document can make another edit needless.
         edits = _drop(edits, lambda kept: check(kept, recipe))
-    return Shrunk(edits, recipe, tries, True)
+    return Shrunk(edits, recipe, tries, True, limited)

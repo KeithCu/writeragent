@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import functools
 import io
@@ -547,13 +547,17 @@ def _recipe_label(recipe_json: str | None) -> str:
     return f"[{name}] " if name else ""
 
 
+def _record_label(record: SequenceRecord) -> str:
+    prefix = f"{Path(record.file).name} | " if record.file else _recipe_label(record.recipe)
+    return f"{prefix}{', '.join(record.names)}"
+
+
 def format_record_line(record: SequenceRecord) -> str:
     """Format one human-readable status line (plus failure details when failed)."""
     if record.unusable:
         fname = Path(record.file).name if record.file else "(unknown)"
         return f"UNUSABLE  {fname} ({record.file_size} B): {record.unusable}"
-    prefix = f"{Path(record.file).name} | " if record.file else _recipe_label(record.recipe)
-    label = f"{prefix}{', '.join(record.names)}"
+    label = _record_label(record)
     if record.not_run:
         return f"NOT_RUN  {label}"
     if record.failures:
@@ -573,12 +577,6 @@ def format_record_line(record: SequenceRecord) -> str:
             record.names, record.seed, app=record.app, files=record.file or None, recipe=record.recipe
         )
         lines.append(f"  replay: {replay}")
-        for entry in record.shrunk:
-            again = "" if entry["reproduced"] else " did not happen again, so nothing was dropped;"
-            lines.append(f"  shrunk for [{entry['check']}] {entry['property']}:{again} {entry['tries']} tries")
-            lines.append(f"    replay: {_shrunk_replay(record, entry)}")
-            for other in entry["others"]:
-                lines.append(f"    also seen on the way: [{other['check']}] {other['action']}: {other['property']}")
         return "\n".join(lines)
     if record.omitted_known:
         skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
@@ -702,6 +700,14 @@ def property_kinds(check: str, details: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(property_kind(check, ln) for ln in lines))
 
 
+def _failure_keys(record: SequenceRecord) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
+    """Yield ``(check, edit, property_kind, failure)`` for every property that *record* failed on."""
+    for fail in record.failures:
+        check = str(fail["check"])
+        for prop in property_kinds(check, str(fail["details"])):
+            yield check, str(fail["action"]), prop, fail
+
+
 def group_file_failures(records: Sequence[SequenceRecord]) -> list[FileFailureGroup]:
     """Group file-mode failures by ``(app, check, action, property_kind)`` with smallest-file replay."""
     files_hit: dict[tuple[str, str, str, str], set[str]] = {}
@@ -709,16 +715,13 @@ def group_file_failures(records: Sequence[SequenceRecord]) -> list[FileFailureGr
     smallest: dict[tuple[str, str, str, str], tuple[int, int, str, tuple[str, ...], int]] = {}
     for rec in records:
         cand = (rec.file_size, len(rec.names), rec.file, tuple(rec.names), rec.seed)
-        for fail in rec.failures:
-            check = str(fail["check"])
-            action = str(fail["action"])
-            for prop in property_kinds(check, str(fail["details"])):
-                key = (rec.app, check, action, prop)
-                files_hit.setdefault(key, set()).add(rec.file)
-                counts[key] = counts.get(key, 0) + 1
-                prev = smallest.get(key)
-                if prev is None or cand < prev:
-                    smallest[key] = cand
+        for check, action, prop, _fail in _failure_keys(rec):
+            key = (rec.app, check, action, prop)
+            files_hit.setdefault(key, set()).add(rec.file)
+            counts[key] = counts.get(key, 0) + 1
+            prev = smallest.get(key)
+            if prev is None or cand < prev:
+                smallest[key] = cand
     groups = [
         FileFailureGroup(
             check=check,
@@ -837,12 +840,7 @@ def group_by_property(records: Sequence[SequenceRecord]) -> list[PropertyGroup]:
     for idx, rec in enumerate(records):
         if rec.flaky:
             continue
-        keys = [
-            (rec.app, str(fail["check"]), str(fail["action"]), prop)
-            for fail in rec.failures
-            for prop in property_kinds(str(fail["check"]), str(fail["details"]))
-        ]
-        for key in dict.fromkeys(keys):
+        for key in dict.fromkeys((rec.app, check, action, prop) for check, action, prop, _fail in _failure_keys(rec)):
             hits.setdefault(key, []).append(idx)
 
     def _size(idx: int) -> tuple[int, int, int, tuple[str, ...], int]:
@@ -855,15 +853,26 @@ def group_by_property(records: Sequence[SequenceRecord]) -> list[PropertyGroup]:
     return groups
 
 
+def _same_failure_key(check: str, action: str, prop: str, fail: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Return what a try has to repeat to count as the same failure: ``(check, edit, property_kind)``.
+
+    Chain-level, ``worker`` and ``timeout`` failures are recorded under the last edit of the chain,
+    which changes when edits are dropped, so their edit is left empty.
+    """
+    last_edit = fail.get("chain") or check in ("worker", "timeout")
+    return check, "" if last_edit else action, prop
+
+
 def shrink_targets(records: Sequence[SequenceRecord]) -> list[dict[str, Any]]:
     """Return, for every failure group, the chain to shrink; ``index`` points back into *records*."""
     targets: list[dict[str, Any]] = []
     for group in group_by_property(records):
         rec = records[group.hits[0]]
-        had = {
-            (str(fail["check"]), prop)
-            for fail in rec.failures
-            for prop in property_kinds(str(fail["check"]), str(fail["details"]))
+        keys = list(_failure_keys(rec))
+        wanted = {
+            _same_failure_key(check, action, prop, fail)
+            for check, action, prop, fail in keys
+            if (check, action, prop) == (group.check, group.action, group.property_kind)
         }
         targets.append(
             {
@@ -875,8 +884,9 @@ def shrink_targets(records: Sequence[SequenceRecord]) -> list[dict[str, Any]]:
                 "recipe": rec.recipe,
                 "seed": rec.seed,
                 "file": rec.file,
+                "wanted": sorted(wanted),
                 # Failures the chain already has are reported, so they are not "seen on the way".
-                "had": sorted(had),
+                "had": sorted({_same_failure_key(*key) for key in keys}),
             }
         )
     return targets
@@ -903,20 +913,18 @@ def shrink_in_session(
             ctx = restart_office()
         return ctx
 
-    results: list[dict[str, Any]] = []
-    for target in targets:
-        wanted = (target["check"], target["property"])
-        had = {(check, prop) for check, prop in target["had"]}
-        others: dict[tuple[str, str, str], dict[str, Any]] = {}
+    # Groups often start from the same chain, so a candidate that already ran is answered from here.
+    ran: dict[tuple[str, int, tuple[str, ...], str | None], SequenceRecord] = {}
 
-        def _fails(names: list[str], recipe: Recipe | None) -> bool:
-            recipe_json = None if recipe is None else recipe.to_json()
-            if target["file"]:
+    def _run(file: str, seed: int, names: list[str], recipe_json: str | None) -> SequenceRecord:
+        key = (file, seed, tuple(names), recipe_json)
+        if key not in ran:
+            if file:
                 [rec], _ctx = run_files_in_session(
                     ctx,
-                    [Path(target["file"])],
+                    [Path(file)],
                     [names],
-                    chain_seeds=[target["seed"]],
+                    chain_seeds=[seed],
                     timeout=timeout,
                     restart_office=_restart,
                     is_office_dead=is_office_dead,
@@ -925,7 +933,7 @@ def shrink_in_session(
             else:
                 [rec] = run_chains_in_session(
                     ctx,
-                    [(names, recipe_json, target["seed"])],
+                    [(names, recipe_json, seed)],
                     app=app,
                     timeout=timeout,
                     restart_office=_restart,
@@ -934,17 +942,34 @@ def shrink_in_session(
                 )
             if known:
                 [rec], _omitted = filter_known_failures([rec])
+            ran[key] = rec
+        return ran[key]
+
+    results: list[dict[str, Any]] = []
+    for target in targets:
+        # A worker plan carries these keys as JSON lists.
+        wanted = {tuple(key) for key in target["wanted"]}
+        had = {tuple(key) for key in target["had"]}
+        others: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        def _fails(names: list[str], recipe: Recipe | None) -> bool:
+            rec = _run(target["file"], target["seed"], names, None if recipe is None else recipe.to_json())
             same = False
-            for fail in [] if rec.flaky else rec.failures:
-                check, action = str(fail["check"]), str(fail["action"])
-                for prop in property_kinds(check, str(fail["details"])):
-                    if (check, prop) == wanted:
-                        same = True
-                    elif (check, prop) not in had:
-                        others.setdefault(
-                            (check, action, prop),
-                            {"check": check, "action": action, "property": prop, "names": names, "recipe": recipe_json},
-                        )
+            for check, action, prop, fail in [] if rec.flaky else _failure_keys(rec):
+                key = _same_failure_key(check, action, prop, fail)
+                if key in wanted:
+                    same = True
+                elif key not in had:
+                    others.setdefault(
+                        (check, action, prop),
+                        {
+                            "check": check,
+                            "action": action,
+                            "property": prop,
+                            "names": names,
+                            "recipe": None if recipe is None else recipe.to_dict(),
+                        },
+                    )
             return same
 
         recipe = None if target["recipe"] is None else Recipe.from_json(target["recipe"])
@@ -955,9 +980,10 @@ def shrink_in_session(
             "action": target["action"],
             "property": target["property"],
             "names": shrunk.names,
-            "recipe": None if shrunk.recipe is None else shrunk.recipe.to_json(),
+            "recipe": None if shrunk.recipe is None else shrunk.recipe.to_dict(),
             "tries": shrunk.tries,
             "reproduced": shrunk.reproduced,
+            "limited": shrunk.limited,
             "others": list(others.values()),
         }
         results.append(result)
@@ -967,9 +993,30 @@ def shrink_in_session(
 
 
 def _shrunk_replay(record: SequenceRecord, entry: Mapping[str, Any]) -> str:
-    return replay_command(
-        entry["names"], record.seed, app=record.app, files=record.file or None, recipe=entry["recipe"]
-    )
+    recipe = None if entry["recipe"] is None else Recipe.from_dict(entry["recipe"]).to_json()
+    return replay_command(entry["names"], record.seed, app=record.app, files=record.file or None, recipe=recipe)
+
+
+def _shrunk_note(entry: Mapping[str, Any]) -> str:
+    """Say why the replay of *entry* is not a finished shrink, or return an empty string."""
+    if not entry["reproduced"]:
+        return "did not happen again"
+    return f"stopped at {entry['tries']} tries" if entry["limited"] else ""
+
+
+def format_shrunk_lines(record: SequenceRecord) -> str:
+    """Format what ``--shrink`` found for *record*: one replay per failure group shrunk from it."""
+    lines = [f"SHRUNK  {_record_label(record)}"]
+    for entry in record.shrunk:
+        note = _shrunk_note(entry)
+        extra = f" ({note})" if note else ""
+        lines.append(
+            f"  shrunk for [{entry['check']}] {entry['action']}: {entry['property']}, {entry['tries']} tries{extra}"
+        )
+        lines.append(f"    replay: {_shrunk_replay(record, entry)}")
+        for other in entry["others"]:
+            lines.append(f"    also seen on the way: [{other['check']}] {other['action']}: {other['property']}")
+    return "\n".join(lines)
 
 
 def format_group_screen(records: Sequence[SequenceRecord]) -> str:
@@ -977,21 +1024,28 @@ def format_group_screen(records: Sequence[SequenceRecord]) -> str:
     groups = group_by_property(records)
     lines = [f"Failure groups: {len(groups)}"]
     for group in groups[:_SUMMARY_GROUPS]:
-        rec = records[group.hits[0]]
-        entry = next(
+        # Any of the group's records may carry the shrink result: without --known, a --summary can
+        # order the records differently from the run that shrank them.
+        found = next(
             (
-                e
-                for e in rec.shrunk
-                if (e["check"], e["action"], e["property"]) == (group.check, group.action, group.property_kind)
+                (records[idx], entry)
+                for idx in group.hits
+                for entry in records[idx].shrunk
+                if (entry["check"], entry["action"], entry["property"])
+                == (group.check, group.action, group.property_kind)
             ),
             None,
         )
-        lines.append(f"{group.check} | {group.action} | {group.property_kind} | {len(group.hits)} chain(s)")
-        if entry is not None:
-            lines.append(f"  {_shrunk_replay(rec, entry)}")
-        else:
+        if found is None:
+            rec = records[group.hits[0]]
+            note = "not shrunk"
             replay = replay_command(rec.names, rec.seed, app=rec.app, files=rec.file or None, recipe=rec.recipe)
-            lines.append(f"  {replay}")
+        else:
+            note = _shrunk_note(found[1])
+            replay = _shrunk_replay(*found)
+        extra = f" | {note}" if note else ""
+        lines.append(f"{group.check} | {group.action} | {group.property_kind} | {len(group.hits)} chain(s){extra}")
+        lines.append(f"  {replay}")
     if len(groups) > _SUMMARY_GROUPS:
         lines.append(f"... and {len(groups) - _SUMMARY_GROUPS} smaller group(s)")
     return "\n".join(lines)
@@ -2867,31 +2921,36 @@ def run_map_squares(
 
 def run_shrink(
     targets: Sequence[Mapping[str, Any]],
+    records: Sequence[SequenceRecord],
     *,
     app: str = DEFAULT_APP,
     known: bool = False,
     workers: int = 1,
     timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
+    out_file: Path | None = None,
     lo_python: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Shrink *targets* across *workers* isolated LibreOffice processes; a dead worker's groups stay unshrunk."""
+    """Shrink *targets* across *workers* isolated LibreOffice processes; a dead worker's groups stay unshrunk.
+
+    *out_file* gets *records* with the results attached, also when the run is interrupted.
+    """
     if not targets:
         return []
-    plans = [
-        (
-            {"app": app, "shrink": bucket, "timeout": timeout, "known": known},
-            f"{len(bucket)} group(s)",
-        )
-        for bucket in _partition_round_robin(targets, workers)
-    ]
+    # Targets from one record go to one worker, which then runs each candidate only once.
+    by_record: dict[int, list[Mapping[str, Any]]] = {}
+    for target in targets:
+        by_record.setdefault(target["index"], []).append(target)
+    plans = []
+    for same_records in _partition_round_robin(list(by_record.values()), workers):
+        bucket = [target for same in same_records for target in same]
+        plans.append(({"app": app, "shrink": bucket, "timeout": timeout, "known": known}, f"{len(bucket)} group(s)"))
     results, _worker_rc = _execute_worker_plans(
         plans,
         lo_python=lo_python,
-        out_file=None,
+        out_file=out_file,
         label="edit-checks-shrink",
         load_fn=lambda path: _load_jsonl_records(path, json.loads),
-        # Only used with out_file: main() writes the results into the run's own records.
-        write_fn=lambda _path, _rows: None,
+        write_fn=lambda path, rows: write_jsonl(path, attach_shrunk(records, rows)),
         assemble=lambda rows, _rcs, _interrupted: [row for done in rows for row in done],
     )
     return results
@@ -3198,19 +3257,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.known:
         records, omitted = filter_known_failures(records)
 
-    if args.shrink:
-        results = run_shrink(
-            shrink_targets(records),
-            app=app_name,
-            known=args.known,
-            workers=args.workers,
-            timeout=args.timeout,
-        )
-        records = attach_shrunk(records, results)
-        if args.out is not None:
-            # The file keeps the known failures that the printed records leave out.
-            write_jsonl(args.out, attach_shrunk(raw_records, results))
-
     for rec in records:
         print(format_record_line(rec))
 
@@ -3238,6 +3284,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.known:
         print(f"Known failures omitted: {omitted}")
     if args.shrink:
+        # Shrinking can take long, so the run is on screen before it starts.
+        sys.stdout.flush()
+        # --out gets the unfiltered records: it keeps the known failures that the printed ones leave out.
+        results = run_shrink(
+            shrink_targets(records),
+            raw_records,
+            app=app_name,
+            known=args.known,
+            workers=args.workers,
+            timeout=args.timeout,
+            out_file=args.out,
+        )
+        records = attach_shrunk(records, results)
+        for rec in records:
+            if rec.shrunk:
+                print(format_shrunk_lines(rec))
         print(format_group_screen(records))
     if files_list is not None:
         if worker_rc != 0 or failed > 0 or not_run > 0:

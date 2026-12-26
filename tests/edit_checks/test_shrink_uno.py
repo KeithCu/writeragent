@@ -17,13 +17,13 @@ from tests.edit_checks.run import run_chains_in_session, shrink_in_session, shri
 
 _CHAIN = [
     "add a paragraph at the start",
-    "set the header text",
     "add a paragraph at the end",
     "format a word directly",
-    "add a comment",
+    "set the header text",
     "add a paragraph after",
+    "add a comment",
 ]
-_RECIPE = Recipe("shrink", (Part("heading"), Part("paragraph"), Part("paragraph"), Part("bullet_list")))
+_RECIPE = Recipe("shrink", (Part("heading"), Part("paragraph")))
 
 
 @native_test(timeout=300)
@@ -49,4 +49,4 @@ def test_planted_two_edit_fault_is_shrunk_to_those_two_uno(ctx: Any) -> None:
 
     assert result["reproduced"], result
     assert result["names"] == ["set the header text", "add a comment"], result
-    assert len(Recipe.from_json(result["recipe"]).parts) < len(_RECIPE.parts), result
+    assert len(result["recipe"]["parts"]) < len(_RECIPE.parts), result
