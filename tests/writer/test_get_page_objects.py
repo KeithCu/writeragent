@@ -560,3 +560,152 @@ def test_get_page_objects_no_view_cursor_wins_over_unresolved_page_count():
     res = tool.execute(ctx, page=0)
     assert res["status"] == "error"
     assert "Cannot resolve view cursor page:" in res["message"]
+
+
+def test_scan_page_header_footer_shapes_once_with_working_index_and_location(monkeypatch):
+    from types import SimpleNamespace
+    from plugin.draw import tree as tree_mod
+    from plugin.writer import match_location
+
+    at_page = SimpleNamespace(value="AT_PAGE")
+    at_para = SimpleNamespace(value="AT_PARAGRAPH")
+    monkeypatch.setattr(structural, "AT_PAGE", at_page)
+    monkeypatch.setattr(structural, "AT_PARAGRAPH", at_para)
+    monkeypatch.setattr(structural, "AT_CHARACTER", object())
+    monkeypatch.setattr(structural, "AS_CHARACTER", object())
+    monkeypatch.setattr(tree_mod, "AT_PAGE", at_page)
+    monkeypatch.setattr(tree_mod, "uno_same", lambda a, b: a is b)
+    monkeypatch.setattr(match_location, "uno_same", lambda a, b: a is b)
+    monkeypatch.setattr(structural, "uno_same", lambda a, b: a is b)
+
+    class _Enum:
+        def __init__(self, items):
+            self._it = iter(items)
+            self._next = None
+            self._has = False
+            self._advance()
+
+        def _advance(self):
+            try:
+                self._next = next(self._it)
+                self._has = True
+            except StopIteration:
+                self._has = False
+
+        def hasMoreElements(self):
+            return self._has
+
+        def nextElement(self):
+            v = self._next
+            self._advance()
+            return v
+
+    class _HFText:
+        def __init__(self):
+            self.masters = []
+
+        def getImplementationName(self):
+            return "SwXHeadFootText"
+
+        def createEnumeration(self):
+            para = SimpleNamespace(
+                supportsService=lambda service: service == "com.sun.star.text.Paragraph",
+                createContentEnumeration=lambda _s: _Enum(self.masters),
+                createEnumeration=lambda: _Enum([]),
+            )
+            return _Enum([para])
+
+    header_text = _HFText()
+    first_header_text = _HFText()
+    footer_text = _HFText()
+
+    def _make_hf_shape(name, stype, hftext, text=""):
+        s = MagicMock()
+        s.Name = name
+        s.getShapeType.return_value = stype
+        s.getString.return_value = text
+        s.getPosition.return_value = SimpleNamespace(X=0, Y=100)
+        s.getSize.return_value = SimpleNamespace(Width=8000, Height=10)
+        s.getAnchor.return_value = SimpleNamespace(getText=lambda: hftext)
+        def _shape_props(p):
+            vals = {
+                "AnchorType": at_para,
+                "HoriOrientPosition": 0,
+                "VertOrientPosition": 100,
+                "TextBox": False,
+            }
+            if p in vals:
+                return vals[p]
+            raise RuntimeError(p)
+
+        s.getPropertyValue.side_effect = _shape_props
+        return s
+
+    hl_c0 = _make_hf_shape("HL", "com.sun.star.drawing.LineShape", header_text)
+    hl_m = _make_hf_shape("HL", "com.sun.star.drawing.LineShape", header_text)
+    fh_m = _make_hf_shape("FH", "com.sun.star.drawing.LineShape", first_header_text)
+    ft_c0 = _make_hf_shape("FT", "com.sun.star.drawing.TextShape", footer_text, "Footer")
+    ft_m = _make_hf_shape("FT", "com.sun.star.drawing.TextShape", footer_text, "Footer")
+    header_text.masters = [hl_m]
+    first_header_text.masters = [fh_m]
+    footer_text.masters = [ft_m]
+
+    items = [hl_c0, hl_m, fh_m, ft_c0, ft_m]
+    draw = MagicMock()
+    draw.getImplementationName.return_value = "SwFmDrawPage"
+    draw.getCount.return_value = len(items)
+    draw.getByIndex.side_effect = lambda idx: items[idx]
+
+    style = SimpleNamespace(
+        Name="Standard",
+        isInUse=lambda: True,
+        HeaderText=header_text,
+        HeaderTextLeft=header_text,
+        HeaderTextRight=header_text,
+        HeaderTextFirst=first_header_text,
+        FooterText=footer_text,
+        FooterTextLeft=footer_text,
+        FooterTextRight=footer_text,
+        FooterTextFirst=footer_text,
+        getPropertyValue=lambda p: {
+            "HeaderIsOn": True,
+            "HeaderIsShared": True,
+            "FooterIsOn": True,
+            "FooterIsShared": True,
+            "FirstIsShared": False,
+            "HeaderText": header_text,
+            "HeaderTextFirst": first_header_text,
+            "FooterText": footer_text,
+            "FooterTextFirst": footer_text,
+        }[p],
+    )
+    page_styles = MagicMock()
+    page_styles.getCount.return_value = 1
+    page_styles.getByIndex.return_value = style
+    page_styles.getByName.return_value = style
+
+    doc = _make_doc(draw=draw)
+    doc.getStyleFamilies.return_value.getByName.return_value = page_styles
+
+    cur_page = {"p": 1}
+    vc = MagicMock()
+
+    def _jump(p):
+        cur_page["p"] = p
+        return True
+
+    vc.jumpToPage.side_effect = _jump
+    vc.getPage.side_effect = lambda: cur_page["p"]
+    vc.getPropertyValue.side_effect = lambda p: "Standard" if p == "PageStyleName" else None
+
+    tool = GetPageObjects()
+    p1 = tool._scan_page(doc, vc, 1)
+    assert [(s["name"], s["index"], s["location"]) for s in p1["shapes"]] == [
+        ("FH", 2, "header"),
+        ("FT", 4, "footer"),
+    ]
+    p2 = tool._scan_page(doc, vc, 2)
+    assert [(s["name"], s["index"], s["location"]) for s in p2["shapes"]] == [
+        ("HL", 1, "header"),
+        ("FT", 4, "footer"),
+    ]

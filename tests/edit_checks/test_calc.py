@@ -257,3 +257,332 @@ def test_calc_differences_compares_conditional_formatting_by_cell() -> None:
     altered_rule = copy.deepcopy(split_after_undo)
     altered_rule["by_sheet"]["Sales"]["conditional"][1]["rules"][0]["formula1"] = "99"
     assert calc_differences(before, altered_rule, None) != []
+
+    # Overlapping fragments with the identical rule (rangelst.cxx:577 row-trim overlap) match too.
+    overlapping_after_undo = copy.deepcopy(before)
+    overlapping_after_undo["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B3:B4"], "rules": [copy.deepcopy(rule)]},
+        {"ranges": ["B3"], "rules": [copy.deepcopy(rule)]},
+        {"ranges": ["B2:B3"], "rules": [copy.deepcopy(rule)]},
+    ]
+    assert calc_differences(before, overlapping_after_undo, None) == []
+
+    # An extra distinct rule on the overlap cell is still caught.
+    extra_rule = copy.deepcopy(overlapping_after_undo)
+    extra_rule["by_sheet"]["Sales"]["conditional"][2]["rules"].append({**rule, "formula1": "3", "style": "Bad"})
+    assert calc_differences(before, extra_rule, None) != []
+
+    # Duplicate rules inside a later overlapping entry stay distinct from a single copy.
+    other_rule = {**rule, "formula1": "1", "style": "Bad"}
+    dup_expected = copy.deepcopy(before)
+    dup_expected["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B2"], "rules": [copy.deepcopy(other_rule)]},
+        {"ranges": ["B2"], "rules": [copy.deepcopy(rule), copy.deepcopy(rule)]},
+    ]
+    dup_lost = copy.deepcopy(before)
+    dup_lost["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B2"], "rules": [copy.deepcopy(other_rule)]},
+        {"ranges": ["B2"], "rules": [copy.deepcopy(rule)]},
+    ]
+    assert calc_differences(dup_expected, dup_lost, None) != []
+
+
+def _wb(sales_cells: dict[str, dict[str, Any]], **sheet_extra: Any) -> dict[str, Any]:
+    return {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {"Sales": _sheet(sales_cells, **sheet_extra)},
+    }
+
+
+def _xlsx_copy(snap: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(snap)
+    out["format"] = ".xlsx"
+    return out
+
+
+def test_calc_save_rich_text_compares_runs_not_cell_font_and_keeps_plain_strict() -> None:
+    """Cells with styled runs ignore cell-level font fallbacks while checking runs; plain cells stay strict."""
+    open_0 = _wb({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")})
+    rich = _cell("Bold and italic", "Bold and italic", "Bold and italic", cell_type="TEXT")
+    rich["look"]["CharFontName"] = ""
+    rich["runs"] = [("Bold", 150.0, "NONE"), (" and ", 100.0, "NONE"), ("italic", 100.0, "ITALIC")]
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["B1"] = rich
+
+    # Pass: .ods fills Liberation Sans; .xlsx fills Arial and promotes bold to cell look, while runs match.
+    ods_1 = copy.deepcopy(open_1)
+    ods_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_1) == []
+
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_1 = _xlsx_copy(open_1)
+    xlsx_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Arial"
+    xlsx_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharWeight"] = 150.0
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_1) == []
+
+    # Fail: dropping bold in runs or losing runs fails on both formats.
+    bad_runs = copy.deepcopy(xlsx_1)
+    bad_runs["by_sheet"]["Sales"]["cells"]["B1"]["runs"][0] = ("Bold", 100.0, "NONE")
+    assert calc_save_differences([open_0, open_1], xlsx_0, bad_runs) != []
+    lost_runs = copy.deepcopy(ods_1)
+    del lost_runs["by_sheet"]["Sales"]["cells"]["B1"]["runs"]
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), lost_runs) != []
+
+    # Fail: a rich-text cell with a real open font name (Courier New) reloading as Liberation Sans fails on .ods and .xlsx.
+    courier_1 = copy.deepcopy(open_1)
+    courier_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Courier New"
+    courier_ods_lost = copy.deepcopy(courier_1)
+    courier_ods_lost["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, courier_1], copy.deepcopy(open_0), courier_ods_lost) != []
+    courier_xlsx_lost = _xlsx_copy(courier_1)
+    courier_xlsx_lost["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, courier_1], xlsx_0, courier_xlsx_lost) != []
+
+    # Fail: a plain text cell without runs still fails if CharFontName or CharWeight changes on save.
+    plain_1 = copy.deepcopy(open_0)
+    plain_1["by_sheet"]["Sales"]["cells"]["B1"] = _cell("Plain", "Plain", "Plain", cell_type="TEXT")
+    plain_1["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = ""
+    plain_saved = copy.deepcopy(plain_1)
+    plain_saved["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharFontName"] = "Liberation Sans"
+    assert calc_save_differences([open_0, plain_1], copy.deepcopy(open_0), plain_saved) != []
+
+    # Pass/Fail: untouched page-anchored shape Y-shift <=500 per changed rich-text optimal-height row passes on .xlsx,
+    # while a large vertical move (90000), a cell-anchored open shape, an X shift, or no rich-text row above fails.
+    shp = {"type": "OLE2Shape", "name": "", "place": (1000, 1000), "size": (4000, 3000), "anchor": None}
+    o0_shp = _wb({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")}, shapes=[copy.deepcopy(shp)])
+    o1_shp = copy.deepcopy(o0_shp)
+    o1_shp["by_sheet"]["Sales"]["cells"]["H1"] = copy.deepcopy(rich)
+    x0_shp = _xlsx_copy(o0_shp)
+    x0_shp["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 2, 0, 2)
+    x1_shp = _xlsx_copy(o1_shp)
+    x1_shp["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 1, 0, 1)
+    x1_shp["by_sheet"]["Sales"]["shapes"][0]["place"] = (1000, 868)
+    assert calc_save_differences([o0_shp, o1_shp], x0_shp, x1_shp) == []
+
+    far_down_shift = copy.deepcopy(x1_shp)
+    far_down_shift["by_sheet"]["Sales"]["shapes"][0]["place"] = (1000, 90000)
+    assert calc_save_differences([o0_shp, o1_shp], x0_shp, far_down_shift) != []
+
+    cell_anchored_o0 = copy.deepcopy(o0_shp)
+    cell_anchored_o0["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 2, 0, 2)
+    cell_anchored_o1 = copy.deepcopy(o1_shp)
+    cell_anchored_o1["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 2, 0, 2)
+    assert calc_save_differences([cell_anchored_o0, cell_anchored_o1], x0_shp, x1_shp) != []
+
+    bad_x_shift = copy.deepcopy(x1_shp)
+    bad_x_shift["by_sheet"]["Sales"]["shapes"][0]["place"] = (1200, 868)
+    assert calc_save_differences([o0_shp, o1_shp], x0_shp, bad_x_shift) != []
+
+    o1_plain_row0 = copy.deepcopy(o0_shp)
+    o1_plain_row0["by_sheet"]["Sales"]["cells"]["H1"] = _cell("Hi", "Hi", "Hi", cell_type="TEXT")
+    x1_plain_shift = _xlsx_copy(o1_plain_row0)
+    x1_plain_shift["by_sheet"]["Sales"]["shapes"][0]["anchor"] = (0, 1, 0, 1)
+    x1_plain_shift["by_sheet"]["Sales"]["shapes"][0]["place"] = (1000, 868)
+    assert calc_save_differences([o0_shp, o1_plain_row0], x0_shp, x1_plain_shift) != []
+
+
+def test_calc_save_xlsx_border_width_class_compares_by_excel_tier() -> None:
+    """On .xlsx, border widths in the same Excel class match (49 vs 26 thin), while tier, none, color, and .ods diffs fail."""
+    open_0 = _wb({"A2": _cell("Apples", "Apples", "Apples", cell_type="TEXT")})
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((49, 0xCC3300), (0, 0), (49, 0xCC3300), (0, 0))
+
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((26, 0xCC3300), (0, 0), (26, 0xCC3300), (0, 0))
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok) == []
+
+    # Fail: thin -> none, thin -> medium, color change, and .ods quantization all fail.
+    thin_to_none = copy.deepcopy(xlsx_ok)
+    thin_to_none["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((0, 0), (0, 0), (26, 0xCC3300), (0, 0))
+    assert calc_save_differences([open_0, open_1], xlsx_0, thin_to_none) != []
+
+    thin_to_medium = copy.deepcopy(xlsx_ok)
+    thin_to_medium["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((62, 0xCC3300), (0, 0), (26, 0xCC3300), (0, 0))
+    assert calc_save_differences([open_0, open_1], xlsx_0, thin_to_medium) != []
+
+    wrong_color = copy.deepcopy(xlsx_ok)
+    wrong_color["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((26, 0x000000), (0, 0), (26, 0xCC3300), (0, 0))
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong_color) != []
+
+    ods_quantized = copy.deepcopy(open_1)
+    ods_quantized["by_sheet"]["Sales"]["cells"]["A2"]["look"]["borders"] = ((26, 0xCC3300), (0, 0), (26, 0xCC3300), (0, 0))
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_quantized) != []
+
+
+def test_calc_save_xlsx_covered_merge_cell_and_wrapped_merge_row_height() -> None:
+    """On .xlsx, empty covered cells in a merge and forced custom height on a wrapped merged row pass, while unmerged or explicit height diffs fail."""
+    open_0 = _wb({"F1": _cell("Sales board", "Sales board", "Sales board", cell_type="TEXT")}, merges=["F1:G1"])
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["F1"]["look"].update(IsTextWrapped=True, HoriJustify="RIGHT")
+
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["G1"] = _cell("", "", "", cell_type="EMPTY")
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["G1"]["look"] = copy.deepcopy(open_1["by_sheet"]["Sales"]["cells"]["F1"]["look"])
+    xlsx_ok["by_sheet"]["Sales"]["row_heights"] = [(0, 452)]
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok) == []
+
+    # Fail: an unmerged empty formatted cell (H1) or a non-empty covered cell (G1) is still caught.
+    stray_unmerged = copy.deepcopy(xlsx_ok)
+    stray_unmerged["by_sheet"]["Sales"]["cells"]["H1"] = copy.deepcopy(xlsx_ok["by_sheet"]["Sales"]["cells"]["G1"])
+    assert calc_save_differences([open_0, open_1], xlsx_0, stray_unmerged) != []
+
+    non_empty_covered = copy.deepcopy(xlsx_ok)
+    non_empty_covered["by_sheet"]["Sales"]["cells"]["G1"] = _cell("oops", "oops", "oops", cell_type="TEXT")
+    assert calc_save_differences([open_0, open_1], xlsx_0, non_empty_covered) != []
+
+    # Fail: an explicit open row-height change lost to 452 is still caught, and .ods still catches covered G1.
+    explicit_open = copy.deepcopy(open_1)
+    explicit_open["by_sheet"]["Sales"]["row_heights"] = [(0, 1200)]
+    assert calc_save_differences([open_0, explicit_open], xlsx_0, xlsx_ok) != []
+
+    ods_with_g1 = copy.deepcopy(open_1)
+    ods_with_g1["by_sheet"]["Sales"]["cells"]["G1"] = copy.deepcopy(xlsx_ok["by_sheet"]["Sales"]["cells"]["G1"])
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_with_g1) != []
+
+
+def test_calc_save_xlsx_filter_numbers_compared_as_numbers() -> None:
+    """On .xlsx, numeric filter criteria reloaded as numeric strings ('15' vs 15.0) pass, while wrong values or .ods diffs fail."""
+    open_0 = _wb({"A1": _cell("Score", "Score", "Score", cell_type="TEXT")})
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["filter"] = {
+        "header": True,
+        "fields": [{"field": 0, "operator": 4, "connection": "", "numeric": True, "value": 15.0}],
+    }
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["filter"]["fields"][0].update(numeric=False, value="15")
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok) == []
+
+    # Fail: different number ('16'), non-numeric string, or .ods mismatch still fail.
+    wrong_num = copy.deepcopy(xlsx_ok)
+    wrong_num["by_sheet"]["Sales"]["filter"]["fields"][0]["value"] = "16"
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong_num) != []
+
+    wrong_text = copy.deepcopy(xlsx_ok)
+    wrong_text["by_sheet"]["Sales"]["filter"]["fields"][0]["value"] = "East"
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong_text) != []
+
+    ods_str = copy.deepcopy(open_1)
+    ods_str["by_sheet"]["Sales"]["filter"]["fields"][0].update(numeric=False, value="15")
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_str) != []
+
+
+def test_calc_save_xlsx_pivot_unused_auto_and_data_prefix() -> None:
+    """On .xlsx, unused HIDDEN fields switching NONE<->AUTO and DATA '<Func> - ' prefixes pass, while active function/name drift fails."""
+    open_0 = _wb({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")})
+    pivot = {
+        "name": "SalesAvgPivot",
+        "source": ("Sales", 0, 0, 3, 3),
+        "fields": [
+            {"name": "Item", "orientation": "ROW", "function": "NONE"},
+            {"name": "Qty", "orientation": "HIDDEN", "function": "NONE"},
+            {"name": "Total", "orientation": "DATA", "function": "AVERAGE"},
+        ],
+        "filter": [],
+    }
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["pivots"] = [copy.deepcopy(pivot)]
+
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["pivots"][0]["fields"][1]["function"] = "AUTO"
+    xlsx_ok["by_sheet"]["Sales"]["pivots"][0]["fields"][2]["name"] = "Average - Total"
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok) == []
+
+    # Fail: wrong prefix for function, wrong field name, active function change, or .ods mismatch fail.
+    wrong_prefix = copy.deepcopy(xlsx_ok)
+    wrong_prefix["by_sheet"]["Sales"]["pivots"][0]["fields"][2]["name"] = "Sum - Total"
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong_prefix) != []
+
+    wrong_func = copy.deepcopy(xlsx_ok)
+    wrong_func["by_sheet"]["Sales"]["pivots"][0]["fields"][2].update(function="SUM", name="Sum - Total")
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong_func) != []
+
+    bad_hidden_func = copy.deepcopy(xlsx_ok)
+    bad_hidden_func["by_sheet"]["Sales"]["pivots"][0]["fields"][1]["function"] = "SUM"
+    assert calc_save_differences([open_0, open_1], xlsx_0, bad_hidden_func) != []
+
+    ods_auto = copy.deepcopy(open_1)
+    ods_auto["by_sheet"]["Sales"]["pivots"][0]["fields"][1]["function"] = "AUTO"
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_auto) != []
+
+
+def test_calc_save_xlsx_multiline_wrap_and_col_width_rounding() -> None:
+    """On .xlsx, line-break cells wrap on reload and column widths round by <=2, while single-line wrap, lost wrap, >2 width drift, and .ods fail."""
+    shared_look = _look()
+    a1 = _cell("Item", "Item", "Item", cell_type="TEXT")
+    a1["look"] = shared_look
+    open_0 = _wb({"A1": a1})
+    open_1 = copy.deepcopy(open_0)
+    a2 = _cell("Line 1\nLine 2", "Line 1\nLine 2", "Line 1\nLine 2", cell_type="TEXT")
+    # Share the look dict between A1 and A2 as calc_snapshot does for format groups.
+    a2["look"] = open_1["by_sheet"]["Sales"]["cells"]["A1"]["look"]
+    open_1["by_sheet"]["Sales"]["cells"]["A2"] = a2
+    open_1["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 1199)]
+
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A2"]["look"] = _look(IsTextWrapped=True)
+    xlsx_ok["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 1197)]  # diff == 2
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok) == []
+
+    # Fail: width off by 3, multiline cell losing wrap, single-line cell gaining wrap, or .ods diff.
+    width_off_3 = copy.deepcopy(xlsx_ok)
+    width_off_3["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 1196)]
+    assert calc_save_differences([open_0, open_1], xlsx_0, width_off_3) != []
+
+    lost_wrap = copy.deepcopy(xlsx_ok)
+    lost_wrap["by_sheet"]["Sales"]["cells"]["A2"]["look"]["IsTextWrapped"] = False
+    assert calc_save_differences([open_0, open_1], xlsx_0, lost_wrap) != []
+
+    single_open = copy.deepcopy(open_0)
+    single_open["by_sheet"]["Sales"]["cells"]["A2"] = _cell("One line", "One line", "One line", cell_type="TEXT")
+    single_wrapped = _xlsx_copy(single_open)
+    single_wrapped["by_sheet"]["Sales"]["cells"]["A2"]["look"]["IsTextWrapped"] = True
+    assert calc_save_differences([open_0, single_open], xlsx_0, single_wrapped) != []
+
+    ods_rounded = copy.deepcopy(open_1)
+    ods_rounded["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 1198)]
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_rounded) != []
+
+
+def test_calc_save_ods_allows_cf_style_look_dark1_theme_inheritance() -> None:
+    """In .ods, conditional style_look CharColorTheme 0 -> -1 passes when RGB CharColor matches, but fails on color drift or .xlsx."""
+    open_0 = _wb({"C2": _cell("1.5", 1.5, "1.5")})
+    cf_rule = {
+        "type": 0,
+        "operator": 2,
+        "formula1": "2",
+        "formula2": "",
+        "style": "Good",
+        "style_look": {
+            "CharWeight": 100.0,
+            "CharColor": 0x006100,
+            "CharColorTheme": -1,
+            "CellBackColor": 0xC6EFCE,
+            "CellBackColorTheme": -1,
+            "IsCellBackgroundTransparent": False,
+        },
+    }
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["C2:C3"], "rules": [copy.deepcopy(cf_rule)]}]
+
+    ods_saved = copy.deepcopy(open_1)
+    ods_saved["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColorTheme"] = 0
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_saved) == []
+
+    # Fail: explicit RGB CharColor drifted in .ods, or .xlsx lost the theme clear, or open rule had a non-(-1) theme.
+    ods_bad_color = copy.deepcopy(ods_saved)
+    ods_bad_color["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColor"] = 0x990000
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_bad_color) != []
+
+    xlsx_saved = _xlsx_copy(ods_saved)
+    assert calc_save_differences([open_0, open_1], _xlsx_copy(open_0), xlsx_saved) != []
+
+    open_themed = copy.deepcopy(open_1)
+    open_themed["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColorTheme"] = 4
+    assert calc_save_differences([open_0, open_themed], copy.deepcopy(open_0), ods_saved) != []

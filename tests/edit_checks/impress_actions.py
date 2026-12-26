@@ -479,10 +479,12 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
+    ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
+    ("shape_text_color", "landed"): "WA-THEME-COLORS",
+    ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
+    ("shape_text_color", "save"): "WA-THEME-COLORS",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
 }
 
 
@@ -524,10 +526,17 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_move_earlier", "save"): "slide_move collapses table geometry to (100, 100) open while saved .odg reloads another size",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
+    ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
+    ("shape_text_color", "landed"): "WA-THEME-COLORS",
+    ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
+}
+
+# Precondition tool calls for Impress actions whose target needs a second master or prior design.
+IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
+    "slide_set_master": (("design_apply", {"design": "beehive"}),),
+    "design_apply_twice": (("design_apply", {"design": "beehive"}),),
 }
 
 IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
@@ -537,6 +546,7 @@ IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
     known_failures=IMPRESS_KNOWN_FAILURES,
     open_doc=open_basic_impress,
     known_failures_for_version=impress_known_failures_for_version,
+    setup_before=IMPRESS_SETUP_BEFORE,
 )
 
 DRAW_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
