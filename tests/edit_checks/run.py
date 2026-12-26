@@ -39,7 +39,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
-from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, check_edits  # noqa: E402
+from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
@@ -572,9 +572,39 @@ def _format_exception_details(exc: BaseException, tb_text: str) -> str:
     return f"{head}\n{body}" if body else head
 
 
+def disable_review_mode() -> None:
+    """Keep review mode off regardless of user config, matching ``plugin.testing_runner``."""
+    # Worker-only weight: keep plugin.framework.config out of the parent CLI.
+    import plugin.framework.config as config_mod
+
+    orig_get_config = config_mod.get_config
+
+    def _get_config(key: str) -> Any:
+        if key == "doc.agent_edit_review_mode":
+            return "off"
+        return orig_get_config(key)
+
+    setattr(config_mod, "get_config", _get_config)
+
+
+def _collect_setup_calls(
+    seq_names: Sequence[str],
+    setup_before: Mapping[str, Sequence[tuple[str, dict[str, Any]]]],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Collect unique precondition tool calls for *seq_names* in first-seen order."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    seen: set[tuple[str, str]] = set()
+    for name in seq_names:
+        for tool_name, tool_args in setup_before.get(name, ()):
+            key = (tool_name, json.dumps(tool_args, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                calls.append((tool_name, tool_args))
+    return calls
+
+
 def _run_worker(plan_path: Path, out_path: Path) -> int:
     # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
-    import plugin.framework.config as config_mod
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
     from plugin.tests.testing_utils import TestingFactory
@@ -599,15 +629,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         tr._rebootstrap_ctx(ctx)
         lo_ver = libreoffice_version(ctx)
 
-        # Keep review mode off regardless of user config, matching plugin.testing_runner.
-        orig_get_config = config_mod.get_config
-
-        def _get_config(key: str) -> Any:
-            if key == "doc.agent_edit_review_mode":
-                return "off"
-            return orig_get_config(key)
-
-        setattr(config_mod, "get_config", _get_config)
+        disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
         doc_cm = target.open_doc(ctx)
@@ -651,14 +673,22 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                             base_saved = target.app.save_snapshots(ctx, doc)
                         elif idx > 0:
                             reset_doc()
+                        setup_calls = _collect_setup_calls(seq_names, target.setup_before)
+                        if setup_calls:
+                            apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
+                            seq_open = None
+                            seq_saved = None
+                        else:
+                            seq_open = base_open
+                            seq_saved = base_saved
                         failures = check_edits(
                             ctx,
                             doc,
                             target.app,
                             seq_actions,
                             seed=seed,
-                            initial_snapshot=base_open,
-                            initial_saved=base_saved,
+                            initial_snapshot=seq_open,
+                            initial_saved=seq_saved,
                             skipped=step_skipped,
                         )
                     except Exception as exc:

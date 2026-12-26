@@ -26,6 +26,7 @@ from tests.edit_checks.recipes import RECIPES, Recipe, parse_recipe_spec
 from tests.edit_checks.run import (
     TARGETS,
     SequenceRecord,
+    _collect_setup_calls,
     _format_exception_details,
     _run_worker,
     filter_known_failures,
@@ -618,6 +619,7 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["draw"].actions
+    fake_target.setup_before = {}
     fake_target.open_doc = _close_aborts
     fake_target.app.snapshot.return_value = {"snap": 1}
     fake_target.app.save_snapshots.return_value = {".odg": {"snap": 1}}
@@ -694,6 +696,7 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
     fake_target.open_doc = _open_fake
     fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
     fake_target.app.save_snapshots.side_effect = [{".odt": {"saved": 1}}, {".odt": {"saved": 2}}]
@@ -888,3 +891,112 @@ def test_recipe_cli_resolution_jsonl_replay_and_worker_plan(
     with pytest.raises(SystemExit) as exc_info:
         main(["--summary", str(out_path), "--recipe", "table_first"])
     assert exc_info.value.code == 2
+
+
+def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """App targets expose setup_before, chains deduplicate shared setup calls, and _run_worker runs them before snapshotting."""
+    for name in (
+        "set_borders_none",
+        "cf_remove_one",
+        "sheet_unhide",
+        "sheet_unprotect",
+        "sheet_switch_back",
+        "pivot_refresh",
+        "write_formatted_strings",
+    ):
+        assert TARGETS["calc"].setup_before.get(name), name
+    for name in ("slide_set_master", "design_apply_twice"):
+        assert TARGETS["impress"].setup_before.get(name), name
+
+    # Shared setup calls in a chain run once in first-seen order; distinct setup calls all run once.
+    impress_setup = _collect_setup_calls(["slide_set_master", "design_apply_twice"], TARGETS["impress"].setup_before)
+    assert impress_setup == [("design_apply", {"design": "beehive"})]
+    calc_setup = _collect_setup_calls(["sheet_unhide", "sheet_unprotect", "sheet_unhide"], TARGETS["calc"].setup_before)
+    assert calc_setup == [
+        ("sheet_create", {"sheet": "Spare"}),
+        ("sheet_hide", {"sheet": "Spare", "visible": False}),
+        ("sheet_create", {"sheet": "Locked"}),
+        ("sheet_protect", {"sheet": "Locked", "protect": True}),
+    ]
+    assert _collect_setup_calls(["write_value"], TARGETS["calc"].setup_before) == []
+    # Protecting or hiding a shared fixture sheet would break earlier edits and sibling setups in a chain.
+    for action_name, calls in TARGETS["calc"].setup_before.items():
+        for tool_name, tool_args in calls:
+            if tool_name in ("sheet_hide", "sheet_protect"):
+                assert tool_args.get("sheet") not in ("Sales", "Costs", "Summary"), (
+                    f"{action_name} setup {tool_name} must not target shared fixture sheet {tool_args.get('sheet')!r}"
+                )
+
+    plan_path = tmp_path / "setup_plan.json"
+    out_path = tmp_path / "setup_out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "calc",
+            "jobs": [
+                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None},
+                {"names": ["write_value"], "recipe": None},
+            ],
+            "seed": 0,
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    @contextmanager
+    def _open_ok(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        yield MagicMock(), lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["calc"].actions
+    fake_target.setup_before = TARGETS["calc"].setup_before
+    fake_target.open_doc = _open_ok
+    fake_target.app.doc_type = "calc"
+    fake_target.app.snapshot.return_value = {"base": True}
+    fake_target.app.save_snapshots.return_value = {".ods": {"base": True}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    setup_seen: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = []
+    check_kwargs: list[tuple[Any, Any]] = []
+
+    def fake_apply_setup(_ctx: Any, _doc: Any, _doc_type: str, label: str, calls: Any) -> None:
+        setup_seen.append((label, list(calls)))
+
+    def fake_check_edits(*_args: Any, initial_snapshot: Any, initial_saved: Any, **_kw: Any) -> list[Any]:
+        check_kwargs.append((initial_snapshot, initial_saved))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"calc": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.apply_setup", side_effect=fake_apply_setup),
+        patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+    assert exit_info.value.code == 0
+    assert setup_seen == [
+        (
+            "sheet_unhide,sheet_unprotect",
+            [
+                ("sheet_create", {"sheet": "Spare"}),
+                ("sheet_hide", {"sheet": "Spare", "visible": False}),
+                ("sheet_create", {"sheet": "Locked"}),
+                ("sheet_protect", {"sheet": "Locked", "protect": True}),
+            ],
+        )
+    ]
+    # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.
+    assert check_kwargs[0] == (None, None)
+    assert check_kwargs[1] == ({"base": True}, {".ods": {"base": True}})
