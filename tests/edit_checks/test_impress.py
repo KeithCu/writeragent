@@ -200,6 +200,16 @@ def test_impress_save_layout_and_transition_format_limits() -> None:
     assert impress_save_differences([open_0, tr_auto], copy.deepcopy(open_0), odp_auto_lost) != []
     assert impress_save_differences([open_0, tr_auto], _pptx(open_0), _pptx(odp_auto_lost)) != []
 
+    # An added slide has no saved copy from before the edit: a manual-advance Duration reloads as 1.
+    for change, ok in ((0, True), (1, False)):
+        added = _slide(None)
+        added["transition"].update(Change=change, Duration=5)
+        open_added = _snap([copy.deepcopy(s0), added])
+        saved_added = copy.deepcopy(open_added)
+        saved_added["slides"][1]["transition"]["Duration"] = 1
+        assert (impress_save_differences([open_0, open_added], copy.deepcopy(open_0), saved_added) == []) is ok
+        assert (impress_save_differences([open_0, open_added], _pptx(open_0), _pptx(saved_added)) == []) is ok
+
     # .odp with Effect=NONE quantizes TransitionDuration (1.5 -> 1.0 for FAST), while wrong Speed or Effect!=NONE fails.
     tr_dur = copy.deepcopy(open_0)
     tr_dur["slides"][0]["transition"].update(Speed="FAST", TransitionDuration=1.5)
