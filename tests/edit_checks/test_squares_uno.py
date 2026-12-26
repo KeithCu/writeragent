@@ -22,7 +22,7 @@ from tests.edit_checks.squares import (
 )
 
 # 12 squares covering all 10 places in recipes.PLACES, shared-document reuse after Undo
-# (body/table_next x2, table_cell/plain x2), refused_by_design, and known_bug.
+# (body/table_next x2, table_cell/plain x2), and refused_by_design.
 _CI_SQUARES: tuple[Square, ...] = (
     Square("body", "bullet_list", "after", "table_next"),
     Square("body", "paragraph", "replace", "table_next"),
@@ -34,7 +34,7 @@ _CI_SQUARES: tuple[Square, ...] = (
     Square("first_page_header", "paragraph", "replace", "plain"),
     Square("footer", "page_number", "replace", "plain"),
     Square("footnote", "paragraph", "replace", "plain"),
-    Square("text_frame", "paragraph", "replace", "plain"),  # known_bug (LO-DOCX-FRAME)
+    Square("text_frame", "paragraph", "replace", "plain"),
     Square("section", "formatted_paragraph", "replace", "sections"),
 )
 
@@ -55,7 +55,7 @@ def test_combination_map_twelve_squares_all_places_uno(ctx: Any) -> None:
     )
     by_id = {rec.square: rec for rec in records}
     assert by_id["table_cell/paragraph/after/plain"].verdict == "refused_by_design"
-    assert by_id["text_frame/paragraph/replace/plain"].verdict == "known_bug"
+    assert by_id["text_frame/paragraph/replace/plain"].verdict == "passed"
 
 
 @native_test(timeout=120)

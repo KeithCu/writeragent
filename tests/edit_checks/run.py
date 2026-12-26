@@ -55,7 +55,15 @@ from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.chains import Chain, plan_chains  # noqa: E402
-from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
+from tests.edit_checks.core import (  # noqa: E402
+    Action,
+    AppTarget,
+    CheckName,
+    Failure,
+    apply_setup,
+    check_edits,
+    classify_known_failures,
+)
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
@@ -74,7 +82,12 @@ from tests.edit_checks.squares import (  # noqa: E402
     plan as plan_map_squares,
     verdict_for_square,
 )
-from tests.edit_checks.writer import WRITER_APP, WRITER_TARGET  # noqa: E402
+from tests.edit_checks.writer import (  # noqa: E402
+    WRITER_APP,
+    WRITER_TARGET,
+    prepare_writer_document,
+    writer_fixture_key,
+)
 from tests.testing_utils import forget_office_documents, libreoffice_version  # noqa: E402
 
 _T = TypeVar("_T")
@@ -1551,10 +1564,13 @@ class DocSession:
         plants: str = "",
     ) -> None:
         self.ctx = ctx
+        self.app_name = app
         self.target = TARGETS[app]
         self.seed = seed
         self.lo_ver = tuple(lo_ver)
         self.first_snapshots = first_snapshots
+        # Unedited saves keyed by Writer fixture, reused across sequences that share that fixture.
+        self.saved_by_fixture: dict[str, Any] = {}
         self.by_name = {act.name: act for act in self.target.actions}
         if plants:
             # Tests add actions that hang or crash LibreOffice; they must exist wherever the chain runs.
@@ -1603,22 +1619,55 @@ class DocSession:
             log.warning("document close failed before reopening", exc_info=True)
         self.open()
 
+    def _open_writer_sequence_doc(self) -> None:
+        """Open a fresh Writer document; the job snapshots after the recipe or fixture is built."""
+        self.ready = False
+        try:
+            self.close()
+        except Exception:
+            log.warning("document close failed before reopening", exc_info=True)
+        take_first = self.first_snapshots
+        self.first_snapshots = False
+        try:
+            self.open()
+        finally:
+            self.first_snapshots = take_first
+
     def run(self, names: Sequence[str], recipe_json: str | None, seed: int) -> dict[str, Any]:
         out: dict[str, Any] = {"failures": [], "skipped": [], "building_recipe": False}
 
         def _chain() -> None:
             actions = [self.by_name[name] for name in names]
-            self._open_fresh_if_needed()
-            if recipe_json is not None:
-                out["building_recipe"] = True
-                build_recipe(self.doc, Recipe.from_json(recipe_json))
-                out["building_recipe"] = False
-                self.base_open = self.target.app.snapshot(self.doc)
-                self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
-            elif self.ran:
-                assert self.reset_doc is not None  # open() set it
-                self.reset_doc()
-            self.ran += 1
+            if self.app_name == "writer":
+                # A fresh document keeps style_update / style_import from leaking into the next sequence.
+                self._open_writer_sequence_doc()
+                if recipe_json is not None:
+                    out["building_recipe"] = True
+                    build_recipe(self.doc, Recipe.from_json(recipe_json))
+                    out["building_recipe"] = False
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+                else:
+                    fixture = names[0] if len(names) == 1 else None
+                    prepare_writer_document(self.doc, fixture)
+                    # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    key = writer_fixture_key(fixture)
+                    if key not in self.saved_by_fixture:
+                        self.saved_by_fixture[key] = self.target.app.save_snapshots(self.ctx, self.doc)
+                    self.base_saved = self.saved_by_fixture[key]
+            else:
+                self._open_fresh_if_needed()
+                if recipe_json is not None:
+                    out["building_recipe"] = True
+                    build_recipe(self.doc, Recipe.from_json(recipe_json))
+                    out["building_recipe"] = False
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+                elif self.ran:
+                    assert self.reset_doc is not None  # open() set it
+                    self.reset_doc()
+                self.ran += 1
             setup_calls = _collect_setup_calls(names, self.target.setup_before)
             if setup_calls:
                 apply_setup(self.ctx, self.doc, self.target.app.doc_type, ",".join(names), setup_calls)
@@ -2456,7 +2505,8 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         try:
             # Inside soffice the session opens its document in the first chain, under that chain's watchdog.
-            if isinstance(session, DocSession):
+            # Writer sequences open a fresh document in run(); map squares and other apps reuse one document.
+            if isinstance(session, DocSession) and (is_map_plan or app_name != "writer"):
                 session.open()
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
@@ -3385,6 +3435,26 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
+    if args.each and not args.known:
+        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        observed = [
+            Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
+            for rec in records
+            for fail in rec.failures
+        ]
+        lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
+        known_table = target.known_for_version(lo_ver)
+        classify_problems = classify_known_failures(ran_names, observed, known_table)
+        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
+        if classify_problems:
+            print("Known-failure classification:")
+            for item in classify_problems:
+                print(f"  {item}")
+        else:
+            print(f"{known} known failures, none unexpected")
+        if worker_rc != 0 or not_run > 0 or len(records) != expected_count or classify_problems:
+            return 1
+        return 0
     if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != expected_count:
         return 1
     return 0
