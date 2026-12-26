@@ -140,6 +140,7 @@ def test_field_delete_rejects_damage_and_accepts_the_deletion() -> None:
         "text": before["body"][3]["text"].replace("\x00field:PageNumber\x00", ""),
         "runs": before["body"][3]["runs"][:-1],
     }
+    before["fields"] = []
     assert call.landed(before, after)
     after["parts"]["header"]["regions"] = {}
     assert not call.landed(before, after)
@@ -163,6 +164,28 @@ def test_field_delete_counts_a_repeated_footer_once() -> None:
     regions = after["parts"]["footer"]["regions"]
     regions["Standard/FooterText"] = [gone]
     regions["Standard/FooterTextFirst"] = [dict(gone)]
+    before["fields"] = []
+    assert call.landed(before, after)
+
+
+def test_field_delete_rejects_deleting_the_other_field() -> None:
+    footer = {"id": 1, "content": "1", "location": "footer (page style 'Standard')"}
+    body = {"id": 2, "content": "Ada", "location": "body"}
+
+    def two_fields(snap: Any) -> None:
+        _page_field(snap)
+        snap["fields"] = [footer, body]
+
+    before, after, call = pair("delete a field", prep=two_fields)
+    assert call.args == {"ids": [2]}
+    after["body"][3] = {
+        **before["body"][3],
+        "text": before["body"][3]["text"].replace("\x00field:PageNumber\x00", ""),
+        "runs": before["body"][3]["runs"][:-1],
+    }
+    before["fields"] = [{**body, "id": 1}]
+    assert not call.landed(before, after)
+    before["fields"] = [footer]
     assert call.landed(before, after)
 
 

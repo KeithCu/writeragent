@@ -73,7 +73,13 @@ def _make_create(*, by_selection: bool) -> _Maker:
                 name if i in span else section for i, section in enumerate(before["body_sections"])
             )
             removed, added = list_delta(before["parts"]["sections"], after["parts"]["sections"])
-            return after["body_sections"] == expected and not removed and len(added) == 1
+            plain_state = {"password": False, "protected": False, "visible": True}
+            return (
+                after["body_sections"] == expected
+                and not removed
+                and len(added) == 1
+                and after["parts"]["section_names"] == {**before["parts"]["section_names"], name: plain_state}
+            )
 
         return Call(args=args, allowed=Allowed(parts=_SECTION_PARTS), landed=landed)
 
@@ -125,8 +131,9 @@ def _setting(
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if after["body_sections"] != before["body_sections"]:
                 return False
-            # A draw can repeat the values a section already has, and then nothing changes.
-            if after["parts"]["sections"] == before["parts"]["sections"]:
+            # A draw can repeat the values a section already has, and then nothing changes. With
+            # *only* set, the target is known not to have the value, so it has to change.
+            if only is None and after["parts"]["sections"] == before["parts"]["sections"]:
                 return any(_has_values(section, expected) for section in before["parts"]["sections"])
             return _changed_section(before, after, expected)
 
@@ -201,6 +208,7 @@ def _make_rename(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allow
         return (
             after["body_sections"] == tuple(new if s == old else s for s in before["body_sections"])
             and after["parts"]["section_names"] == expected_keys
+            and after["parts"]["sections"] == before["parts"]["sections"]
         )
 
     return Call(args={"name": old, "new_name": new}, allowed=Allowed(parts=_SECTION_PARTS), landed=landed)

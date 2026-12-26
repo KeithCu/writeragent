@@ -2736,7 +2736,7 @@ def sample_writer_snapshot() -> WriterSnap:
     def read(tool: str) -> dict[str, Any]:
         """The ``field_list`` and ``comment_list`` results for this snapshot."""
         if tool == "field_list":
-            return {"status": "ok", "fields": [{"id": 1}]}
+            return {"status": "ok", "fields": snap["fields"]}
         listed: list[dict[str, Any]] = []
         for index, (author, content, parent, resolved, _marked, _is_range) in enumerate(snap["parts"]["comments"]):
             parent_name = next((c["name"] for c in listed if parent and (c["author"], c["content"]) == parent[:2]), "")
@@ -2767,6 +2767,8 @@ def sample_writer_snapshot() -> WriterSnap:
         "style_import_path": lambda: "/tmp/agent-style-import.odt",
         "logo_url": "file:///tmp/logo-32.png",
         "read": read,
+        # What ``field_list`` reports; a test shortens it to stand for a deletion.
+        "fields": [{"id": 1, "content": "1", "location": "footer (page style 'Standard')"}],
         "parts": {
             "header": {
                 "on": {"Standard": True},

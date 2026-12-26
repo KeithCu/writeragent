@@ -208,24 +208,6 @@ def _make_note_settings(note_type: str) -> _Maker:
 _FIELD_TYPES = ("PageNumber", "PageCount", "Author")
 
 
-def _count_field_runs(view: WriterSnap) -> int:
-    """Count field portions in the body, its tables, and every header and footer."""
-
-    def count(blocks: Sequence[dict[str, Any]]) -> int:
-        total = 0
-        for block in blocks:
-            if "cells" in block:
-                total += sum(count(els) for _name, _props, els in block["cells"])
-            else:
-                total += sum(1 for run in block["runs"] if run[0] == "TextField")
-        return total
-
-    total = count(view["body"])
-    for part in ("header", "footer"):
-        total += sum(count(els) for els in view["parts"][part]["regions"].values())
-    return total
-
-
 def _without_trailing_spaces(items: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     end = len(items)
     while end and items[end - 1][:2] == ("char", " "):
@@ -348,11 +330,18 @@ def _make_field_over_text(view: WriterSnap, rng: random.Random) -> Call[WriterSn
     )
 
 
+def _field_rows(view: WriterSnap) -> list[tuple[str, str]]:
+    """``(content, location)`` of each body, header and footer field, as ``field_list`` reports them now."""
+    return [(field["content"], field["location"]) for field in view["read"]("field_list")["fields"]]
+
+
 def _make_delete_field(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     read = view["read"]("field_list")
     if not read.get("fields"):
         return None
     field_id = read["fields"][-1]["id"]
+    # IDs are positions in the list, so the fields that stay are compared by what they show and where.
+    remaining = _field_rows(view)[:-1]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         removed = _fields_removed(before["body"], after["body"])
@@ -371,7 +360,8 @@ def _make_delete_field(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
                 if change not in seen:
                     seen.add(change)
                     removed += inner
-        return removed == 1
+        # Runs after the edit, so this list is read from the edited document.
+        return removed == 1 and _field_rows(view) == remaining
 
     return Call(
         args={"ids": [field_id]},
