@@ -149,7 +149,7 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `mcp_enabled` | `boolean` | `false` |  | Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable HTTP). |
+| `mcp_enabled` | `boolean` | `false` |  | Localhost only, no auth; allows local network browser origins by default. Endpoint: http://localhost:<port>/mcp. |
 | `mcp_port` | `int` | `18765` | `1024`–`65535` | MCP Port |
 | `tool_exposure_mode` | `string` | `"delegate"` |  | How specialized tools are surfaced to MCP clients. delegate=reached via the delegate gateway (today's behavior); direct_flat=all MCP-reachable specialized tools listed directly, excluding sidebar-only flows (best for clients with their own tool-search); direct_discovery=small core list plus tool_find (domain catalog, then per-domain tool schemas; best for any client). Options: delegate (Delegate (default)), direct_flat (Direct — list all tools), direct_discovery (Direct — discovery (tool_find)) |
 | `tunnel_enabled` | `boolean` | `false` |  | Requires the selected provider binary on PATH (cloudflared, bore, ngrok, or tailscale). MCP has no auth — anyone with the public URL can call tools. See MCP Server Status for the public /mcp URL when ready. |
