@@ -239,22 +239,39 @@ def _compared_block(block: Mapping[str, Any]) -> Any:
     return {"listed": bool(block["NumberingStyleName"]), **{key: block.get(key) for key in _COMPARED_PARA_KEYS}}
 
 
-def _new_blocks(snap: WriterSnap, place: str, *, drop_target: bool) -> list[Any]:
-    """The blocks of *place* between ``Lead`` and ``Tail``, without ``Target`` when it stayed."""
+def _new_blocks(snap: WriterSnap, place: str, *, after: bool) -> tuple[list[Any], str]:
+    """The new blocks of *place* between ``Lead`` and ``Tail``, or why they cannot be told apart.
+
+    With *after* the content was added after ``Target``, which must still follow ``Lead``. Without it
+    the content replaced ``Target``.
+    """
     blocks = partition_snapshot(snap)[0][place]
     texts = [block.get("text") for block in blocks]
     if "Lead" not in texts or "Tail" not in texts:
-        return [f"Lead or Tail paragraph is gone: {texts!r}"]
+        return [], f"Lead or Tail paragraph is gone: {texts!r}"
     between = blocks[texts.index("Lead") + 1 : texts.index("Tail")]
-    return [_compared_block(block) for block in between if not (drop_target and block.get("text") == "Target")]
+    if after:
+        if not between or between[0].get("text") != "Target":
+            return [], f"Target is not directly after Lead: {texts!r}"
+        between = between[1:]
+    elif "Target" in texts:
+        return [], f"Target is still there after replace: {texts!r}"
+    return [_compared_block(block) for block in between], ""
 
 
-def _judge_same_blocks(place: str, drop_target: bool, outcomes: Sequence[Outcome]) -> list[str]:
+def _judge_same_blocks(
+    place: str, after: bool, asks: Sequence[tuple[str, str, Any]], outcomes: Sequence[Outcome]
+) -> list[str]:
     body, other = (outcome.snap for outcome in outcomes)
     assert body is not None and other is not None
-    expected = _new_blocks(body, "body", drop_target=drop_target)
-    found = _new_blocks(other, place, drop_target=drop_target)
-    return roundtrip_differences({f"new blocks (body -> {place})": expected}, {f"new blocks (body -> {place})": found})
+    expected, body_problem = _new_blocks(body, "body", after=after)
+    found, place_problem = _new_blocks(other, place, after=after)
+    problems = [f"{where}: {why}" for where, why in (("body", body_problem), (place, place_problem)) if why]
+    if problems:
+        return problems
+    # Two equal results can both be wrong, so the body's must also hold what the HTML asks for.
+    label = f"new blocks (body -> {place})"
+    return _judge_asked(asks, outcomes[:1]) + roundtrip_differences({label: expected}, {label: found})
 
 
 def _rule3_cases() -> list[Case]:
@@ -272,7 +289,7 @@ def _rule3_cases() -> list[Case]:
                     Case(
                         f"rule3/{place}/{position}/{name}",
                         (Variant(calls, place="body"), Variant(calls, place=place)),
-                        functools.partial(_judge_same_blocks, place, position == "after"),
+                        functools.partial(_judge_same_blocks, place, position == "after", content.asks),
                         frozenset(refusals),
                     )
                 )
@@ -283,7 +300,8 @@ CASES: dict[str, Case] = {case.id: case for case in (*_rule1_cases(), *_rule2_ca
 
 _BOLD_BEFORE_HEADING = "bold and font size are lost in content added before a heading or title"
 
-# Cases that fail because of a bug that is still open. The native test fails when one of them passes.
+# Cases that fail because of a bug that is still open. ``run.py --two-ways`` names the ones that pass.
+# The native test runs only some of them, and fails when one of those passes.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     (case_id, "neighbours"): _BOLD_BEFORE_HEADING
     for case_id in (

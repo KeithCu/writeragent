@@ -491,6 +491,8 @@ def filter_known_failures(
     for rec in records:
         if known is not None:
             rec_known = known
+        elif rec.names and rec.names[0] in two_ways.CASES:
+            rec_known = two_ways.KNOWN_FAILURES
         else:
             target = targets.get(rec.app)
             rec_known = target.known_for_version(rec.lo_version) if target is not None else {}
@@ -3271,7 +3273,7 @@ def main(argv: list[str] | None = None) -> int:
     app_name = args.app or DEFAULT_APP
     if args.two_ways:
         unused = (args.files, args.tag, args.recipe, args.recipes, args.area, args.limit)
-        if app_name != "writer" or args.shuffle or any(value is not None for value in unused):
+        if app_name != "writer" or args.shuffle or args.seed != 0 or any(value is not None for value in unused):
             parser.error("--two-ways takes only --case, --known, --workers, --timeout, --out, and --urp")
         if args.workers < 1 or args.timeout < 1:
             parser.error("--workers and --timeout must be >= 1")
@@ -3279,9 +3281,13 @@ def main(argv: list[str] | None = None) -> int:
         records, worker_rc = run_two_ways(
             case_ids, workers=args.workers, timeout=args.timeout, out_file=args.out, urp=args.urp
         )
+        # Before --known filters, when a record without failures still means that its case passed.
+        for rec in records:
+            if (rec.names[0], "neighbours") in two_ways.KNOWN_FAILURES and not (rec.failures or rec.not_run):
+                print(f"Known failure now passes, remove it from KNOWN_FAILURES: {rec.names[0]}")
         omitted = 0
         if args.known:
-            records, omitted = filter_known_failures(records, two_ways.KNOWN_FAILURES)
+            records, omitted = filter_known_failures(records)
         for rec in records:
             print(format_record_line(rec))
         failed = sum(1 for r in records if r.failures)

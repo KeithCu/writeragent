@@ -915,7 +915,9 @@ def writer_snapshot(doc: Any, drop: _Drop | None = None, *, styles: bool = True)
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms.
 
     With *drop*, the anchored objects it names are left out. ``styles=False`` leaves out the style
-    definitions, which take most of the time.
+    definitions, which take most of the time. An object in the header or footer of a page style that
+    is in use but not reached from the body is then not put in that header or footer, because the
+    definitions are how such a style is found.
     """
     # Inside soffice no layout runs between two calls, so an added or deleted picture, formula or
     # table is not yet on (or off) the draw page. Reading the view's PageCount runs CalcLayout

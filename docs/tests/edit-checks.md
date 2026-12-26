@@ -143,7 +143,9 @@ The five checks see whether an edit broke something, not whether the result is w
 - **`rule2`, asked for means there.** The content goes before and after a `Bravo` with each look. Documents are not compared, because new text may copy its neighbor's look; only the bold, italic, size, color, alignment, style and list that the HTML asks for are checked on the words that asked.
 - **`rule3`, same content, any place.** Replacing a paragraph, or adding after it, gives the same new blocks in a table cell, header, footer, frame, footnote and section as in the body. `INVALID_PARAM` (`after` in a table cell) and `TABLE_INSERT_FAILED` (a table in a cell or footnote) are planned refusals.
 
-Cases that fail because of an open bug are in `KNOWN_FAILURES`; `--known` leaves them out, and the native test fails when one starts passing. [`test_two_ways_uno.py`](../../tests/edit_checks/test_two_ways_uno.py) runs a small part, without the snapshot's style definitions to stay under a minute. Not covered: a page break on the neighbor, plain text without HTML, two edits in either order, and saving between two edits.
+Rule 3 also checks that `Lead`, `Tail` and, when adding after it, `Target` are where they were, that a replaced `Target` is gone, and that the body holds what the HTML asks for.
+
+Cases that fail because of an open bug are in `KNOWN_FAILURES`; `--known` leaves them out, also with `--summary`. `--two-ways` names each known case that passes, so it can be removed from the list; the native test runs only some of them and fails when one of those passes. [`test_two_ways_uno.py`](../../tests/edit_checks/test_two_ways_uno.py) runs a small part, without the snapshot's style definitions to stay under a minute. Not covered: a page break on the neighbor, plain text without HTML, two edits in either order, and saving between two edits.
 
 ## Random chains
 
