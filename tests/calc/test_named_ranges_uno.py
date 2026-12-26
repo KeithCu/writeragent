@@ -14,9 +14,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+import uno
 from com.sun.star.table import CellAddress
+
+from plugin.doc.compound_undo import undo_titles
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
+from tests.writer.doc_builders import reloaded_as
 
 
 @native_test
@@ -360,3 +364,241 @@ def test_delete_named_range_used_by_formula_requires_confirm_uno(ctx, doc):
                 sheet.NamedRanges.removeByName(name)
             if named_ranges.hasByName(name):
                 named_ranges.removeByName(name)
+
+
+@native_test
+def test_named_range_rename_updates_formulas_and_undoes_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Summary", 1)
+        sheets.insertNewByName("Costs", 2)
+        summary = sheets.getByName("Summary")
+        costs = sheets.getByName("Costs")
+
+        sales.getCellRangeByName("A1").setValue(5)
+        sales.getCellRangeByName("A2").setValue(7)
+        costs.getCellRangeByName("A1").setValue(100)
+
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1:$A$2"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "DoubleQty", "content": "SUM(Qty)*2"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Costs.$A$1", "scope": "Costs"}).get("status") == "ok"
+
+        sales.getCellRangeByName("B1").setFormula("=SUM(Qty)*2")
+        summary.getCellRangeByName("B1").setFormula("=SUM(Qty)*3")
+        sales.getCellRangeByName("C1:C2").setArrayFormula("=Qty*10")
+        sales.getCellRangeByName("D1").setFormula("=DoubleQty")
+        costs.getCellRangeByName("B1").setFormula("=Qty*2")
+        doc.calculateAll()
+
+        before = undo_titles(doc)
+        assert before is not None
+
+        res = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"})
+        assert res.get("status") == "ok", res
+        doc.calculateAll()
+
+        after = undo_titles(doc)
+        assert after is not None
+        assert after[: len(after) - len(before)] == ("WriterAgent: Edit named range",)
+
+        assert doc.NamedRanges.hasByName("Amount") and not doc.NamedRanges.hasByName("Qty")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*3"
+        assert summary.getCellRangeByName("B1").getValue() == 36.0
+        assert sales.getCellRangeByName("C1:C2").getArrayFormula() == "{=Amount*10}"
+        assert (sales.getCellRangeByName("C1").getValue(), sales.getCellRangeByName("C2").getValue()) == (50.0, 70.0)
+        assert "Amount" in doc.NamedRanges.getByName("DoubleQty").getContent()
+        assert sales.getCellRangeByName("D1").getValue() == 24.0
+        # Costs has its own sheet-local Qty, so Costs.B1 must stay untouched.
+        assert costs.getCellRangeByName("B1").getFormula() == "=Qty*2"
+        assert costs.getCellRangeByName("B1").getValue() == 200.0
+
+        doc.getUndoManager().undo()
+        doc.calculateAll()
+
+        assert doc.NamedRanges.hasByName("Qty") and not doc.NamedRanges.hasByName("Amount")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Qty)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Qty)*3"
+        assert summary.getCellRangeByName("B1").getValue() == 36.0
+        assert sales.getCellRangeByName("C1:C2").getArrayFormula() == "{=Qty*10}"
+        assert (sales.getCellRangeByName("C1").getValue(), sales.getCellRangeByName("C2").getValue()) == (50.0, 70.0)
+        assert "Qty" in doc.NamedRanges.getByName("DoubleQty").getContent()
+        assert sales.getCellRangeByName("D1").getValue() == 24.0
+        assert costs.getCellRangeByName("B1").getFormula() == "=Qty*2"
+        assert costs.getCellRangeByName("B1").getValue() == 200.0
+
+        # Redo restores the rename and all formulas cleanly.
+        doc.getUndoManager().redo()
+        doc.calculateAll()
+        assert doc.NamedRanges.hasByName("Amount") and not doc.NamedRanges.hasByName("Qty")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*3"
+        assert sales.getCellRangeByName("C1:C2").getArrayFormula() == "{=Amount*10}"
+        assert costs.getCellRangeByName("B1").getFormula() == "=Qty*2"
+
+        # Renaming together with content in one call updates formulas and evaluates the new range; one Undo reverts both.
+        res_both = _execute_calc_tool(
+            doc,
+            ctx,
+            "named_range_edit",
+            {"name": "Amount", "new_name": "Units", "content": "$Sales.$A$1:$A$1", "scope": "global"},
+        )
+        assert res_both.get("status") == "ok", res_both
+        doc.calculateAll()
+        assert doc.NamedRanges.hasByName("Units") and not doc.NamedRanges.hasByName("Amount")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Units)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 10.0
+        assert summary.getCellRangeByName("B1").getFormula() == "=SUM(Units)*3"
+        assert summary.getCellRangeByName("B1").getValue() == 15.0
+
+        doc.getUndoManager().undo()
+        doc.calculateAll()
+        assert doc.NamedRanges.hasByName("Amount") and not doc.NamedRanges.hasByName("Units")
+        assert sales.getCellRangeByName("B1").getFormula() == "=SUM(Amount)*2"
+        assert sales.getCellRangeByName("B1").getValue() == 24.0
+        assert summary.getCellRangeByName("B1").getValue() == 36.0
+
+
+@native_test
+def test_named_range_rename_cf_validation_and_shadow_conflicts_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Summary", 1)
+        summary = sheets.getByName("Summary")
+
+        sales.getCellRangeByName("A1").setValue(5)
+        sales.getCellRangeByName("A2").setValue(10)
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "QtyList", "content": "$Sales.$A$1:$A$2"}).get("status") == "ok"
+        summary.getCellRangeByName("B1").setFormula("=Qty*2")
+        doc.calculateAll()
+
+        # 1. Conditional format and validity list stay bound by TokenIndex across rename, .ods reload, and Undo.
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sales.E1:E3"], "operator": "GREATER", "formula1": "Qty", "style": "Good"},
+        ).get("status") == "ok"
+        f1 = sales.getCellRangeByName("F1")
+        val = f1.getPropertyValue("Validation")
+        val.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "LIST"))
+        val.setFormula1("QtyList")
+        f1.setPropertyValue("Validation", val)
+
+        res_cf = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount"})
+        assert res_cf.get("status") == "ok", res_cf
+        res_val = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "QtyList", "new_name": "AmountList"})
+        assert res_val.get("status") == "ok", res_val
+        doc.calculateAll()
+
+        assert sales.getCellRangeByName("E1:E3").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1() == "Amount"
+        assert sales.getCellRangeByName("F1").getPropertyValue("Validation").getFormula1() == "AmountList"
+        assert summary.getCellRangeByName("B1").getFormula() == "=Amount*2"
+        assert summary.getCellRangeByName("B1").getValue() == 10.0
+
+        with reloaded_as(ctx, doc, ".ods", "calc8") as ods:
+            s_ods = ods.getSheets().getByName("Sales")
+            assert s_ods.getCellRangeByName("E1:E3").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1() == "Amount"
+            assert s_ods.getCellRangeByName("F1").getPropertyValue("Validation").getFormula1() == "AmountList"
+
+        doc.getUndoManager().undo()
+        doc.getUndoManager().undo()
+        doc.calculateAll()
+        assert sales.getCellRangeByName("E1:E3").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1() == "Qty"
+        assert sales.getCellRangeByName("F1").getPropertyValue("Validation").getFormula1() == "QtyList"
+        assert summary.getCellRangeByName("B1").getFormula() == "=Qty*2"
+
+        # 2. Global rename refused when a using sheet already has a local name with the new spelling.
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "named_range_add",
+            {"name": "Amount", "content": "$Summary.$A$1", "scope": "Summary"},
+        ).get("status") == "ok"
+        res_shadow = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"})
+        assert res_shadow.get("status") == "error" and res_shadow.get("code") == "INVALID_PARAM", res_shadow
+        assert "shadow" in res_shadow.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty") and summary.getCellRangeByName("B1").getFormula() == "=Qty*2"
+
+        # 3. Sheet-scoped rename refused when that sheet uses a global name with the new spelling.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GlobalRate", "content": "0.2"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "LocalRate", "content": "0.5", "scope": "Sales"}
+        ).get("status") == "ok"
+        sales.getCellRangeByName("G1").setFormula("=100*GlobalRate")
+        doc.calculateAll()
+        assert sales.getCellRangeByName("G1").getValue() == 20.0
+
+        res_local_shadow = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "LocalRate", "new_name": "GlobalRate", "scope": "Sales"}
+        )
+        assert res_local_shadow.get("status") == "error" and res_local_shadow.get("code") == "INVALID_PARAM", res_local_shadow
+        assert "shadow" in res_local_shadow.get("message", "").lower()
+        assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("GlobalRate")
+        assert sales.getCellRangeByName("G1").getValue() == 20.0
+
+
+@native_test
+def test_named_range_rename_refuses_other_scope_spelling_conflicts_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("CFOnly", 1)
+        cf_only = sheets.getByName("CFOnly")
+
+        # 1. Global Derived = Qty*2 anchored on Sales, local Amount on Sales, no formula cells.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Qty", "content": "$Sales.$A$1"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Derived", "content": "Qty*2"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Amount", "content": "$Sales.$A$2", "scope": "Sales"}
+        ).get("status") == "ok"
+
+        res_global = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "Qty", "new_name": "Amount", "scope": "global"}
+        )
+        assert res_global.get("status") == "error" and res_global.get("code") == "INVALID_PARAM", res_global
+        assert "shadow" in res_global.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Qty") and not doc.NamedRanges.hasByName("Amount")
+
+        # 2. Sheet whose only use of the global name is a conditional format and which has a local target spelling.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Metric", "content": "$Sales.$B$1"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["CFOnly.B1:B3"], "operator": "GREATER", "formula1": "Metric", "style": "Good"},
+        ).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Target", "content": "$CFOnly.$A$1", "scope": "CFOnly"}
+        ).get("status") == "ok"
+
+        res_cf = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "Metric", "new_name": "Target", "scope": "global"}
+        )
+        assert res_cf.get("status") == "error" and res_cf.get("code") == "INVALID_PARAM", res_cf
+        assert "shadow" in res_cf.get("message", "").lower()
+        assert doc.NamedRanges.hasByName("Metric") and not doc.NamedRanges.hasByName("Target")
+        assert cf_only.NamedRanges.hasByName("Target")
+
+        # 3. Sheet-local rename onto a global name used only by another global name.
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Rate", "content": "0.1"}).get("status") == "ok"
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Twice", "content": "Rate*2"}).get("status") == "ok"
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "LocalRate", "content": "0.5", "scope": "Sales"}
+        ).get("status") == "ok"
+
+        res_local = _execute_calc_tool(
+            doc, ctx, "named_range_edit", {"name": "LocalRate", "new_name": "Rate", "scope": "Sales"}
+        )
+        assert res_local.get("status") == "error" and res_local.get("code") == "INVALID_PARAM", res_local
+        assert "shadow" in res_local.get("message", "").lower()
+        assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("Rate")
