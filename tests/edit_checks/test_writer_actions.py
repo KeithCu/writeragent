@@ -94,7 +94,19 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
         "redlines": 0,
     }
     parts.update(part_overrides)
-    return {"body": body, "first_page_style": "Standard", "parts": parts}
+
+    def _empty(block: dict[str, Any]) -> bool:
+        return "cells" not in block and block["text"] == "" and not block["runs"]
+
+    return {
+        "body": body,
+        "body_sections": (None,) * len(body),
+        "body_starts_empty": bool(body) and _empty(body[0]),
+        "body_ends_empty": bool(body) and _empty(body[-1]),
+        "header_table_kinds": {},
+        "first_page_style": "Standard",
+        "parts": parts,
+    }
 
 
 def test_actions_registry_names_and_areas_are_unique() -> None:
@@ -974,48 +986,35 @@ def test_toc_index_blocks_are_skipped_or_expect_refusal() -> None:
     # add a paragraph at the start expects refusal when block 0 sits inside an index.
     start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
     assert start_call is not None and start_call.expect_refused is True and start_call.allowed == Allowed()
+    assert start_call.refusal_code == "PROTECTED_SECTION"
 
 
-def test_header_actions_expect_refusal_on_formatted_header_tables() -> None:
-    """set the header text and put a table in the header expect refusal when a formatted header table changes count/shape."""
-    border = (0x000000, 0, 2, 0, 0, 2)
-    hdr_table = _table(
-        "RecipeTable_1",
-        1,
-        2,
-        [("A1", [_para("Left")]), ("B1", [_para("Right")])],
-        cell_props={"A1": {"TopBorder": border}, "B1": {"TopBorder": border}},
-    )
-    doc_1x2 = _snap(
-        [_para("Body.")],
-        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [hdr_table]}, "objects": {}},
-    )
-    # Replacing a 1x2 formatted header table with <p> refuses.
-    set_call = ACTIONS_BY_NAME["set the header text"].make(doc_1x2, random.Random(0))
-    assert set_call is not None and set_call.expect_refused is True and set_call.allowed == Allowed()
-    # Replacing a 1x2 formatted header table with a matching 1x2 table succeeds (not refused).
-    put_same = ACTIONS_BY_NAME["put a table in the header"].make(doc_1x2, random.Random(0))
-    assert put_same is not None and put_same.expect_refused is False
+def test_header_actions_expect_refusal_by_header_table_kind() -> None:
+    """A formatted header table refuses a count or shape change; an unpreservable one refuses every replace."""
+    set_header = ACTIONS_BY_NAME["set the header text"]
+    put_table = ACTIONS_BY_NAME["put a table in the header"]
 
-    # Replacing a 2x2 formatted header table with a 1x2 table refuses.
-    hdr_2x2 = _table(
-        "RecipeTable_2",
-        2,
-        2,
-        [("A1", [_para("a")]), ("B1", [_para("b")]), ("A2", [_para("c")]), ("B2", [_para("d")])],
-        cell_props={"A1": {"BackColor": 0xEEEEEE}},
-    )
-    doc_2x2 = _snap(
-        [_para("Body.")],
-        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [hdr_2x2]}, "objects": {}},
-    )
-    put_diff = ACTIONS_BY_NAME["put a table in the header"].make(doc_2x2, random.Random(0))
-    assert put_diff is not None and put_diff.expect_refused is True
+    def _doc(kind: str, rows: int, cols: int) -> dict[str, Any]:
+        cells = [(f"{'ABC'[c]}{r + 1}", [_para("x")]) for r in range(rows) for c in range(cols)]
+        doc = _snap(
+            [_para("Body.")],
+            header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [_table("T1", rows, cols, cells)]}, "objects": {}},
+        )
+        doc["header_table_kinds"] = {"Standard/HeaderText": (kind,)}
+        return doc
 
-    # Plain paragraph header expects ok.
-    plain_doc = _snap([_para("Body.")])
-    plain_call = ACTIONS_BY_NAME["set the header text"].make(plain_doc, random.Random(0))
-    assert plain_call is not None and plain_call.expect_refused is False
+    # (kind, rows, cols) -> expected refusal of (plain text, 1x2 table).
+    for kind, rows, cols, want_set, want_put in (
+        ("plain", 2, 2, False, False),
+        ("formatted", 1, 2, True, False),
+        ("formatted", 2, 2, True, True),
+        ("unpreservable", 1, 2, True, True),
+    ):
+        doc = _doc(kind, rows, cols)
+        for action, refused in ((set_header, want_set), (put_table, want_put)):
+            call = action.make(doc, random.Random(0))
+            assert call is not None and call.expect_refused is refused, (kind, rows, cols, action.name)
+            assert call.refusal_code == ("OBJECT_IN_REPLACE_RANGE" if refused else None)
 
 
 def test_delete_table_with_footnote_allows_only_tables_footnote() -> None:
@@ -1045,31 +1044,29 @@ def test_delete_table_with_footnote_allows_only_tables_footnote() -> None:
     wrong_note = _snap([_para("Body.")], notes=[note_inside])
     assert not call.landed(before, wrong_note)
 
+    # The table side reads the note's raw string, the note side joins snapshot paragraphs: a line ending
+    # in a space, or a field replaced by a marker, still matches the dropped note.
+    for raw_text, note_paras in (
+        (" First line \nSecond", [_para("First line"), _para("Second")]),
+        (" See page 1", [_para(" See page \x00field:PageNumber\x00")]),
+    ):
+        tbl = _table("T1", 1, 1, [("A1", [_para("Cell\x00fn\x00", runs=[("Footnote", raw_text)])])])
+        inside = ("Footnotes", "", note_paras)
+        doc = _snap([_para("Body."), tbl], notes=[note_outside, inside])
+        del_call = ACTIONS_BY_NAME["delete the table"].make(doc, random.Random(0))
+        assert del_call is not None
+        assert del_call.landed(doc, _snap([_para("Body.")], notes=[note_outside]))
+        # Planted faults: nothing dropped, both dropped, or (for a plain note) the wrong one dropped.
+        assert not del_call.landed(doc, _snap([_para("Body.")], notes=[note_outside, inside]))
+        assert not del_call.landed(doc, _snap([_para("Body.")], notes=[]))
+        if "\x00" not in note_paras[0]["text"]:
+            assert not del_call.landed(doc, _snap([_para("Body.")], notes=[inside]))
+
     # A table without footnotes does not include "notes" in allowed.parts.
     plain_tbl = _table("T2", 1, 1, [("A1", [_para("Plain")])])
     plain_before = _snap([_para("Body."), plain_tbl], notes=[note_outside])
     plain_call = ACTIONS_BY_NAME["delete the table"].make(plain_before, random.Random(0))
     assert plain_call is not None and plain_call.allowed == Allowed(removed=1)
-
-
-def test_add_paragraph_start_and_end_treat_tabs_only_para_as_non_empty() -> None:
-    """A first/last paragraph holding only tabs or spaces is non-empty, so start/end inserts add a new block."""
-    tab_para = _para("")
-    tab_para["ParaTabStops"] = ((1251, "DEFAULT", " "),)
-    doc = _snap([tab_para, _para("Middle."), copy.deepcopy(tab_para)])
-    doc["body_raw_empty"] = (False, False, False)
-
-    end_call = ACTIONS_BY_NAME["add a paragraph at the end"].make(doc, random.Random(0))
-    assert end_call is not None and end_call.allowed == Allowed(added=1)
-
-    start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
-    assert start_call is not None and start_call.allowed == Allowed(added=1)
-
-    # Truly empty boundary paragraphs still reuse the empty paragraph (replaced=1).
-    empty_doc = _snap([_para(""), _para("Middle."), _para("")])
-    empty_doc["body_raw_empty"] = (True, False, True)
-    assert ACTIONS_BY_NAME["add a paragraph at the end"].make(empty_doc, random.Random(0)).allowed == Allowed(replaced=1)  # type: ignore[union-attr]
-    assert ACTIONS_BY_NAME["add a paragraph at the start"].make(empty_doc, random.Random(0)).allowed == Allowed(replaced=1)  # type: ignore[union-attr]
 
 
 def test_insert_table_in_cell_handles_trailing_empty_paragraphs() -> None:

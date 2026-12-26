@@ -238,6 +238,23 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
         make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
     )
 
+    # An expected refusal that names its code fails on a refusal for another reason.
+    coded = Action(
+        name="coded_call",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True, refusal_code="PROTECTED_SECTION"
+        ),
+    )
+    for code, failed in (("PROTECTED_SECTION", []), ("NOT_FOUND", [("landed", "coded_call")])):
+        with patch(
+            "tests.edit_checks.core.TestingFactory.execute_tool",
+            return_value={"status": "error", "code": code, "message": "refused"},
+        ):
+            got = check_edits(None, _FakeDoc(["a", "b"]), app, [coded])
+        assert [(f.check, f.action) for f in got] == failed, (code, got)
+
     # Coded error leaving doc untouched passes when refusal is expected.
     doc_ok = _FakeDoc(["a", "b"])
     with patch(

@@ -213,6 +213,20 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
         assert after_stop[2].names == ["delete a row"] and not after_stop[2].failures and after_stop[2].not_run is True
 
+    # A recipe-build ``worker`` record does not stop the worker, so a later crash is blamed on the next job.
+    build_failed = [
+        SequenceRecord(
+            names=["set a cell"],
+            failures=[{"check": "worker", "action": "set a cell", "details": "RuntimeError: build"}],
+            seconds=0.0,
+            skipped=[],
+            seed=2,
+        )
+    ]
+    after_crash = reconcile_worker_results(jobs, buckets, [build_failed], [-6], seed=2, interrupted=False)
+    assert after_crash[1].failures[0]["details"] == "worker exited -6 before completing sequence"
+    assert after_crash[2].names == ["delete a row"] and after_crash[2].not_run is True
+
     # Interrupt during run_workers still writes completed + not_run records to --out and cleans up worker tempdirs.
     out_file = tmp_path / "interrupted.jsonl"
 

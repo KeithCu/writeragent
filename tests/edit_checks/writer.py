@@ -22,6 +22,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
+from plugin.writer.edit_locks import HORI_FULL, PARA_ADJUST_LEFT, PARA_ADJUST_START, TD_PARA_STYLE
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
@@ -30,6 +31,7 @@ from tests.edit_checks.writer_actions import (
     ACTIONS,
     ACTIONS_BY_NAME,
     Allowed,
+    HeaderTableKind,
     KNOWN_FAILURES,
     NO_CHANGE,
     WriterSnap,
@@ -81,15 +83,17 @@ _DYNAMIC_FIELDS = frozenset({
     "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
-# Non-visible marker portions that do not make an otherwise empty paragraph non-empty.
-_RAW_MARKER_PORTIONS = frozenset({
-    "Bookmark",
-    "ReferenceMark",
-    "DocumentIndexMark",
-    "InContentMetadata",
-    "ContentControl",
-    "Redline",
-})
+# Portions ``apply_content`` disregards when it decides whether to reuse an empty boundary paragraph. At the
+# end, ``_cursor_paragraph_has_content`` (plugin/writer/html_insert.py) ignores ``Redline`` (the raw snapshot
+# already drops ``SoftPageBreak``). At the start, ``_should_insert_into_empty_paragraph`` asks whether the
+# cursor is at both ends of the paragraph, so a bookmark, which has no width, is disregarded too.
+_END_EMPTY_PORTIONS = frozenset({"Redline"})
+_START_EMPTY_PORTIONS = frozenset({"Redline", "Bookmark"})
+# com.sun.star.text.HoriOrientation LEFT (3), and FULL, as ``table_has_formatting`` accepts them.
+_PLAIN_TABLE_HORI_ORIENT = frozenset({3, HORI_FULL})
+_PLAIN_CELL_STYLES = frozenset({"", TD_PARA_STYLE, "Standard"})
+_PLAIN_CELL_ADJUST = frozenset({PARA_ADJUST_LEFT, PARA_ADJUST_START})
+_CELL_BORDER_PROPS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _HEADER_PAGE_PROPS = frozenset({
     "HeaderIsOn",
     "HeaderHeight",
@@ -576,6 +580,66 @@ def _collect_region_heights(doc: Any, raw: dict[str, Any]) -> dict[str, tuple[in
     return heights
 
 
+def _starts_empty(item: Mapping[str, Any]) -> bool:
+    """True when ``apply_content`` at the beginning writes into raw first block *item* instead of adding one.
+
+    An at-character object takes no character either, so the cursor is still at both ends of its paragraph.
+    """
+    return (
+        "table" not in item
+        and item["text"] == ""
+        and all(
+            run[0] in _START_EMPTY_PORTIONS or (run[0] == "object" and run[3] == "AT_CHARACTER")
+            for run in item["runs"]
+        )
+    )
+
+
+def _ends_empty(item: Mapping[str, Any]) -> bool:
+    """True when ``apply_content`` at the end writes into raw last block *item* instead of adding one."""
+    return "table" not in item and item["text"] == "" and all(run[0] in _END_EMPTY_PORTIONS for run in item["runs"])
+
+
+def _header_table_kind(table: Mapping[str, Any]) -> HeaderTableKind:
+    """How ``page_set_header_footer_text`` treats raw header table *table* when Track Changes is off.
+
+    ``unpreservable`` (nested table, or value or formula cell) is refused whatever replaces it
+    (``_refuse_unpreservable_tables``, plugin/writer/html_replace.py). ``formatted`` is refused when the
+    table count or shape changes, and mirrors ``table_has_formatting`` (plugin/writer/edit_locks.py) or any
+    visible cell border (``_table_has_visible_border``, plugin/writer/html_replace.py).
+    """
+    cells = table["cells"]
+    if any(
+        cprops["ctype"] in ("VALUE", "FORMULA") or any("table" in el for el in els)
+        for _name, _text, cprops, els in cells
+    ):
+        return "unpreservable"
+    if (
+        table["RepeatHeadline"]
+        or table["HeaderRowCount"] > 0
+        or table["TableTemplateName"]
+        or table["BackColor"] != -1
+        or table["KeepTogether"]
+        or not table["Split"]
+        or table["HoriOrient"] not in _PLAIN_TABLE_HORI_ORIENT
+        or any(table[m] > 0 for m in ("TopMargin", "BottomMargin", "LeftMargin", "RightMargin"))
+        or len(table["cell_names"]) != table["rows"] * table["cols"]
+    ):
+        return "formatted"
+    for _name, _text, cprops, els in cells:
+        # A border line is (Color, InnerLineWidth, OuterLineWidth, ...).
+        if (
+            cprops["BackColor"] != -1
+            or any(cprops[b][1] > 0 or cprops[b][2] > 0 for b in _CELL_BORDER_PROPS)
+            or any(
+                el["ParaStyleName"] not in _PLAIN_CELL_STYLES or el["ParaAdjust"] not in _PLAIN_CELL_ADJUST
+                for el in els
+            )
+        ):
+            return "formatted"
+    return "plain"
+
+
 def normalise_raw_snapshot(
     raw: dict[str, Any],
     vis: dict[str, Any],
@@ -712,18 +776,19 @@ def normalise_raw_snapshot(
         return sec_name
 
     body_sections = tuple(_raw_block_section(item) for item in raw["body"])
-    body_raw_empty = tuple(
-        "table" not in item
-        and item["text"] == ""
-        and not any(run[0] not in _RAW_MARKER_PORTIONS for run in item["runs"])
-        for item in raw["body"]
-    )
+    header_table_kinds = {
+        region_key: tuple(_header_table_kind(item) for item in els if "table" in item)
+        for region_key, els in raw["page_regions"].items()
+        if "/Header" in region_key
+    }
     index_section_count = sum(1 for sname in raw["sections"] if sname in index_section_names)
 
     return {
         "body": body,
         "body_sections": body_sections,
-        "body_raw_empty": body_raw_empty,
+        "body_starts_empty": _starts_empty(raw["body"][0]),
+        "body_ends_empty": _ends_empty(raw["body"][-1]),
+        "header_table_kinds": header_table_kinds,
         "index_section_count": index_section_count,
         "first_page_style": first_style,
         "parts": parts,
@@ -1413,17 +1478,21 @@ def _style_prop_equal_for_save(prop: str, a: Any, b: Any, tol: int = _STYLE_LENG
 
 
 def _comparable_save_regions(regions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
-    """Strip transient ``.docx`` table and list names from untouched header/footer regions on save."""
+    """Drop table and list names from untouched header/footer regions on save.
+
+    ``.docx`` reload renumbers those names. ``.odt`` is compared the same way, as the body comparison is,
+    so a save that loses only a header table's name passes in either format.
+    """
     return {k: [comparable_block(b, for_save=True) for b in els] for k, els in regions.items()}
 
 
 def _comparable_save_frames(frames: Sequence[tuple[Any, Any, Sequence[dict[str, Any]]]]) -> list[tuple[Any, Any, list[dict[str, Any]]]]:
-    """Strip transient ``.docx`` table and list names from untouched frame elements on save."""
+    """Drop table and list names from untouched frame elements on save, for ``.odt`` as well as ``.docx``."""
     return [(anc, props, [comparable_block(b, for_save=True) for b in els]) for anc, props, els in frames]
 
 
 def _comparable_save_notes(notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]]) -> list[tuple[str, str, list[dict[str, Any]]]]:
-    """Strip transient ``.docx`` table and list names from untouched note elements on save."""
+    """Drop table and list names from untouched note elements on save, for ``.odt`` as well as ``.docx``."""
     return [(kind, lbl, [comparable_block(b, for_save=True) for b in els]) for kind, lbl, els in notes]
 
 
@@ -1438,6 +1507,9 @@ def _sections_match_except_footnote_balance(
     without checking ``!rDM_Impl.IsInFootOrEndnote()`` before calling
     ``pPrevSection->DontBalanceTextColumns()``, flipping ``DontBalanceTextColumns`` to ``True``
     on a preceding multi-column continuous section whenever a footnote is added after it.
+
+    A swap between two otherwise identical sections cannot be seen: ``parts["sections"]`` is sorted, so
+    such sections are compared by how many of them have the flag set.
     """
     if len(s_init) != len(s_final):
         return False
@@ -1881,6 +1953,10 @@ def sample_writer_snapshot() -> WriterSnap:
     content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
     return {
         "body": body,
+        "body_sections": (None,) * len(body),
+        "body_starts_empty": False,
+        "body_ends_empty": False,
+        "header_table_kinds": {},
         "first_page_style": "Standard",
         "get_content": lambda: {"status": "ok", "content": content_html},
         "parts": {

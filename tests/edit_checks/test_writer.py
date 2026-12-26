@@ -7,16 +7,20 @@
 from __future__ import annotations
 
 import copy
+import random
 from typing import Any
 
 from tests.edit_checks.writer import (
     EMPTY_ANCHORS,
+    EMPTY_DOC_OBJECTS,
     heading_style_differences,
+    normalise_raw_snapshot,
     sample_writer_snapshot,
     writer_differences,
     writer_save_differences,
 )
-from tests.edit_checks.writer_actions import Allowed
+from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, Allowed
+from tests.writer.roundtrip import visible
 
 
 def _para(
@@ -267,3 +271,78 @@ def test_heading_style_differences_catches_font_size_and_numbering_changes() -> 
     assert any("Heading 2.CharFontName" in d for d in diffs)
     assert any("Heading 2.CharHeight" in d for d in diffs)
     assert any("Heading 2.NumberingStyleName" in d for d in diffs)
+
+
+def _raw_paragraph(text: str, runs: list[tuple[Any, ...]]) -> dict[str, Any]:
+    return {
+        "text": text,
+        "ParaStyleName": "Standard",
+        "NumberingStyleName": "",
+        "NumberingLevel": None,
+        "ListLabelString": "",
+        "ParaLineSpacing": (0, 100),
+        "ParaTopMargin": 0,
+        "ParaBottomMargin": 0,
+        "ParaBackColor": -1,
+        "ParaAdjust": 0,
+        "ParaLeftMargin": 0,
+        "ParaRightMargin": 0,
+        "ParaFirstLineIndent": 0,
+        "ParaTabStops": (),
+        "WritingMode": 4,
+        "PageDescName": "",
+        "BreakType": "NONE",
+        "PageNumberOffset": 0,
+        "runs": runs,
+        "anchored": [],
+    }
+
+
+def _normalised(body: list[dict[str, Any]]) -> dict[str, Any]:
+    raw = {
+        "body": body,
+        "notes": [],
+        "note_settings": {},
+        "bookmarks": {},
+        "sections": {},
+        "frames": [],
+        "graphics": [],
+        "embedded": [],
+        "shapes": (),
+        "indexes": (),
+        "fields": [],
+        "comments": [],
+        "first_page_style": "Standard",
+        "page_styles": {},
+        "page_regions": {},
+        "styles": {"PageStyles": {}},
+        "document": {},
+        "redlines": 0,
+    }
+    return normalise_raw_snapshot(raw, visible(raw), EMPTY_DOC_OBJECTS)
+
+
+def test_add_paragraph_start_and_end_judge_empty_boundary_paragraphs_like_apply_content() -> None:
+    """A bookmark is content at the end only; a content control at both ends; an at-character object at the end only."""
+    bookmark = ("Bookmark", "", True, True)
+    control = ("ContentControl", "", None, None)
+    floating = ("object", "graphic", "Image1", "AT_CHARACTER", 1000, 1000, "")
+    inline = ("object", "graphic", "Image2", "AS_CHARACTER", 1000, 1000, "")
+
+    # (boundary paragraph) -> blocks added at the start, at the end; 0 means the paragraph is reused.
+    for text, runs, added_at_start, added_at_end in (
+        ("", [], 0, 0),
+        ("", [("Redline", "", True, False)], 0, 0),
+        ("", [bookmark], 0, 1),
+        ("", [control], 1, 1),
+        ("", [floating], 0, 1),
+        ("", [inline], 1, 1),
+        ("\t\t", [], 1, 1),
+    ):
+        boundary = _raw_paragraph(text, runs)
+        middle = _raw_paragraph("Middle.", [])
+        snap = _normalised([boundary, middle, copy.deepcopy(boundary)])
+        for name, added in (("add a paragraph at the start", added_at_start), ("add a paragraph at the end", added_at_end)):
+            call = ACTIONS_BY_NAME[name].make(snap, random.Random(0))
+            assert call is not None
+            assert call.allowed == (Allowed(added=1) if added else Allowed(replaced=1)), (runs, name)

@@ -12,7 +12,7 @@ import random
 import shutil
 import tempfile
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +22,7 @@ from unittest.mock import patch
 import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
+from com.sun.star.table import BorderLine2
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 from com.sun.star.util import DateTime
@@ -31,6 +32,8 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path
+from plugin.writer.edit_locks import table_has_formatting
+from plugin.writer.html_replace import _table_has_visible_border
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
 from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
@@ -733,6 +736,8 @@ def _pure_snap(
         )
     return {
         "body": body,
+        "body_sections": (None,) * len(body),
+        "header_table_kinds": {},
         "first_page_style": "Standard",
         "parts": parts,
         "anchor_blocks": anchor_blocks,
@@ -956,8 +961,8 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
 
     # AT_PAGE shapes preserve multiplicity; deleting one of two identical AT_PAGE shapes is caught.
     at_page = _raw_shape("RectangleShape", "AT_PAGE", "")
-    sh2 = _raw_doc([])
-    sh1 = _raw_doc([])
+    sh2 = _raw_doc([_raw_para("")])
+    sh1 = _raw_doc([_raw_para("")])
     assert writer_differences(
         normalise_raw_snapshot(sh2, visible(sh2), DocObjectSplit(body_shapes=(at_page, at_page))),
         normalise_raw_snapshot(sh1, visible(sh1), DocObjectSplit(body_shapes=(at_page,))),
@@ -978,7 +983,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
 
     # Frames whose name order and content order differ pair correctly (including tables and multi-para formatting).
     f_before = _raw_doc(
-        [],
+        [_raw_para("")],
         frames=[
             ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
             (
@@ -990,7 +995,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         ],
     )
     f_damaged = _raw_doc(
-        [],
+        [_raw_para("")],
         frames=[
             ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
             (
@@ -1006,7 +1011,7 @@ def test_writer_normalisations_and_allowances_uno(ctx: Any) -> None:
         normalise_raw_snapshot(f_damaged, visible(f_damaged), EMPTY_DOC_OBJECTS),
     ) != []
     f_with_table = _raw_doc(
-        [],
+        [_raw_para("")],
         frames=[
             ("Frame1", "AT_PARAGRAPH", {}, [_raw_para("Zulu")]),
             ("Frame2", "AT_PARAGRAPH", {}, [_raw_table("TableInFrame", [("A1", "Cell")])]),
@@ -2012,3 +2017,63 @@ def test_fresh_heading_styles_word_file_uno(ctx: Any) -> None:
         assert not problems, "fresh Word file heading style failures:\n" + "\n".join(problems)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@native_test(timeout=180)
+def test_header_table_kind_matches_production_refusal_uno(ctx: Any) -> None:
+    """The snapshot's header-table kind agrees with production's formatting rule, and the header edit passes."""
+
+    def _bare(table: Any) -> None:
+        # TextTable.initialize draws thin borders; clear them so only the case's own formatting remains.
+        for name in table.getCellNames():
+            cell = table.getCellByName(name)
+            for prop in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+                cell.setPropertyValue(prop, BorderLine2())
+
+    def _right_aligned(table: Any) -> None:
+        cursor = table.getCellByName("B1").createTextCursor()
+        cursor.setPropertyValue("ParaAdjust", 1)
+
+    def _header_style(table: Any) -> None:
+        table.getCellByName("A1").createTextCursor().setPropertyValue("ParaStyleName", "Header")
+
+    def _template(table: Any) -> None:
+        table.setPropertyValue("TableTemplateName", "Default Style")
+
+    def _shaded_row(table: Any) -> None:
+        table.getRows().getByIndex(0).setPropertyValue("BackColor", 0xEEEEEE)
+
+    def _value_cell(table: Any) -> None:
+        table.getCellByName("B1").setValue(42.0)
+
+    cases: tuple[tuple[str, Callable[[Any], None] | None, bool, str], ...] = (
+        ("plain", None, True, "plain"),
+        ("bordered", None, False, "formatted"),
+        ("right-aligned", _right_aligned, True, "formatted"),
+        ("Header style", _header_style, True, "formatted"),
+        ("table template", _template, True, "formatted"),
+        ("shaded row", _shaded_row, True, "plain"),
+        ("value cell", _value_cell, True, "unpreservable"),
+    )
+    for label, decorate, bare, want in cases:
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            doc.getText().setString("Body paragraph.")
+            style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+            style.setPropertyValue("HeaderIsOn", True)
+            header = style.getPropertyValue("HeaderText")
+            table = doc.createInstance("com.sun.star.text.TextTable")
+            table.initialize(1, 2)
+            header.insertTextContent(header.createTextCursor(), table, False)
+            table.getCellByName("A1").setString("Left")
+            table.getCellByName("B1").setString("Right")
+            if bare:
+                _bare(table)
+            if decorate is not None:
+                decorate(table)
+
+            kinds = writer_snapshot(doc)["header_table_kinds"]["Standard/HeaderText"]
+            production = table_has_formatting(table) or _table_has_visible_border(table, table.getCellNames())
+            assert kinds == (want,), (label, kinds)
+            assert (want != "plain") is production, (label, production)
+            failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], check_save=False)
+            assert failures == [], (label, failures)

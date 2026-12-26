@@ -807,7 +807,9 @@ def reconcile_worker_results(
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
-        last_recorded_stop = bool(done) and any(
+        # ``_run_worker`` exits 1 or 124 when it stops on purpose. A failed recipe build also writes a
+        # ``worker`` record but the worker goes on, so any other exit code means a later job killed it.
+        last_recorded_stop = rc in (1, 124) and bool(done) and any(
             fail["check"] in ("timeout", "worker") for fail in done[-1].failures
         )
         if not interrupted and not last_recorded_stop:
@@ -1532,12 +1534,12 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     failures: list[Failure] = []
                     try:
                         if need_fresh_doc:
-                            if doc_cm is not None:
-                                try:
-                                    doc_cm.__exit__(None, None, None)
-                                except Exception:
-                                    log.warning("document close failed after recipe build error", exc_info=True)
-                                doc_cm = None
+                            try:
+                                doc_cm.__exit__(None, None, None)
+                            except Exception:
+                                log.warning("document close failed after recipe build error", exc_info=True)
+                            # If the reopen fails, the teardown below must not close the old document again.
+                            doc_cm = None
                             doc_cm = target.open_doc(ctx)
                             doc, reset_doc = doc_cm.__enter__()
                             need_fresh_doc = False
