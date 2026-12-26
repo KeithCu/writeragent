@@ -536,10 +536,10 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
             skipped=["sheet_delete"],
             app="calc",
         ),
-        # Repeated action in chain: chain-level save failure still sees slide_move_later between two shape_moves.
+        # Repeated action in chain: chain-level undo failure still sees table_set_cell between two shape_creates.
         SequenceRecord(
-            names=["shape_move", "slide_move_later", "shape_move"],
-            failures=[{"check": "save", "action": "shape_move", "details": "table size diff", "chain": True}],
+            names=["shape_create", "table_set_cell", "shape_create"],
+            failures=[{"check": "undo", "action": "shape_create", "details": "cell text remains", "chain": True}],
             seconds=0.5,
             skipped=[],
             app="draw",

@@ -18,19 +18,20 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any
 
 
-from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo
-from plugin.draw.layouts import layout_id
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_undo_action, is_undo_locked
+from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
-from plugin.framework.thread_guard import main_thread_only
+from plugin.framework.thread_guard import main_thread_only, unwrap_uno
 from plugin.framework.uno_context import (
     create_property_value,
     enum_has_more,
@@ -58,9 +59,76 @@ class SlideMoveUnsupportedError(ToolExecutionError):
 
 _SLIDE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoSlideView"
 _OUTLINE_VIEW_IMPL = "com.sun.star.comp.sd.SdUnoOutlineView"
+_ANNOTATION_SHAPE_TYPE = "com.sun.star.drawing.AnnotationShape"
 
-_BLANK_LAYOUT_ID = layout_id("blank")
-assert _BLANK_LAYOUT_ID is not None
+
+def shape_type_name(shape: Any) -> str:
+    """Return the full UNO shape-type string (e.g. ``com.sun.star.drawing.LineShape``), or ``""``."""
+    return uno_read(lambda: str(shape.getShapeType() or ""), "")
+
+
+def drop_added_shapes(page: Any, before: list[Any]) -> None:
+    """Remove any shapes on *page* that were not in *before* (skipping internal annotation pins)."""
+    guard = 0
+    # A failed count reads as 0, so the loop below never starts.
+    count = uno_read(lambda: int(page.getCount()), 0)
+    while count > len(before) and guard < count + 5:
+        guard += 1
+        removed = False
+        for index in range(count - 1, -1, -1):
+            shape = page.getByIndex(index)
+            if shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
+                continue
+            if any(uno_same(shape, old) for old in before):
+                continue
+            try:
+                page.remove(shape)
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+                return
+            removed = True
+            break
+        if not removed:
+            return
+        try:
+            count = int(page.getCount())
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            return
+
+
+def write_layout_keeping(page: Any, layout: Any, keep: list[Any]) -> None:
+    """Assign *layout* on *page*, drop newly created placeholders, and restore *keep* shapes.
+
+    Writing ``page.Layout`` runs ``SdPage::SetAutoLayout(layout, true)``
+    (``sd/source/core/sdpage.cxx:1701``). When a layout slot is missing,
+    ``findAutoLayoutShapesImpl`` (``sd/source/core/sdpage.cxx:1543-1640``) adopts a picture,
+    table, media, or OLE shape in its place and resizes it to the placeholder box. The
+    adopted shape stays registered as a presentation object until reload
+    (``InsertPresObj``, ``sd/source/core/sdpage.cxx:2404-2409``; ``IsPresentationObject`` is
+    read-only, ``sd/source/ui/unoidl/unoobj.cxx:118``), and restoring a table's
+    ``Transformation`` can shrink its width and height by 1/100 mm.
+    """
+    # Include every shape on the page, comment pins included, because drop_added_shapes compares counts.
+    count = uno_read(lambda: int(page.getCount()), 0)
+    before = [page.getByIndex(i) for i in range(count)]
+    saved: list[tuple[Any, Any, Any]] = []
+    for shape in keep:
+        saved.append((
+            shape,
+            uno_read(lambda: shape.getPropertyValue("Transformation"), None),
+            uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None),
+        ))
+    page.Layout = layout
+    drop_added_shapes(page, before)
+    for shape, tf, dep in saved:
+        if tf is not None and uno_read(lambda: shape.getPropertyValue("Transformation"), None) != tf:
+            shape.setPropertyValue("Transformation", tf)
+        # Keep this order: writing Transformation clears IsPlaceholderDependent.
+        if dep is not None and uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None) != dep:
+            shape.setPropertyValue("IsPlaceholderDependent", dep)
 
 # Fresh Impress slide defaults. SdDrawDocument::CreatePage (sd/source/core/drawdoc2.cxx)
 # copies header/footer, transition, advance, and notes header/footer settings from the
@@ -396,6 +464,9 @@ class DrawBridge:
     def __init__(self, doc: Any, ctx: Any = None) -> None:
         self.doc = doc
         self._ctx: Any = ctx
+        # False when the last fallback move could not register its undo entry;
+        # MoveSlide (slide_move) turns that into a tool warning.
+        self.last_move_undo_recorded: bool = True
         pages = _draw_page_container(doc)
         if pages is None:
             raise RuntimeError("Provided document has no draw page (Draw/Impress, Writer, or Calc).")
@@ -639,17 +710,18 @@ class DrawBridge:
         view and active page.
 
         When the native move cannot run (for example headless Draw or a
-        document without a frame), falls back to cloning the source with
-        ``XDrawPageDuplicator.duplicate``, removing the source, and bubbling
-        the clone to *to_index* via neighbor exchanges that carry shapes, page
-        name, layout, master, visibility, footer/date/number settings,
-        transition, speaker notes, and comments. Because the fallback cannot
-        safely copy page ``Background`` objects or ``XAnimationNode`` trees,
-        any affected slide that has them raises ``SlideMoveUnsupportedError``
-        before mutating the deck. When slide contents or slide order cannot be
-        restored after a failure, this raises ``PageExchangeRollbackError``
-        instead of returning False.
+        document without a frame), falls back to bubbling *from_index* to
+        *to_index* via neighbor exchanges that carry shapes (with geometry
+        restored across ``remove`` / ``add``), page name, layout, master,
+        visibility, footer/date/number settings, transition, speaker notes,
+        and comments, recorded as a single undo step. Because the fallback
+        cannot safely copy page ``Background`` objects or ``XAnimationNode``
+        trees, any affected slide that has them raises
+        ``SlideMoveUnsupportedError`` before mutating the deck. When slide
+        contents or slide order cannot be restored after a failure, this
+        raises ``PageExchangeRollbackError`` instead of returning False.
         """
+        self.last_move_undo_recorded = True
         pages = self.get_pages()
         count = pages.getCount()
         if from_index < 0 or from_index >= count or to_index < 0 or to_index >= count:
@@ -659,41 +731,9 @@ class DrawBridge:
         if self._try_native_move(from_index, to_index):
             return True
         self._check_fallback_movable(pages, from_index, to_index)
-        source = pages.getByIndex(from_index)
         try:
-            copy = self.doc.duplicate(source)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("move_slide duplicate failed: %s", exc)
-            return False
-        try:
-            if not self._take_page_name(source, copy):
-                log.warning("move_slide: failed to transfer the page name")
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("move_slide name transfer failed: %s", exc)
-            self._remove_page_quietly(pages, copy)
-            return False
-        try:
-            pages.remove(source)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("move_slide remove source failed: %s", exc)
-            try:
-                if not self._take_page_name(copy, source):
-                    log.warning("move_slide undo: failed to restore the page name")
-            except Exception as restore_exc:
-                if is_disposal(restore_exc):
-                    raise
-                log.debug("move_slide restore source name failed: %s", restore_exc)
-            self._remove_page_quietly(pages, copy)
-            return False
-        # The clone now occupies from_index. Bubble it to to_index.
-        try:
-            self._bubble_page(pages, from_index, to_index)
+            with UndoLock(self.doc):
+                self._bubble_page(pages, from_index, to_index)
         except Exception as exc:
             # PageExchangeRollbackError or disposal means shapes, comments, page metadata,
             # or slide order could not be fully restored. Re-raise those; return False only
@@ -702,7 +742,43 @@ class DrawBridge:
                 raise
             log.debug("move_slide reorder failed: %s", exc)
             return False
+        self.last_move_undo_recorded = self._record_fallback_move_undo(from_index, to_index)
         return True
+
+    def _record_fallback_move_undo(self, from_index: int, to_index: int) -> bool:
+        um = uno_read(lambda: unwrap_uno(self.doc).getUndoManager(), None)
+        if um is None or is_undo_locked(um):
+            return False
+        doc = self.doc
+        expected_count = int(self.get_pages().getCount())
+
+        def _replay(src_idx: int, dst_idx: int) -> None:
+            bridge = DrawBridge(doc)
+            pages = bridge.get_pages()
+            current_count = int(pages.getCount())
+            if current_count != expected_count:
+                log.info(
+                    "move_slide undo skipped: slide count changed from %d to %d",
+                    expected_count,
+                    current_count,
+                )
+                return
+            with UndoLock(doc):
+                bridge._bubble_page(pages, src_idx, dst_idx)
+
+        try:
+            add_undo_action(
+                um,
+                _("Move slide"),
+                partial(_replay, to_index, from_index),
+                partial(_replay, from_index, to_index),
+            )
+            return True
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("move_slide undo action registration failed: %s", exc)
+            return False
 
     def _dispatch_target(self) -> tuple[Any, Any] | None:
         uno_ctx = self._uno_ctx()
@@ -770,7 +846,7 @@ class DrawBridge:
         landed = count if index is None else max(0, min(int(index), count))
         if landed == 0:
             return None
-        args = (create_property_value("WhatLayout", _BLANK_LAYOUT_ID if layout is None else int(layout)),)
+        args = (create_property_value("WhatLayout", BLANK_LAYOUT_ID if layout is None else int(layout)),)
         new_page = self._dispatch_new_page(landed - 1, ".uno:InsertPage", args)
         if new_page is None:
             return None
@@ -1013,8 +1089,8 @@ class DrawBridge:
     def _bubble_page(self, pages: Any, start: int, dest: int) -> None:
         """Swap *start* with its neighbor until that slot's content is at *dest*.
 
-        A failed step reverses the swaps already finished, so the clone stays
-        where the source page was.
+        A failed step reverses the swaps already finished, so the page's content
+        stays where it was.
         """
         step = 1 if dest > start else -1
         index = start
@@ -1114,13 +1190,48 @@ class DrawBridge:
 
     def _snapshot_shapes(self, page: Any) -> list[Any]:
         count = uno_read(lambda: int(page.getCount()), 0)
-        return [page.getByIndex(i) for i in range(count)]
+        shapes: list[Any] = []
+        for i in range(count):
+            shape = page.getByIndex(i)
+            if shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
+                # Internal comment pins belong to SdPage::maAnnotations and are recreated by
+                # _swap_annotations (SdPage::removeAnnotationNoNotify, sd/source/core/sdpage2.cxx:601).
+                continue
+            shapes.append(shape)
+        return shapes
 
     def _move_shapes(self, shapes: list[Any], src: Any, dest: Any) -> None:
-        """Move *shapes* from *src* to *dest* in order. ``add`` of an inserted shape does not move it."""
+        """Move *shapes* from *src* to *dest* in order, keeping geometry across ``remove`` / ``add``.
+
+        A shape whose ``SvxShape`` wrapper was created on demand (from ``duplicate()``, file
+        load, ``.uno:InsertTable``, or after an earlier wrapper was freed) has
+        ``mpImpl->mxCreatedObj == nullptr`` with default ``maPosition=(0,0)`` and
+        ``maSize=(100,100)``. On ``dest.add(shape)``, ``SvxShape::Create``
+        (``svx/source/unodraw/unoshape.cxx:338-393``) applies those defaults, squashing the
+        shape (including lines, polygons, and measure lines, whose ``TRSetBaseGeometry`` ignores
+        matrix scale, ``svx/source/svdraw/svdopath.cxx:2931-2957``). Priming ``setPosition`` /
+        ``setSize`` before ``remove`` writes the shape's true values into ``maPosition`` /
+        ``maSize`` (``unoshape.cxx:1059, 1117``) so ``Create`` re-applies them intact and later
+        ``add`` calls return early.
+
+        ``SdPage::Changed`` (``sd/source/core/sdpage.cxx:759-790``) treats ``setSize`` as a
+        user resize and clears ``IsPlaceholderDependent`` (the shape's ``SdrObjUserCall``
+        pointer to its slide). Clear that flag on master-dependent shapes before transfer and
+        restore it in ``finally`` so ``SdXShape::SetMasterDepend``
+        (``sd/source/ui/unoidl/unoobj.cxx:1003-1021``) repoints the user call to the current
+        slide (``dest`` on success, ``src`` on rollback).
+        """
+        dependent: list[Any] = []
+        for shape in shapes:
+            if uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None) is True:
+                dependent.append(shape)
         moved: list[Any] = []
         try:
+            for shape in dependent:
+                shape.setPropertyValue("IsPlaceholderDependent", False)
             for shape in shapes:
+                shape.setPosition(shape.getPosition())
+                shape.setSize(shape.getSize())
                 src.remove(shape)
                 try:
                     dest.add(shape)
@@ -1145,6 +1256,14 @@ class DrawBridge:
                         raise
                     log.debug("move_slide undo shape move failed", exc_info=True)
             raise
+        finally:
+            for shape in dependent:
+                try:
+                    shape.setPropertyValue("IsPlaceholderDependent", True)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.debug("move_slide restore placeholder dependence failed", exc_info=True)
 
     def _swap_page_meta(self, first: Any, second: Any) -> None:
         """Swap name, layout, master, visibility, footer/date/number, transition, notes, and comments."""
@@ -1284,49 +1403,19 @@ class DrawBridge:
         return uno_read(read, (False, None))
 
     def _write_page_prop(self, page: Any, prop: str, value: Any) -> None:
-        # Assigning Layout instantiates placeholders (apply_slide_layout).
-        # The slide's real placeholders already moved with the shapes; drop
-        # only the ones this write just inserted.
-        before = self._snapshot_shapes(page) if prop == "Layout" else None
+        if prop == "Layout":
+            # The slide's real placeholders already moved with the shapes; drop only the ones this write inserts.
+            write_layout_keeping(page, value, self._snapshot_shapes(page))
+            return
         if prop == "MasterPage":
             page.MasterPage = value
-        else:
-            # Sound reads as True when the stop-previous-sound flag is set; writing a
-            # non-bool sound ("" or XSoundReference) does not clear that flag
-            # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
-            if prop == "Sound" and not isinstance(value, bool):
-                page.setPropertyValue(prop, False)
-            page.setPropertyValue(prop, value)
-        if before is not None:
-            self._drop_shapes_added_by_prop(page, before)
-
-    def _drop_shapes_added_by_prop(self, page: Any, before: list[Any]) -> None:
-        guard = 0
-        # A failed count reads as 0, so the loop below never starts.
-        count = uno_read(lambda: int(page.getCount()), 0)
-        while count > len(before) and guard < count + 5:
-            guard += 1
-            removed = False
-            for index in range(count - 1, -1, -1):
-                shape = page.getByIndex(index)
-                if any(uno_same(shape, old) for old in before):
-                    continue
-                try:
-                    page.remove(shape)
-                except Exception as exc:
-                    if is_disposal(exc):
-                        raise
-                    return
-                removed = True
-                break
-            if not removed:
-                return
-            try:
-                count = int(page.getCount())
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                return
+            return
+        # Sound reads as True when the stop-previous-sound flag is set; writing a
+        # non-bool sound ("" or XSoundReference) does not clear that flag
+        # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
+        if prop == "Sound" and not isinstance(value, bool):
+            page.setPropertyValue(prop, False)
+        page.setPropertyValue(prop, value)
 
     def _swap_notes(self, first: Any, second: Any) -> None:
         # None notes shape is valid; asymmetric None with non-empty notes must raise before
@@ -1400,42 +1489,6 @@ class DrawBridge:
             if is_disposal(exc):
                 raise
             log.debug("move_slide rollback remove failed: %s", exc)
-
-    def _take_page_name(self, source: Any, dest: Any) -> bool:
-        try:
-            name = _own_page_name(source)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.warning("move_slide: failed to read source page name: %s", exc)
-            return False
-        if not name:
-            # The duplicate starts unnamed (InsertSdPage(nPos, true) calls SetName(OUString())
-            # in sd/source/ui/unoidl/unomodel.cxx), so there is nothing to copy.
-            return True
-        # Two pages cannot share a real name. Clear the source slide's name first,
-        # then give it to the copy. Restore it if the destination rejects it.
-        try:
-            source.Name = ""
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.warning("move_slide: failed to clear source page name: %s", exc)
-            return False
-        try:
-            dest.Name = name
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.warning("move_slide: failed to assign name to destination page: %s", exc)
-            try:
-                source.Name = name
-            except Exception as restore_exc:
-                if is_disposal(restore_exc):
-                    raise
-                log.warning("move_slide: failed to restore original name: %s", restore_exc)
-            return False
-        return True
 
     def rename_slide(self, index: int, name: str) -> bool:
         try:
