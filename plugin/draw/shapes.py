@@ -825,24 +825,25 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
-def _apply_shape_text_color(shape: Any, text_color: Any) -> None:
-    """Apply *text_color* to existing runs in *shape* and clear their theme link.
+def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> None:
+    """Apply the character properties in *char_props* to existing runs in *shape*.
 
-    Setting ``CharColor`` on an ``SvxShape`` updates only paragraph attributes
+    Setting a character property on an ``SvxShape`` updates only paragraph attributes
     (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
-    leaving run-level ``<a:rPr>`` colours and theme links from ``.pptx`` intact.
+    so runs with their own formatting (``<a:rPr>`` from ``.pptx``) keep it unless the
+    write is repeated over them. Colour writes also clear the theme link.
     Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
     """
     # A Writer shape with TextBox=True keeps its text in an attached Writer TextFrame,
-    # where a cursor write acts as a normal Writer edit that recolours runs and records
+    # where a cursor write acts as a normal Writer edit that changes runs and records
     # a Format redline under the user's author while shape_upsert reports tracked=False.
-    # Skip those shapes so Writer text-box behaviour stays unchanged.
+    # Skip those shapes so Writer text-box runs stay unchanged.
     if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
         return
     cursor = shape.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
-    apply_character_properties(cursor, color=text_color)
+    apply_character_properties(cursor, **char_props)
 
 
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
@@ -1003,20 +1004,17 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     ):
 
         def _apply_text_properties() -> None:
-            text_color = kwargs.get("text_color")
-            char_res = apply_character_properties(
-                shape,
-                font_name=kwargs.get("font_name"),
-                font_size_pt=kwargs.get("font_size"),
-                bold=kwargs.get("bold"),
-                italic=kwargs.get("italic"),
-                color=text_color,
-            )
-            for prop_name, ok in char_res.items():
+            char_props = {
+                "font_name": kwargs.get("font_name"),
+                "font_size_pt": kwargs.get("font_size"),
+                "bold": kwargs.get("bold"),
+                "italic": kwargs.get("italic"),
+                "color": kwargs.get("text_color"),
+            }
+            for prop_name, ok in apply_character_properties(shape, **char_props).items():
                 if not ok:
                     failed_props.append(prop_name)
-            if char_res.get("CharColor"):
-                _apply_shape_text_color(shape, text_color)
+            _apply_run_character_properties(shape, char_props)
 
         _try(failed_props, "text_properties", _apply_text_properties)
 

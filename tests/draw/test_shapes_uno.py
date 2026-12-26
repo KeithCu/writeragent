@@ -3486,10 +3486,14 @@ def test_shape_text_color_clears_theme_pptx_roundtrip_uno(ctx):
                 assert rcur.getPropertyValue("CharColor") == 0x0000FF
                 assert rcur.getPropertyValue("CharColorTheme") == -1
             finally:
+                rcur = rshape = None
                 close_draw_family_doc(reloaded)
+                reloaded = None
                 settle_after_draw_family_close()
         finally:
+            tctx = None
             close_draw_family_doc(doc)
+            doc = None
             settle_after_draw_family_close()
 
 
@@ -3532,8 +3536,8 @@ def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
 
 @native_test
 @with_native_doc("impress", reuse=False)
-def test_shape_text_color_recolours_plain_multi_run_text_uno(ctx, doc):
-    """Editing text_color on an Impress shape recolours runs that carry their own plain RGB colour."""
+def test_shape_character_properties_apply_to_existing_runs_uno(ctx, doc):
+    """Editing character properties on an Impress shape changes runs that carry their own formatting."""
     page = DrawBridge(doc).get_pages().getByIndex(0)
     shape = doc.createInstance("com.sun.star.drawing.TextShape")
     page.add(shape)
@@ -3545,13 +3549,26 @@ def test_shape_text_color_recolours_plain_multi_run_text_uno(ctx, doc):
     cur.gotoStart(False)
     cur.goRight(3, True)
     cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.setPropertyValue("CharHeight", 24.0)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cur.setPropertyValue("CharFontName", "Courier New")
     cur.collapseToEnd()
     cur.goRight(1, False)
     cur.goRight(5, True)
     cur.setPropertyValue("CharColor", 0x00FF00)
 
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
-    res = UpsertShape().execute(tctx, action="edit", page=0, name="TwoColorBox", text_color="#0000FF")
+    res = UpsertShape().execute(
+        tctx,
+        action="edit",
+        page=0,
+        name="TwoColorBox",
+        text_color="#0000FF",
+        font_size=40,
+        bold=False,
+        italic=True,
+        font_name="Liberation Serif",
+    )
     assert res.get("status") == "ok", res
 
     runs = []
@@ -3562,9 +3579,11 @@ def test_shape_text_color_recolours_plain_multi_run_text_uno(ctx, doc):
         while enum_has_more(por_enum):
             por = por_enum.nextElement()
             if por.getString():
-                runs.append((por.getString(), por.getPropertyValue("CharColor")))
+                props = ("CharColor", "CharHeight", "CharWeight", "CharFontName", "CharPosture")
+                runs.append((por.getString(), *(por.getPropertyValue(p) for p in props)))
     assert runs, "expected text runs in shape"
-    assert all(color == 0x0000FF for _s, color in runs), runs
+    expected = (0x0000FF, 40.0, 100.0, "Liberation Serif", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    assert all(run[1:] == expected for run in runs), runs
 
 
 def _roundtrip_writer(ctx, doc, suffix, filter_name):
