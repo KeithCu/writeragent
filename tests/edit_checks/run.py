@@ -48,7 +48,15 @@ from plugin.framework.uno_context import create_property_value, get_desktop  # n
 from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
-from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
+from tests.edit_checks.core import (  # noqa: E402
+    Action,
+    AppTarget,
+    CheckName,
+    Failure,
+    apply_setup,
+    check_edits,
+    classify_known_failures,
+)
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.squares import (  # noqa: E402
@@ -1800,6 +1808,8 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
+    from plugin.tests.testing_utils import TestingFactory
+    from tests.edit_checks.writer import prepare_writer_document, writer_fixture_key
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     install_from_environ()
@@ -1828,22 +1838,28 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
-        doc_cm: Any = target.open_doc(ctx)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        saved_by_fixture: dict[str, dict[str, Any]] = {}
+        doc_cm: Any = None
+        doc: Any = None
+        reset_doc: Callable[[], None] | None = None
+        base_open: Any = None
+        base_saved: dict[str, Any] | None = None
         loop_finished = False
-        doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
-        need_fresh_doc = False
+        # Map plans reuse one Writer document; sequence jobs open a fresh Writer document per chain.
+        if is_map_plan or app_name != "writer":
+            doc_cm = target.open_doc(ctx)
+            doc, reset_doc = doc_cm.__enter__()
+            if not is_map_plan:
+                base_open = target.app.snapshot(doc)
+                base_saved = target.app.save_snapshots(ctx, doc)
         try:
             if is_map_plan:
                 timed_out, worker_failed = _run_map_worker_loop(
                     ctx, doc, tr, map_squares, out_path, seed=seed, lo_ver=lo_ver, timeout_sec=timeout_sec
                 )
             else:
-                is_recipe_plan = bool(jobs) and jobs[0][1] is not None
-                base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
-                base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
-
-                out_path.parent.mkdir(parents=True, exist_ok=True)
                 with out_path.open("w", encoding="utf-8") as handle:
                     for idx, (seq_names, recipe_json) in enumerate(jobs):
                         seq_actions = [by_name[name] for name in seq_names]
@@ -1870,42 +1886,63 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                         building_recipe = False
                         failures: list[Failure] = []
                         try:
-                            if need_fresh_doc:
-                                try:
-                                    doc_cm.__exit__(None, None, None)
-                                except Exception:
-                                    log.warning("document close failed after recipe build error", exc_info=True)
-                                # If the reopen fails, the teardown below must not close the old document again.
-                                doc_cm = None
-                                doc_cm = target.open_doc(ctx)
-                                doc, reset_doc = doc_cm.__enter__()
-                                need_fresh_doc = False
-                            if recipe_json is not None:
-                                building_recipe = True
-                                build_recipe(doc, Recipe.from_json(recipe_json))
-                                building_recipe = False
-                                base_open = target.app.snapshot(doc)
-                                base_saved = target.app.save_snapshots(ctx, doc)
-                            elif idx > 0:
-                                reset_doc()
-                            setup_calls = _collect_setup_calls(seq_names, target.setup_before)
-                            if setup_calls:
-                                apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
-                                seq_open = None
-                                seq_saved = None
+                            if app_name == "writer":
+                                # A fresh document keeps style_update / style_import from leaking into the next sequence.
+                                with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as writer_doc:
+                                    if recipe_json is not None:
+                                        building_recipe = True
+                                        build_recipe(writer_doc, Recipe.from_json(recipe_json))
+                                        building_recipe = False
+                                        open_snap = target.app.snapshot(writer_doc)
+                                        saved_snap = target.app.save_snapshots(ctx, writer_doc)
+                                    else:
+                                        fixture = seq_names[0] if len(seq_names) == 1 else None
+                                        prepare_writer_document(writer_doc, fixture)
+                                        key = writer_fixture_key(fixture)
+                                        # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
+                                        open_snap = target.app.snapshot(writer_doc)
+                                        if key not in saved_by_fixture:
+                                            saved_by_fixture[key] = target.app.save_snapshots(ctx, writer_doc)
+                                        saved_snap = saved_by_fixture[key]
+                                    setup_calls = _collect_setup_calls(seq_names, target.setup_before)
+                                    if setup_calls:
+                                        apply_setup(ctx, writer_doc, target.app.doc_type, ",".join(seq_names), setup_calls)
+                                        seq_open = None
+                                        seq_saved = None
+                                    else:
+                                        seq_open = open_snap
+                                        seq_saved = saved_snap
+                                    failures = check_edits(
+                                        ctx,
+                                        writer_doc,
+                                        target.app,
+                                        seq_actions,
+                                        seed=seed,
+                                        initial_snapshot=seq_open,
+                                        initial_saved=seq_saved,
+                                        skipped=step_skipped,
+                                    )
                             else:
-                                seq_open = base_open
-                                seq_saved = base_saved
-                            failures = check_edits(
-                                ctx,
-                                doc,
-                                target.app,
-                                seq_actions,
-                                seed=seed,
-                                initial_snapshot=seq_open,
-                                initial_saved=seq_saved,
-                                skipped=step_skipped,
-                            )
+                                if idx > 0 and reset_doc is not None:
+                                    reset_doc()
+                                setup_calls = _collect_setup_calls(seq_names, target.setup_before)
+                                if setup_calls:
+                                    apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
+                                    seq_open = None
+                                    seq_saved = None
+                                else:
+                                    seq_open = base_open
+                                    seq_saved = base_saved
+                                failures = check_edits(
+                                    ctx,
+                                    doc,
+                                    target.app,
+                                    seq_actions,
+                                    seed=seed,
+                                    initial_snapshot=seq_open,
+                                    initial_saved=seq_saved,
+                                    skipped=step_skipped,
+                                )
                         except Exception as exc:
                             raised = exc
                             raised_tb = traceback.format_exc()
@@ -1933,8 +1970,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                 ]
                             )
                             if building_recipe and not is_disposal(raised):
-                                # Report the broken recipe build and continue with the next job in a fresh document.
-                                need_fresh_doc = True
+                                # Report the broken recipe build and continue; the next Writer job opens a fresh document.
                                 continue
                             worker_failed = True
                             break
@@ -2608,6 +2644,26 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
+    if args.each and not args.known:
+        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        observed = [
+            Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
+            for rec in records
+            for fail in rec.failures
+        ]
+        lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
+        known_table = target.known_for_version(lo_ver)
+        classify_problems = classify_known_failures(ran_names, observed, known_table)
+        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
+        if classify_problems:
+            print("Known-failure classification:")
+            for item in classify_problems:
+                print(f"  {item}")
+        else:
+            print(f"{known} known failures, none unexpected")
+        if worker_rc != 0 or not_run > 0 or len(records) != expected_count or classify_problems:
+            return 1
+        return 0
     if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != expected_count:
         return 1
     return 0

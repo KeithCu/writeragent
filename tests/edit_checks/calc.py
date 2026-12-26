@@ -1962,7 +1962,7 @@ def _is_xlsx_save(saved_0: CalcSnap, saved_1: CalcSnap) -> bool:
     return False
 
 
-def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap) -> list[str]:
+def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap, _fmt: str = "") -> list[str]:
     """Compare the saved-file delta against the open-document delta, using the unedited saved copy as the baseline."""
     diffs: list[str] = []
     open_0 = _normalize_broken_refs(history[0])

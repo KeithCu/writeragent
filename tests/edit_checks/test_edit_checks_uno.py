@@ -78,7 +78,7 @@ from tests.edit_checks.writer import (
     writer_snapshot,
     writer_undo_cleared,
 )
-from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, KNOWN_FAILURES
+from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME, KNOWN_FAILURES
 from tests.writer.corpus_fixture import write_word_contract
 from tests.writer.doc_builders import (
     add_comment,

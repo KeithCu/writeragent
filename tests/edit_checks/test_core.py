@@ -61,7 +61,7 @@ def _make_fake_app(
             return dict(saved_override)
         return {".odt": list(doc.lines), ".docx": list(doc.lines)}
 
-    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str]) -> list[str]:
+    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str], _fmt: str = "") -> list[str]:
         open_final = history[-1]
         if final_saved != open_final or init_saved != history[0]:
             return [f"open={open_final!r} saved={final_saved!r}"]
@@ -467,7 +467,7 @@ def test_check_edits_save_caps_diff_lines_per_format() -> None:
     def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
         return {".odt": list(d.lines), ".docx": list(d.lines)}
 
-    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str]) -> list[str]:
+    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str], _fmt: str = "") -> list[str]:
         if final == ["odt-25"]:
             return [f"styles.ParagraphStyles.S{i}.ParaTopMargin: 0 -> 5" for i in range(25)]
         return ["body.removed: length 0 -> 1 ([] -> ['First bullet'])"]

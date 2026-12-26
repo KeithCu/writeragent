@@ -63,7 +63,7 @@ from tests.edit_checks.run import (
     write_jsonl,
 )
 from tests.edit_checks.writer import sample_writer_snapshot
-from tests.edit_checks.writer_actions import ACTIONS
+from tests.edit_checks.writer_catalog import ACTIONS
 
 
 def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
@@ -74,7 +74,7 @@ def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
     assert each_all[0] == [ACTIONS[0].name]
 
     table_actions = select_actions("tables")
-    assert len(table_actions) == 7
+    assert len(table_actions) == 28
     each_tables = plan_sequences(each=True, area="tables")
     assert each_tables == [[a.name] for a in table_actions]
 
@@ -722,13 +722,12 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
     )
 
     @contextmanager
-    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
-        yield MagicMock(), lambda: None
+    def _fresh_doc(*_a: Any, **_k: Any) -> Iterator[Any]:
+        yield MagicMock()
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
     fake_target.setup_before = {}
-    fake_target.open_doc = _open_fake
     fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
     fake_target.app.save_snapshots.side_effect = [{".odt": {"saved": 1}}, {".odt": {"saved": 2}}]
 
@@ -754,6 +753,7 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
         patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
         patch("plugin.framework.queue_executor.install_from_environ"),
+        patch("plugin.tests.testing_utils.TestingFactory.native_doc", side_effect=_fresh_doc),
     ):
         with pytest.raises(SystemExit) as exit_info:
             _run_worker(plan_path, out_path)
@@ -791,18 +791,17 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
     closed_docs: list[str] = []
 
     @contextmanager
-    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+    def _fresh_doc(*_a: Any, **_k: Any) -> Iterator[Any]:
         doc_id = f"doc-{len(opened_docs) + 1}"
         opened_docs.append(doc_id)
         try:
-            yield doc_id, lambda: None
+            yield doc_id
         finally:
             closed_docs.append(doc_id)
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
     fake_target.setup_before = {}
-    fake_target.open_doc = _open_fake
     fake_target.app.snapshot.return_value = {"open": 2}
     fake_target.app.save_snapshots.return_value = {".odt": {"saved": 2}}
 
@@ -829,6 +828,7 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
         patch("tests.edit_checks.run.check_edits", return_value=[]),
         patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
         patch("plugin.framework.queue_executor.install_from_environ"),
+        patch("plugin.tests.testing_utils.TestingFactory.native_doc", side_effect=_fresh_doc),
     ):
         with pytest.raises(SystemExit) as exit_info:
             _run_worker(plan_path, out_path)
@@ -930,13 +930,22 @@ def test_discover_files_filters_extensions_lock_files_and_validates_path(tmp_pat
 
 def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
     sample = sample_writer_snapshot()
-    assert snapshot_tags(sample) == ("tables", "lists", "footnotes", "comments")
+    assert snapshot_tags(sample) == (
+        "tables",
+        "nested_tables",
+        "lists",
+        "pictures",
+        "frames",
+        "footnotes",
+        "comments",
+    )
 
     # Build a snapshot containing every single one of the 14 supported tags.
     rich = copy.deepcopy(sample)
-    inner_table = copy.deepcopy(rich["body"][10])
+    table_idx = next(i for i, block in enumerate(rich["body"]) if block.get("table_name") == "ScheduleTable")
+    inner_table = copy.deepcopy(rich["body"][table_idx])
     # Nest inner_table inside outer table cell A1.
-    rich["body"][10]["cells"][0][2].append(inner_table)
+    rich["body"][table_idx]["cells"][0][2].append(inner_table)
     # Add a TextField run to a body paragraph.
     rich["body"][0]["runs"].append(("TextField", ("PageNumber",), None, ()))
     # Add a table inside the header region and a picture inside header objects.
@@ -967,7 +976,7 @@ def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
 
     # A table inside a header/footer frame triggers both tables and header_footer_table.
     hf_frame_snap = copy.deepcopy(sample)
-    table = copy.deepcopy(sample["body"][10])
+    table = copy.deepcopy(next(block for block in sample["body"] if block.get("table_name") == "ScheduleTable"))
     hf_frame_snap["body"] = [b for b in hf_frame_snap["body"] if "cells" not in b]
     hf_frame_snap["parts"]["header"]["objects"]["Standard/HeaderText"] = (
         ("frame", ("AT_PARAGRAPH", {}, [table])),

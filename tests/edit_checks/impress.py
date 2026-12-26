@@ -1450,6 +1450,7 @@ def impress_save_differences(
     history: list[ImpressSnap],
     initial_saved: ImpressSnap,
     final_saved: ImpressSnap,
+    _fmt: str = "",
 ) -> list[str]:
     """Compare the saved-file delta value-by-value against the open-document delta."""
     open_0 = history[0]

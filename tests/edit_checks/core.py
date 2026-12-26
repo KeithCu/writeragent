@@ -81,7 +81,7 @@ class App(Generic[SnapT, AllowT]):
     snapshot: Callable[[Any], SnapT]
     differences: Callable[[SnapT, SnapT, AllowT | None], list[str]]
     save_snapshots: Callable[[Any, Any], dict[str, SnapT]]
-    save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
+    save_differences: Callable[..., list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
@@ -363,7 +363,7 @@ def check_edits(
             for fmt, init_snap in saved_base.items():
                 if fmt in skip_formats:
                     continue
-                for diff in app.save_differences(history, init_snap, final_saved[fmt])[:20]:
+                for diff in app.save_differences(history, init_snap, final_saved[fmt], fmt)[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))

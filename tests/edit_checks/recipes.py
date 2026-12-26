@@ -17,7 +17,7 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 from plugin.framework.uno_context import enum_has_more
-from tests.edit_checks.writer_actions import WriterSnap
+from tests.edit_checks.writer_types import WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
     RESET_PARA_PROPS,

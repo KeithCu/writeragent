@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import atexit
+import os
 import random
 import re
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -16,8 +19,9 @@ from typing import Any
 
 import uno
 from com.sun.star.awt import Point, Size
-from com.sun.star.beans import UnknownPropertyException
-from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
+from com.sun.star.beans import PropertyValue, UnknownPropertyException
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
@@ -27,17 +31,9 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
-from tests.edit_checks.writer_actions import (
-    ACTIONS,
-    ACTIONS_BY_NAME,
-    Allowed,
-    HeaderTableKind,
-    KNOWN_FAILURES,
-    NO_CHANGE,
-    WriterSnap,
-    all_searchable_texts,
-    comparable_block,
-)
+from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, KNOWN_FAILURES
+from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
+from tests.edit_checks.writer_types import Allowed, HeaderTableKind, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
     body_elements,
@@ -47,6 +43,7 @@ from tests.writer.doc_builders import (
     reloaded_as_docx,
     seed_styled_body,
     select_phrase,
+    wipe_writer_doc,
 )
 from tests.writer.roundtrip import (
     ACCENT1_RGB,
@@ -304,7 +301,9 @@ def _norm_elements(
             tbl["cells"] = [
                 (
                     cname,
-                    cprops,
+                    # visible() drops formula because a formula cell shows its value; keep it so
+                    # table_manage_structure can check that formulas still refer to cells.
+                    {**cprops, "formula": _rc.get("formula", "")},
                     _norm_elements(r_cell_els, v_cell_els, dedup_anchored=dedup_anchored)[0],
                 )
                 for (_rn, _rt, _rc, r_cell_els), (cname, cprops, v_cell_els) in zip(raw_item["cells"], vis_item["cells"])
@@ -313,6 +312,9 @@ def _norm_elements(
             continue
 
         para = dict(vis_item)
+        # visible() maps nbsp to a space; keep the raw character so an nbsp insert can be checked.
+        if "\xa0" in raw_item["text"]:
+            para["text"] = raw_item["text"].rstrip(" \t")
         para["ParaStyleName"] = raw_item["ParaStyleName"]
         para["NumberingStyleName"] = raw_item["NumberingStyleName"]
         para["NumberingLevel"] = raw_item["NumberingLevel"]
@@ -800,17 +802,157 @@ def normalise_raw_snapshot(
 def writer_snapshot(doc: Any) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
     raw = snapshot(doc, styles=True)
-    return normalise_raw_snapshot(
+    snap = normalise_raw_snapshot(
         raw,
         visible(raw),
         _split_doc_objects(doc, raw),
         anchor_blocks=_collect_anchor_blocks(doc, raw),
         region_heights=_collect_region_heights(doc, raw),
     )
+    snap["parts"]["char_styles"] = _collect_char_styles(doc)
+    return snap
+
+
+# .docx reload maps Hyperlink / FollowedHyperlink onto these pool styles
+# (sw/source/writerfilter/dmapper/StyleSheetTable.cxx:1779-1780); the live fixture leaves CharStyleName empty.
+_AUTO_CHAR_STYLES = frozenset({"Internet link", "Visited Internet Link"})
+
+
+def _collect_char_styles(doc: Any) -> tuple[tuple[str, str, str], ...]:
+    """Record applied character style names on body text portions, keyed by paragraph and run text."""
+    found: list[tuple[str, str, str]] = []
+    for element in body_elements(doc.getText()):
+        if not element.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        para_text = element.getString()
+        portions = element.createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") != "Text":
+                continue
+            style = portion.getPropertyValue("CharStyleName")
+            if style and style not in _AUTO_CHAR_STYLES:
+                found.append((para_text, portion.getString(), style))
+    return tuple(found)
+
+
+_STYLE_IMPORT_PATH: list[str] = []
+
+
+def _find_phrase(doc: Any, phrase: str) -> Any:
+    sd = doc.createSearchDescriptor()
+    sd.SearchString = phrase
+    sd.SearchCaseSensitive = True
+    return doc.findFirst(sd)
+
+
+def _select_view_phrase(doc: Any, phrase: str, *, caret: bool = False, after: bool = False) -> bool:
+    """Select *phrase* in the view, or place a caret at its start (or end when *after*)."""
+    found = _find_phrase(doc, phrase)
+    if found is None:
+        return False
+    view_cursor = doc.getCurrentController().getViewCursor()
+    if caret:
+        view_cursor.gotoRange(found.getEnd() if after else found.getStart(), False)
+        return True
+    view_cursor.gotoRange(found.getStart(), False)
+    view_cursor.gotoRange(found.getEnd(), True)
+    return True
+
+
+def _select_span(doc: Any, start_phrase: str, end_phrase: str) -> bool:
+    """Select from the middle of *start_phrase* through the middle of *end_phrase*."""
+    start = _find_phrase(doc, start_phrase)
+    end = _find_phrase(doc, end_phrase)
+    if start is None or end is None:
+        return False
+    view_cursor = doc.getCurrentController().getViewCursor()
+    start_mid = start.getText().createTextCursorByRange(start.getStart())
+    start_mid.goRight(max(1, len(start_phrase) // 2), False)
+    end_mid = end.getText().createTextCursorByRange(end.getStart())
+    end_mid.goRight(max(1, len(end_phrase) // 2), False)
+    view_cursor.gotoRange(start_mid.getStart(), False)
+    view_cursor.gotoRange(end_mid.getStart(), True)
+    return True
+
+
+def _select_empty_paragraph(doc: Any) -> bool:
+    """Place the caret in the last empty body paragraph."""
+    paras = body_paragraphs(doc.getText())
+    for para in reversed(paras):
+        if not para.getString():
+            doc.getCurrentController().getViewCursor().gotoRange(para.getStart(), False)
+            return True
+    return False
+
+
+def _select_graphic(doc: Any, name: str) -> bool:
+    graphics = doc.getGraphicObjects()
+    if not graphics.hasByName(name):
+        return False
+    anchor = graphics.getByName(name).getAnchor()
+    view_cursor = doc.getCurrentController().getViewCursor()
+    # Select the picture itself; a caret beside it does not count as a selected inline picture.
+    view_cursor.gotoRange(anchor.getStart(), False)
+    view_cursor.gotoRange(anchor.getEnd(), True)
+    return True
+
+
+def _ensure_style_import_source(ctx: Any) -> str:
+    """Write a reusable .odt whose styles the import actions can load."""
+    if _STYLE_IMPORT_PATH and os.path.isfile(_STYLE_IMPORT_PATH[0]):
+        return _STYLE_IMPORT_PATH[0]
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    hidden = PropertyValue()
+    hidden.Name = "Hidden"
+    hidden.Value = True
+    src = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, (hidden,))
+    try:
+        para = src.getStyleFamilies().getByName("ParagraphStyles")
+        imported = src.createInstance("com.sun.star.style.ParagraphStyle")
+        para.insertByName("AgentImported", imported)
+        imported.setPropertyValue("CharWeight", 150.0)
+        para.getByName("Heading 1").setPropertyValue("CharColor", 0x00AA00)
+        chars = src.getStyleFamilies().getByName("CharacterStyles")
+        if not chars.hasByName("AgentCharImported"):
+            ch = src.createInstance("com.sun.star.style.CharacterStyle")
+            chars.insertByName("AgentCharImported", ch)
+            ch.setPropertyValue("CharWeight", 150.0)
+        pages = src.getStyleFamilies().getByName("PageStyles")
+        if not pages.hasByName("AgentPageImported"):
+            pg = src.createInstance("com.sun.star.style.PageStyle")
+            pages.insertByName("AgentPageImported", pg)
+        frames = src.getStyleFamilies().getByName("FrameStyles")
+        if not frames.hasByName("AgentFrameImported"):
+            fr = src.createInstance("com.sun.star.style.FrameStyle")
+            frames.insertByName("AgentFrameImported", fr)
+        nums = src.getStyleFamilies().getByName("NumberingStyles")
+        if not nums.hasByName("AgentListImported"):
+            nm = src.createInstance("com.sun.star.style.NumberingStyle")
+            nums.insertByName("AgentListImported", nm)
+        fd, path = tempfile.mkstemp(suffix=".odt")
+        os.close(fd)
+        src.storeToURL(uno.systemPathToFileUrl(path), ())
+    finally:
+        TestingFactory.close_doc(src)
+    previous = _STYLE_IMPORT_PATH[0] if _STYLE_IMPORT_PATH else ""
+    if previous and previous != path and os.path.isfile(previous):
+        os.remove(previous)
+    _STYLE_IMPORT_PATH[:] = [path]
+    return path
+
+
+def _cleanup_style_import_source() -> None:
+    if _STYLE_IMPORT_PATH and os.path.isfile(_STYLE_IMPORT_PATH[0]):
+        os.remove(_STYLE_IMPORT_PATH[0])
+        _STYLE_IMPORT_PATH.clear()
+
+
+atexit.register(_cleanup_style_import_source)
 
 
 def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
-    """Attach a lazy ``get_content`` reader to a shallow copy of *snap* for action makers."""
+    """Attach lazy readers and view helpers to a shallow copy of *snap* for action makers."""
     cache: list[dict[str, Any]] = []
 
     def _get_content() -> dict[str, Any]:
@@ -820,6 +962,14 @@ def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
 
     view = dict(snap)
     view["get_content"] = _get_content
+    view["select_phrase"] = lambda phrase, caret=False, after=False: _select_view_phrase(
+        doc, phrase, caret=caret, after=after
+    )
+    view["select_span"] = lambda start, end: _select_span(doc, start, end)
+    view["select_graphic"] = lambda name: _select_graphic(doc, name)
+    view["select_empty"] = lambda: _select_empty_paragraph(doc)
+    view["style_import_path"] = lambda: _ensure_style_import_source(ctx)
+    view["logo_url"] = uno.systemPathToFileUrl(logo_32_path())
     return view
 
 
@@ -1290,6 +1440,13 @@ def _note_key(note: tuple[str, str, Sequence[dict[str, Any]]]) -> tuple[str, tup
     )
 
 
+def _save_notes(
+    notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """Normalise note paragraphs the same way body save checks drop DEFAULT tab stops."""
+    return [(kind, label, [comparable_block(block, for_save=True) for block in els]) for kind, label, els in notes]
+
+
 def _notes_delta(
     before: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
     after: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
@@ -1317,8 +1474,48 @@ def _strip_line_end_ws(text: str) -> str:
     return _LINE_END_WS_RE.sub("", text)
 
 
+_TOC_BOOKMARK_RE = re.compile(r"^_toc\d+$")
+
+
 def _save_bookmarks(bookmarks: dict[str, tuple[bool, str]]) -> dict[str, tuple[bool, str]]:
-    return {name: (is_range, _strip_line_end_ws(marked)) for name, (is_range, marked) in bookmarks.items()}
+    """Strip line-end whitespace and fold ``_toc<N>`` names.
+
+    ``N`` is a node index (``sw/source/filter/ww8/wrtw8nds.cxx:2467``), so it shifts when blocks
+    are added. Two heading links to the same heading share one bookmark.
+    """
+    out: dict[str, tuple[bool, str]] = {}
+    toc: list[tuple[bool, str]] = []
+    for name, (is_range, marked) in bookmarks.items():
+        value = (is_range, _strip_line_end_ws(marked))
+        if _TOC_BOOKMARK_RE.match(name):
+            toc.append(value)
+        else:
+            out[name] = value
+    for idx, value in enumerate(sorted(toc, key=repr)):
+        out[f"_toc{idx}"] = value
+    return out
+
+
+def _drop_new_styles_missing_from_save(
+    open_styles: dict[str, dict[str, Any]],
+    before_styles: dict[str, dict[str, Any]],
+    saved_styles: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Drop page and frame styles the edit added when the saved file did not write them.
+
+    A `.docx` reload omits unused page and frame styles, so clone and import of those families
+    would otherwise fail the save check even though the open document kept the new style.
+    """
+    out = {family: dict(entries) for family, entries in open_styles.items()}
+    for family in ("PageStyles", "FrameStyles"):
+        before_names = set(before_styles.get(family, {}))
+        saved_names = set(saved_styles.get(family, {}))
+        out[family] = {
+            name: entry
+            for name, entry in out.get(family, {}).items()
+            if name in before_names or name in saved_names
+        }
+    return out
 
 
 def _save_comments(comments: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
@@ -1418,6 +1615,55 @@ def _save_normalised_page(
         else:
             styles[sname] = props
     return {"first": page["first"], "styles": styles}
+
+
+def _frame_texts(snap: WriterSnap) -> tuple[str, ...]:
+    texts: list[str] = []
+    for frame in snap["parts"]["frames"]:
+        els = frame[2] if isinstance(frame, tuple) and len(frame) == 3 else []
+        texts.extend(block["text"] for block in els if "cells" not in block and block["text"])
+    return tuple(texts)
+
+
+def _shape_text(item: Any) -> str:
+    if isinstance(item, dict):
+        return str(item.get("text") or "")
+    return ""
+
+
+def _shape_texts(snap: WriterSnap) -> tuple[str, ...]:
+    # Empty shape texts appear when a .docx reload turns a picture or formula into a CustomShape.
+    return tuple(text for item in snap["parts"]["shapes"] if (text := _shape_text(item)))
+
+
+def _shapes_without_frame_texts(shapes: Sequence[Any], frame_texts: Sequence[str]) -> tuple[Any, ...]:
+    """Drop the CustomShape entries a .docx reload created from text frames; keep every other shape."""
+    remaining = list(frame_texts)
+    kept: list[Any] = []
+    for item in shapes:
+        text = _shape_text(item)
+        if text and text in remaining:
+            remaining.remove(text)
+            continue
+        kept.append(item)
+    return tuple(kept)
+
+
+def _body_has_formula(blocks: Sequence[dict[str, Any]]) -> bool:
+    for block in blocks:
+        if "cells" not in block:
+            continue
+        for _cname, props, els in block["cells"]:
+            if props.get("formula") or _body_has_formula(els):
+                return True
+    return False
+
+
+def _blank_formula_snap(snap: WriterSnap) -> WriterSnap:
+    """Copy *snap* with formula-cell shown text cleared. The open value can stay stale until reload."""
+    out = dict(snap)
+    out["body"] = [comparable_block(block, for_save=True) for block in snap["body"]]
+    return out
 
 
 def _within_length_tolerance(a: Any, b: Any, tol: int = _STYLE_LENGTH_TOLERANCE) -> bool:
@@ -1566,10 +1812,24 @@ def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
     final_saved: WriterSnap,
+    fmt: str = "",
 ) -> list[str]:
     """Compare the saved-file delta (initial -> final) against the open-document delta (history[0] -> history[-1])."""
     open_0 = history[0]
     open_final = history[-1]
+    # Direct test calls may omit fmt; a .docx reload of a framed document has no frames.
+    docx = fmt == ".docx" or (
+        not fmt
+        and not initial_saved["parts"]["frames"]
+        and not final_saved["parts"]["frames"]
+        and bool(open_0["parts"]["frames"] or open_final["parts"]["frames"])
+    )
+    # .odt keeps the formula and refreshes the shown value; .docx drops the formula and keeps the open value.
+    if _body_has_formula(initial_saved["body"]) or _body_has_formula(final_saved["body"]):
+        open_0 = _blank_formula_snap(open_0)
+        open_final = _blank_formula_snap(open_final)
+        initial_saved = _blank_formula_snap(initial_saved)
+        final_saved = _blank_formula_snap(final_saved)
     diffs: list[str] = []
 
     open_removed, open_added, open_anchors = _body_delta(open_0["body"], open_final["body"])
@@ -1613,9 +1873,30 @@ def writer_save_differences(
             open_part = _save_comments(open_part)
             s_init = _save_comments(s_init)
             s_final = _save_comments(s_final)
+        elif part_name == "notes":
+            open_init_part = _save_notes(open_init_part)
+            open_part = _save_notes(open_part)
+            s_init = _save_notes(s_init)
+            s_final = _save_notes(s_final)
+        elif part_name == "frames" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+            # .docx reload turns a text frame into a CustomShape, so the frame text lives in shapes.
+            open_init_part = _frame_texts(open_0)
+            open_part = _frame_texts(open_final)
+            s_init = _shape_texts(initial_saved)
+            s_final = _shape_texts(final_saved)
+        elif part_name == "shapes" and docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]:
+            # Take out the frame's converted shape and compare every remaining shape.
+            open_init_part = open_0["parts"]["shapes"]
+            open_part = open_final["parts"]["shapes"]
+            s_init = _shapes_without_frame_texts(initial_saved["parts"]["shapes"], _frame_texts(open_0))
+            s_final = _shapes_without_frame_texts(final_saved["parts"]["shapes"], _frame_texts(open_final))
         elif part_name == "styles":
             open_init_part, open_part = _comparable_styles_pair(open_0, open_final, strip_docx_helpers=True)
             s_init, s_final = _comparable_styles_pair(initial_saved, final_saved, strip_docx_helpers=True)
+            if docx:
+                # A .docx reload omits unused page and frame styles; .odt keeps them.
+                open_init_part = _drop_new_styles_missing_from_save(open_init_part, open_0["parts"]["styles"], s_init)
+                open_part = _drop_new_styles_missing_from_save(open_part, open_0["parts"]["styles"], s_final)
 
         if open_part == open_init_part:
             if s_init != s_final:
@@ -1718,21 +1999,157 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 
 
 def basic_document(doc: Any) -> None:
-    """Populate *doc* via :data:`BASIC_RECIPE` and apply Accent 1 theme colors to Heading 1 and one body word."""
+    """Populate *doc* from BASIC_RECIPE, add the extra tables and objects remaining actions need, then apply Accent 1 theme colors."""
     build_recipe(doc, BASIC_RECIPE)
+    text = doc.getText()
+    # Extra tables and objects the remaining actions need. Keep them after the job-1 body
+    # so first-job targets stay put; a trailing non-empty paragraph keeps end-inserts adding a block.
+    host = insert_named_table(doc, "NestHost", 1, 1, {"A1": "HostWord"})
+    insert_named_table(doc, "NestedBudget", 1, 1, {"A1": "NestWord"}, at=host.getCellByName("A1").getEnd())
+
+    calc = insert_named_table(
+        doc,
+        "CalcTable",
+        3,
+        3,
+        {"A1": "Qty", "B1": "Rate", "C1": "Total", "A2": "Hours", "A3": "Days"},
+    )
+    calc.getCellByName("B2").setValue(4242)
+    calc.getCellByName("C2").setValue(10)
+    calc.getCellByName("B3").setValue(3)
+    calc.getCellByName("C3").setValue(4)
+    # Formula refers to other cells so a row or column edit can show whether references follow.
+    calc.getCellByName("A2").setFormula("=<B2>+<C2>")
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(4500, 1200))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getEnd(), frame, False)
+    frame.setName("CaptionFrame")
+    frame.getText().setString("Frame caption sits here.")
+
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Inline logo sits here.", False)
+    inline = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    inline.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+    inline.setPropertyValue("AnchorType", AS_CHARACTER)
+    inline.setSize(Size(800, 800))
+    found_inline = _find_phrase(doc, "Inline logo sits here.")
+    text.insertTextContent(found_inline.getEnd(), inline, False)
+    inline.setName("InlineLogo")
+
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "See milestones heading link.", False)
+    _find_phrase(doc, "milestones heading").setPropertyValue(
+        "HyperLinkURL", "#Milestones and Schedules|outline"
+    )
 
     # Accent 1 theme color on Heading 1 style and on one body word ("studio").
     heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
     heading1.setPropertyValue("CharColor", ACCENT1_RGB)
     heading1.setPropertyValue("CharColorTheme", THEME_ACCENT1)
 
-    text = doc.getText()
     paras = body_paragraphs(text)
     themed_cur = select_phrase(text, paras[1], "studio")
     themed_cur.setPropertyValue("CharColor", ACCENT1_RGB)
     themed_cur.setPropertyValue("CharColorTheme", THEME_ACCENT1)
 
     doc.getUndoManager().clear()
+
+
+def small_plain_document(doc: Any) -> None:
+    """Unprotected body that starts with a paragraph, for ``full_document`` replace."""
+    wipe_writer_doc(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Plain start paragraph."),
+            ("Text body", "Second plain paragraph."),
+        ],
+    )
+    doc.getUndoManager().clear()
+
+
+def small_table_document(doc: Any) -> None:
+    """Unprotected body that starts with a table, for ``full_document`` replace."""
+    wipe_writer_doc(doc)
+    insert_named_table(doc, "LeadTable", 1, 2, {"A1": "LeadLeft", "B1": "LeadRight"})
+    text = doc.getText()
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "After the leading table.", False)
+    doc.getUndoManager().clear()
+
+
+def small_section_document(doc: Any) -> None:
+    """Unprotected body that starts with a section, for ``full_document`` replace."""
+    wipe_writer_doc(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Section start paragraph."),
+            ("Text body", "After the section."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    section = doc.createInstance("com.sun.star.text.TextSection")
+    section.setName("LeadSec")
+    cursor = doc.getText().createTextCursorByRange(paras[0].getStart())
+    cursor.gotoRange(paras[0].getEnd(), True)
+    doc.getText().insertTextContent(cursor, section, True)
+    doc.getUndoManager().clear()
+
+
+def empty_end_document(doc: Any) -> None:
+    """Body whose last paragraph is empty, so ``target='end'`` writes into that paragraph."""
+    small_plain_document(doc)
+    text = doc.getText()
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    doc.getUndoManager().clear()
+
+
+def empty_beginning_document(doc: Any) -> None:
+    """Body whose first paragraph is empty, so ``target='beginning'`` writes into that paragraph."""
+    wipe_writer_doc(doc)
+    text = doc.getText()
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "After the empty start.", False)
+    doc.getUndoManager().clear()
+
+
+def plain_table_document(doc: Any) -> None:
+    """``basic_document`` plus an HTML-imported table that a selection across it can replace."""
+    basic_document(doc)
+    text = doc.getText()
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Plain table lead.", False)
+    insert_named_table(doc, "PlainHtmlTable", 1, 2, {"A1": "PlainLeft", "B1": "PlainRight"})
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Plain table tail.", False)
+    doc.getUndoManager().clear()
+
+
+_FIXTURE_BY_ACTION: dict[str, Any] = {
+    "replace the full document starting with a paragraph": small_plain_document,
+    "replace the full document starting with a table": small_table_document,
+    "replace the full document starting with a section": small_section_document,
+    "insert text at the end into an empty paragraph": empty_end_document,
+    "insert text at the beginning into an empty paragraph": empty_beginning_document,
+    "replace a selection across a plain table": plain_table_document,
+}
+
+
+def prepare_writer_document(doc: Any, action_name: str | None = None) -> None:
+    """Build the fixture *action_name* needs, defaulting to ``basic_document``."""
+    builder = _FIXTURE_BY_ACTION.get(action_name or "", basic_document)
+    builder(doc)
+
+
+def writer_fixture_key(action_name: str | None) -> str:
+    """Cache key for the fixture *action_name* uses. Empty string is ``basic_document``."""
+    if action_name and action_name in _FIXTURE_BY_ACTION:
+        return action_name
+    return ""
 
 
 @contextmanager
@@ -1892,7 +2309,13 @@ def sample_writer_snapshot() -> WriterSnap:
             "anchored": [],
         }
 
-    def table(name: str, cells: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    def table(
+        name: str,
+        cells: Sequence[tuple[str, str | list[dict[str, Any]]]],
+        *,
+        rows: int = 2,
+        cols: int = 2,
+    ) -> dict[str, Any]:
         row_prop = {
             "Height": 0,
             "IsAutoHeight": True,
@@ -1903,8 +2326,8 @@ def sample_writer_snapshot() -> WriterSnap:
         }
         return {
             "table_name": name,
-            "rows": 2,
-            "cols": 2,
+            "rows": rows,
+            "cols": cols,
             "cell_names": tuple(cname for cname, _txt in cells),
             "Width": 10000,
             "HoriOrient": 6,
@@ -1921,36 +2344,87 @@ def sample_writer_snapshot() -> WriterSnap:
             "BackTransparent": True,
             "KeepTogether": False,
             "Split": True,
-            "row_props": [dict(row_prop), dict(row_prop)],
-            "cells": [(cname, {}, [para(txt, "Standard")]) for cname, txt in cells],
+            "row_props": [dict(row_prop) for _r in range(rows)],
+            "cells": [
+                (cname, {}, els if isinstance(els, list) else [para(els, "Standard")])
+                for cname, els in cells
+            ],
         }
 
+    nested = table("NestedBudget", (("A1", "NestWord"),), rows=1, cols=1)
     themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
-    heading_para = para("Project Charter", "Heading 1")
-    heading_para["runs"] = [("text", themed_look, "Project Charter")]
-    themed_body_para = para("The vendor delivers quartz hardware on schedule.")
+    heading_para = para("Quarterly Project Charter", "Heading 1")
+    heading_para["runs"] = [("text", themed_look, "Quarterly Project Charter")]
+    themed_body_para = para("The studio delivers crimson hardware on schedule.")
     themed_body_para["runs"] = [
         ("text", (), "The "),
-        ("text", themed_look, "vendor"),
-        ("text", (), " delivers quartz hardware on schedule."),
+        ("text", themed_look, "studio"),
+        ("text", (), " delivers crimson hardware on schedule."),
     ]
     body: list[dict[str, Any]] = [
         heading_para,
-        para("Overview", "Heading 2"),
         themed_body_para,
-        para("Every quartz milestone follows standard billing."),
-        para("Confidentiality survives termination of this contract."),
-        para("Closing notes summarize the deliverables."),
-        para("First bullet item", "Standard", list_label="•", numbering="List 1"),
-        para("Second bullet item", "Standard", list_label="•", numbering="List 1"),
-        para("First numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
-        para("Second numbered item", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Review the portal guide before launch."),
+        para("Standard widget billing applies each quarter."),
+        para("Secondary widget inspection follows delivery."),
+        para("Confidentiality survives termination of this charter."),
+        para("Payment terms follow standard invoicing."),
+        para("Archive marker anchor stays intact."),
+        para("Diagram preview accompanies this section."),
+        para("Milestones and Schedules", "Heading 2"),
+        para("Alpha bullet scope", "Standard", list_label="•", numbering="List 1"),
+        para("Bravo bullet scope", "Standard", list_label="•", numbering="List 1"),
+        para("First numbered phase", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Second numbered phase", "Standard", list_label="1.", numbering="Numbering 123"),
+        para("Transition paragraph between both tables."),
         table("ScheduleTable", (("A1", "Task"), ("B1", "Owner"), ("A2", "Design"), ("B2", "Nora"))),
-        para("Bridge paragraph between tables."),
+        para("Closing summary for final approval."),
         table("BudgetTable", (("A1", "Item"), ("B1", "Cost"), ("A2", "Hosting"), ("B2", "Fifty"))),
-        para("Signed by both parties."),
+        table("NestHost", (("A1", [nested]),), rows=1, cols=1),
+        table(
+            "CalcTable",
+            (
+                ("A1", "Qty"),
+                ("B1", "Rate"),
+                ("C1", "Total"),
+                ("A2", "4252"),
+                ("B2", "4242"),
+                ("C2", "10"),
+                ("A3", "Days"),
+                ("B3", "3"),
+                ("C3", "4"),
+            ),
+            rows=3,
+            cols=3,
+        ),
+        para("Inline logo sits here."),
+        para(""),
+        para("See milestones heading link."),
     ]
+    for block in body:
+        if block.get("table_name") == "CalcTable":
+            block["cells"] = [
+                (cname, {**cprops, "formula": "=<B2>+<C2>"} if cname == "A2" else {**cprops, "formula": ""}, els)
+                for cname, cprops, els in block["cells"]
+            ]
+        elif "cells" not in block and "crimson" in block["text"]:
+            # Keep the themed "studio" run and bold only "crimson".
+            block["runs"] = [
+                ("text", (), "The "),
+                ("text", themed_look, "studio"),
+                ("text", (), " delivers "),
+                ("text", (("CharWeight", 150.0),), "crimson"),
+                ("text", (), " hardware on schedule."),
+            ]
+        elif "cells" not in block and block["text"] == "See milestones heading link.":
+            block["runs"] = [
+                ("text", (), "See "),
+                ("text", (("HyperLinkURL", "#Milestones and Schedules|outline"),), "milestones heading"),
+                ("text", (), " link."),
+            ]
     content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
+    # Guard and unit tests call Action.make() on this snapshot without LibreOffice, so
+    # remaining-action helpers succeed without moving a real view cursor.
     return {
         "body": body,
         "body_sections": (None,) * len(body),
@@ -1959,6 +2433,12 @@ def sample_writer_snapshot() -> WriterSnap:
         "header_table_kinds": {},
         "first_page_style": "Standard",
         "get_content": lambda: {"status": "ok", "content": content_html},
+        "select_phrase": lambda _phrase, caret=False, after=False: True,
+        "select_span": lambda _start, _end: True,
+        "select_graphic": lambda _name: True,
+        "select_empty": lambda: True,
+        "style_import_path": lambda: "/tmp/agent-style-import.odt",
+        "logo_url": "file:///tmp/logo-32.png",
         "parts": {
             "header": {
                 "on": {"Standard": True},
@@ -1969,33 +2449,94 @@ def sample_writer_snapshot() -> WriterSnap:
             "footer": {
                 "on": {"Standard": True},
                 "props": {"Standard": {}},
-                "regions": {"Standard/FooterText": [para("Charter Footer Notice", "Footer")]},
+                "regions": {"Standard/FooterText": [para("Charter Footer Notice — Page ", "Footer")]},
                 "objects": {},
             },
             "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
-            "notes": [("Footnotes", "1", [para("Net thirty days from invoice.", "Footnote")])],
+            "notes": [("Footnotes", "1", [para("Net thirty days from receipt.", "Footnote")])],
             "note_settings": {"footnote": {}, "endnote": {}},
-            "comments": [("Alice", "Check duration", None, False, "survives termination", True)],
-            "bookmarks": {},
+            "comments": [("Alice", "Verify duration", None, False, "survives termination", True)],
+            "bookmarks": {"MarkerAnchor": (True, "marker anchor")},
             "sections": [],
-            "frames": [],
-            "graphics": [],
+            "frames": [("AT_PARAGRAPH", {}, [para("Frame caption sits here.", "Standard")])],
+            "graphics": [("CharterLogo", "AT_PARAGRAPH"), ("InlineLogo", "AS_CHARACTER")],
             "embedded": [],
             "shapes": (),
             "indexes": 0,
             "styles": {
                 "ParagraphStyles": {
-                    "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1},
+                    "Standard": {},
+                    "Heading 1": {
+                        "parent": "Standard",
+                        "CharColor": ACCENT1_RGB,
+                        "CharColorTheme": THEME_ACCENT1,
+                    },
+                    "Heading 2": {"parent": "Standard", "CharColor": 0},
+                    "Heading 3": {"parent": "Heading", "CharColor": 0},
+                    "Text body": {"parent": "Standard"},
                 },
-                "CharacterStyles": {},
+                "CharacterStyles": {"Emphasis": {"CharWeight": 150.0}},
+                "PageStyles": {"Standard": {}},
                 "FrameStyles": {},
-                "PageStyles": {},
                 "NumberingStyles": {},
             },
             "document": {"Title": "", "Subject": "", "Keywords": (), "Description": "", "custom": {}},
             "redlines": 0,
+            "char_styles": (),
         },
     }
+
+
+def _sync_sample_body_flags(snap: WriterSnap) -> WriterSnap:
+    """Keep ``body_sections`` and empty-boundary flags aligned after a fixture reshapes ``body``."""
+    body = snap["body"]
+    snap["body_sections"] = (None,) * len(body)
+    snap["body_starts_empty"] = bool(body) and "cells" not in body[0] and body[0]["text"] == "" and not body[0]["runs"]
+    snap["body_ends_empty"] = bool(body) and "cells" not in body[-1] and body[-1]["text"] == "" and not body[-1]["runs"]
+    return snap
+
+
+def sample_writer_snapshot_for(action_name: str) -> WriterSnap:
+    """Sample snapshot shaped like the fixture *action_name* needs, so ``make()`` can return a call."""
+    snap = sample_writer_snapshot()
+    if action_name == "replace the full document starting with a paragraph":
+        snap["body"] = [snap["body"][1], snap["body"][2]]
+        _clear_protected_parts(snap)
+        return _sync_sample_body_flags(snap)
+    if action_name == "replace the full document starting with a table":
+        table = next(block for block in snap["body"] if block.get("table_name") == "ScheduleTable")
+        snap["body"] = [table, snap["body"][1]]
+        _clear_protected_parts(snap)
+        return _sync_sample_body_flags(snap)
+    if action_name == "replace the full document starting with a section":
+        snap["body"] = [snap["body"][1], snap["body"][2]]
+        _clear_protected_parts(snap)
+        snap["parts"]["sections"] = [("LeadSec",)]
+        return _sync_sample_body_flags(snap)
+    if action_name == "insert text at the beginning into an empty paragraph":
+        empty = dict(snap["body"][-2])
+        empty["text"] = ""
+        empty["runs"] = []
+        snap["body"] = [empty, snap["body"][1]]
+        return _sync_sample_body_flags(snap)
+    if action_name == "insert text at the end into an empty paragraph":
+        empty = dict(snap["body"][-2])
+        empty["text"] = ""
+        empty["runs"] = []
+        snap["body"] = [snap["body"][1], empty]
+        return _sync_sample_body_flags(snap)
+    return snap
+
+
+def _clear_protected_parts(snap: WriterSnap) -> None:
+    parts = snap["parts"]
+    parts["comments"] = []
+    parts["bookmarks"] = {}
+    parts["notes"] = []
+    parts["frames"] = []
+    parts["graphics"] = []
+    parts["embedded"] = []
+    parts["sections"] = []
 
 
 # --- Fresh-document heading style check (avoids snapshot style materialization) -

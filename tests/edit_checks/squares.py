@@ -17,7 +17,7 @@ from typing import Any, Literal, cast
 
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Part, Recipe, partition_snapshot
-from tests.edit_checks.writer_actions import Allowed, NO_CHANGE, WriterSnap
+from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 
 # Placeholder content value for actions that carry no content (delete, restyle).
@@ -264,14 +264,6 @@ RULES: tuple[Rule, ...] = (
             and sq.action in ("before", "after")
             and sq.content != "footnote"
         ),
-    ),
-    Rule(
-        verdict="known_bug",
-        bug_id="LO-DOCX-FRAME",
-        check="save",
-        save_format=".docx",
-        reason="After saving as .docx, LibreOffice reloads text frames as drawing shapes so frames cannot be found again",
-        match=lambda sq: sq.place == "text_frame",
     ),
 )
 

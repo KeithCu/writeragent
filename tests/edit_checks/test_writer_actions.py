@@ -13,13 +13,14 @@ from typing import Any
 
 import pytest
 
-from tests.edit_checks.writer_actions import (
+from tests.edit_checks.writer import sample_writer_snapshot_for
+from tests.edit_checks.writer_catalog import (
     ACTIONS,
     ACTIONS_BY_NAME,
     AREAS,
-    Allowed,
-    unique_word_candidates,
 )
+from tests.edit_checks.writer_types import Allowed
+from tests.edit_checks.writer_helpers import unique_word_candidates
 from tests.writer.roundtrip import ACCENT1_RGB, THEME_ACCENT1
 
 
@@ -109,11 +110,21 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
     }
 
 
+def test_no_action_accepts_an_unchanged_document() -> None:
+    for seed in range(20):
+        for action in ACTIONS:
+            before = sample_writer_snapshot_for(action.name)
+            call = action.make(before, random.Random(seed))
+            if call is None or call.expect_refused:
+                continue
+            assert call.landed(before, before) is False, f"{action.name} seed {seed}"
+
+
 def test_actions_registry_names_and_areas_are_unique() -> None:
     names = [act.name for act in ACTIONS]
     assert len(names) == len(set(names))
     assert len(ACTIONS_BY_NAME) == len(ACTIONS)
-    assert set(AREAS) == {"text", "tables", "look", "header_footer", "notes"}
+    assert set(AREAS) == {"text", "tables", "look", "header_footer", "notes", "styles"}
 
 
 def test_targetless_actions_return_none() -> None:
@@ -247,6 +258,27 @@ def test_protected_spans_check_character_ranges_not_substrings() -> None:
     assert multi_words == ["Standard", "inspection", "follows", "delivery"]
     assert ACTIONS_BY_NAME["rewrite one paragraph"].make(multi_doc, random.Random(0)) is None
     assert ACTIONS_BY_NAME["delete a paragraph"].make(multi_doc, random.Random(0)) is None
+
+
+def test_unique_word_candidates_skips_outline_linked_heading() -> None:
+    doc = _snap(
+        [
+            _para("Milestones and Schedules", style="Heading 2"),
+            _para(
+                "See milestones heading link.",
+                runs=[
+                    ("text", (), "See "),
+                    ("text", (("HyperLinkURL", "#Milestones and Schedules|outline"),), "milestones heading"),
+                    ("text", (), " link."),
+                ],
+            ),
+            _para("Unique leftover word here."),
+        ]
+    )
+    words = [word for _idx, word in unique_word_candidates(doc)]
+    assert "Milestones" not in words
+    assert "Schedules" not in words
+    assert "Unique" in words
 
 
 def test_merged_table_skips_row_column_actions_but_allows_cell_and_delete() -> None:
