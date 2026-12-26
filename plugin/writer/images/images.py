@@ -1006,11 +1006,12 @@ class ImageSetProperties(ToolWriterImageBase):
             if requested and not visual_helpers.has_uno_property(graphic, prop):
                 return self._tool_error("Graphic does not support %s." % prop, code="UNSUPPORTED_DOC_TYPE")
 
-        alignment = None
+        alignment: tuple[Any, str] | None = None
         if "HoriOrient" in resolved_orient:
-            alignment = inline_alignment(graphic, anchor_type, resolved_orient["HoriOrient"])
-            if isinstance(alignment, dict):
-                return alignment
+            checked = inline_alignment(graphic, anchor_type, resolved_orient["HoriOrient"])
+            if isinstance(checked, dict):
+                return checked
+            alignment = checked
         message: dict[str, str] = {}
 
         new_size = None

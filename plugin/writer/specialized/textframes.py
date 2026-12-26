@@ -304,11 +304,12 @@ class FrameSetProperties(ToolWriterTextFramesBase):
             if err is not None:
                 return err
 
-        alignment = None
+        alignment: tuple[Any, str] | None = None
         if hori_orient is not None:
-            alignment = inline_alignment(frame, anchor_type, hori_orient)
-            if isinstance(alignment, dict):
-                return alignment
+            checked = inline_alignment(frame, anchor_type, hori_orient)
+            if isinstance(checked, dict):
+                return checked
+            alignment = checked
 
         pending: dict[str, tuple[str, Any]] = {}
         set_min_size_type = False
