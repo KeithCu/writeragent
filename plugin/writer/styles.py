@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
-from plugin.doc.visual_helpers import color_param
+from plugin.doc.visual_helpers import clear_complex_color, color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,
@@ -299,6 +299,11 @@ def _apply_style_updates(
             if close and close[0] != prop_name:
                 hint = " Did you mean '%s'?" % close[0]
             failed[prop_name] = "%s%s" % (e, hint)
+
+    # Style tools accept any style property, so an explicit CharColorTheme must win
+    # regardless of key order in property_updates.
+    if "CharColor" in applied and "CharColorTheme" not in updates:
+        clear_complex_color(style, "CharComplexColor")
 
     return applied, failed, skipped
 

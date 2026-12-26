@@ -568,10 +568,47 @@ def test_apply_character_properties_italic_uses_named_font_slant(monkeypatch) ->
 
 
 def test_apply_character_properties_invalid_color() -> None:
-    target = FakePropertyObject({"CharColor": 0})
+    target = FakePropertyObject({"CharColor": 0, "CharColorTheme": 4})
     results = visual_helpers.apply_character_properties(target, color="nope")
     assert results == {"CharColor": False}
     assert target._properties["CharColor"] == 0
+    assert target._properties["CharColorTheme"] == 4
+
+
+def test_apply_character_properties_clears_char_color_theme() -> None:
+    target = FakePropertyObject({"CharColor": 0x4472C4, "CharColorTheme": 4})
+    results = visual_helpers.apply_character_properties(target, color="#CC3300")
+    assert results == {"CharColor": True}
+    assert target._properties["CharColor"] == 0xCC3300
+    assert target._properties["CharColorTheme"] == -1
+
+
+def test_clear_complex_color_paths() -> None:
+    # Writer/Draw text: CharColorTheme = -1 when available.
+    text_obj = FakePropertyObject({"CharColorTheme": 4, "CharComplexColor": object()})
+    visual_helpers.clear_complex_color(text_obj, "CharComplexColor")
+    assert text_obj._properties["CharColorTheme"] == -1
+
+    # Calc cell/range: no CharColorTheme -> copies FillComplexColor from a disposable probe shape.
+    blank_cc = object()
+    probe = FakePropertyObject({"FillComplexColor": blank_cc})
+    disposed: list[bool] = []
+    probe.dispose = lambda: disposed.append(True)  # type: ignore[attr-defined]
+    doc = MagicMock()
+    doc.createInstance.return_value = probe
+    cell = FakePropertyObject({"CharComplexColor": object(), "CellBackgroundComplexColor": object()})
+    visual_helpers.clear_complex_color(cell, "CharComplexColor", doc=doc)
+    visual_helpers.clear_complex_color(cell, "CellBackgroundComplexColor", doc=doc)
+    assert cell._properties["CharComplexColor"] is blank_cc
+    assert cell._properties["CellBackgroundComplexColor"] is blank_cc
+    assert len(disposed) == 2
+
+    # Missing properties (e.g. page styles): no-op and no probe shape created.
+    doc.reset_mock()
+    old_cell = FakePropertyObject({"CharColor": 0})
+    visual_helpers.clear_complex_color(old_cell, "CharComplexColor", doc=doc)
+    doc.createInstance.assert_not_called()
+    assert old_cell.set_calls == []
 
 
 class _RemovablePage:
