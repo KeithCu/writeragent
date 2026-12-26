@@ -4926,6 +4926,51 @@ def test_table_insert_above_total_notes_range_excludes_new_row_uno(ctx, doc):
     assert "B6" in warnings and "B2:B4" in warnings and "new row 5" in warnings, res
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_formula_notes_skip_widened_range_and_row_total_uno(ctx, doc):
+    """Insert notes follow the range end: a widened sum and a row total stay quiet; a total above the range is named."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = _items_total_table(doc, "InsertInside")
+    res = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="row", name="InsertInside", index=2
+    )
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("B6").getFormula() == "sum <B2:B5>"
+    assert not (res.get("warnings") or []), res
+
+    doc.getText().setString("")
+    top = insert_named_table(
+        doc,
+        "TopTotal",
+        5,
+        2,
+        {"A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30"},
+    )
+    top.getCellByName("A1").setFormula("sum <B2:B4>")
+    res_top = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="row", name="TopTotal", index=4
+    )
+    assert res_top["status"] == "ok", res_top
+    warnings_top = " ".join(res_top.get("warnings") or [])
+    assert "A1" in warnings_top, res_top
+
+    doc.getText().setString("")
+    row_total = insert_named_table(
+        doc,
+        "RowTotal",
+        3,
+        5,
+        {"A3": "r", "B3": "10", "C3": "20", "D3": "30"},
+    )
+    row_total.getCellByName("E3").setFormula("sum <B3:D3>")
+    res_row = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="row", name="RowTotal", index=3
+    )
+    assert res_row["status"] == "ok", res_row
+    assert not (res_row.get("warnings") or []), res_row
+
+
 def _merge_cells(table, first: str, last: str) -> None:
     cursor = table.createCursorByCellName(first)
     assert cursor.gotoCellByName(last, True)

@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import copy
+import random
 from typing import Any
 
 from tests.edit_checks.impress import (
     NO_CHANGE,
+    SHAPE_TEXT_COLOR,
     UNDO_VIEW_ONLY,
     ImpressSnap,
     impress_differences,
@@ -322,3 +324,30 @@ def test_impress_undo_tolerates_small_table_size_rounding_only() -> None:
     assert impress_differences(before, rect_drift, UNDO_VIEW_ONLY) != []
 
     assert impress_differences(before, undone_ok, NO_CHANGE) != []
+
+
+def test_shape_text_color_landed_accepts_merged_recolored_runs() -> None:
+    """A correct recolor may merge neighbouring runs that differed only in color."""
+    look_a = (("CharColor", 0x111111), ("CharColorTheme", 1), ("CharWeight", 100.0))
+    look_b = (("CharColor", 0x222222), ("CharColorTheme", 2), ("CharWeight", 100.0))
+    shape = _shape("Label")
+    shape["text"] = [{
+        "text": "HelloWorld",
+        "align": 0,
+        "left_margin": 0,
+        "numbering_level": None,
+        "runs": [("Hello", look_a), ("World", look_b)],
+    }]
+    before = _snap([_slide("Colors", shapes=[shape])])
+    call = SHAPE_TEXT_COLOR.make(before, random.Random(0))
+    assert call is not None
+    merged = copy.deepcopy(before)
+    merged["slides"][0]["shapes"][0]["text"][0]["runs"] = [
+        ("HelloWorld", (("CharColor", 0xCC3300), ("CharColorTheme", -1), ("CharWeight", 100.0))),
+    ]
+    assert call.landed(before, merged)
+    changed = copy.deepcopy(merged)
+    changed["slides"][0]["shapes"][0]["text"][0]["runs"] = [
+        ("HelloWorld", (("CharColor", 0xCC3300), ("CharColorTheme", -1), ("CharWeight", 150.0))),
+    ]
+    assert not call.landed(before, changed)

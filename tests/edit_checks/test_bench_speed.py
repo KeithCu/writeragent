@@ -107,6 +107,10 @@ def test_format_report_marks_unmeasured_edit_as_na() -> None:
     edit_line = next(line for line in report.splitlines() if line.startswith("1-edit failures"))
     assert "0/0" in edit_line
     assert "n/a/0" in edit_line
+    urp_edit_line = next(line for line in report.splitlines() if line.startswith("Baseline URP: 1 edit"))
+    assert "~160.600s" in urp_edit_line
+    assert "6.600s" in urp_edit_line
+    assert "~6.600s" not in urp_edit_line
 
 
 def test_main_rejects_unknown_doc_size() -> None:

@@ -643,16 +643,21 @@ def test_format_word_directly_rejects_whole_paragraph_formatting() -> None:
 
 def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
     themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    heading_look = themed_look + (("HyperLinkURL", "https://example.com/charter"),)
     doc = _snap(
         [
-            _para("Charter Heading", style="Heading 1", runs=[("text", themed_look, "Charter Heading")]),
+            _para("Charter Heading", style="Heading 1", runs=[("text", heading_look, "Charter Heading")]),
             _para(
                 "The studio delivers",
                 runs=[("text", (), "The "), ("text", themed_look, "studio"), ("text", (), " delivers")],
             ),
         ],
         styles={
-            "ParagraphStyles": {"Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1}},
+            "ParagraphStyles": {
+                "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1},
+                "Heading 2": {"CharColor": ACCENT1_RGB, "CharColorTheme": -1, "CharFontName": "Liberation Serif"},
+                "Standard": {"CharFontName": "Liberation Serif"},
+            },
             "CharacterStyles": {},
             "FrameStyles": {},
             "PageStyles": {},
@@ -676,13 +681,24 @@ def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
     leftover_style = copy.deepcopy(doc)
     leftover_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["CharColor"] = 0xC00000
     leftover_style["body"][0]["runs"] = [
-        ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1)), "Charter Heading")
+        ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1), ("HyperLinkURL", "https://example.com/charter")), "Charter Heading")
     ]
     assert not style_call.landed(doc, leftover_style)
     fixed_style = copy.deepcopy(doc)
     fixed_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": 0xC00000, "CharColorTheme": -1}
-    fixed_style["body"][0]["runs"] = [("text", (("CharColor", 0xC00000),), "Charter Heading")]
+    fixed_style["body"][0]["runs"] = [
+        ("text", (("CharColor", 0xC00000), ("HyperLinkURL", "https://example.com/charter")), "Charter Heading")
+    ]
     assert style_call.landed(doc, fixed_style)
+    lost_link = copy.deepcopy(fixed_style)
+    lost_link["body"][0]["runs"] = [("text", (("CharColor", 0xC00000),), "Charter Heading")]
+    assert not style_call.landed(doc, lost_link)
+    other_font = copy.deepcopy(fixed_style)
+    other_font["parts"]["styles"]["ParagraphStyles"]["Standard"]["CharFontName"] = "Liberation Sans"
+    assert not style_call.landed(doc, other_font)
+    child_color = copy.deepcopy(fixed_style)
+    child_color["parts"]["styles"]["ParagraphStyles"]["Heading 2"]["CharColor"] = 0xC00000
+    assert style_call.landed(doc, child_color)
 
 
 def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:

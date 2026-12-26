@@ -224,6 +224,21 @@ def test_xlsx_openpyxl_check_and_new_file_problems(tmp_path: Path) -> None:
     assert new_file_problems(["old", "dup"], ["old", "dup", "dup", "new"]) == ["dup", "new"]
 
 
+def test_new_file_problems_ignores_temporary_saved_file_names(tmp_path: Path) -> None:
+    """The same broken package under two names is not reported as a new problem."""
+    payload = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+    for ext in (".xlsx", ".docx"):
+        first = tmp_path / f"first{ext}"
+        second = tmp_path / f"second{ext}"
+        for path in (first, second):
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("[Content_Types].xml", payload)
+        first_problems = check_saved_file(first)
+        second_problems = check_saved_file(second)
+        assert first_problems and second_problems
+        assert new_file_problems(first_problems, second_problems) == []
+
+
 def test_clr_scheme_mapping_remap_agrees_and_disagrees(tmp_path: Path) -> None:
     # Remap bg1 -> dark1 (#000000) and t1 -> light1 (#FFFFFF) via word/settings.xml.
     settings_xml = (

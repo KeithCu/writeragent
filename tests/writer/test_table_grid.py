@@ -12,6 +12,7 @@ from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
     TableFormulaRefresh,
     _column_band_cells,
+    _range_excludes_inserted_band,
     band_cell_names,
     has_refreshable_table_formula,
     is_table_cell,
@@ -364,3 +365,23 @@ def test_rewrite_walks_past_vertical_merge_cover_in_deleted_row() -> None:
     )
     formula, broken = _rewrite(table, "sum <B2:B5>", "T", "T", "row", 1)
     assert (formula, broken) == ("sum <B4:B5>", False)
+
+
+@pytest.mark.parametrize(
+    "formula,axis,inserted,expected",
+    [
+        ("sum <B2:B6>", "row", 2, False),
+        ("sum <B6:B2>", "row", 2, False),
+        ("sum <B2:E2>", "column", 2, False),
+        ("sum <B2:B5>", "row", 5, True),
+        ("sum <B5:B2>", "row", 5, True),
+        ("sum <B2:D2>", "column", 4, True),
+        ("sum <B3:D3>", "row", 3, False),
+        ("sum <B2:B5>", "column", 2, False),
+    ],
+)
+def test_range_excludes_inserted_band_uses_axis_end(formula, axis, inserted, expected) -> None:
+    """A note fires only when the range's last cell along the axis sits immediately before the new band."""
+    table = FakeTable(7, 6, name="T")
+    band = set(band_cell_names(table, axis, inserted))
+    assert _range_excludes_inserted_band(formula, "T", "T", axis, band, _table_geom(table)) is expected

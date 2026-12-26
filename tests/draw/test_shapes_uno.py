@@ -3921,6 +3921,30 @@ def test_writer_batch_edit_grouped_child_resyncs_connector_docx_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_writer_batch_fill_keeps_connector_node_distance_uno(ctx, doc):
+    """A batch fill-color edit leaves a user-drawn connector's node distances unchanged."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="R1", x=2000, y=3000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="R2", x=5800, y=3000, width=3000, height=1500)["status"] == "ok"
+    page = doc.getDrawPage()
+    shapes = {page.getByIndex(i).Name: page.getByIndex(i) for i in range(page.getCount())}
+    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
+    page.add(conn)
+    conn.StartShape = shapes["R1"]
+    conn.EndShape = shapes["R2"]
+    before = (int(conn.EdgeNode1HorzDist), int(conn.EdgeNode2HorzDist))
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[{"action": "edit", "name": "R1", "fill_color": "#336699"}],
+    )
+    assert res["status"] == "ok", res
+    after = (int(conn.EdgeNode1HorzDist), int(conn.EdgeNode2HorzDist))
+    assert after == before, (before, after)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_writer_move_group_resyncs_member_connector_docx_uno(ctx, doc):
     tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
     res = UpsertShape().execute(tctx, action="edit", name="Grp", x=4500, y=8500)

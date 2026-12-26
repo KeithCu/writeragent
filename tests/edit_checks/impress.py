@@ -2301,17 +2301,13 @@ def _make_shape_text_color(view: ImpressSnap, _rng: random.Random) -> Call[Impre
                 b_para["numbering_level"],
             ):
                 return False
-            if len(a_para["runs"]) != len(b_para["runs"]):
+            # Compare per character: neighbouring runs that differed only in color become one run.
+            recolored = {"CharColor": 0xCC3300, "CharColorTheme": -1}
+            expected = [
+                (ch, tuple((k, recolored.get(k, v)) for k, v in look)) for txt, look in b_para["runs"] for ch in txt
+            ]
+            if [(ch, look) for txt, look in a_para["runs"] for ch in txt] != expected:
                 return False
-            for (b_txt, b_look), (a_txt, a_look) in zip(b_para["runs"], a_para["runs"]):
-                if a_txt != b_txt:
-                    return False
-                expected_look = tuple(
-                    (k, 0xCC3300 if k == "CharColor" else (-1 if k == "CharColorTheme" else v))
-                    for k, v in b_look
-                )
-                if a_look != expected_look:
-                    return False
         return True
 
     return Call(

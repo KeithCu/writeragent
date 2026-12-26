@@ -821,7 +821,7 @@ def _range_excludes_inserted_band(
     band: set[str],
     geom: _TableGeom,
 ) -> bool:
-    """True when a range in *formula* ends on the cell immediately before the new band."""
+    """True when a range in *formula* has its last cell along *axis* immediately before the new band."""
     for match in _FORMULA_REF_RE.finditer(formula):
         parsed = _parse_formula_ref(match.group(1))
         if parsed is None:
@@ -831,18 +831,25 @@ def _range_excludes_inserted_band(
             continue
         if (start_parts[0] or end_parts[0] or host_table) != edited_table:
             continue
-        for cell in (start_parts[1], end_parts[1]):
-            nxt = _next_cell_along_axis(cell, axis, geom)
-            if nxt is not None and nxt in band:
-                return True
+        start, end = start_parts[1], end_parts[1]
+        if start not in geom.by_name or end not in geom.by_name:
+            continue
+        start_at, end_at = (
+            geom.by_name[cell][0] if axis == "row" else _box_mid(*geom.by_name[cell][1:]) for cell in (start, end)
+        )
+        # A range that runs across the axis, such as a row total when a row is added, is not extended by the new band.
+        if start != end and abs(start_at - end_at) <= (0 if axis == "row" else 1):
+            continue
+        if _next_cell_along_axis(start if start_at > end_at else end, axis, geom) in band:
+            return True
     return False
 
 
 def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str, inserted: int) -> list[str]:
     """Notes when a band inserted just past a formula range is not part of that range.
 
-    LibreOffice leaves ``sum <B2:B4>`` unchanged when a row is inserted immediately
-    above the total, which is the usual way to add an item. The note lets the
+    LibreOffice leaves a sum range unchanged when a row or column is inserted
+    immediately after the range's last cell along that axis. The note lets the
     model widen the range. One note lists the cells, capped.
     """
     band_names = band_cell_names(table, axis, inserted)
@@ -852,11 +859,6 @@ def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str
     geom: _TableGeom | None = None
     cells: list[str] = []
     for table_name, cell_name, _cell, formula, _word, _field in _iter_formulas_referring_to(doc, edited_table):
-        host_pos = writer_cell_position(cell_name)
-        if table_name == edited_table and host_pos is not None:
-            host_idx = host_pos[1] if axis == "row" else host_pos[0]
-            if host_idx <= inserted:
-                continue
         if geom is None:
             geom = _table_geom(table)
         if _range_excludes_inserted_band(formula, table_name, edited_table, axis, band, geom):
