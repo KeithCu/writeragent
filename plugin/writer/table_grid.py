@@ -2,11 +2,14 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Writer text-table lookup and grid geometry.
+"""Writer text-table lookup, grid geometry, and formula recalculation.
 
-Tables by name, cell names from ``getCellNames()``, direct-parent nesting, and the cells
-of a row or column band. The table tools (``specialized/tables.py``) and the protection
-guard (``table_protection.py``) share these.
+Tables by name, cell names from ``getCellNames()``, direct-parent nesting, the cells of a
+row or column band, and ``TableFormulaRefresh`` / ``refresh_table_formulas`` for keeping
+Writer cell formulas current across cell edits and Undo/Redo (skipped when the document
+holds a Word ``TableFormula`` text field, or while Track Changes is recording). The table
+tools (``specialized/tables.py``), ``apply_content`` (``apply_document_content.py``), and
+the protection guard (``table_protection.py``) share these.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from plugin.doc.text_helpers import FAILED, iter_elements
 from plugin.framework.errors import uno_read
 from plugin.framework.i18n import _
 from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
+from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
 
 # LibreOffice relative column-separator total (sw/inc/fmtclds.hxx / TableColumnSeparators).
@@ -268,14 +272,19 @@ def is_table_cell(text_obj: Any) -> bool:
     return text_obj is not None and uno_read(lambda: text_obj.getImplementationName(), "") == "SwXCell"
 
 
-def document_has_table_formula(doc: Any) -> bool:
-    """True when any Writer table cell or text field holds a table formula.
+def has_refreshable_table_formula(doc: Any) -> bool:
+    """True when *doc* has a Writer cell formula and no Word ``TableFormula`` text field.
 
-    Writer stores table formulas either on a cell (``SwTableBoxFormula``, reported as
-    ``FORMULA`` by ``SwXCell::getType`` in ``sw/source/core/unocore/unotbl.cxx``) or as a
-    ``TableFormula`` text field (``SwTableField``, used e.g. for Word ``=SUM(...)`` imports
-    in ``sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx``).
+    Word ``=SUM(...)`` / ``=IF(...)`` fields import as ``TextField.TableFormula``
+    (``DomainMapper_Impl::handleFieldFormula``, ``sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx``),
+    which drops Word's ``\\#`` number format, and ``SwTableBox::GetValue``
+    (``sw/source/core/fields/cellfml.cxx``) treats unparseable text (e.g. ``USD 1,200.00``)
+    as 0. Because ``getTextFields().refresh()`` recalculates every field in the document,
+    any ``TextField.TableFormula`` disqualifies refresh so Word totals stay intact.
     """
+    for field in iter_elements(doc.getTextFields().createEnumeration()):
+        if uno_read(lambda: field.supportsService("com.sun.star.text.TextField.TableFormula"), False):
+            return False
     tables = text_tables(doc)
     for name in tables.getElementNames():
         table = uno_read(lambda: tables.getByName(name), FAILED)
@@ -285,46 +294,48 @@ def document_has_table_formula(doc: Any) -> bool:
             cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
             if cell is not FAILED and uno_read(lambda: cell.getType().value, None) == "FORMULA":
                 return True
-    for field in iter_elements(doc.getTextFields().createEnumeration()):
-        if uno_read(lambda: field.supportsService("com.sun.star.text.TextField.TableFormula"), False):
-            return True
     return False
 
 
+def _run_refresh(doc: Any) -> None:
+    """Recalculate fields with Track Changes off so ``ChgTextToNum`` adds no Insert redline."""
+    with record_changes(doc, False):
+        doc.getTextFields().refresh()
+
+
 def refresh_table_formulas(doc: Any) -> bool:
-    """Recalculate Writer table formulas when the document has any.
+    """Recalculate Writer table formulas when *doc* has refreshable cell formulas.
 
     Writer has no side-effect-free table-only UNO recalculation call
     (``SwEditShell::UpdateTable`` moves/needs a view cursor in one table and records undo),
     so ``getTextFields().refresh()`` (``SwXTextFieldTypes::refresh`` ->
     ``DocumentFieldsManager::UpdateFields`` -> ``UpdateTableFields(nullptr)``) is called
-    only when ``document_has_table_formula`` is True, leaving unfixed date/time fields
-    untouched in documents without table formulas. Returns True if refreshed.
+    inside ``record_changes(doc, False)`` only when ``has_refreshable_table_formula`` is
+    True, leaving unfixed date/time fields and Word ``TableFormula`` totals untouched.
+    Returns True if refreshed.
     """
-    if not document_has_table_formula(doc):
+    if not has_refreshable_table_formula(doc):
         return False
-    doc.getTextFields().refresh()
+    _run_refresh(doc)
     return True
-
-
-def _noop() -> None:
-    return None
 
 
 class TableFormulaRefresh:
     """Recalculate Writer table formulas after a cell edit, and on Undo/Redo of that edit.
 
     Enter inside the edit's undo group (pass ``active=False`` when the edit does not touch
-    a table cell). Undo of a cell text edit does not synchronously recalculate table formulas
-    because ``SwTableBoxFormat::ChgTextToNum`` (``sw/source/core/table/swtable.cxx``) writes
-    the formula result directly to the cell text node without recording undo.
+    a table cell or changes no text). Does nothing while Track Changes is recording
+    (``ChgTextToNum`` in ``sw/source/core/table/swtable.cxx`` erases the old total and
+    inserts the new one as a tracked insertion, so Reject All would empty the total) or
+    when ``has_refreshable_table_formula(doc)`` is False.
 
-    When ``document_has_table_formula(doc)`` is True, ``__enter__`` adds an undo-only action
-    before the edit (Undo runs actions in reverse order, so the refresh runs after the cell
-    edit is reverted), and a clean ``__exit__`` refreshes immediately and adds a redo-only
-    action so Redo refreshes after re-applying the edit. When the document has no table
-    formulas, nothing is called or added. Class (not ``@contextmanager``) so PyUNO
-    exceptions propagate unchanged.
+    Otherwise, ``__enter__`` adds an undo-only action before the edit (Undo runs actions in
+    reverse order, so the refresh runs after the cell edit is reverted), and a clean
+    ``__exit__`` refreshes directly (with recording off) and adds a redo-only action so Redo
+    refreshes after re-applying the edit. Undo and Redo callbacks re-check
+    ``has_refreshable_table_formula`` and run with recording off so a later Undo/Redo while
+    Track Changes is on adds no redline. Class (not ``@contextmanager``) so PyUNO exceptions
+    propagate unchanged.
     """
 
     _doc: Any
@@ -339,7 +350,11 @@ class TableFormulaRefresh:
         self._um = None
 
     def __enter__(self) -> TableFormulaRefresh:
-        if not self._active or not document_has_table_formula(self._doc):
+        if (
+            not self._active
+            or is_recording_changes(self._doc)
+            or not has_refreshable_table_formula(self._doc)
+        ):
             return self
         self._has_formula = True
         um = uno_read(lambda: self._doc.getUndoManager(), None)
@@ -348,8 +363,7 @@ class TableFormulaRefresh:
             add_undo_action(
                 um,
                 _("WriterAgent: Update table formulas"),
-                partial(refresh_table_formulas, self._doc),
-                _noop,
+                on_undo=partial(refresh_table_formulas, self._doc),
             )
         return self
 
@@ -361,11 +375,10 @@ class TableFormulaRefresh:
     ) -> None:
         if exc_type is not None or not self._has_formula:
             return
-        refresh_table_formulas(self._doc)
+        _run_refresh(self._doc)
         if self._um is not None:
             add_undo_action(
                 self._um,
                 _("WriterAgent: Update table formulas"),
-                _noop,
-                partial(refresh_table_formulas, self._doc),
+                on_redo=partial(refresh_table_formulas, self._doc),
             )

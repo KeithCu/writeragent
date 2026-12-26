@@ -642,6 +642,27 @@ def _edit_insert_at(
         {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
     return write_report.attach_write_report(res, report)
 
+def _maybe_reset_selection_value_cell(doc: Any, cell: Any) -> None:
+    """Clear stale VALUE/FORMULA box attrs after an unrecorded selection edit in a cell.
+
+    ``html_insert.insert_content_at_position`` updates the cell text without calling
+    ``SwXCell::setString``, so ``SwTableBox::GetValue`` keeps reading the old stored value
+    (and ODF reload reverts to it). Resets only when plain text with no pending tracked
+    changes covers the cell; skips without refusing otherwise.
+    """
+    if is_recording_changes(doc) or not edit_locks.is_value_or_formula_cell(cell):
+        return
+    if edit_locks.plain_text_blockers(doc, cell, include_paragraph_anchored=False):
+        return
+    span = cell.createTextCursor()
+    span.gotoStart(False)
+    span.gotoEnd(True)
+    refused, _own = replace_refusals.replace_refusal(doc, span, recorded=False)
+    if refused is not None:
+        return
+    cell.setString(cell.getString())
+
+
 def _edit_selection(
     ctx: ToolContext, session: EditReviewSession, params: EditParams,
 ) -> dict[str, Any]:
@@ -741,6 +762,8 @@ def _edit_selection(
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
+                if in_cell:
+                    _maybe_reset_selection_value_cell(ctx.doc, sel_text)
                 return rep
 
         rep = session.record_mutation(mutate, proposed_preview=plain)
@@ -1146,7 +1169,7 @@ class ApplyDocumentContent(ToolBase):
             in_note = cell is not None and supports_service(cell, "com.sun.star.text.Footnote")
             had_styled_note_words = in_note and edit_locks.has_styled_note_words(cell)
             fmt = None
-            with TableFormulaRefresh(doc, active=in_cell):
+            with TableFormulaRefresh(doc, active=in_cell and not (use_preserve and plain == original)):
                 if use_preserve:
                     fmt = record_preserve_replace(
                         session, doc, found, content, track_reviewable,
@@ -1797,11 +1820,15 @@ class ApplyDocumentContent(ToolBase):
         link_reports: list[dict[str, Any]] = []
         tracked_delete = False
         headings = headings_if_touched(doc, ranges)
-        touched_cell = any(
-            is_table_cell(uno_read(lambda item=item: item.getText(), None))
-            for item in ranges
-            if not (doomed_names and table_and_name(item)[1] in doomed_names)
-        )
+
+        def _cell_match_changes(item: Any) -> bool:
+            if doomed_names and table_and_name(item)[1] in doomed_names:
+                return False
+            if not is_table_cell(uno_read(lambda: item.getText(), None)):
+                return False
+            return not (params.use_preserve and uno_read(lambda: item.getString(), None) == params.plain)
+
+        touched_cell = any(_cell_match_changes(item) for item in ranges)
 
         def mutate() -> None:
             nonlocal count, tracked_delete

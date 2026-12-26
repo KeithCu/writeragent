@@ -10,8 +10,9 @@ import pytest
 
 from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
+    TableFormulaRefresh,
     _column_band_cells,
-    document_has_table_formula,
+    has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
     wide_box,
@@ -132,8 +133,13 @@ def test_is_table_cell() -> None:
     assert is_table_cell(None) is False
 
 
-def test_refresh_table_formulas_only_when_formula_present() -> None:
-    def _make_doc(cell_type: str, field_services: tuple[str, ...] = ()) -> tuple[SimpleNamespace, MagicMock]:
+def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
+    def _make_doc(
+        cell_type: str,
+        field_services: tuple[str, ...] = (),
+        *,
+        recording: bool = False,
+    ) -> tuple[SimpleNamespace, MagicMock, list[bool]]:
         table = FakeTable(1, 1, cells={"A1": "10"})
         cell = SimpleNamespace(getType=lambda: SimpleNamespace(value=cell_type))
         table.getCellByName = lambda _name: cell
@@ -143,23 +149,48 @@ def test_refresh_table_formulas_only_when_formula_present() -> None:
             for own in field_services
         ]
         fields.createEnumeration.side_effect = lambda: FakeUnoEnum(uno_fields)
+        rec_state = [recording]
+        rec_during_refresh: list[bool] = []
+        fields.refresh.side_effect = lambda: rec_during_refresh.append(rec_state[0])
         doc = SimpleNamespace(
             getTextTables=lambda: FakeTables({"Table1": table}),
             getTextFields=lambda: fields,
+            getPropertyValue=lambda name: rec_state[0] if name == "RecordChanges" else None,
+            setPropertyValue=lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None,
         )
-        return doc, fields
+        return doc, fields, rec_during_refresh
 
-    plain_doc, plain_fields = _make_doc("TEXT", ("com.sun.star.text.TextField.DateTime",))
-    assert document_has_table_formula(plain_doc) is False
+    plain_doc, plain_fields, _ = _make_doc("TEXT", ("com.sun.star.text.TextField.DateTime",))
+    assert has_refreshable_table_formula(plain_doc) is False
     assert refresh_table_formulas(plain_doc) is False
     plain_fields.refresh.assert_not_called()
 
-    box_doc, box_fields = _make_doc("FORMULA")
-    assert document_has_table_formula(box_doc) is True
+    box_doc, box_fields, box_rec = _make_doc("FORMULA", recording=True)
+    assert has_refreshable_table_formula(box_doc) is True
     assert refresh_table_formulas(box_doc) is True
     box_fields.refresh.assert_called_once_with()
+    assert box_rec == [False]
+    assert box_doc.getPropertyValue("RecordChanges") is True
 
-    field_doc, field_fields = _make_doc("TEXT", ("com.sun.star.text.TextField.TableFormula",))
-    assert document_has_table_formula(field_doc) is True
-    assert refresh_table_formulas(field_doc) is True
-    field_fields.refresh.assert_called_once_with()
+    # A Word TableFormula field disqualifies refresh even when a LibreOffice FORMULA cell also exists.
+    field_doc, field_fields, _ = _make_doc("TEXT", ("com.sun.star.text.TextField.TableFormula",))
+    assert has_refreshable_table_formula(field_doc) is False
+    assert refresh_table_formulas(field_doc) is False
+    field_fields.refresh.assert_not_called()
+
+    mixed_doc, mixed_fields, _ = _make_doc("FORMULA", ("com.sun.star.text.TextField.TableFormula",))
+    assert has_refreshable_table_formula(mixed_doc) is False
+    assert refresh_table_formulas(mixed_doc) is False
+    mixed_fields.refresh.assert_not_called()
+
+    # TableFormulaRefresh skips while Track Changes is recording, and scans once on exit when active.
+    rec_doc, rec_fields, _ = _make_doc("FORMULA", recording=True)
+    with TableFormulaRefresh(rec_doc):
+        pass
+    rec_fields.refresh.assert_not_called()
+
+    ok_doc, ok_fields, _ = _make_doc("FORMULA", recording=False)
+    with TableFormulaRefresh(ok_doc):
+        pass
+    assert ok_fields.createEnumeration.call_count == 1
+    ok_fields.refresh.assert_called_once_with()

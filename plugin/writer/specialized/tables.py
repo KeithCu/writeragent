@@ -1313,23 +1313,22 @@ class TableInsert(ToolWriterTableBase):
 
             def _apply() -> None:
                 nonlocal written_cells, created_name
-                with TableFormulaRefresh(doc, active=host is not None):
-                    table = doc.createInstance("com.sun.star.text.TextTable")
-                    table.initialize(rows, columns)
-                    if host is not None:
-                        # After existing cell text so setString-refuse still applies to the host.
-                        with TablesKeptApart(doc):
-                            host.insertTextContent(host.getEnd(), table, False)
-                    else:
-                        text = doc.getText()
-                        target = cursor if cursor is not None else text.getEnd()
-                        with TablesKeptApart(doc):
-                            text.insertTextContent(target, table, False)
+                table = doc.createInstance("com.sun.star.text.TextTable")
+                table.initialize(rows, columns)
+                if host is not None:
+                    # After existing cell text so setString-refuse still applies to the host.
+                    with TablesKeptApart(doc):
+                        host.insertTextContent(host.getEnd(), table, False)
+                else:
+                    text = doc.getText()
+                    target = cursor if cursor is not None else text.getEnd()
+                    with TablesKeptApart(doc):
+                        text.insertTextContent(target, table, False)
 
-                    if data:
-                        written_cells = fill_table_cells(table, data)
+                if data:
+                    written_cells = fill_table_cells(table, data)
 
-                    created_name = uno_read(lambda: str(table.getName()), "")
+                created_name = uno_read(lambda: str(table.getName()), "")
 
             uno_ctx = resolve_uno_context(ctx)
             _unused, recording = record_write(doc, uno_ctx, _apply)
