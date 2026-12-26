@@ -87,7 +87,10 @@ def test_impress_rebuild_after_a_selected_comment_keeps_libreoffice_alive_uno(ct
     """``slide_rename`` leaves a comment marker selected, which the next chain's rebuild removes."""
     _linux_only()
     records, _rc = run_sequences([["slide_rename"], ["slide_delete"]], app="impress", timeout=60)
-    assert [r.failures for r in records] == [[], []], records
+    assert [r.not_run for r in records] == [False, False]
+    # Only a lost or hung LibreOffice counts: before 26.8, undoing a slide delete renames
+    # shapes, which the checks report (impress_known_failures_for_version).
+    assert not [f for r in records for f in r.failures if f["check"] in ("worker", "timeout")], records
 
 
 @native_test(timeout=240)
