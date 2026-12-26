@@ -420,15 +420,17 @@ An outer MCP model that **alternates** between unrelated tool groups in one long
 
 **Still required internally:** Even with a larger MCP surface, the internal agent stack remains necessary for features that are **not** orchestrated by an MCP client— notably the **background grammar checker** ([`writer/grammar-checker-plan.md`](writer/grammar-checker-plan.md)) and similar automatic pipelines we may add later. Those run on their own schedules inside LibreOffice; an outer model cannot replace them by calling MCP tools in a chat session.
 
-### Exposing specialized tools directly: `mcp.tool_exposure_mode` (experimental)
+### Exposing specialized tools directly: `mcp.tool_exposure_mode`
 
-An experimental config, `mcp.tool_exposure_mode` (default `delegate`), controls how the 178 specialized tools are surfaced over MCP. The default is unchanged; the two opt-in modes let clients reach the specialized tools **without** the delegate sub-agent (so no LLM backend is needed for tool access):
+The `mcp.tool_exposure_mode` setting (default `delegate`) controls how the 178 specialized tools are surfaced over MCP. The two opt-in modes let clients reach the specialized tools **without** the delegate sub-agent (so no LLM backend is needed for tool access):
 
 | Mode | `tools/list` | For |
 |------|--------------|-----|
 | `delegate` *(default)* | core + MCP helpers (Writer **18** / Calc **19** / Draw **26** / Impress **26** in delegate mode); specialized reached via the `delegate_*` gateway | unchanged behavior |
 | `direct_flat` | core **+ all MCP-reachable specialized** (doc-type filtered — Writer **146** (145 without vision), Calc **97** (96), Draw **85** (84), Impress **85** (84); `unlisted` tools, which include the sidebar-only flows, excluded) | clients with native tool-search (Claude API; OpenAI `defer_loading`) |
 | `direct_discovery` | core **+ a `tool_find` search tool** | any client (engine-agnostic) |
+
+> **Warning — `direct_flat` uses a lot of model context:** it exposes all MCP-reachable specialized tools at once, so every one of their schemas is in `tools/list`. It is best suited for clients with native tool-search or deferred tool loading, and is heavy for small local models. `delegate` remains the default.
 
 In both direct modes the specialized tools are invoked **by name** — which already works, since `tools/call` routes through the registry, not the advertised list.
 
@@ -1095,7 +1097,7 @@ current functionality.
 - **Stdio proxy:** [`scripts/mcp_bridge.py`](../scripts/mcp_bridge.py) for stdio MCP clients.
 - **JSON-RPC on `/mcp`:** streamable HTTP + JSON-RPC 2.0 ([Current HTTP MCP (2026)](#current-http-mcp-2026)).
 - **`document_url` on `tools/call`:** preferred targeting ([Document Targeting](#document-targeting-implemented)).
-- **`tool_find` + `mcp.tool_exposure_mode`:** `direct_flat` / `direct_discovery` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode-experimental)).
+- **`tool_find` + `mcp.tool_exposure_mode`:** `direct_flat` / `direct_discovery` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode)).
 - **`get_tree`:** core-tier outline tool.
 - **Search `context` on `search`.**
 - **`apply_style`:** core-tier style application (including search target).
