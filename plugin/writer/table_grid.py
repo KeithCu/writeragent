@@ -288,9 +288,10 @@ def has_refreshable_table_formula(doc: Any) -> bool:
     tables = text_tables(doc)
     for name in tables.getElementNames():
         table = uno_read(lambda: tables.getByName(name), FAILED)
-        if table is FAILED:
+        cell_names = FAILED if table is FAILED else uno_read(lambda: table.getCellNames(), FAILED)
+        if cell_names is FAILED:
             continue
-        for cell_name in uno_read(lambda: table.getCellNames(), ()):
+        for cell_name in cell_names:
             cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
             if cell is not FAILED and uno_read(lambda: cell.getType().value, None) == "FORMULA":
                 return True
