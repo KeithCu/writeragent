@@ -64,7 +64,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
-from plugin.framework.uno_context import create_property_value, supports_service
+from plugin.framework.uno_context import create_property_value, supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
@@ -274,6 +274,12 @@ def _split_nested_links(html: str) -> str:
     return "".join(out)
 
 
+def _graphic_objects(model: Any) -> list[Any]:
+    """Every picture in the Writer document. Picture names can repeat, so they are listed by index."""
+    graphics = model.getGraphicObjects()
+    return [graphics.getByIndex(i) for i in range(graphics.getCount())]
+
+
 def insert_html_fragment_at_cursor(
     cursor: Any,
     html_fragment: str,
@@ -289,9 +295,11 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     Pass the Writer document as *model* to store the linked pictures the import adds
-    (``store_imported_pictures``); the return value names the picture files not found.
+    (``store_imported_pictures``); the return value holds the addresses of the picture files that
+    could not be loaded. The sidebar and Calc callers leave *model* out because they do not write
+    into the user's Writer document.
     """
-    pictures_before = set(model.getGraphicObjects().getElementNames()) if model is not None else set()
+    pictures_before = _graphic_objects(model) if model is not None else []
     html_fragment = html_import_prep.strip_export_list_labels(
         _split_nested_links(escape_prose_angle_brackets(html_fragment))
     )
@@ -331,7 +339,7 @@ def insert_html_fragment_at_cursor(
         cursor.gotoRange(tail.getStart(), False)
     if model is None:
         return []
-    added = [n for n in model.getGraphicObjects().getElementNames() if n not in pictures_before]
+    added = [p for p in _graphic_objects(model) if not any(uno_same(p, old) for old in pictures_before)]
     return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
 
 
@@ -1366,10 +1374,10 @@ def import_at_unstyled_target(
     imported behind a temporary paragraph that is removed right afterward so direct attributes
     on the target paragraph cannot strip the first item's numbering.
 
-    Returns ``(stamp_source, stamped, imported_end, missing_pictures)``: what ``clear_stamped_style_attrs`` still has to
-    clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
-    moves past the import and *imported_end* is None. *missing_pictures* is what
-    ``insert_html_fragment_at_cursor`` returned.
+    Returns ``(stamp_source, stamped, imported_end, missing_pictures)``: what
+    ``clear_stamped_style_attrs`` still has to clear, and a cursor after the import. With
+    *post_walk* False and nothing stamped, *cursor* itself moves past the import and
+    *imported_end* is None. *missing_pictures* is what ``insert_html_fragment_at_cursor`` returned.
     """
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
@@ -1913,7 +1921,7 @@ def _edge_inline_ws(run: str) -> str:
 def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> list[str]:
     """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end.
 
-    Returns the picture files not found, as ``insert_html_fragment_at_cursor`` does.
+    Returns the picture files that could not be loaded, as ``insert_html_fragment_at_cursor`` does.
     """
     core = inline_html.strip()
     if not core:

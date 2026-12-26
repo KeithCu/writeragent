@@ -775,30 +775,3 @@ def test_insert_image_into_header_footer_reports_layout_changed():
         second = image_tools.insert_image_into_header_footer(model, "/tmp/logo.png", "header")
     assert first["layout_changed"] is True
     assert second["layout_changed"] is False
-
-
-class TestStoreImportedPictures:
-    @staticmethod
-    def _picture(url: str, *, linked: bool = True, graphic_type: int = 1) -> MagicMock:
-        graphic = MagicMock()
-        graphic.Graphic.Linked = linked
-        graphic.Graphic.OriginURL = url
-        graphic.Graphic.GraphicType = graphic_type
-        return graphic
-
-    def test_loaded_web_picture_is_stored_from_its_bytes(self, monkeypatch):
-        copy = object()
-        monkeypatch.setattr(image_tools, "export_graphic_object_to_bytes", lambda _ctx, _obj: b"png")
-        monkeypatch.setattr(image_tools, "graphic_from_bytes", lambda _ctx, _data: copy)
-        monkeypatch.setattr(image_tools, "get_ctx", lambda: None)
-        loaded = self._picture("https://example.org/a.png")
-        not_loaded = self._picture("https://example.org/b.png", graphic_type=image_tools.GRAPHIC_EMPTY)
-        embedded = self._picture("", linked=False)
-        model = MagicMock()
-        model.getGraphicObjects.return_value.getByName.side_effect = [loaded, not_loaded, embedded]
-
-        assert image_tools.store_imported_pictures(model, ["a", "b", "c"], in_header_footer=False) == []
-
-        loaded.setPropertyValue.assert_called_once_with("Graphic", copy)
-        not_loaded.setPropertyValue.assert_not_called()
-        embedded.setPropertyValue.assert_not_called()

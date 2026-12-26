@@ -150,7 +150,7 @@ class WriteReport:
     order the matches were written (last match first). ``removed_shapes`` names the watermarks,
     frames and shapes a blank header or footer write removed, and ``moved_shapes`` those a
     header or footer write kept but anchored to a different paragraph. ``missing_pictures``
-    names the picture files an ``<img>`` pointed at that do not exist. all_matches merges one report per match
+    holds the addresses of picture files an ``<img>`` pointed at that could not be loaded. all_matches merges one report per match
     with ``extend``.
     """
 
@@ -385,8 +385,8 @@ def attach_write_report(
         diags.append({
             "code": "IMAGE_FILE_MISSING",
             "message": (
-                f"The content was written, but these picture files do not exist: {names}. "
-                "The document only holds a broken link for each. Replace it with a picture that exists, or remove it."
+                f"The content was written, but these picture files could not be loaded: {names}. "
+                "The document only holds a broken link for each. Replace it with a readable picture, or remove it."
             ),
         })
 

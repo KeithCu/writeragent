@@ -839,8 +839,8 @@ def get_selected_image_base64(model: Any, ctx: Any = None) -> str | None:
     return base64.b64encode(png_bytes).decode("utf-8")
 
 
-def store_imported_pictures(model: Any, names: Iterable[str], *, in_header_footer: bool) -> list[str]:
-    """Store the linked pictures called *names* that an HTML import added; return the files not found.
+def store_imported_pictures(model: Any, pictures: Iterable[Any], *, in_header_footer: bool) -> list[str]:
+    """Store the linked ones of the *pictures* an HTML import added; return the addresses of files not loaded.
 
     ``SwHTMLParser::InsertImage`` (``sw/source/filter/html/htmlgrin.cxx``) links an
     ``<img>`` with a file or web address, so a saved file would not contain the picture. A picture
@@ -848,28 +848,29 @@ def store_imported_pictures(model: Any, names: Iterable[str], *, in_header_foote
     (LibreOffice writes a header's linked picture relationship into the wrong .docx part)
     and from a file that ``_should_link_image_path`` accepts.
     """
-    graphics = model.getGraphicObjects()
     missing: list[str] = []
-    for name in names:
-        graphic = graphics.getByName(name)
+    for graphic in pictures:
         picture = graphic.Graphic
         if not picture.Linked:
             continue
         url = picture.OriginURL
         if url.startswith("file:"):
-            path = uno.fileUrlToSystemPath(url)
-            if not os.path.isfile(path):
-                missing.append(path)
-            elif in_header_footer or not _should_link_image_path(path):
+            if picture.GraphicType == GRAPHIC_EMPTY:
+                missing.append(url)
+                continue
+            # Only a loaded picture's address is converted: fileUrlToSystemPath raises for one
+            # with no local path (file://server/share/...), which LibreOffice cannot load either.
+            if in_header_footer or not _should_link_image_path(uno.fileUrlToSystemPath(url)):
                 # SwXFrame::setPropertyValue (sw/source/core/unocore/unoframe.cxx) reads the
                 # file again and keeps its bytes in the document instead of the link.
                 graphic.setPropertyValue("GraphicURL", url)
         elif picture.GraphicType != GRAPHIC_EMPTY:
-            # A web picture the import has already loaded. Setting GraphicURL again would
-            # download it on the main thread, and the loaded XGraphic keeps its address,
-            # so the document gets a copy decoded from its bytes.
+            # A loaded web picture: the layout loads it in a visible document, and reading
+            # Graphic loads it in a hidden one. Setting GraphicURL again would download it a
+            # second time, and the loaded XGraphic keeps its address, so the document gets a
+            # copy decoded from its bytes. A picture with nothing to draw exports no bytes.
             data = export_graphic_object_to_bytes(None, graphic)
-            if data is not None:
+            if data:
                 graphic.setPropertyValue("Graphic", graphic_from_bytes(get_ctx(), data))
     return missing
 

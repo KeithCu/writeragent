@@ -15,13 +15,17 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Tests for Writer form tools, running inside LibreOffice."""
 
+import os
+import shutil
+import tempfile
+
 import uno  # noqa: F401
 
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 from plugin.app import get_tools
 from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, with_native_doc
 from plugin.writer.specialized.forms import FormGenerate
 
 
@@ -862,3 +866,26 @@ def test_calc_form_create_control_rejected_call_keeps_full_undo_stack_uno(ctx, d
     dup = tool.execute(tctx, control="text", name="c1")
     assert dup["status"] == "error", dup
     assert um.getAllUndoActionTitles() == titles_before
+
+
+@native_test
+@with_native_doc("writer")
+def test_form_generate_stores_pictures_and_warns_uno(ctx, doc):
+    """Form text goes through the HTML import, so its pictures are stored and a bad file is named."""
+    path = os.path.join(tempfile.mkdtemp(prefix="wa_form_picture_"), "logo.png")
+    shutil.copyfile(logo_32_path(), path)
+    missing = uno.systemPathToFileUrl(os.path.join(os.path.dirname(path), "nothere.png"))
+    try:
+        _clear_doc(doc)
+        html = f'<p>Logo <img src="{uno.systemPathToFileUrl(path)}" width="32" height="32"><img src="{missing}"></p>'
+
+        res = FormGenerate()._process_form_content(pinned_writer_tool_context(doc, ctx), html)
+
+        assert res["status"] == "ok", res
+        [warning] = res["warnings"]
+        assert warning["code"] == "IMAGE_FILE_MISSING" and missing in warning["message"], warning
+        graphics = doc.getGraphicObjects()
+        linked = [bool(graphics.getByIndex(i).Graphic.Linked) for i in range(graphics.getCount())]
+        assert sorted(linked) == [False, True], linked
+    finally:
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
