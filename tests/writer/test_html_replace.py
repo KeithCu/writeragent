@@ -145,7 +145,7 @@ def test_replace_xtext_with_html_applies_and_reports_data_lo_attrs():
     )
     with patch(
         "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
+        side_effect=lambda cursor, prepared, **kw: imported.append(prepared) or [],
     ), patch(
         "plugin.writer.html_import_styles.apply_block_lo_styles", return_value=["font-weight"],
     ) as apply_styles:
@@ -167,7 +167,7 @@ def test_replace_xtext_with_html_preserves_tex_backslashes_and_expands_prose():
     html = r"<p>Rate $\nu$ \(\tau\) a\nb</p>"
     with patch(
         "plugin.writer.html_import.insert_html_fragment_at_cursor",
-        side_effect=lambda cursor, prepared, **kw: imported.append(prepared),
+        side_effect=lambda cursor, prepared, **kw: imported.append(prepared) or [],
     ):
         html_replace.replace_xtext_with_html(text, html, model=_undo_model())
 
@@ -457,7 +457,7 @@ def _capture_replace_xtext(html: str) -> tuple[str, list[html_ruby.ImportRubySpa
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
-        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s) or []),
         patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch("plugin.writer.html_import_styles.apply_block_lo_styles", return_value=[]),
     ):
@@ -475,7 +475,7 @@ def _capture_insert_mixed(html: str) -> tuple[str, list[html_ruby.ImportRubySpan
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
-        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import_mod, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s) or []),
         patch.object(html_import_mod, "drop_empty_paragraph_before_table"),
         patch.object(html_import_mod, "finish_html_import", side_effect=make_finish_capture(ruby_batches)),
         patch.object(html_import_mod, "place_formulas", return_value=[]),
@@ -526,11 +526,13 @@ def _fake_table(
     row_back_color: int = -1,
     cell_back_color: int = -1,
     cell_border_width: int = 0,
+    cell_borders: dict[str, tuple[int, int, int, int]] | None = None,
     is_width_relative: bool = False,
     relative_width: int = 0,
     hori_orient: int = 3,
     vert_orient: int = 2,
     header_row_count: int = 0,
+    collapsing_borders: bool = True,
 ) -> MagicMock:
     tbl = MagicMock()
     tbl.getName.return_value = name
@@ -544,40 +546,48 @@ def _fake_table(
         "SizeType": 0,
         "Height": 0,
         "IsSplitAllowed": True,
-        "HasTextChangesOnly": True,
         "TableColumnSeparators": (),
     }
     row_obj = MagicMock()
     row_obj.getPropertyValue.side_effect = lambda prop: row_props.get(prop)
     tbl.getRows.return_value.getByIndex.return_value = row_obj
-    border_line = None
-    if cell_border_width > 0:
-        border_line = MagicMock()
-        border_line.OuterLineWidth = cell_border_width
-        border_line.InnerLineWidth = 0
-    cell_props = {
-        "BackColor": cell_back_color,
-        "BackTransparent": cell_back_color == -1,
-        "TopBorder": border_line,
-        "BottomBorder": border_line,
-        "LeftBorder": border_line,
-        "RightBorder": border_line,
-        "TopBorderDistance": 0,
-        "BottomBorderDistance": 0,
-        "LeftBorderDistance": 0,
-        "RightBorderDistance": 0,
-        "VertOrient": vert_orient,
-        "WritingMode": 4,
-        "IsProtected": False,
-    }
-    cell_obj = MagicMock()
-    cell_obj.getString.return_value = ""
-    cell_obj.getType.return_value.value = cell_type
+    def _make_border(width: int) -> MagicMock:
+        ln = MagicMock()
+        ln.OuterLineWidth = width
+        ln.InnerLineWidth = 0
+        return ln
+
+    uniform_border = _make_border(cell_border_width) if cell_border_width > 0 else None
     nested_el = MagicMock()
     nested_el.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
-    cell_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([nested_el] if nested_table else [])
-    cell_obj.getPropertyValue.side_effect = lambda prop: cell_props[prop]
-    tbl.getCellByName.return_value = cell_obj
+    cells: dict[str, MagicMock] = {}
+    for cname in cell_names:
+        if cell_borders is not None:
+            top, bottom, left, right = (_make_border(w) for w in cell_borders[cname])
+        else:
+            top = bottom = left = right = uniform_border
+        cprops = {
+            "BackColor": cell_back_color,
+            "BackTransparent": cell_back_color == -1,
+            "TopBorder": top,
+            "BottomBorder": bottom,
+            "LeftBorder": left,
+            "RightBorder": right,
+            "TopBorderDistance": 0,
+            "BottomBorderDistance": 0,
+            "LeftBorderDistance": 0,
+            "RightBorderDistance": 0,
+            "VertOrient": vert_orient,
+            "WritingMode": 4,
+            "IsProtected": False,
+        }
+        cell_obj = MagicMock()
+        cell_obj.getString.return_value = ""
+        cell_obj.getType.return_value.value = cell_type
+        cell_obj.createEnumeration.side_effect = lambda: FakeUnoEnum([nested_el] if nested_table else [])
+        cell_obj.getPropertyValue.side_effect = lambda prop, p=cprops: p[prop]
+        cells[cname] = cell_obj
+    tbl.getCellByName.side_effect = cells.__getitem__
     tbl_bg = (0xFFEECC if formatted else -1) if table_back_color is None else table_back_color
     props = {
         "TableTemplateName": "",
@@ -594,7 +604,7 @@ def _fake_table(
         "LeftMargin": 0,
         "RightMargin": 0,
         "Width": 4000,
-        "CollapsingBorders": True,
+        "CollapsingBorders": collapsing_borders,
         "ShadowFormat": None,
         "KeepTogether": False,
         "Split": True,
@@ -693,8 +703,8 @@ def test_replace_xtext_table_look_refuses_mismatch_and_restores_matching() -> No
     assert set_calls["BackColor"] == 0xFFEECC
     good_tbl.setName.assert_called_with("T1")
 
-    # Per-group override: requested relative width skips Width and HoriOrient=FULL; requested
-    # TableBorder2 is restored first and imported cell borders are overlaid last; requested
+    # Per-group override: requested relative width skips Width and HoriOrient=FULL; the old
+    # TableBorder2 is restored first and requested cell borders are overlaid last; requested
     # table/cell BackColor, HoriOrient=CENTER, VertOrient!=2, and HeaderRowCount>0 stay.
     override_tbl = _fake_table(
         "Table1",
@@ -761,3 +771,77 @@ def test_pair_cell_paragraph_indices() -> None:
     assert pair(["b", "b"], ["a", "b", "b"]) == [1, 2]
     # Empty old list yields no pairings.
     assert pair(["a"], []) == []
+
+
+def test_apply_table_look_full_grid_vs_partial_borders() -> None:
+    def _last_border_width(tbl: MagicMock, cname: str, bprop: str) -> int:
+        calls = tbl.getCellByName(cname).setPropertyValue.call_args_list
+        return int([c.args[1] for c in calls if c.args[0] == bprop][-1].OuterLineWidth)
+
+    # Single-side border-bottom on every cell of a 1x2 table keeps the old 53-wide top border.
+    old_1x2 = _fake_table("T", 1, 2, ("A1", "B1"), formatted=True, cell_borders={"A1": (53, 0, 0, 0), "B1": (53, 0, 0, 0)})
+    new_1x2 = _fake_table("T", 1, 2, ("A1", "B1"), formatted=True, cell_borders={"A1": (0, 9, 0, 0), "B1": (0, 9, 0, 0)})
+    html_replace._apply_table_look(MagicMock(), new_1x2, html_replace._snapshot_table_look(old_1x2))
+    for cname in ("A1", "B1"):
+        assert _last_border_width(new_1x2, cname, "TopBorder") == 53
+        assert _last_border_width(new_1x2, cname, "BottomBorder") == 9
+
+    # Missing first-row top border is not a full grid even when left, right, and bottom are visible.
+    old_notop = _fake_table("T", 1, 2, ("A1", "B1"), formatted=True, cell_borders={"A1": (53, 0, 0, 0), "B1": (53, 0, 0, 0)})
+    new_notop = _fake_table("T", 1, 2, ("A1", "B1"), formatted=True, cell_borders={"A1": (0, 9, 9, 9), "B1": (9, 9, 2, 9)})
+    html_replace._apply_table_look(MagicMock(), new_notop, html_replace._snapshot_table_look(old_notop))
+    assert _last_border_width(new_notop, "A1", "TopBorder") == 53
+
+    # Full 2x2 border='1' grid (lower-row TopBorder=0) replaces every side, including empty lower tops.
+    grid_cells = ("A1", "B1", "A2", "B2")
+    old_2x2 = _fake_table("T", 2, 2, grid_cells, formatted=True, cell_borders={c: (53, 53, 53, 53) for c in grid_cells})
+    new_2x2 = _fake_table(
+        "T",
+        2,
+        2,
+        grid_cells,
+        formatted=True,
+        cell_borders={"A1": (9, 2, 9, 9), "B1": (9, 2, 2, 9), "A2": (0, 9, 9, 9), "B2": (0, 9, 2, 9)},
+    )
+    html_replace._apply_table_look(MagicMock(), new_2x2, html_replace._snapshot_table_look(old_2x2))
+    assert _last_border_width(new_2x2, "A2", "TopBorder") == 0
+    assert _last_border_width(new_2x2, "B2", "TopBorder") == 0
+    assert _last_border_width(new_2x2, "A1", "TopBorder") == 9
+
+    # Unmerged 2x2 partial edit clears the opposing neighbour side on redrawn inner edges only.
+    old_part = _fake_table("T", 2, 2, grid_cells, formatted=True, cell_borders={c: (53, 53, 53, 53) for c in grid_cells})
+    new_part = _fake_table("T", 2, 2, grid_cells, formatted=True, cell_borders={c: (0, 2, 0, 0) for c in grid_cells})
+    html_replace._apply_table_look(MagicMock(), new_part, html_replace._snapshot_table_look(old_part))
+    assert _last_border_width(new_part, "A2", "TopBorder") == 0
+    assert _last_border_width(new_part, "B2", "TopBorder") == 0
+    assert _last_border_width(new_part, "A1", "TopBorder") == 53
+    assert _last_border_width(new_part, "A1", "LeftBorder") == 53
+
+    # Merged table (rowspan on A1: A1, B1, B2, A3, B3 in 3x2) skips the neighbour-edge pass.
+    merged_cells = ("A1", "B1", "B2", "A3", "B3")
+    old_merged = _fake_table("T", 3, 2, merged_cells, formatted=True, cell_borders={c: (53, 0, 0, 0) for c in merged_cells})
+    new_merged = _fake_table(
+        "T",
+        3,
+        2,
+        merged_cells,
+        formatted=True,
+        cell_borders={
+            "A1": (0, 0, 0, 0),
+            "B1": (0, 2, 0, 0),
+            "B2": (0, 2, 0, 0),
+            "A3": (0, 2, 0, 0),
+            "B3": (0, 2, 0, 0),
+        },
+    )
+    html_replace._apply_table_look(MagicMock(), new_merged, html_replace._snapshot_table_look(old_merged))
+    assert _last_border_width(new_merged, "A3", "TopBorder") == 53
+    assert _last_border_width(new_merged, "B3", "TopBorder") == 53
+
+    # Separate borders: each cell draws its own line, so the neighbour's old line stays.
+    col_cells = ("A1", "A2")
+    old_sep = _fake_table("T", 2, 1, col_cells, formatted=True, collapsing_borders=False, cell_borders={"A1": (0, 0, 0, 0), "A2": (53, 0, 0, 0)})
+    new_sep = _fake_table("T", 2, 1, col_cells, formatted=True, cell_borders={"A1": (0, 2, 0, 0), "A2": (0, 0, 0, 0)})
+    html_replace._apply_table_look(MagicMock(), new_sep, html_replace._snapshot_table_look(old_sep))
+    assert _last_border_width(new_sep, "A1", "BottomBorder") == 2
+    assert _last_border_width(new_sep, "A2", "TopBorder") == 53

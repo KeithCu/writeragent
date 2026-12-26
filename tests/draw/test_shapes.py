@@ -1129,6 +1129,41 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
         assert invoked == []
 
 
+def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
+    def _prop_obj(props: set[str], *, text_box: bool = False) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        obj.getPropertyValue.side_effect = lambda name: text_box if name == "TextBox" else None
+        return obj
+
+    shape = _prop_obj({"CharColor", "CharColorTheme"})
+    cursor = _prop_obj({"CharColor", "CharColorTheme"})
+    shape.getString.return_value = "Hello"
+    shape.createTextCursor.return_value = cursor
+
+    assert _apply_shape_properties(shape, {"text_color": "#0000FF"}) == []
+    shape.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    shape.setPropertyValue.assert_any_call("CharColorTheme", -1)
+    cursor.gotoStart.assert_called_once_with(False)
+    cursor.gotoEnd.assert_called_once_with(True)
+    cursor.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    cursor.setPropertyValue.assert_any_call("CharColorTheme", -1)
+
+    # Empty shape: do not create a text cursor (preserves IsEmptyPresObj).
+    empty_shape = _prop_obj({"CharColor", "CharColorTheme"})
+    empty_shape.getString.return_value = ""
+    assert _apply_shape_properties(empty_shape, {"text_color": "#0000FF"}) == []
+    empty_shape.createTextCursor.assert_not_called()
+
+    # Writer attached text box (TextBox=True): skip the run pass.
+    textbox_shape = _prop_obj({"CharColor", "CharColorTheme"}, text_box=True)
+    textbox_shape.getString.return_value = "Hello"
+    assert _apply_shape_properties(textbox_shape, {"text_color": "#0000FF"}) == []
+    textbox_shape.createTextCursor.assert_not_called()
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")
@@ -2865,3 +2900,40 @@ def test_upsert_create_records_undo_only_for_draw_documents(service, expect_acti
         assert shape.getPropertyValue("ZOrder") == 2
     else:
         um.addUndoAction.assert_not_called()
+
+
+def test_resync_writer_connectors_for_only_syncs_attached_connectors():
+    from plugin.draw.shapes import _resync_writer_connectors_for
+    from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+
+    moved, other, third = MagicMock(), MagicMock(), MagicMock()
+    moved.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    other.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    third.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+
+    attached_conn = MagicMock()
+    attached_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    attached_conn.getPropertyValue.side_effect = lambda p: moved if p == "StartShape" else other
+
+    unrelated_conn = MagicMock()
+    unrelated_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    unrelated_conn.getPropertyValue.side_effect = lambda p: other if p == "StartShape" else third
+
+    items = [moved, other, third, attached_conn, unrelated_conn]
+    page = MagicMock()
+    page.getCount.return_value = len(items)
+    page.getByIndex.side_effect = lambda i: items[i]
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == TEXT_DOCUMENT_SERVICE
+    doc.hasControllersLocked.return_value = False
+
+    with (
+        patch("plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b),
+        patch("plugin.draw.shapes._flush_writer_layout") as mock_flush,
+        patch("plugin.draw.shapes._sync_writer_connector") as mock_sync,
+    ):
+        _resync_writer_connectors_for(doc, page, [moved])
+
+    mock_flush.assert_called_once_with(doc)
+    mock_sync.assert_called_once_with(doc, attached_conn, flush=False)

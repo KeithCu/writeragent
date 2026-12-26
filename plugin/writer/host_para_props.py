@@ -414,6 +414,7 @@ def raise_if_direct_breaks_lost(
     elems = list(new_elems) if isinstance(new_elems, Sequence) else list(new_elems())
     same_count = len(elems) == len(hosts)
     lost_labels: list[str] = []
+    dropped_break = False
     for idx, wanted in expected:
         if same_count:
             target = elems[idx]
@@ -428,9 +429,10 @@ def raise_if_direct_breaks_lost(
         for kind_tag, val, off in wanted:
             if (kind_tag, val, off) not in actual:
                 lost_labels.append(direct_break_label(kind_tag, val))
+                dropped_break = dropped_break or target is None
     if lost_labels:
         subject = ", ".join(dict.fromkeys(lost_labels))
         raise ToolExecutionError(
-            object_lock_message(subject, code=code, full_document=full_document),
+            object_lock_message(subject, code=code, full_document=full_document, dropped_break=dropped_break),
             code=code,
         )

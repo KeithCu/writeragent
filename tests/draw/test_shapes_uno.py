@@ -9,10 +9,13 @@ import re
 import shutil
 import tempfile
 from unittest.mock import patch
+import zipfile
 
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
@@ -20,6 +23,8 @@ from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
     AlignShapes,
+    ConnectShapes,
+    CreateDiagram,
     DeleteShape,
     DeleteShapesMany,
     DistributeShapes,
@@ -37,7 +42,7 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
-from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
+from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -1372,8 +1377,14 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     prep = prepare_tool_call(connect, tctx, "shape_connect", {"start": 0, "end": 1, "line_end": "arrow"})
     assert prep.error is None, prep.error
     assert not prep.ignored, prep.ignored
+    titles_before = undo_titles(doc)
+    assert titles_before is not None
     res_conn = connect.execute(tctx, **prep.kwargs)
     assert res_conn.get("status") == "ok", f"connect shapes: {res_conn!r}"
+    titles_after = undo_titles(doc)
+    assert titles_after is not None
+    new_titles = titles_after[: len(titles_after) - len(titles_before)]
+    assert "WriterAgent: Shape" not in new_titles, new_titles
 
     conn_shape = settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"
@@ -3313,3 +3324,1069 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
         finally:
             close_draw_family_doc(reloaded)
             settle_after_draw_family_close()
+
+
+def _write_theme_text_pptx(path: str) -> None:
+    """Minimal .pptx with a text box named 'Box' whose run uses <a:schemeClr val='accent2'/>."""
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+            '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+            '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+            "</Types>"
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/presentation.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+            '<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>'
+            '<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/><p:notesSz cx="6858000" cy="9144000"/>'
+            "</p:presentation>"
+        ),
+        "ppt/_rels/presentation.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>'
+            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slides/slide1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            "<p:cSld><p:spTree>"
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            "<p:sp>"
+            '<p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+            '<p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="3657600" cy="914400"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+            "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>"
+            '<a:rPr lang="en-US" sz="2400"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:rPr>'
+            "<a:t>Accent Text</a:t></a:r></a:p></p:txBody>"
+            "</p:sp></p:spTree></p:cSld></p:sld>"
+        ),
+        "ppt/slides/_rels/slide1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slideLayouts/slideLayout1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">'
+            '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+            "</p:sldLayout>"
+        ),
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/slideMasters/slideMaster1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+            '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2"'
+            ' accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+            '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+            "</p:sldMaster>"
+        ),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "ppt/theme/theme1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">'
+            '<a:themeElements><a:clrScheme name="Office">'
+            '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+            '<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+            '<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+            '<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>'
+            '<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>'
+            '<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>'
+            "</a:clrScheme>"
+            '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont>'
+            '<a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+            '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+            '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+            "</a:themeElements></a:theme>"
+        ),
+    }
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in files.items():
+            zf.writestr(name, body)
+
+
+@native_test
+def test_shape_text_color_clears_theme_pptx_roundtrip_uno(ctx):
+    """Editing text_color on a .pptx shape clears schemeClr in saved slide XML and survives reload."""
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_path = os.path.join(tmpdir, "themed_text.pptx")
+        out_path = os.path.join(tmpdir, "saved_text.pptx")
+        _write_theme_text_pptx(src_path)
+        doc = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(src_path),
+            "_blank",
+            0,
+            (PropertyValue(Name="Hidden", Value=True),),
+        )
+        try:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+            res = UpsertShape().execute(tctx, action="edit", page=0, name="Box", text_color="#0000FF")
+            assert res.get("status") == "ok", res
+
+            out_url = uno.systemPathToFileUrl(out_path)
+            doc.storeToURL(
+                out_url,
+                (PropertyValue(Name="FilterName", Value="Impress MS PowerPoint 2007 XML"),),
+            )
+            with zipfile.ZipFile(out_path) as zf:
+                slide_xml = zf.read("ppt/slides/slide1.xml").decode("utf-8")
+            assert "0000FF" in slide_xml.upper(), slide_xml
+            assert 'sz="2400"' in slide_xml, slide_xml
+            assert "schemeClr" not in slide_xml, slide_xml
+            assert "accent2" not in slide_xml, slide_xml
+
+            reloaded = desktop.loadComponentFromURL(
+                out_url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),)
+            )
+            try:
+                rshape = reloaded.getDrawPages().getByIndex(0).getByIndex(0)
+                rcur = rshape.getText().createTextCursor()
+                rcur.gotoStart(False)
+                rcur.gotoEnd(True)
+                assert rcur.getPropertyValue("CharColor") == 0x0000FF
+                assert rcur.getPropertyValue("CharColorTheme") == -1
+            finally:
+                rcur = rshape = None
+                close_draw_family_doc(reloaded)
+                reloaded = None
+                settle_after_draw_family_close()
+        finally:
+            tctx = None
+            close_draw_family_doc(doc)
+            doc = None
+            settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
+    """Editing text_color on a Writer TextBox=True shape leaves runs untouched and records no redlines."""
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    doc.getDrawPage().add(shape)
+    shape.Name = "Box"
+    shape.setPropertyValue("TextBox", True)
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    doc.setPropertyValue("RecordChanges", True)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Box", text_color="#0000FF")
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            runs.append((por.getString(), por.getPropertyValue("CharColor")))
+    assert ("red", 0xFF0000) in runs, runs
+    assert ("green", 0x00FF00) in runs, runs
+    assert doc.getRedlines().getCount() == 0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_character_properties_apply_to_existing_runs_uno(ctx, doc):
+    """Editing character properties on an Impress shape changes runs that carry their own formatting."""
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    page.add(shape)
+    shape.setSize(Size(6000, 2000))
+    shape.Name = "TwoColorBox"
+    text = shape.getText()
+    text.setString("red green")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, True)
+    cur.setPropertyValue("CharColor", 0xFF0000)
+    cur.setPropertyValue("CharHeight", 24.0)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cur.setPropertyValue("CharFontName", "Courier New")
+    cur.collapseToEnd()
+    cur.goRight(1, False)
+    cur.goRight(5, True)
+    cur.setPropertyValue("CharColor", 0x00FF00)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    res = UpsertShape().execute(
+        tctx,
+        action="edit",
+        page=0,
+        name="TwoColorBox",
+        text_color="#0000FF",
+        font_size=40,
+        bold=False,
+        italic=True,
+        font_name="Liberation Serif",
+    )
+    assert res.get("status") == "ok", res
+
+    runs = []
+    para_enum = text.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        por_enum = para.createEnumeration()
+        while enum_has_more(por_enum):
+            por = por_enum.nextElement()
+            if por.getString():
+                props = ("CharColor", "CharHeight", "CharWeight", "CharFontName", "CharPosture")
+                runs.append((por.getString(), *(por.getPropertyValue(p) for p in props)))
+    assert runs, "expected text runs in shape"
+    expected = (0x0000FF, 40.0, 100.0, "Liberation Serif", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    assert all(run[1:] == expected for run in runs), runs
+
+
+def _roundtrip_writer(ctx, doc, suffix, filter_name):
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    url = uno.systemPathToFileUrl(path)
+    doc.storeToURL(url, (PropertyValue(Name="FilterName", Value=filter_name),))
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+    ctrl = reloaded.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+    return reloaded, path
+
+
+def _writer_frame_rects_by_name(doc):
+    ctrl = doc.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+    dp = doc.getDrawPage()
+    out = {}
+    for i in range(dp.getCount()):
+        s = dp.getByIndex(i)
+        fr = s.getPropertyValue("FrameRect")
+        out[str(s.getName())] = (int(fr.X), int(fr.Y), int(fr.Width), int(fr.Height))
+    return out
+
+
+def _assert_horizontal_connector_touches(rects, conn_name, left_name, right_name, *, label, tol=50):
+    cx, cy, cw, ch = rects[conn_name]
+    lx, ly, lw, lh = rects[left_name]
+    rx, ry, _rw, rh = rects[right_name]
+    left_right = lx + lw
+    left_mid_y = ly + lh // 2
+    right_mid_y = ry + rh // 2
+    exp_top = min(left_mid_y, right_mid_y)
+    exp_bottom = max(left_mid_y, right_mid_y)
+    assert abs(cx - left_right) <= tol, f"{label}: {conn_name} left={cx} != {left_name} right={left_right} ({rects})"
+    assert abs((cx + cw) - rx) <= tol, f"{label}: {conn_name} right={cx + cw} != {right_name} left={rx} ({rects})"
+    assert abs(cy - exp_top) <= tol, f"{label}: {conn_name} top={cy} != expected {exp_top} ({rects})"
+    assert abs((cy + ch) - exp_bottom) <= tol, f"{label}: {conn_name} bottom={cy + ch} != expected {exp_bottom} ({rects})"
+
+
+def _assert_vertical_connector_touches(rects, conn_name, top_name, bottom_name, *, label, tol=50):
+    cx, cy, cw, ch = rects[conn_name]
+    tx, ty, tw, th = rects[top_name]
+    bx, by, bw, _bh = rects[bottom_name]
+    top_bottom = ty + th
+    top_mid_x = tx + tw // 2
+    bot_mid_x = bx + bw // 2
+    exp_left = min(top_mid_x, bot_mid_x)
+    exp_right = max(top_mid_x, bot_mid_x)
+    assert abs(cy - top_bottom) <= tol, f"{label}: {conn_name} top={cy} != {top_name} bottom={top_bottom} ({rects})"
+    assert abs((cy + ch) - by) <= tol, f"{label}: {conn_name} bottom={cy + ch} != {bottom_name} top={by} ({rects})"
+    assert abs(cx - exp_left) <= tol, f"{label}: {conn_name} left={cx} != expected {exp_left} ({rects})"
+    assert abs((cx + cw) - exp_right) <= tol, f"{label}: {conn_name} right={cx + cw} != expected {exp_right} ({rects})"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_connector_geometry_and_roundtrip_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    # Case 1: Box1 -> Oval (right and slightly below), default STANDARD connector.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="Box1", x=1000, y=9000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="ellipse", name="Oval", x=6000, y=9500, width=3000, height=1500)["status"] == "ok"
+    conn1 = connect.execute(tctx, start="Box1", end="Oval", line_end="arrow")
+    assert conn1["status"] == "ok", conn1
+    c1_name = conn1["name"]
+
+    # Case 2: End shape above and left of start shape (OvalAboveLeft <- BoxBelowRight).
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="BoxBelowRight", x=6000, y=4000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="ellipse", name="OvalAboveLeft", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    conn2 = connect.execute(tctx, start="BoxBelowRight", end="OvalAboveLeft", line_end="arrow")
+    assert conn2["status"] == "ok", conn2
+    c2_name = conn2["name"]
+
+    # Case 3: Straight (LINE) and curved (CURVE) connectors on Writer.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="L1", x=1000, y=13000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="L2", x=6000, y=13500, width=3000, height=1500)["status"] == "ok"
+    conn_line = connect.execute(tctx, start="L1", end="L2", line_end="arrow")
+    assert conn_line["status"] == "ok", conn_line
+    conn_curve = connect.execute(tctx, start="L1", end="L2", line_end="arrow")
+    assert conn_curve["status"] == "ok", conn_curve
+    dp = doc.getDrawPage()
+    dp.getByIndex(conn_line["index"]).setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "LINE"))
+    dp.getByIndex(conn_curve["index"]).setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "CURVE"))
+    # Trigger resync via a real edit so both EdgeKinds sync before roundtrip.
+    assert upsert.execute(tctx, action="edit", name="L2", x=6500, y=14000)["status"] == "ok"
+
+    def _check_all(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_horizontal_connector_touches(rects, c1_name, "Box1", "Oval", label=f"{tag} Box1->Oval")
+        _assert_horizontal_connector_touches(rects, c2_name, "OvalAboveLeft", "BoxBelowRight", label=f"{tag} above+left")
+        _assert_horizontal_connector_touches(rects, conn_line["name"], "L1", "L2", label=f"{tag} LINE")
+        _assert_horizontal_connector_touches(rects, conn_curve["name"], "L1", "L2", label=f"{tag} CURVE")
+
+    _check_all(doc, "LIVE")
+
+    for tag, suffix, filt in (("ODT", ".odt", "writer8"), ("DOCX", ".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, suffix, filt)
+        try:
+            _check_all(reloaded, tag)
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_diagram_connectors_roundtrip_uno(ctx, doc):
+    from plugin.draw.shapes import CreateDiagram
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    out = CreateDiagram().execute(
+        tctx,
+        layout="horizontal_flow",
+        nodes=[
+            {"id": "a", "text": "Step 1"},
+            {"id": "b", "text": "Step 2"},
+            {"id": "c", "text": "Step 3"},
+        ],
+        connections=[
+            {"from": "a", "to": "b", "line_end": "arrow"},
+            {"from": "b", "to": "c", "line_end": "arrow"},
+        ],
+    )
+    assert out["status"] == "ok", out
+    node_names = [n["name"] for n in out["nodes"]]
+    dp = doc.getDrawPage()
+    conn_names = [str(dp.getByIndex(c["index"]).getName()) for c in out["connections"]]
+
+    def _check_diagram(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_horizontal_connector_touches(rects, conn_names[0], node_names[0], node_names[1], label=f"{tag} a->b")
+        _assert_horizontal_connector_touches(rects, conn_names[1], node_names[1], node_names[2], label=f"{tag} b->c")
+
+    _check_diagram(doc, "LIVE")
+
+    for tag, suffix, filt in (("ODT", ".odt", "writer8"), ("DOCX", ".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, suffix, filt)
+        try:
+            _check_diagram(reloaded, tag)
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_move_connected_shape_updates_docx_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=5000, y=6000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="C", x=11000, y=5500, width=2000, height=1500)["status"] == "ok"
+    c1 = connect.execute(tctx, start="A", end="B", line_end="arrow")
+    c2 = connect.execute(tctx, start="B", end="C", line_end="arrow")
+    assert c1["status"] == "ok" and c2["status"] == "ok"
+
+    # Move B with shape_upsert and verify the .docx reflects the updated connector bounds.
+    assert upsert.execute(tctx, action="edit", name="B", x=7000, y=7000)["status"] == "ok"
+    reloaded1, path1 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects1 = _writer_frame_rects_by_name(reloaded1)
+        _assert_horizontal_connector_touches(rects1, c1["name"], "A", "B", label="DOCX after shape_upsert")
+        _assert_horizontal_connector_touches(rects1, c2["name"], "B", "C", label="DOCX after shape_upsert")
+    finally:
+        TestingFactory.close_doc(reloaded1)
+        if os.path.exists(path1):
+            os.unlink(path1)
+
+    # Align and distribute A, B, C and verify the .docx reflects those moves too.
+    assert AlignShapes().execute(tctx, indices=["A", "B", "C"], alignment="top")["status"] == "ok"
+    assert DistributeShapes().execute(tctx, indices=["A", "B", "C"], axis="horizontal")["status"] == "ok"
+    reloaded2, path2 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects2 = _writer_frame_rects_by_name(reloaded2)
+        _assert_horizontal_connector_touches(rects2, c1["name"], "A", "B", label="DOCX after align+distribute")
+        _assert_horizontal_connector_touches(rects2, c2["name"], "B", "C", label="DOCX after align+distribute")
+    finally:
+        TestingFactory.close_doc(reloaded2)
+        if os.path.exists(path2):
+            os.unlink(path2)
+
+    # Partial failure in shape_upsert_many: earlier edit remains and its connector still updates in .docx.
+    batch_res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "edit", "name": "B", "x": 6500, "y": 8000},
+            {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+        ],
+    )
+    assert batch_res["status"] == "error", batch_res
+    reloaded3, path3 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects3 = _writer_frame_rects_by_name(reloaded3)
+        _assert_horizontal_connector_touches(rects3, c1["name"], "A", "B", label="DOCX after partial shape_upsert_many")
+        _assert_horizontal_connector_touches(rects3, c2["name"], "B", "C", label="DOCX after partial shape_upsert_many")
+    finally:
+        TestingFactory.close_doc(reloaded3)
+        if os.path.exists(path3):
+            os.unlink(path3)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes, CreateDiagram
+
+    # Add a second page so user-anchored page-2 shapes can be tested in the same document.
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    text.insertString(cur, "Page 2", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    # Stacked pair: vertical exit is right live and after .odt (LibreOffice's .docx export turns vertical exits sideways).
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackTop", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1000, y=5500, width=3000, height=1500)["status"] == "ok"
+    stack_conn = connect.execute(tctx, start="StackTop", end="StackBot", line_end="arrow")
+    assert stack_conn["status"] == "ok", stack_conn
+
+    # Vertical-flow diagram: live and .odt touch both shapes.
+    vdiag = CreateDiagram().execute(
+        tctx,
+        layout="vertical_flow",
+        nodes=[
+            {"id": "v1", "text": "V1"},
+            {"id": "v2", "text": "V2"},
+            {"id": "v3", "text": "V3"},
+        ],
+        connections=[
+            {"from": "v1", "to": "v2", "line_end": "arrow"},
+            {"from": "v2", "to": "v3", "line_end": "arrow"},
+        ],
+    )
+    assert vdiag["status"] == "ok", vdiag
+    v_nodes = [n["name"] for n in vdiag["nodes"]]
+    dp = doc.getDrawPage()
+    v_conns = [str(dp.getByIndex(c["index"]).getName()) for c in vdiag["connections"]]
+
+    # Page-2 shapes: connector inherits AnchorPageNo == 2 from its start shape.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Left", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Right", x=7000, y=1500, width=3000, height=1500)["status"] == "ok"
+    by_name = {str(dp.getByIndex(i).getName()): dp.getByIndex(i) for i in range(dp.getCount())}
+    by_name["P2Left"].setPropertyValue("AnchorPageNo", 2)
+    by_name["P2Right"].setPropertyValue("AnchorPageNo", 2)
+    p2_conn = connect.execute(tctx, start="P2Left", end="P2Right", line_end="arrow")
+    assert p2_conn["status"] == "ok", p2_conn
+    p2_conn_shape = dp.getByIndex(p2_conn["index"])
+    assert p2_conn_shape.getPropertyValue("AnchorPageNo") == 2
+
+    def _check_live_and_odt(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_vertical_connector_touches(rects, stack_conn["name"], "StackTop", "StackBot", label=f"{tag} stacked")
+        _assert_vertical_connector_touches(rects, v_conns[0], v_nodes[0], v_nodes[1], label=f"{tag} vflow v1->v2")
+        _assert_vertical_connector_touches(rects, v_conns[1], v_nodes[1], v_nodes[2], label=f"{tag} vflow v2->v3")
+        _assert_horizontal_connector_touches(rects, p2_conn["name"], "P2Left", "P2Right", label=f"{tag} page2")
+
+    _check_live_and_odt(doc, "LIVE")
+
+    odt_doc, odt_path = _roundtrip_writer(ctx, doc, ".odt", "writer8")
+    try:
+        _check_live_and_odt(odt_doc, "ODT")
+    finally:
+        TestingFactory.close_doc(odt_doc)
+        if os.path.exists(odt_path):
+            os.unlink(odt_path)
+
+    docx_doc, docx_path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects_docx = _writer_frame_rects_by_name(docx_doc)
+        _assert_horizontal_connector_touches(rects_docx, p2_conn["name"], "P2Left", "P2Right", label="DOCX page2")
+    finally:
+        TestingFactory.close_doc(docx_doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+def _setup_writer_grouped_connector(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G1", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G2", x=1000, y=9000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="T", x=9000, y=5500, width=2000, height=1500)["status"] == "ok"
+    grp = GroupShapes().execute(tctx, indices=["G1", "G2"], name="Grp")
+    assert grp["status"] == "ok", grp
+    conn = ConnectShapes().execute(tctx, start="G1", end="T", line_end="arrow")
+    assert conn["status"] == "ok", conn
+    return tctx, conn["name"]
+
+
+def _assert_docx_rect_matches_live(ctx, doc, name, *, tol=50):
+    live = _writer_frame_rects_by_name(doc)[name]
+    reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        docx = _writer_frame_rects_by_name(reloaded)[name]
+    finally:
+        TestingFactory.close_doc(reloaded)
+        if os.path.exists(path):
+            os.unlink(path)
+    for axis, live_v, docx_v in zip(("X", "Y", "Width", "Height"), live, docx):
+        assert abs(docx_v - live_v) <= tol, f"{name} {axis}: docx={docx} live={live}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_edit_grouped_child_resyncs_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[{"action": "edit", "name": "G1", "x": 4500, "y": 8500}],
+    )
+    assert res["status"] == "ok", res
+    edited_index = res["shapes"][0]["index"]
+    assert isinstance(edited_index, str) and "." in edited_index, res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_move_group_resyncs_member_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShape().execute(tctx, action="edit", name="Grp", x=4500, y=8500)
+    assert res["status"] == "ok", res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_docx_roundtrip_matches_live_uno(ctx, doc):
+    _setup_writer_grouped_connector(ctx, doc)
+    _assert_docx_rect_matches_live(ctx, doc, "Grp")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_diagram_sync_error_rolls_back_shapes_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = CreateDiagram().execute_safe(
+            tctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b", "line_end": "arrow"}],
+        )
+    assert res["status"] == "error", res
+    assert doc.getDrawPage().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_sync_error_preserves_item_failure_details_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=5000, y=5500, width=2000, height=1500)["status"] == "ok"
+    conn = ConnectShapes().execute(tctx, start="A", end="B", line_end="arrow")
+    assert conn["status"] == "ok", conn
+
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = UpsertShapesMany().execute_safe(
+            tctx,
+            shapes=[
+                {"action": "edit", "name": "B", "x": 6500, "y": 7000},
+                {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+            ],
+        )
+    assert res["status"] == "error", res
+    assert res["details"]["item"] == 1, res
+    assert res["details"]["applied_edits"] == ["B"], res
+
+
+def _make_three_page_header_doc(doc, *, footer: bool = False):
+    """Turn *doc* into a 3-page Writer doc with HeaderIsOn (and optional FooterIsOn)."""
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1 body", False)
+    for page_no in (2, 3):
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("BreakType", PAGE_BEFORE)
+        text.insertString(cur, f"Page {page_no} body", False)
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    if footer:
+        style.setPropertyValue("FooterIsOn", True)
+    return style
+
+
+def _flush_pages(doc):
+    ctrl = doc.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+
+
+def _named_draw_shapes(doc, name):
+    _flush_pages(doc)
+    dp = doc.getDrawPage()
+    return [(i, dp.getByIndex(i)) for i in range(dp.getCount()) if dp.getByIndex(i).Name == name]
+
+
+def _assert_all_copies_size(doc, name, expected_w, expected_h, *, tol=25, expected_count=3, label=""):
+    matches = _named_draw_shapes(doc, name)
+    assert len(matches) == expected_count, f"{label}: expected {expected_count} copies of {name!r}, got {len(matches)}"
+    for idx, shp in matches:
+        sz = shp.getSize()
+        assert abs(int(sz.Width) - expected_w) <= tol and abs(int(sz.Height) - expected_h) <= tol, (
+            f"{label}: {name!r}[{idx}] size={sz.Width}x{sz.Height}, expected ~{expected_w}x{expected_h}"
+        )
+
+
+def _assert_roundtrip_state(ctx, doc, check_fn, *, label=""):
+    for ext, filt in ((".odt", "writer8"), (".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, ext, filt)
+        try:
+            check_fn(reloaded, f"{label} {ext}")
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+def _make_header_line_and_textbox(doc, *, with_word_box: bool = False):
+    style = _make_three_page_header_doc(doc, footer=with_word_box)
+    ht = style.getPropertyValue("HeaderText")
+
+    line = doc.createInstance("com.sun.star.drawing.LineShape")
+    line.setSize(Size(8000, 10))
+    line.Name = "HL"
+    ht.insertTextContent(ht.getStart(), line, False)
+
+    tbox = doc.createInstance("com.sun.star.drawing.TextShape")
+    tbox.setSize(Size(4000, 1000))
+    tbox.Name = "HT"
+    tbox.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), tbox, False)
+    tbox.setString("Header Text")
+
+    if with_word_box:
+        ft = style.getPropertyValue("FooterText")
+        ftbox = doc.createInstance("com.sun.star.drawing.CustomShape")
+        ftbox.setSize(Size(4000, 1000))
+        ftbox.Name = "FT"
+        ftbox.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        ft.insertTextContent(ft.getStart(), ftbox, False)
+        ftbox.setPropertyValue("TextBox", True)
+        ftbox.getPropertyValue("TextBoxContent").setString("Footer Box")
+
+    _flush_pages(doc)
+    return style
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_header_line_and_textbox_edit_and_delete_uno(ctx, doc):
+    """3-page header line & text box: edit size/points/text & delete via first index, last index, and name."""
+    _make_header_line_and_textbox(doc, with_word_box=True)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    delete = DeleteShape()
+    um = doc.getUndoManager()
+
+    def _ref_kwargs(name, mode):
+        slots = [i for i, _s in _named_draw_shapes(doc, name)]
+        assert len(slots) == 3, f"{name}: expected 3 page copies, got {slots}"
+        if mode == "first":
+            return {"index": slots[0]}, slots[-1]
+        if mode == "last":
+            return {"index": slots[-1]}, slots[-1]
+        return {"name": name}, slots[-1]
+
+    # 1. Line edit size (width) by first index, last index, and name (exact crash repro on index=0).
+    for mode, target_w in (("last", 5000), ("first", 4000), ("name", 3500)):
+        ref, master_idx = _ref_kwargs("HL", mode)
+        res = upsert.execute(tctx, action="edit", **ref, width=target_w)
+        assert res["status"] == "ok", f"HL width {mode}: {res}"
+        assert res["index"] == master_idx, f"HL width {mode}: {res}"
+        _assert_all_copies_size(doc, "HL", target_w, 10, label=f"HL width live {mode}")
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx, doc, lambda d, lbl, w=target_w: _assert_all_copies_size(d, "HL", w, 10, label=lbl), label="HL width"
+            )
+
+    # 2. Line edit points by last index, first index, and name.
+    for mode, pts, exp_w, exp_h in (
+        ("last", [[0, 0], [3200, 400]], 3200, 400),
+        ("first", [[0, 0], [2800, 600]], 2800, 600),
+        ("name", [[0, 0], [2400, 500]], 2400, 500),
+    ):
+        ref, master_idx = _ref_kwargs("HL", mode)
+        res = upsert.execute(tctx, action="edit", **ref, points=pts)
+        assert res["status"] == "ok", f"HL points {mode}: {res}"
+        assert res["index"] == master_idx, f"HL points {mode}: {res}"
+        _assert_all_copies_size(doc, "HL", exp_w, exp_h, label=f"HL points live {mode}")
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx, doc, lambda d, lbl, w=exp_w, h=exp_h: _assert_all_copies_size(d, "HL", w, h, label=lbl), label="HL points"
+            )
+
+    # 3. Header TextShape: edit size and text by last index, first index, and name.
+    for mode, new_w, new_h, new_text in (
+        ("last", 5200, 1200, "Last Header"),
+        ("first", 4800, 1100, "First Header"),
+        ("name", 4400, 900, "Named Header"),
+    ):
+        ref, master_idx = _ref_kwargs("HT", mode)
+        res = upsert.execute(tctx, action="edit", **ref, width=new_w, height=new_h, text=new_text)
+        assert res["status"] == "ok", f"HT edit {mode}: {res}"
+        assert res["index"] == master_idx, f"HT edit {mode}: {res}"
+        _assert_all_copies_size(doc, "HT", new_w, new_h, label=f"HT edit live {mode}")
+        assert _named_draw_shapes(doc, "HT")[-1][1].getString() == new_text
+        if mode == "first":
+            def _check_ht(d, lbl, w=new_w, h=new_h, txt=new_text):
+                _assert_all_copies_size(d, "HT", w, h, label=lbl)
+                assert _named_draw_shapes(d, "HT")[-1][1].getString() == txt, lbl
+
+            _assert_roundtrip_state(ctx, doc, _check_ht, label="HT edit")
+
+    # 4. Footer Word text box (CustomShape with TextBox=True): edit text by last, first, and name + Undo parity.
+    for mode, new_text in (("last", "Footer Last"), ("first", "Footer First"), ("name", "Footer Named")):
+        before_text = _named_draw_shapes(doc, "FT")[-1][1].getString()
+        ref, master_idx = _ref_kwargs("FT", mode)
+        res = upsert.execute(tctx, action="edit", **ref, text=new_text)
+        assert res["status"] == "ok", f"FT text {mode}: {res}"
+        assert res["index"] == master_idx, f"FT text {mode}: {res}"
+        assert _named_draw_shapes(doc, "FT")[-1][1].getString() == new_text
+        if mode == "first":
+            _assert_roundtrip_state(
+                ctx,
+                doc,
+                lambda d, lbl, txt=new_text: _assert_named_master_text(d, "FT", txt, lbl),
+                label="FT text",
+            )
+        # One Undo reverts the Word text box text edit to its prior state for every lookup mode.
+        um.undo()
+        _flush_pages(doc)
+        assert _named_draw_shapes(doc, "FT")[-1][1].getString() == before_text, f"FT undo {mode}"
+
+    # 5. Delete header line, header TextShape, and footer Word text box by first, last, and name + Undo + roundtrip.
+    for shape_name in ("HL", "HT", "FT"):
+        for mode in ("last", "first", "name"):
+            ref, _master_idx = _ref_kwargs(shape_name, mode)
+            res = delete.execute(tctx, **ref)
+            assert res["status"] == "ok", f"delete {shape_name} {mode}: {res}"
+            assert _named_draw_shapes(doc, shape_name) == [], f"delete {shape_name} {mode} left copies"
+            if mode == "first":
+                _assert_roundtrip_state(
+                    ctx,
+                    doc,
+                    lambda d, lbl, n=shape_name: _assert_named_absent(d, n, lbl),
+                    label=f"delete {shape_name}",
+                )
+            um.undo()
+            _flush_pages(doc)
+            assert len(_named_draw_shapes(doc, shape_name)) == 3, f"undo delete {shape_name} {mode}"
+
+
+def _assert_named_master_text(doc, name, expected, label):
+    matches = _named_draw_shapes(doc, name)
+    assert len(matches) == 3, f"{label}: expected 3 copies of {name!r}, got {len(matches)}"
+    assert matches[-1][1].getString() == expected, f"{label}: {name!r} text={matches[-1][1].getString()!r}"
+
+
+def _assert_named_absent(doc, name, label):
+    assert _named_draw_shapes(doc, name) == [], f"{label}: {name!r} returned after reopen"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
+    """Verify summary/count/page_get_objects, same-name ambiguity, align/group/connect, and watermark delete."""
+    from plugin.writer.structural import GetPageObjects
+    from plugin.writer.watermark import PageSetWatermark
+
+    style = _make_header_line_and_textbox(doc, with_word_box=True)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    hl_master = _named_draw_shapes(doc, "HL")[-1][0]
+    ht_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ft_master = _named_draw_shapes(doc, "FT")[-1][0]
+
+    # shape_count reports 3 real shapes (not 9 page copies).
+    cnt = ShapeCount().execute(tctx)
+    assert cnt["status"] == "ok" and cnt["count"] == 3, cnt
+    cnt_h = ShapeCount().execute(tctx, match="H*")
+    assert cnt_h["status"] == "ok" and cnt_h["count"] == 2, cnt_h
+
+    def _rows(result):
+        return sorted((s["name"], s["index"], s.get("location")) for s in result["shapes"])
+
+    expected_rows = [("FT", ft_master, "footer"), ("HL", hl_master, "header"), ("HT", ht_master, "header")]
+
+    # shape_get_summary reports each shape once with its working index and header/footer location.
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    assert _rows(summary) == expected_rows, summary
+
+    # page_get_objects reports each shape once per page with its working index and location.
+    pgo = GetPageObjects()
+    for pg in (0, 1, 2):
+        res = pgo.execute(tctx, page=pg)
+        assert res["status"] == "ok", res
+        assert _rows(res) == expected_rows, f"page {pg}: {res}"
+
+    # Different first-page header separates page 0 from pages 1 and 2 while keeping working indices.
+    style.setPropertyValue("FirstIsShared", False)
+    ht_first = style.getPropertyValue("HeaderTextFirst")
+    first_line = doc.createInstance("com.sun.star.drawing.LineShape")
+    first_line.setSize(Size(6000, 10))
+    first_line.Name = "HL_FIRST"
+    ht_first.insertTextContent(ht_first.getStart(), first_line, False)
+    _flush_pages(doc)
+
+    hl_master = _named_draw_shapes(doc, "HL")[-1][0]
+    ht_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ft_master = _named_draw_shapes(doc, "FT")[-1][0]
+    first_master = _named_draw_shapes(doc, "HL_FIRST")[-1][0]
+
+    p0_names = {s["name"]: (s["index"], s.get("location")) for s in pgo.execute(tctx, page=0)["shapes"]}
+    p1_names = {s["name"]: (s["index"], s.get("location")) for s in pgo.execute(tctx, page=1)["shapes"]}
+    assert "HL_FIRST" in p0_names and p0_names["HL_FIRST"] == (first_master, "header"), p0_names
+    assert "HL" not in p0_names and "HT" not in p0_names, p0_names
+    assert p1_names["HL"] == (hl_master, "header") and p1_names["HT"] == (ht_master, "header"), p1_names
+    assert "HL_FIRST" not in p1_names, p1_names
+
+    # Restore shared header so all 3 pages share HeaderText again.
+    style.setPropertyValue("FirstIsShared", True)
+    _flush_pages(doc)
+
+    # Two different shapes with the same name in the header are still ambiguous by name, listing only masters.
+    ht = style.getPropertyValue("HeaderText")
+    dup_line = doc.createInstance("com.sun.star.drawing.LineShape")
+    dup_line.setSize(Size(3000, 10))
+    dup_line.Name = "HL"
+    ht.insertTextContent(ht.getStart(), dup_line, False)
+    _flush_pages(doc)
+    ambig = UpsertShape().execute(tctx, action="edit", name="HL", width=2500)
+    assert ambig["status"] == "error" and "Several shapes named 'HL'" in ambig["message"], ambig
+    hl_slots = [i for i, _s in _named_draw_shapes(doc, "HL")]
+    assert len(hl_slots) == 6, hl_slots
+    # Editing the second HL via its first copy index modifies only the second HL, not the first.
+    second_copy_idx = hl_slots[3]
+    res_dup = UpsertShape().execute(tctx, action="edit", index=second_copy_idx, width=2500)
+    assert res_dup["status"] == "ok", res_dup
+    assert DeleteShape().execute(tctx, index=second_copy_idx)["status"] == "ok"
+    _flush_pages(doc)
+    _assert_all_copies_size(doc, "HL", 8000, 10, label="original HL survives")
+
+    # Align, distribute, connect, and group go through the same real-shape lookup (rejecting copy+master duplicate).
+    ht2 = doc.createInstance("com.sun.star.drawing.TextShape")
+    ht2.setSize(Size(2000, 500))
+    ht2.Name = "HT2"
+    ht2.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), ht2, False)
+    ht3 = doc.createInstance("com.sun.star.drawing.TextShape")
+    ht3.setSize(Size(2000, 500))
+    ht3.Name = "HT3"
+    ht3.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ht.insertTextContent(ht.getStart(), ht3, False)
+    _flush_pages(doc)
+
+    ht_first_copy = _named_draw_shapes(doc, "HT")[0][0]
+    ht_last_master = _named_draw_shapes(doc, "HT")[-1][0]
+    ht2_first_copy = _named_draw_shapes(doc, "HT2")[0][0]
+    ht3_first_copy = _named_draw_shapes(doc, "HT3")[0][0]
+
+    dup_align = AlignShapes().execute(tctx, indices=[ht_first_copy, ht_last_master], alignment="top")
+    assert dup_align["status"] == "error" and "Duplicate" in dup_align["message"], dup_align
+
+    aligned = AlignShapes().execute(tctx, indices=[ht_first_copy, ht2_first_copy], alignment="top")
+    assert aligned["status"] == "ok", aligned
+    assert aligned["indices"] == [ht_last_master, _named_draw_shapes(doc, "HT2")[-1][0]], aligned
+
+    dist = DistributeShapes().execute(tctx, indices=[ht_first_copy, ht2_first_copy, ht3_first_copy], axis="horizontal")
+    assert dist["status"] == "ok", dist
+
+    conn = ConnectShapes().execute(tctx, start=ht_first_copy, end=ht2_first_copy)
+    assert conn["status"] == "ok", conn
+
+    grp = GroupShapes().execute(tctx, indices=[ht2_first_copy, ht3_first_copy], name="HGroup")
+    assert grp["status"] == "ok", grp
+
+    # Watermark: page_set_watermark(text="") removes all page-style watermarks and warns that Undo
+    # will not bring it back; shape_delete via a first copy index removes the active page style's
+    # watermark (all 3 copies, holds after .docx reopen, and Undo restores it). The Undo comes last
+    # because it leaves the restored shape selected, and removing a selected watermark can leave the
+    # .uno:Watermark status disabled.
+    from plugin.writer.watermark import read_watermark
+
+    dp = doc.getDrawPage()
+
+    def _watermark_slots():
+        _flush_pages(doc)
+        return [i for i in range(dp.getCount()) if dp.getByIndex(i).Name.startswith("PowerPlusWaterMarkObject")]
+
+    wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
+    assert wm_set["status"] == "ok", wm_set
+    assert len(_watermark_slots()) >= 3
+
+    wm_clear = PageSetWatermark().execute(tctx, text="")
+    assert wm_clear["status"] == "ok", wm_clear
+    assert "warning" in wm_clear, wm_clear
+    assert _watermark_slots() == []
+
+    wm_set = PageSetWatermark().execute(tctx, text="DRAFT")
+    assert wm_set["status"] == "ok", wm_set
+    wm_slots = _watermark_slots()
+    wm_before = len(wm_slots)
+    assert wm_before >= 3, wm_slots
+
+    del_wm = DeleteShape().execute(tctx, index=wm_slots[0])
+    assert del_wm["status"] == "ok", del_wm
+    wm_after = _watermark_slots()
+    assert len(wm_after) == wm_before - 3, (wm_before, len(wm_after))
+    assert (read_watermark(ctx, doc) or {}).get("text") == ""
+    reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        assert (read_watermark(ctx, reloaded) or {}).get("text") == ""
+    finally:
+        TestingFactory.close_doc(reloaded)
+        if os.path.exists(path):
+            os.unlink(path)
+    doc.getUndoManager().undo()
+    assert len(_watermark_slots()) == wm_before
+    assert (read_watermark(ctx, doc) or {}).get("text") == "DRAFT"
+
+
+def _insert_in_container(doc, xtext, names, service="com.sun.star.text.ContentControl"):
+    """Anchor as-character CustomShapes in *xtext*'s last paragraph and wrap its text in one *service* object."""
+    cur = xtext.createTextCursor()
+    cur.gotoEnd(False)
+    xtext.insertString(cur, "ab", False)
+    cur.goLeft(1, False)
+    for name in names:
+        shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+        shape.setSize(Size(1000, 500))
+        shape.Name = name
+        shape.setPropertyValue("AnchorType", AS_CHARACTER)
+        xtext.insertTextContent(cur, shape, False)
+    sel = xtext.createTextCursor()
+    sel.gotoEnd(False)
+    sel.gotoStartOfParagraph(True)
+    xtext.insertTextContent(sel, doc.createInstance(service), True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shapes_inside_content_controls_stay_listed_uno(ctx, doc):
+    """Shapes in content controls and metadata are listed once, in a table cell and in a 3-page header."""
+    style = _make_three_page_header_doc(doc)
+    body = doc.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    body.insertTextContent(body.getEnd(), table, False)
+    _insert_in_container(doc, table.getCellByName("A1"), ["CellStamp"])
+    _insert_in_container(doc, table.getCellByName("B1"), ["Twin", "Twin"])
+
+    header = style.getPropertyValue("HeaderText")
+    _insert_in_container(doc, header, ["HeadStamp"])
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    _insert_in_container(doc, header, ["HeadField"], service="com.sun.star.text.textfield.MetadataField")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(3000, 800))
+    frame.setName("HeadFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getEnd(), frame, False)
+    _flush_pages(doc)
+
+    header_names = ("HeadStamp", "HeadField", "HeadFrame")
+    slots = {name: [i for i, _s in _named_draw_shapes(doc, name)] for name in (*header_names, "CellStamp", "Twin")}
+    for name in header_names:
+        assert len(slots[name]) == 3, slots
+    assert len(slots["CellStamp"]) == 1 and len(slots["Twin"]) == 2, slots
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    listed = sorted((r["name"], r["index"]) for r in summary["shapes"])
+    expected = [(name, slots[name][-1]) for name in (*header_names, "CellStamp")]
+    expected += [("Twin", i) for i in slots["Twin"]]
+    assert listed == sorted(expected), (summary, slots)
+    assert ShapeCount().execute(tctx)["count"] == len(expected)
+
+    page = doc.getDrawPage()
+    for name in (*header_names, "CellStamp"):
+        for ref in ({"name": name}, {"index": slots[name][0]}):
+            addr, _shape, _parent, err = find_shape_on_page(page, **ref)
+            assert (addr, err) == (slots[name][-1], None), (name, ref, addr, err)
+    for i in slots["Twin"]:
+        assert find_shape_on_page(page, index=i)[0] == i, slots

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -17,6 +18,8 @@ from tests.writer.html_blocks import block_span_for, replace_in_html_text
 
 WriterSnap = dict[str, Any]
 _GridCell = tuple[dict[str, Any], list[dict[str, Any]]]
+# How a header replace treats one header table; ``writer._header_table_kind`` decides it from the raw snapshot.
+HeaderTableKind = Literal["plain", "formatted", "unpreservable"]
 
 _BAND_BASE_IGNORE = frozenset({"table_name", "cells", "cell_names", "rows", "cols", "HeaderRowCount"})
 _ROW_BAND_IGNORE = _BAND_BASE_IGNORE | frozenset({"row_props"})
@@ -163,6 +166,11 @@ def _ranges_overlap(start: int, end: int, spans: Sequence[tuple[int, int]]) -> b
     return any(start < s_end and s_start < end for s_start, s_end in spans)
 
 
+def _is_index_block(view: WriterSnap, idx: int) -> bool:
+    """True when body block *idx* sits inside a Writer document index (e.g. Table of Contents)."""
+    return view["body_sections"][idx] == "<index>"
+
+
 def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) -> list[tuple[int, str]]:
     """Return ``(body_idx, word)`` pairs for unique 4+ letter words in plain body paragraphs."""
     all_texts = all_searchable_texts(view)
@@ -178,8 +186,8 @@ def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) 
             include_form_fields=skip_form_fields,
             initial_form_depth=form_depth,
         )
-        # Skip paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
-        if "\x00" in block["text"]:
+        # Skip index blocks (TOC) and paragraphs with footnotes/dynamic fields (\x00 markers).
+        if _is_index_block(view, idx) or "\x00" in block["text"]:
             continue
         blocked = [*f_spans, *_protected_char_spans(block["text"], protected)]
         for match in _WORD_RE.finditer(block["text"]):
@@ -210,7 +218,7 @@ def _plain_unique_paragraphs(
         anchors.extend(_bookmark_texts(view))
     out: list[tuple[int, dict[str, Any]]] = []
     for idx, block in enumerate(view["body"]):
-        if "cells" in block or not block["text"] or "\x00" in block["text"]:
+        if "cells" in block or _is_index_block(view, idx) or not block["text"] or "\x00" in block["text"]:
             continue
         if skip_lists and (block["ListLabelString"] or block["NumberingStyleName"]):
             continue
@@ -284,6 +292,8 @@ def _expected_formatted_runs(
                 raw_out.append(("text", run[1], pre))
             new_look = dict(run[1])
             new_look.update(updates)
+            if "CharColor" in updates:
+                new_look.pop("CharColorTheme", None)
             raw_out.append(("text", tuple(sorted(new_look.items())), word))
             if post:
                 raw_out.append(("text", run[1], post))
@@ -562,13 +572,17 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
         for els in view["parts"][region_part]["regions"].values():
             _collect_block_texts(els, non_body_texts)
 
-    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in non-plain blocks or tables/notes/headers.
+    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers.
     word_blocks: dict[str, set[int]] = {}
     disqualified: set[str] = set()
     for idx, block in enumerate(view["body"]):
         if "cells" in block:
             continue
         text = block["text"]
+        if _is_index_block(view, idx):
+            for match in _WORD_RE.finditer(text):
+                disqualified.add(match.group(0))
+            continue
         has_special = "\x00" in text
         blocked = [*field_spans(block["runs"])[0], *_protected_char_spans(text, protected)]
         for match in _WORD_RE.finditer(text):
@@ -736,8 +750,18 @@ def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[Writ
     if not view["body"]:
         return None
     added_text = f"Start paragraph {rng.randrange(1000, 9999)}."
+    args = {"target": "beginning", "content": f"<p>{added_text}</p>"}
+    # A body starting with a document index (TOC) is inside a protected index section and refuses by design.
+    if _is_index_block(view, 0):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="PROTECTED_SECTION",
+        )
     # apply_content target="beginning" writes into an empty first paragraph rather than inserting a second one.
-    reuses_empty = _is_empty_para(view["body"][0])
+    reuses_empty = view["body_starts_empty"]
     expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -748,7 +772,7 @@ def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[Writ
         )
 
     return Call(
-        args={"target": "beginning", "content": f"<p>{added_text}</p>"},
+        args=args,
         allowed=Allowed(replaced=1) if reuses_empty else Allowed(added=1),
         landed=landed,
     )
@@ -759,7 +783,7 @@ def _make_add_paragraph_end(view: WriterSnap, rng: random.Random) -> Call[Writer
         return None
     added_text = f"End paragraph {rng.randrange(1000, 9999)}."
     # apply_content target="end" writes into an empty last paragraph rather than inserting a second one.
-    reuses_empty = _is_empty_para(view["body"][-1])
+    reuses_empty = view["body_ends_empty"]
     expected_delta = 0 if reuses_empty else 1
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -1064,18 +1088,30 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
             return False
         before_host = [comparable_block(e) for e in before["body"][table_idx]["cells"][cell_pos][2]]
         n_host = len(before_host)
-        if len(after_els) <= n_host or after_els[:n_host] != before_host:
+        # When the cell ends with an empty paragraph, Writer places the nested table in its slot
+        # (with a trailing empty paragraph after it) rather than appending past it.
+        candidate_positions = [n_host]
+        if before_host and _is_empty_para(before_host[-1]):
+            candidate_positions.insert(0, n_host - 1)
+        table_pos = next(
+            (
+                pos
+                for pos in candidate_positions
+                if len(after_els) > pos and after_els[:pos] == before_host[:pos] and "cells" in after_els[pos]
+            ),
+            None,
+        )
+        if table_pos is None:
             return False
-        nested = after_els[n_host]
+        nested = after_els[table_pos]
         if not (
-            "cells" in nested
-            and nested["rows"] == 2
+            nested["rows"] == 2
             and nested["cols"] == 2
             and _plain_cell_texts(nested) == flat
         ):
             return False
         # Writer appends an empty trailing paragraph when a nested table is inserted at cell end.
-        tail = after_els[n_host + 1 :]
+        tail = after_els[table_pos + 1 :]
         return not tail or _is_empty_cell(tail)
 
     return Call(
@@ -1091,27 +1127,102 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
     )
 
 
+def _trim_lines(text: str) -> str:
+    """*text* with every line trimmed, so a note's raw string compares with its joined snapshot paragraphs."""
+    return "\n".join(line.strip() for line in text.replace("\xa0", " ").split("\n"))
+
+
+def _table_footnote_texts(table_block: Mapping[str, Any]) -> Counter[str]:
+    """Count footnotes anchored inside *table_block* (recursing into nested tables) by trimmed text."""
+    counts: Counter[str] = Counter()
+
+    def _walk(blocks: Sequence[Mapping[str, Any]]) -> None:
+        for block in blocks:
+            if "cells" in block:
+                for _cname, _cprops, els in block["cells"]:
+                    _walk(els)
+            else:
+                for run in block.get("runs", ()):
+                    if run[0] == "Footnote" and len(run) >= 2:
+                        counts[_trim_lines(str(run[1]))] += 1
+
+    _walk([table_block])
+    return counts
+
+
+def _note_plain_text(note: tuple[str, str, Sequence[dict[str, Any]]]) -> str:
+    return _trim_lines("\n".join(el["text"] for el in note[2] if "cells" not in el))
+
+
+def _notes_dropped_only(
+    before_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+    after_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
+    expected_removed: Counter[str],
+) -> bool:
+    """True when *after_notes* keeps every other note untouched in order and drops only *expected_removed*.
+
+    A dropped note whose text holds a ``\\x00`` field or footnote marker cannot match the table's raw
+    string, so only the number of dropped notes accounts for it.
+    """
+    removed_texts: list[str] = []
+    after_idx = 0
+    for note in before_notes:
+        if after_idx < len(after_notes) and after_notes[after_idx] == note:
+            after_idx += 1
+        else:
+            removed_texts.append(_note_plain_text(note))
+    unexpected = Counter(text for text in removed_texts if "\x00" not in text) - expected_removed
+    return after_idx == len(after_notes) and len(removed_texts) == expected_removed.total() and not unexpected
+
+
 def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     tables = _body_tables(view)
     if not tables:
         return None
     table_idx, table_block = rng.choice(tables)
     table_name = table_block["table_name"]
+    table_notes = _table_footnote_texts(table_block)
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return (
+        if not (
             len(after["body"]) == len(before["body"]) - 1
             and all(b.get("table_name") != table_name for b in after["body"])
-        )
+        ):
+            return False
+        if table_notes:
+            return _notes_dropped_only(before["parts"]["notes"], after["parts"]["notes"], table_notes)
+        return True
 
     return Call(
         args={"name": table_name},
-        allowed=Allowed(removed=1),
+        allowed=Allowed(removed=1, parts=frozenset({"notes"})) if table_notes else Allowed(removed=1),
         landed=landed,
     )
 
 
 # --- Look actions -----------------------------------------------------------
+
+
+def _visible_style_color(val: Any) -> int | None:
+    """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
+    return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
+
+
+def _nonspace_char_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[Any]:
+    """Per-non-whitespace-character *prop* value across text runs (``None`` when unset).
+
+    Blanks are left out because a trailing blank appears in the snapshot only while underlined,
+    struck out, or shaded (``tests/writer/roundtrip.py``), so a style change can add or remove it.
+    """
+    values: list[Any] = []
+    for run in runs:
+        if run[0] != "text":
+            continue
+        val = dict(run[1]).get(prop)
+        for ch in run[2]:
+            if not ch.isspace():
+                values.append(val)
+    return values
 
 
 def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -1144,11 +1255,27 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
         after_text_from_runs = "".join(r[2] for r in after_para["runs"] if r[0] == "text")
         if after_text_from_runs != para_text:
             return False
-        # Direct hyperlinks and explicit colors on runs survive apply_style(clear_direct="style_props").
-        for prop in ("HyperLinkURL", "CharColor"):
-            before_marked = [(r[2], dict(r[1])[prop]) for r in before_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            after_marked = [(r[2], dict(r[1])[prop]) for r in after_para["runs"] if r[0] == "text" and prop in dict(r[1])]
-            if before_marked != after_marked:
+        # Default clear_direct="style_props" clears only font name and size, so links and direct colour
+        # must survive. Adjacent runs may merge when cleared fonts or the new style's bold/italic align.
+        if _nonspace_char_prop(before_para["runs"], "HyperLinkURL") != _nonspace_char_prop(
+            after_para["runs"], "HyperLinkURL"
+        ):
+            return False
+        para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
+        old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
+        new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
+        before_colors = _nonspace_char_prop(before_para["runs"], "CharColor")
+        after_colors = _nonspace_char_prop(after_para["runs"], "CharColor")
+        if len(before_colors) != len(after_colors):
+            return False
+        # _visible_look (tests/writer/roundtrip.py) drops black and automatic colour alike, so direct black
+        # looks inherited; accept either the unchanged colour or the new style's colour where before matches
+        # the old style's colour, and keep every other character strict.
+        for b_col, a_col in zip(before_colors, after_colors):
+            if b_col == old_style_color:
+                if a_col not in (b_col, new_style_color):
+                    return False
+            elif a_col != b_col:
                 return False
         return True
 
@@ -1169,7 +1296,8 @@ _FORMAT_COLOR_INT = 0xC00000
 
 
 def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    candidates: list[tuple[int, str]] = []
+    plain_candidates: list[tuple[int, str]] = []
+    themed_candidates: list[tuple[int, str]] = []
     for idx, word in unique_word_candidates(view):
         runs = view["body"][idx]["runs"]
         already = any(
@@ -1179,8 +1307,14 @@ def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[Wri
             and dict(run[1]).get("CharColor") == _FORMAT_COLOR_INT
             for run in runs
         )
-        if not already:
-            candidates.append((idx, word))
+        if already:
+            continue
+        is_themed = any(run[0] == "text" and word in run[2] and "CharColorTheme" in dict(run[1]) for run in runs)
+        if is_themed:
+            themed_candidates.append((idx, word))
+        else:
+            plain_candidates.append((idx, word))
+    candidates = plain_candidates or themed_candidates
     if not candidates:
         return None
     target_idx, word = rng.choice(candidates)
@@ -1207,7 +1341,118 @@ def _make_format_word_directly(view: WriterSnap, rng: random.Random) -> Call[Wri
     )
 
 
+def _make_format_themed_word_directly(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    body_candidates: list[tuple[int, str]] = []
+    heading_candidates: list[tuple[int, str]] = []
+    for idx, word in unique_word_candidates(view):
+        block = view["body"][idx]
+        runs = block["runs"]
+        has_theme = any(
+            run[0] == "text"
+            and word in run[2]
+            and "CharColorTheme" in dict(run[1])
+            and dict(run[1]).get("CharColor") != _FORMAT_COLOR_INT
+            for run in runs
+        )
+        if not has_theme:
+            continue
+        if str(block.get("ParaStyleName", "")).startswith("Heading"):
+            heading_candidates.append((idx, word))
+        else:
+            body_candidates.append((idx, word))
+    candidates = body_candidates or heading_candidates
+    if not candidates:
+        return None
+    target_idx, word = rng.choice(candidates)
+    updates = {"CharColor": _FORMAT_COLOR_INT}
+
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        if len(after["body"]) != len(before["body"]) or "cells" in after["body"][target_idx]:
+            return False
+        before_para = before["body"][target_idx]
+        after_para = after["body"][target_idx]
+        if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+            return False
+        expected_runs = _expected_formatted_runs(before_para["runs"], word, updates)
+        return expected_runs is not None and after_para["runs"] == expected_runs
+
+    return Call(
+        args={
+            "target": "search",
+            "old_content": word,
+            "properties": {"CharColor": _FORMAT_COLOR_HEX},
+        },
+        allowed=Allowed(replaced=1),
+        landed=landed,
+    )
+
+
+def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    para_styles = view["parts"]["styles"]["ParagraphStyles"]
+    candidates = [
+        name
+        for name, props in sorted(para_styles.items())
+        if props.get("CharColorTheme", -1) not in (None, -1)
+        and props.get("CharColor") != _FORMAT_COLOR_INT
+    ]
+    if not candidates:
+        return None
+    style_name = rng.choice(candidates)
+    affected_idxs = [
+        idx
+        for idx, block in enumerate(view["body"])
+        if "cells" not in block and block.get("ParaStyleName") == style_name
+    ]
+
+    def landed(before: WriterSnap, after: WriterSnap) -> bool:
+        after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
+        if after_style is None:
+            return False
+        if after_style.get("CharColor") != _FORMAT_COLOR_INT or after_style.get("CharColorTheme", -1) != -1:
+            return False
+        for idx in affected_idxs:
+            if idx >= len(after["body"]) or "cells" in after["body"][idx]:
+                return False
+            before_para = before["body"][idx]
+            after_para = after["body"][idx]
+            if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
+                return False
+            for run in after_para["runs"]:
+                if run[0] == "text" and run[2].strip():
+                    look = dict(run[1])
+                    if look.get("CharColor") != _FORMAT_COLOR_INT or "CharColorTheme" in look:
+                        return False
+        return True
+
+    return Call(
+        args={
+            "style": style_name,
+            "family": "ParagraphStyles",
+            "property_updates": {"CharColor": _FORMAT_COLOR_HEX},
+        },
+        allowed=Allowed(replaced=len(affected_idxs), parts=frozenset({"styles"})),
+        landed=landed,
+    )
+
+
 # --- Header and footer actions ----------------------------------------------
+
+
+def _header_table_blocks_replace(
+    view: WriterSnap,
+    region_key: str,
+    *,
+    new_rows: int = 0,
+    new_cols: int = 0,
+) -> bool:
+    """True when ``page_set_header_footer_text`` refuses to put a ``new_rows x new_cols`` table (or no table) in *region_key*."""
+    kinds = view["header_table_kinds"].get(region_key, ())
+    if "unpreservable" in kinds:
+        return True
+    if "formatted" not in kinds:
+        return False
+    tables = [el for el in view["parts"]["header"]["regions"][region_key] if "cells" in el]
+    return len(tables) != 1 or (tables[0]["rows"], tables[0]["cols"]) != (new_rows, new_cols)
 
 
 def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -1215,6 +1460,15 @@ def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSna
     style = view["first_page_style"] or "Standard"
     new_text = f"Updated header {rng.randrange(1000, 9999)}"
     region_key = f"{style}/HeaderText"
+    args = {"style": style, "region": "header", "content": f"<p>{new_text}</p>"}
+    if _header_table_blocks_replace(view, region_key):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="OBJECT_IN_REPLACE_RANGE",
+        )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_hdr = before["parts"]["header"]
@@ -1236,7 +1490,7 @@ def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSna
         }
 
     return Call(
-        args={"style": style, "region": "header", "content": f"<p>{new_text}</p>"},
+        args=args,
         allowed=Allowed(parts=frozenset({"header"})),
         landed=landed,
     )
@@ -1247,6 +1501,19 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
     tag = rng.randrange(100, 999)
     left, right = f"HdrLeft {tag}", f"HdrRight {tag}"
     region_key = f"{style}/HeaderText"
+    args = {
+        "style": style,
+        "region": "header",
+        "content": f"<table><tr><td>{left}</td><td>{right}</td></tr></table>",
+    }
+    if _header_table_blocks_replace(view, region_key, new_rows=1, new_cols=2):
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="OBJECT_IN_REPLACE_RANGE",
+        )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         before_hdr = before["parts"]["header"]
@@ -1271,11 +1538,7 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
         }
 
     return Call(
-        args={
-            "style": style,
-            "region": "header",
-            "content": f"<table><tr><td>{left}</td><td>{right}</td></tr></table>",
-        },
+        args=args,
         allowed=Allowed(parts=frozenset({"header"})),
         landed=landed,
     )
@@ -1438,6 +1701,8 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [
     # Look
     Action("apply a paragraph style", "apply_style", "look", _make_apply_paragraph_style),
     Action("format a word directly", "style_format_text", "look", _make_format_word_directly),
+    Action("format a themed word directly", "style_format_text", "look", _make_format_themed_word_directly),
+    Action("update a themed style color", "style_update", "look", _make_update_themed_style_color),
     # Header and footer
     Action("set the header text", "page_set_header_footer_text", "header_footer", make_set_header_text),
     Action("put a table in the header", "page_set_header_footer_text", "header_footer", _make_put_table_in_header),

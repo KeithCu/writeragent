@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -457,3 +458,161 @@ def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
     with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=silent_exec):
         f_missing = check_edits(None, doc_missing_undo, app, [action], check_save=False)
     assert [f.check for f in f_missing] == ["undo"]
+
+
+def test_check_edits_save_caps_diff_lines_per_format() -> None:
+    """25 diffs in the first saved format must not drop diffs from the second saved format."""
+    doc = _FakeDoc(["a", "b"])
+
+    def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
+        return {".odt": list(d.lines), ".docx": list(d.lines)}
+
+    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str]) -> list[str]:
+        if final == ["odt-25"]:
+            return [f"styles.ParagraphStyles.S{i}.ParaTopMargin: 0 -> 5" for i in range(25)]
+        return ["body.removed: length 0 -> 1 ([] -> ['First bullet'])"]
+
+    app = replace(
+        _make_fake_app(),
+        save_snapshots=lambda _ctx, d: {".odt": ["odt-25"], ".docx": ["docx-1"]} if d.lines[0] == "A" else save_snaps(_ctx, d),
+        save_differences=save_diffs,
+    )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        failures = check_edits(None, doc, app, [_edit_line_action(0, "A")], check_save=True)
+    save_fails = [f for f in failures if f.check == "save"]
+    assert len(save_fails) == 1
+    lines = save_fails[0].details.splitlines()
+    assert len(lines) == 21
+    assert sum(ln.startswith("[.odt] ") for ln in lines) == 20
+    assert any(ln.startswith("[.docx] body.removed:") for ln in lines)
+
+
+def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
+    """Call.skip_save_formats skips that format for single calls and chains while keeping other formats checked."""
+    app_docx_bad = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["a", "b"]})
+    app_odt_bad = _make_fake_app(saved_override={".odt": ["a", "b"], ".docx": ["a", "b"]})
+
+    skip_docx = Action(
+        name="refresh_like",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            skip_save_formats=frozenset({".docx"}),
+        ),
+    )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        # Skipping .docx passes when only .docx diverges.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx]) == []
+        # .odt is not skipped, so an .odt failure next to it still fails.
+        odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx])
+        assert [f.check for f in odt_fails] == ["save"] and "[.odt]" in odt_fails[0].details
+        # Without skip_save_formats, .docx divergence still fails.
+        normal_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [_edit_line_action(0, "A")])
+        assert [f.check for f in normal_fails] == ["save"] and "[.docx]" in normal_fails[0].details
+        # In a chain containing skip_docx, .docx is skipped while .odt still catches save failures.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")]) == []
+        chain_odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx, _edit_line_action(1, "b")])
+        assert [f.check for f in chain_odt_fails] == ["save"] and "[.odt]" in chain_odt_fails[0].details
+
+
+def test_check_edits_handles_save_induced_undo_steps() -> None:
+    """Save-induced LibreOffice undo steps (e.g. 'Sort shapes') do not break the 1-step check or block edit rollback."""
+
+    def _app_with_save_undo(*, push_on_first_save: bool, push_on_final_save: bool) -> App[list[str], int]:
+        calls = 0
+
+        def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
+            nonlocal calls
+            calls += 1
+            if (calls == 1 and push_on_first_save) or (calls > 1 and push_on_final_save):
+                d.um.push("Sort shapes", list(d.lines))
+            return {".odt": list(d.lines)}
+
+        base = _make_fake_app()
+        return App(
+            doc_type=base.doc_type,
+            snapshot=base.snapshot,
+            differences=base.differences,
+            save_snapshots=save_snaps,
+            save_differences=base.save_differences,
+        )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("WriterAgent edit#1", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        # First save (baseline) adds "Sort shapes" before the edit: edit still counts as 1 step and undoes cleanly.
+        doc1 = _FakeDoc(["a", "b"])
+        assert check_edits(None, doc1, _app_with_save_undo(push_on_first_save=True, push_on_final_save=False), [_edit_line_action(0, "A")]) == []
+        assert doc1.lines == ["a", "b"]
+
+        # Final save adds "Sort shapes" on top of the edit step: undo clears "Sort shapes" and undoes the edit too.
+        doc2 = _FakeDoc(["a", "b"])
+        assert check_edits(None, doc2, _app_with_save_undo(push_on_first_save=False, push_on_final_save=True), [_edit_line_action(0, "A")]) == []
+        assert doc2.lines == ["a", "b"]
+
+    # Negative check: an edit that fails to restore the document on undo is still caught even when save pushed "Sort shapes".
+    def leaky_undo_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        d.lines[args["index"]] = args["value"]
+        d.um.push("WriterAgent edit#1", ["CORRUPT", "b"])
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=leaky_undo_exec):
+        fails = check_edits(
+            None,
+            _FakeDoc(["a", "b"]),
+            _app_with_save_undo(push_on_first_save=False, push_on_final_save=True),
+            [_edit_line_action(0, "A")],
+        )
+        assert [f.check for f in fails] == ["undo"]
+
+
+def test_check_edits_expect_code_rejects_mismatched_refusal_code() -> None:
+    """Call.expect_code fails the refused check when a refused tool returns a different error code."""
+    app = _make_fake_app()
+    action = Action(
+        name="refused_with_code",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=0,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="INVALID_PARAM",
+        ),
+    )
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "INVALID_PARAM", "message": "not supported"},
+    ):
+        assert check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False) == []
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "SEARCH_NOT_FOUND", "message": "missing"},
+    ):
+        fails = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False)
+    assert [f.check for f in fails] == ["refused"]
+    assert "INVALID_PARAM" in fails[0].details and "SEARCH_NOT_FOUND" in fails[0].details

@@ -286,3 +286,37 @@ PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
         in_undo=True,
     ),
 )
+
+
+# Not in PLANTED_FAULTS: a PlantedFault runs after the real tool, while these two run in place of
+# it, to show that the checks accept a colour write that clears the theme link and catch one that does not.
+def clean_calc_char_color_clears_theme(doc: Any, addr: str, rgb: int) -> None:
+    """Set ``CharColor`` on *addr* in ``Sales`` and clear ``CharComplexColor`` inside one undo step."""
+    sales = _sales(doc)
+    with UndoLock(doc, hide=True):
+        draw_page = sales.getDrawPage()
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        draw_page.add(rect)
+        try:
+            rect.setPropertyValue("FillColor", rgb)
+            plain_cc = rect.getPropertyValue("FillComplexColor")
+        finally:
+            draw_page.remove(rect)
+    um = doc.getUndoManager()
+    um.enterUndoContext("Set font color")
+    try:
+        cell = sales.getCellRangeByName(addr)
+        cell.setPropertyValue("CharColor", rgb)
+        cell.setPropertyValue("CharComplexColor", plain_cc)
+    finally:
+        um.leaveUndoContext()
+
+
+def fault_calc_char_color_leaves_theme(doc: Any, addr: str, rgb: int) -> None:
+    """Planted fault: write ``CharColor`` on a themed Calc cell while leaving ``CharComplexColor`` behind."""
+    um = doc.getUndoManager()
+    um.enterUndoContext("Set font color")
+    try:
+        _sales(doc).getCellRangeByName(addr).setPropertyValue("CharColor", rgb)
+    finally:
+        um.leaveUndoContext()

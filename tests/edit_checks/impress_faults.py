@@ -208,3 +208,19 @@ IMPRESS_PLANTED_FAULTS: tuple[PlantedFault[ImpressSnap, ImpressAllowed], ...] = 
         restore=_restore_deleted_slide,
     ),
 )
+
+
+# Not in IMPRESS_PLANTED_FAULTS: a PlantedFault runs after the real tool, while these two run in place of
+# it, to show that the checks accept a colour write that clears the theme link and catch one that does not.
+def clean_impress_char_color_clears_theme(doc: Any, slide_idx: int, name: str, rgb: int) -> None:
+    """Set ``CharColor`` on *name* and clear ``CharColorTheme``."""
+    page = doc.getDrawPages().getByIndex(slide_idx)
+    shp = _shape_by_name(page, name)
+    shp.setPropertyValue("CharColor", rgb)
+    shp.setPropertyValue("CharColorTheme", -1)
+
+
+def fault_impress_char_color_leaves_theme(doc: Any, slide_idx: int, name: str, rgb: int) -> None:
+    """Planted fault: write ``CharColor`` on a themed Impress shape while leaving ``CharColorTheme`` behind."""
+    page = doc.getDrawPages().getByIndex(slide_idx)
+    _shape_by_name(page, name).setPropertyValue("CharColor", rgb)
