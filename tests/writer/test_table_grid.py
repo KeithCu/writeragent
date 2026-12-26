@@ -183,14 +183,23 @@ def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
     assert refresh_table_formulas(mixed_doc) is False
     mixed_fields.refresh.assert_not_called()
 
-    # TableFormulaRefresh skips while Track Changes is recording, and scans once on exit when active.
+    # TableFormulaRefresh skips while Track Changes is recording, scans once on first before_write,
+    # and does nothing when before_write is never called.
     rec_doc, rec_fields, _ = _make_doc("FORMULA", recording=True)
-    with TableFormulaRefresh(rec_doc):
-        pass
+    with TableFormulaRefresh(rec_doc) as refresh:
+        refresh.before_write()
+        refresh.before_write()
     rec_fields.refresh.assert_not_called()
 
     ok_doc, ok_fields, _ = _make_doc("FORMULA", recording=False)
-    with TableFormulaRefresh(ok_doc):
-        pass
+    with TableFormulaRefresh(ok_doc) as refresh:
+        refresh.before_write()
+        refresh.before_write()
     assert ok_fields.createEnumeration.call_count == 1
     ok_fields.refresh.assert_called_once_with()
+
+    idle_doc, idle_fields, _ = _make_doc("FORMULA", recording=False)
+    with TableFormulaRefresh(idle_doc):
+        pass
+    assert idle_fields.createEnumeration.call_count == 0
+    idle_fields.refresh.assert_not_called()

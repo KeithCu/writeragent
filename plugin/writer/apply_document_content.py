@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import itertools
 import logging
@@ -765,7 +766,9 @@ def _edit_selection(
         # and a failed import rolls both back.
         def mutate() -> write_report.WriteReport:
             before_cell_text = sel_text.getString() if in_cell and sel_text is not None else None
-            with TableFormulaRefresh(ctx.doc, active=in_cell):
+            with TableFormulaRefresh(ctx.doc) as refresh:
+                if in_cell:
+                    refresh.before_write()
                 rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
@@ -1102,7 +1105,8 @@ class ApplyDocumentContent(ToolBase):
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
-                       value_cells: list[Any] | None = None) -> list[dict[str, Any]]:
+                       value_cells: list[Any] | None = None,
+                       refresh: TableFormulaRefresh | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
         *batch* is the all_matches loop, which already holds the undo context and the
@@ -1135,7 +1139,7 @@ class ApplyDocumentContent(ToolBase):
         def run() -> list[dict[str, Any]]:
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
-            in_cell = not batch and is_table_cell(cell)
+            in_cell = is_table_cell(cell)
             is_value_cell = cell is not None and edit_locks.is_value_or_formula_cell(cell)
             if cell is not None and is_value_cell:
                 cell_name = uno_read(lambda: cell.CellName, "")
@@ -1178,14 +1182,22 @@ class ApplyDocumentContent(ToolBase):
             in_note = cell is not None and supports_service(cell, "com.sun.star.text.Footnote")
             had_styled_note_words = in_note and edit_locks.has_styled_note_words(cell)
             fmt = None
-            with TableFormulaRefresh(doc, active=in_cell and not (use_preserve and plain == original)):
+            with (
+                contextlib.nullcontext(refresh)
+                if refresh is not None
+                else TableFormulaRefresh(doc)
+            ) as cell_refresh:
                 if use_preserve:
                     fmt = record_preserve_replace(
                         session, doc, found, content, track_reviewable,
-                        old_text=old_text, deleted_notes=report.deleted_notes,
+                        old_text=old_text,
+                        before_write=cell_refresh.before_write if in_cell else None,
+                        deleted_notes=report.deleted_notes,
                     )
                     report.note_formatting(fmt)
                 else:
+                    if in_cell:
+                        cell_refresh.before_write()
                     # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
                     session.record_mutation(
                         replace_html,
@@ -1830,21 +1842,12 @@ class ApplyDocumentContent(ToolBase):
         tracked_delete = False
         headings = headings_if_touched(doc, ranges)
 
-        def _cell_match_changes(item: Any) -> bool:
-            if doomed_names and table_and_name(item)[1] in doomed_names:
-                return False
-            if not is_table_cell(uno_read(lambda: item.getText(), None)):
-                return False
-            return not (params.use_preserve and uno_read(lambda: item.getString(), None) == params.plain)
-
-        touched_cell = any(_cell_match_changes(item) for item in ranges)
-
         def mutate() -> None:
             nonlocal count, tracked_delete
             with session:
                 grow_block = params.grows_block_over_edge_space
                 value_cells: list[Any] = []
-                with TableFormulaRefresh(doc, active=touched_cell):
+                with TableFormulaRefresh(doc) as refresh:
                     for found in reversed(ranges):
                         if doomed_names and table_and_name(found)[1] in doomed_names:
                             continue
@@ -1857,7 +1860,8 @@ class ApplyDocumentContent(ToolBase):
                             content=params.content, ctx=ctx,
                             track_reviewable=params.track_reviewable, override=params.override, batch=True,
                             plain=params.plain, report=report, old_text=params.old_text,
-                            has_table=params.has_table, value_cells=value_cells)
+                            has_table=params.has_table, value_cells=value_cells,
+                            refresh=refresh)
                         link_reports.extend(reports)
                         count += 1
                     for cell in value_cells:

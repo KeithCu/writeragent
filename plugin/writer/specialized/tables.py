@@ -775,10 +775,10 @@ class TableSetCell(ToolWriterTableBase):
             format_guard = FormatChangeGuard(ctx.doc)
 
             def _apply() -> tuple[write_report.FormattingOutcome, bool]:
-                with TableFormulaRefresh(ctx.doc):
-                    return _apply_cell()
+                with TableFormulaRefresh(ctx.doc) as refresh:
+                    return _apply_cell(refresh)
 
-            def _apply_cell() -> tuple[write_report.FormattingOutcome, bool]:
+            def _apply_cell(refresh: TableFormulaRefresh) -> tuple[write_report.FormattingOutcome, bool]:
                 recording = is_recording_changes(ctx.doc)
                 if nested:
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
@@ -804,6 +804,7 @@ class TableSetCell(ToolWriterTableBase):
                     if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
                         raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     format_guard(hosts)
+                    refresh.before_write()
                     return _set_host_cell_paragraphs(session, ctx.doc, cell, hosts, normalized_new), recording
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
@@ -824,6 +825,7 @@ class TableSetCell(ToolWriterTableBase):
                     if not recording:
                         _refuse_unrecorded_cell_ranges(ctx.doc, deletions, ranges, cell_name, name)
                     format_guard(ranges)
+                    refresh.before_write()
 
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
                 # in-place replace would keep them, and Writer would recompute the cell text over

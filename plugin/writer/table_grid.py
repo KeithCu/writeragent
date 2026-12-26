@@ -324,39 +324,42 @@ def refresh_table_formulas(doc: Any) -> bool:
 class TableFormulaRefresh:
     """Recalculate Writer table formulas after a cell edit, and on Undo/Redo of that edit.
 
-    Enter inside the edit's undo group (pass ``active=False`` when the edit does not touch
-    a table cell or changes no text). Does nothing while Track Changes is recording
+    Enter inside the edit's undo group, and call ``before_write`` right before the first
+    write to a table cell. An edit that never calls ``before_write`` leaves the undo stack,
+    Redo, and document fields alone. Also does nothing while Track Changes is recording
     (``ChgTextToNum`` in ``sw/source/core/table/swtable.cxx`` erases the old total and
     inserts the new one as a tracked insertion, so Reject All would empty the total) or
     when ``has_refreshable_table_formula(doc)`` is False.
 
-    Otherwise, ``__enter__`` adds an undo-only action before the edit (Undo runs actions in
-    reverse order, so the refresh runs after the cell edit is reverted), and a clean
-    ``__exit__`` refreshes directly (with recording off) and adds a redo-only action so Redo
-    refreshes after re-applying the edit. Undo and Redo callbacks re-check
-    ``has_refreshable_table_formula`` and run with recording off so a later Undo/Redo while
-    Track Changes is on adds no redline. Class (not ``@contextmanager``) so PyUNO exceptions
-    propagate unchanged.
+    On the first ``before_write`` call, scans the document once and adds an undo-only action
+    before the edit (Undo runs actions in reverse order, so the refresh runs after the cell
+    edit is reverted). Later ``before_write`` calls are no-ops. A clean ``__exit__`` refreshes
+    directly (with recording off) and adds a redo-only action so Redo refreshes after
+    re-applying the edit. Undo and Redo callbacks re-check ``has_refreshable_table_formula``
+    and run with recording off so a later Undo/Redo while Track Changes is on adds no redline.
+    Class (not ``@contextmanager``) so PyUNO exceptions propagate unchanged.
     """
 
     _doc: Any
-    _active: bool
+    _checked: bool
     _has_formula: bool
     _um: Any
 
-    def __init__(self, doc: Any, *, active: bool = True) -> None:
+    def __init__(self, doc: Any) -> None:
         self._doc = doc
-        self._active = active
+        self._checked = False
         self._has_formula = False
         self._um = None
 
     def __enter__(self) -> TableFormulaRefresh:
-        if (
-            not self._active
-            or is_recording_changes(self._doc)
-            or not has_refreshable_table_formula(self._doc)
-        ):
-            return self
+        return self
+
+    def before_write(self, _ranges: Any = None) -> None:
+        if self._checked:
+            return
+        self._checked = True
+        if is_recording_changes(self._doc) or not has_refreshable_table_formula(self._doc):
+            return
         self._has_formula = True
         um = uno_read(lambda: self._doc.getUndoManager(), None)
         if um is not None and not is_undo_locked(um):
@@ -366,7 +369,6 @@ class TableFormulaRefresh:
                 _("WriterAgent: Update table formulas"),
                 on_undo=partial(refresh_table_formulas, self._doc),
             )
-        return self
 
     def __exit__(
         self,

@@ -4250,19 +4250,20 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
 
-    # 2c. No-op search and all_matches edits leave the undo stack and Redo untouched.
-    for kw in ({}, {"all_matches": True}):
-        um.clear()
-        tbl.getCellByName("A3").setString("Beta2")
-        um.undo()
-        assert (undo_titles(doc) or ()) == ()
-        assert um.isRedoPossible() is True
-        res_noop = ApplyDocumentContent().execute(
-            tool_ctx, target="search", old_content="Alpha", content="Alpha", **kw
-        )
-        assert res_noop["status"] == "ok", res_noop
-        assert (undo_titles(doc) or ()) == (), undo_titles(doc)
-        assert um.isRedoPossible() is True
+    # 2c. No-op search and all_matches edits (exact and lenient) leave the undo stack and Redo untouched.
+    for old_text, new_text in (("Alpha", "Alpha"), ("alpha", "alpha")):
+        for kw in ({}, {"all_matches": True}):
+            um.clear()
+            tbl.getCellByName("A3").setString("Beta2")
+            um.undo()
+            assert (undo_titles(doc) or ()) == ()
+            assert um.isRedoPossible() is True
+            res_noop = ApplyDocumentContent().execute(
+                tool_ctx, target="search", old_content=old_text, content=new_text, **kw
+            )
+            assert res_noop["status"] == "ok", res_noop
+            assert (undo_titles(doc) or ()) == (), undo_titles(doc)
+            assert um.isRedoPossible() is True
 
     # 3. apply_content(target='selection') inside a cell updates B5 and undoes cleanly.
     vc = doc.getCurrentController().getViewCursor()
@@ -4605,3 +4606,54 @@ def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, d
     res_plain = ApplyDocumentContent().execute(tool_ctx, target="selection", content="!")
     assert res_plain["status"] == "ok", res_plain
     assert write_report.CELL_RESET_WARNING not in res_plain["message"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, doc):
+    """Refused untracked table_set_cell leaves the undo stack, Redo, and fields untouched."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc,
+        "RefusedTotals",
+        5,
+        2,
+        {
+            "A1": "Item", "B1": "Amount",
+            "A2": "Alpha", "B2": "10",
+            "A3": "Beta", "B3": "20",
+            "A4": "Gamma", "B4": "30",
+            "A5": "Total",
+        },
+    )
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    a2 = tbl.getCellByName("A2")
+    with recording_as(doc, ctx, author="Alice"):
+        cur = a2.createTextCursor()
+        cur.gotoEnd(False)
+        a2.insertString(cur, " note", False)
+
+    um = doc.getUndoManager()
+    um.clear()
+    tbl.getCellByName("A3").setString("Beta2")
+    um.undo()
+    assert (undo_titles(doc) or ()) == ()
+    assert um.isRedoPossible() is True
+
+    fields = doc.getTextFields()
+    spy = _RefreshSpy()
+    fields.addRefreshListener(spy)
+    try:
+        with _review_mode(doc, "off"):
+            res = TableSetCell().execute_safe(
+                tool_ctx, name="RefusedTotals", cell="A2", text="Alpha changed"
+            )
+        assert res["status"] == "error", res
+        assert res["code"] == "MATCH_IN_PENDING_INSERTION", res
+        assert (undo_titles(doc) or ()) == (), undo_titles(doc)
+        assert um.isRedoPossible() is True
+        assert spy.count == 0
+    finally:
+        fields.removeRefreshListener(spy)
