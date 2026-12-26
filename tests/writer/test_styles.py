@@ -616,6 +616,27 @@ def test_create_style_character_conditional_rules_error():
     fam.insertByName.assert_not_called()
 
 
+def test_create_style_wraps_insert_in_one_undo_step():
+    fam = _style_family({})
+    ctx = _ctx_with_families(ParagraphStyles=fam)
+    new_style = MagicMock()
+    ctx.doc.createInstance = MagicMock(return_value=new_style)
+    um = ctx.doc.getUndoManager()
+    events: list[str] = []
+    orig_enter = um.enterUndoContext
+    orig_leave = um.leaveUndoContext
+    um.enterUndoContext = lambda title: (events.append(f"enter:{title}"), orig_enter(title))
+    um.leaveUndoContext = lambda: (events.append("leave"), orig_leave())
+    fam.insertByName.side_effect = lambda name, _style: events.append(f"insert:{name}")
+
+    res = StyleCreate().execute(ctx, style="GroupedStyle", family="ParagraphStyles", property_updates={"CharWeight": 150})
+    assert res["status"] == "ok", res
+    assert len(events) == 3
+    assert events[0].startswith("enter:")
+    assert events[1] == "insert:GroupedStyle"
+    assert events[2] == "leave"
+
+
 def test_style_update_rejects_nondict_and_empty():
     from types import SimpleNamespace
     from plugin.framework.tool import prepare_tool_call

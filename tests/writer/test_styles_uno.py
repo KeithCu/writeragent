@@ -522,6 +522,38 @@ def test_style_update_parent_is_one_undo_step_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_style_create_with_properties_is_one_undo_step_uno(ctx, doc):
+    """style_create with property_updates leaves one undo step whose Undo removes the style."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    families = doc.getStyleFamilies()
+
+    for family, style_name in (
+        ("ParagraphStyles", "AgentUndoParaCreate"),
+        ("CharacterStyles", "AgentUndoCharCreate"),
+    ):
+        fam = families.getByName(family)
+        _drop_style(fam, style_name)
+        before = undo_titles(doc) or ()
+
+        res = StyleCreate().execute(
+            tool_ctx,
+            style=style_name,
+            family=family,
+            property_updates={"CharWeight": 150.0, "CharHeight": 14.0},
+        )
+        assert res["status"] == "ok", res
+        assert fam.hasByName(style_name)
+        assert fam.getByName(style_name).getPropertyValue("CharWeight") == 150.0
+        assert len(undo_titles(doc) or ()) == len(before) + 1, undo_titles(doc)
+
+        um.undo()
+        assert not fam.hasByName(style_name), f"{family}/{style_name} remained after one Undo"
+        assert (undo_titles(doc) or ()) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_style_import_undo_warning_and_lost_header_uno(ctx, doc):
     """style_import leaves no no-op Insert file undo step, warns Undo won't revert, and reports lost headers."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")

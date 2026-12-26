@@ -155,3 +155,43 @@ def test_coerce_uno_field_builds_enum_and_char_from_strings():
         assert fill.value == "."
 
         assert style_values._coerce_uno_field(struct, "Alignment", "SIDEWAYS") == "SIDEWAYS"
+
+
+@pytest.mark.parametrize(
+    "raw, expected_int, expected_name",
+    [
+        ("NONE", 0, "NONE"),
+        ("none", 0, "NONE"),
+        ("COLUMN_BEFORE", 1, "COLUMN_BEFORE"),
+        ("column_after", 2, "COLUMN_AFTER"),
+        ("Column_Both", 3, "COLUMN_BOTH"),
+        ("PAGE_BEFORE", 4, "PAGE_BEFORE"),
+        ("  page_before ", 4, "PAGE_BEFORE"),
+        ("page_after", 5, "PAGE_AFTER"),
+        ("PAGE_BOTH", 6, "PAGE_BOTH"),
+        (0, 0, "NONE"),
+        (4, 4, "PAGE_BEFORE"),
+        (6, 6, "PAGE_BOTH"),
+    ],
+)
+def test_break_type_accepts_names_and_numbers(raw, expected_int, expected_name):
+    out = style_values.normalize_property_updates({"BreakType": raw})
+    assert out["BreakType"] == expected_int
+    assert style_values.schema_prop_value("BreakType", out["BreakType"]) == expected_name
+
+
+def test_break_type_accepts_uno_enum():
+    from types import SimpleNamespace
+
+    enum_val = SimpleNamespace(typeName="com.sun.star.style.BreakType", value="PAGE_BEFORE")
+    assert style_values.break_type_to_uno(enum_val) == 4
+    assert style_values.schema_prop_value("BreakType", enum_val) == "PAGE_BEFORE"
+
+
+@pytest.mark.parametrize("bad", ["PAGE", "page-before", "", -1, 7, True, None])
+def test_break_type_rejects_invalid_values_and_lists_names(bad):
+    with pytest.raises(ValueError) as excinfo:
+        style_values.normalize_property_updates({"BreakType": bad})
+    msg = str(excinfo.value)
+    for name in ("NONE", "COLUMN_BEFORE", "COLUMN_AFTER", "COLUMN_BOTH", "PAGE_BEFORE", "PAGE_AFTER", "PAGE_BOTH"):
+        assert name in msg
