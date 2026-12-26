@@ -64,5 +64,5 @@ Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-ch
 
 - `snapshot(..., cell_content=False)` leaves out each cell's text, formula, value and number format. The cell type stays, because `header_table_kinds` needs it.
 - `snapshot(..., parts=SnapshotParts())` hands back the body elements, header and footer texts, draw-page shapes and comment fields, so `writer_snapshot` does not walk them again.
-- `runner.py` takes four snapshots for a clean edit: after the edit, the two saved copies and after Undo. After a rebuild or setup calls it also takes the opening one.
+- `runner.py` takes four snapshots for a clean edit: after the edit, the two saved copies and after Undo. After a rebuild it also takes the opening one; after setup calls, the opening one and the two saved base copies.
 - A call that is expected to be refused takes no saved base. If it succeeds anyway, `landed` fails, and a chain without a base from the start has no save comparison after that.
