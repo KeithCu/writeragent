@@ -503,8 +503,9 @@ def test_apply_content_number_and_formula_cells_persist_on_reload_uno(ctx, doc):
         tool_ctx, target="search", old_content="1234.5", content="1300"
     )
     assert r1["status"] == "ok", r1
+    assert tbl.getCellByName("B2").getString() == "2600"
     r2 = ApplyDocumentContent().execute(
-        tool_ctx, target="search", old_content="2469", content="2600"
+        tool_ctx, target="search", old_content="2600", content="2700"
     )
     assert r2["status"] == "ok", r2
 
@@ -522,7 +523,7 @@ def test_apply_content_number_and_formula_cells_persist_on_reload_uno(ctx, doc):
         try:
             rtbl = reloaded.getTextTables().getByIndex(0)
             assert rtbl.getCellByName("A2").getString() == "1300"
-            assert rtbl.getCellByName("B2").getString() == "2600"
+            assert rtbl.getCellByName("B2").getString() == "2700"
         finally:
             TestingFactory.close_doc(reloaded)
     finally:

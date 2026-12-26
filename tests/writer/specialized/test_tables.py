@@ -164,6 +164,7 @@ def _ctx(tables):
     undo_mgr = FakeUndoManager()
     doc = SimpleNamespace(
         getTextTables=lambda: FakeTables(tables),
+        getTextFields=lambda: SimpleNamespace(createEnumeration=lambda: FakeUnoEnum([]), refresh=lambda: None),
         getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
         getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
         getUndoManager=lambda: undo_mgr,
