@@ -419,12 +419,13 @@ class ElementAnchor:
 
 
 def insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
-    """Anchor for the start of content about to be imported at *cursor*, or ``None`` at the start of the text.
+    """Anchor for the start of content about to be imported at *cursor*.
 
-    Usually a cursor one character before the insert point. ``goLeft`` fails or lands elsewhere
-    when a table and then a protected area (contents list) lie before the paragraph
-    (``SwUnoCursor::IsSelOvr``, ``sw/source/core/unocore/unocrsr.cxx``), which gives an
-    ``ElementAnchor`` instead.
+    Usually a cursor one character before the insert point; ``None`` when the insert paragraph is
+    the text's first element. A cursor one step left and back does not reach the insert point when
+    a table lies before the paragraph and the table follows a protected or hidden area (contents
+    list, section) or starts the text (``SwUnoCursor::IsSelOvr``,
+    ``sw/source/core/unocore/unocrsr.cxx``). Those give an ``ElementAnchor``.
     """
     point = cursor.getStart()
     anchor = text_obj.createTextCursorByRange(point)
@@ -432,7 +433,7 @@ def insert_start_anchor(text_obj: Any, cursor: Any) -> Any:
         probe = text_obj.createTextCursorByRange(anchor.getStart())
         probe.goRight(1, False)
         # 1 or -1 means the step right landed before or after the insert point.
-        if text_obj.compareRegionStarts(probe, point) not in (1, -1):
+        if text_obj.compareRegionStarts(probe.getStart(), point) not in (1, -1):
             return anchor
     index = next(
         i

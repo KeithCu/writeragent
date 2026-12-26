@@ -5,6 +5,7 @@
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
 import base64
+import itertools
 
 import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -7591,14 +7592,16 @@ def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx)
         ([], "Standard", "before", '<p data-lo-style="Quotations">New <b>words</b></p>'),
         (["Intro"], "Standard", "before", '<p data-lo-style="Quotations">New <b>words</b></p>'),
         ([], "Standard", "replace", '<table><tr><td>x</td></tr></table><p data-lo-style="Quotations">New words</p>'),
+        ([], "Standard", "after", '<p data-lo-style="Quotations">New <b>words</b></p>'),
     ]
-    for lead, style, position, content in cases:
-        case = (lead, style, position, content)
+    for recording, (lead, style, position, content) in itertools.product((False, True), cases):
+        case = (recording, lead, style, position, content)
         with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
             tctx = native_writer_tool_context(doc, ctx)
             _seed_contents_table_paragraph(doc, ctx, lead=lead, style=style)
             before = _paragraph_styles(doc)
             assert ("Contents", "Contents Heading") in before, (case, before)
+            doc.setPropertyValue("RecordChanges", recording)
 
             res = ApplyDocumentContent().execute(
                 tctx, target="search", old_content="Amber p3", position=position, content=content
@@ -7608,7 +7611,7 @@ def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx)
             after = _paragraph_styles(doc)
             assert ("Contents", "Contents Heading") in after, (case, after)
             assert ("New words", "Quotations") in after, (case, after)
-            if position == "before":
+            if position != "replace":
                 assert ("Amber p3", style) in after, (case, after)
 
             doc.getUndoManager().undo()
