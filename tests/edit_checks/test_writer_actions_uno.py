@@ -11,34 +11,30 @@ from typing import Any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from tests.edit_checks.core import Failure, check_edits, classify_known_failures
-from tests.edit_checks.writer import WRITER_APP, basic_document, prepare_writer_document, writer_uses_basic_fixture
-from tests.edit_checks.writer_catalog import CI_ACTIONS, CI_SAVE_NAMES, KNOWN_FAILURES
+from tests.edit_checks.writer import WRITER_APP, basic_document
+from tests.edit_checks.writer_catalog import CI_ACTIONS, KNOWN_FAILURES
 
 _SEED = 7
 
 
-# First-job actions keep the save check; remaining CI actions skip save.
-# A loaded run of all 42 actions takes about fifteen minutes, so the timeout is 1200s.
-@native_test(timeout=1200)
+# First-job actions share one document, keep the save check, and rebuild between actions.
+# Remaining actions stay on the runner. The suite timeout is 300s.
+@native_test(timeout=300)
 def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
     """Every CI Writer action runs once on its fixture and passes all checks (modulo KNOWN_FAILURES)."""
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     skipped_actions: list[str] = []
-    basic_saved: dict[str, Any] | None = None
 
     # writer_snapshot reads every built-in style (building Preformatted Text), so stay off the shared Writer pool.
-    for action in CI_ACTIONS:
-        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
-            prepare_writer_document(doc, action.name)
-            check_save = action.name in CI_SAVE_NAMES
-            # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
-            open_snap = WRITER_APP.snapshot(doc)
-            initial_saved = None
-            if check_save and writer_uses_basic_fixture(action.name):
-                if basic_saved is None:
-                    basic_saved = WRITER_APP.save_snapshots(ctx, doc)
-                initial_saved = basic_saved
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        basic_document(doc)
+        # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
+        base_open = WRITER_APP.snapshot(doc)
+        base_saved = WRITER_APP.save_snapshots(ctx, doc)
+        for idx, action in enumerate(CI_ACTIONS):
+            if idx > 0:
+                basic_document(doc)
             step_skipped: list[str] = []
             act_failures = check_edits(
                 ctx,
@@ -47,9 +43,8 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
                 [action],
                 seed=_SEED,
                 skipped=step_skipped,
-                check_save=check_save,
-                initial_snapshot=open_snap,
-                initial_saved=initial_saved,
+                initial_snapshot=base_open,
+                initial_saved=base_saved,
             )
             if step_skipped:
                 skipped_actions.extend(step_skipped)

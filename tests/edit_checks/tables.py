@@ -21,6 +21,7 @@ from tests.edit_checks.writer_helpers import (
     comparable_block,
     edited_cell_els,
     is_empty_cell,
+    para_index_containing,
     select_phrase,
     token,
 )
@@ -62,15 +63,19 @@ def _make_insert_at_caret(view: WriterSnap, rng: random.Random) -> Call[WriterSn
     data = [[tok if r == 0 and c == 0 else f"R{r}C{c}" for c in range(size)] for r in range(size)]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        new_tables = [
-            block
-            for block in after["body"]
-            if "cells" in block and tok in all_table_cell_texts(block)
-        ]
-        if len(new_tables) != 1:
+        idx = para_index_containing(before, "Closing summary for final approval.")
+        if idx is None or len(after["body"]) != len(before["body"]) + 2:
             return False
-        tbl = new_tables[0]
-        return tbl["rows"] == size and tbl["cols"] == size and all_table_cell_texts(tbl)[0] == tok
+        tbl = after["body"][idx + 1]
+        empty = after["body"][idx + 2]
+        if "cells" not in tbl or "cells" in empty or empty.get("text") != "":
+            return False
+        flat = [cell for row in data for cell in row]
+        if tbl["rows"] != size or tbl["cols"] != size or all_table_cell_texts(tbl) != flat:
+            return False
+        before_cmp = [comparable_block(block) for block in before["body"]]
+        after_cmp = [comparable_block(block) for block in after["body"]]
+        return after_cmp[: idx + 1] == before_cmp[: idx + 1] and after_cmp[idx + 3 :] == before_cmp[idx + 1 :]
 
     return Call(
         args={"rows": size, "columns": size, "data": data},

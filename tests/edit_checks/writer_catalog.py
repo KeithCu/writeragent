@@ -21,35 +21,11 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [*FIRST_ACTIONS, *TEXT_ACTIONS, *TA
 
 LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
 
-# One or two remaining actions per tool run in CI without the save check; the rest stay on the runner.
-CI_NOSAVE_NAMES: frozenset[str] = frozenset(
-    {
-        "insert text at the beginning",
-        "search by regex",
-        "search delete",
-        "search in a table cell",
-        "insert a field",
-        "merge a block of cells",
-        "split a cell into rows",
-        "insert a row at the start",
-        "apply a paragraph style by selection",
-        "apply a character style",
-        "format paragraph properties by search",
-        "reset direct formatting",
-        "update a paragraph style",
-        "create a paragraph style",
-        "clone a paragraph style",
-        "import only missing styles",
-    }
-)
-
+# Remaining text, table, and style actions stay on the runner so the CI suite stays short.
 RUNNER_ONLY: frozenset[str] = frozenset(
-    action.name
-    for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
-    if action.name not in CI_NOSAVE_NAMES
+    action.name for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
 )
 CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [action for action in ACTIONS if action.name not in RUNNER_ONLY]
-CI_SAVE_NAMES: frozenset[str] = frozenset(action.name for action in FIRST_ACTIONS)
 
 ACTIONS_BY_NAME: dict[str, Action[WriterSnap, Allowed]] = {action.name: action for action in ACTIONS}
 AREAS: tuple[str, ...] = tuple(dict.fromkeys(action.area for action in ACTIONS))
@@ -59,8 +35,6 @@ __all__ = [
     "ACTIONS_BY_NAME",
     "AREAS",
     "CI_ACTIONS",
-    "CI_NOSAVE_NAMES",
-    "CI_SAVE_NAMES",
     "KNOWN_FAILURES",
     "LEFT_OUT",
     "RUNNER_ONLY",

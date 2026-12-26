@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from tests.edit_checks.writer import sample_writer_snapshot_for
 from tests.edit_checks.writer_catalog import (
     ACTIONS,
     ACTIONS_BY_NAME,
@@ -87,6 +88,15 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
     }
     parts.update(part_overrides)
     return {"body": body, "first_page_style": "Standard", "parts": parts}
+
+
+def test_no_action_accepts_an_unchanged_document() -> None:
+    for action in ACTIONS:
+        before = sample_writer_snapshot_for(action.name)
+        call = action.make(before, random.Random(7))
+        if call is None or call.expect_refused:
+            continue
+        assert call.landed(before, before) is False, action.name
 
 
 def test_actions_registry_names_and_areas_are_unique() -> None:

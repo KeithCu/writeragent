@@ -12,6 +12,7 @@ import random
 from tests.edit_checks.styles import STYLE_ACTIONS
 from tests.edit_checks.writer import sample_writer_snapshot
 from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
+from tests.edit_checks.writer_helpers import plain_unique_paragraphs
 
 
 def test_style_actions_are_registered() -> None:
@@ -122,4 +123,126 @@ def test_reset_direct_formatting_rejects_colour_cleared_too() -> None:
         ("text", (("CharWeight", 100.0),), "crimson"),
         ("text", (), target["text"].split("crimson", 1)[1]),
     ]
+    assert call.landed(before, after) is False
+
+
+def _apply_para_style(snap: dict, style: str) -> dict:
+    after = copy.deepcopy(snap)
+
+    def walk(block: dict) -> None:
+        if "cells" in block:
+            cells = []
+            for name, props, els in block["cells"]:
+                new_els = []
+                for el in els:
+                    cloned = copy.deepcopy(el)
+                    walk(cloned)
+                    new_els.append(cloned)
+                cells.append((name, props, new_els))
+            block["cells"] = cells
+            return
+        block["ParaStyleName"] = style
+
+    for block in after["body"]:
+        walk(block)
+    return after
+
+
+def test_whole_doc_text_body_allows_outline_headings_to_drop_numbering() -> None:
+    before = sample_writer_snapshot()
+    before["body"][0]["NumberingStyleName"] = "Outline"
+    before["body"][0]["NumberingLevel"] = 0
+    before["body"][9]["NumberingStyleName"] = "Outline"
+    before["body"][9]["NumberingLevel"] = 1
+    call = ACTIONS_BY_NAME["apply a paragraph style to the whole document"].make(before, random.Random(5))
+    assert call is not None
+    assert call.args["style"] == "Text body"
+    after = _apply_para_style(before, "Text body")
+    after["body"][0]["NumberingStyleName"] = ""
+    after["body"][9]["NumberingStyleName"] = ""
+    after["body"][9]["NumberingLevel"] = 0
+    assert call.landed(before, after) is True
+    after["body"][10]["NumberingStyleName"] = ""
+    after["body"][10]["NumberingLevel"] = None
+    after["body"][10]["ListLabelString"] = ""
+    assert call.landed(before, after) is False
+
+
+def test_whole_doc_style_rejects_lost_bold_italics_and_mixed_alignment() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["apply a paragraph style to the whole document"].make(before, random.Random(3))
+    assert call is not None
+    after = _apply_para_style(before, call.args["style"])
+    crimson = next(b for b in after["body"] if "cells" not in b and "crimson" in b["text"])
+    crimson["runs"] = [("text", (("CharPosture", "ITALIC"),), crimson["text"])]
+    crimson["ParaAdjust"] = 3
+    after["body"][2]["ParaAdjust"] = 0
+    assert call.landed(before, after) is False
+
+
+def test_format_paragraph_by_search_rejects_extra_colour_and_indent() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["format paragraph properties by search"].make(before, random.Random(7))
+    assert call is not None
+    after = copy.deepcopy(before)
+    idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and block["text"] == call.args["old_content"])
+    after["body"][idx]["ParaAdjust"] = 3
+    after["body"][idx]["CharColor"] = 0xC00000
+    after["body"][idx]["ParaLeftMargin"] = 500
+    assert call.landed(before, after) is False
+
+
+def test_apply_style_by_selection_rejects_extra_colour_and_indent() -> None:
+    before = sample_writer_snapshot()
+    rng = random.Random(7)
+    paras = plain_unique_paragraphs(
+        before, skip_lists=True, skip_anchored=True, skip_comments=True, skip_bookmarks=True, skip_non_text_runs=True
+    )
+    target, _para = rng.choice(paras)
+    call = ACTIONS_BY_NAME["apply a paragraph style by selection"].make(before, random.Random(7))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["body"][target]["ParaStyleName"] = call.args["style"]
+    after["body"][target]["CharColor"] = 0xC00000
+    after["body"][target]["ParaLeftMargin"] = 500
+    assert call.landed(before, after) is False
+
+
+def test_format_numbering_rejects_extra_colour_and_indent() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["format numbering"].make(before, random.Random(7))
+    assert call is not None
+    after = copy.deepcopy(before)
+    idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and block["text"] == call.args["old_content"])
+    after["body"][idx]["NumberingStyleName"] = "List 1"
+    after["body"][idx]["CharColor"] = 0xC00000
+    after["body"][idx]["ParaLeftMargin"] = 500
+    assert call.landed(before, after) is False
+
+
+def test_update_paragraph_style_rejects_lost_parent_and_weight() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["update a paragraph style"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    color = int(call.args["property_updates"]["CharColor"][1:], 16)
+    after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": color, "CharWeight": 100.0}
+    assert call.landed(before, after) is False
+
+
+def test_overwrite_import_rejects_missing_imported_style_and_lost_parent() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["import styles and overwrite"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": 0x00AA00}
+    assert call.landed(before, after) is False
+
+
+def test_conditional_style_rejects_missing_parent() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["create a conditional paragraph style"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["parts"]["styles"]["ParagraphStyles"][call.args["style"]] = {"CharWeight": 150.0, "parent": ""}
     assert call.landed(before, after) is False

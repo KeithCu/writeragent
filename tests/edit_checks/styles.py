@@ -17,6 +17,7 @@ from tests.edit_checks.writer_helpers import (
     expected_formatted_runs,
     para_unchanged_except,
     plain_unique_paragraphs,
+    run_look,
     select_phrase,
     style_users,
     unique_word_candidates,
@@ -38,12 +39,6 @@ def _unique_para(view: WriterSnap, rng: random.Random) -> tuple[int, dict[str, A
         view, skip_lists=True, skip_anchored=True, skip_comments=True, skip_bookmarks=True, skip_non_text_runs=True
     )
     return rng.choice(paras) if paras else None
-
-
-def _style_of(view: WriterSnap, idx: int) -> str | None:
-    if idx >= len(view["body"]) or "cells" in view["body"][idx]:
-        return None
-    return view["body"][idx].get("ParaStyleName")
 
 
 def _block_paras(block: dict[str, Any]) -> list[dict[str, Any]]:
@@ -82,17 +77,62 @@ def _text_unchanged(before: WriterSnap, after: WriterSnap) -> bool:
         if ("cells" in b_block) != ("cells" in a_block):
             return False
         if "cells" in b_block:
-            if comparable_block(b_block)["cells"] != comparable_block(a_block)["cells"] and [
-                el.get("text") for _n, _p, els in b_block["cells"] for el in els
-            ] != [el.get("text") for _n, _p, els in a_block["cells"] for el in els]:
-                return False
-            b_texts = [el.get("text") for _n, _p, els in b_block["cells"] for el in els if "cells" not in el]
-            a_texts = [el.get("text") for _n, _p, els in a_block["cells"] for el in els if "cells" not in el]
-            if b_texts != a_texts:
+            if [p["text"] for p in _block_paras(b_block)] != [p["text"] for p in _block_paras(a_block)]:
                 return False
         elif b_block["text"] != a_block["text"]:
             return False
     return True
+
+
+def _run_marks(para: dict[str, Any], prop: str) -> list[tuple[Any, Any]]:
+    return [(r[2], dict(r[1])[prop]) for r in para["runs"] if r[0] == "text" and prop in dict(r[1])]
+
+
+def _non_text_runs(para: dict[str, Any]) -> list[Any]:
+    return [r for r in para["runs"] if r[0] != "text"]
+
+
+# apply_style rewrites these from the new paragraph style; every other paragraph key must stay.
+_STYLE_APPLY_MAY_CHANGE = frozenset(
+    {
+        "ParaStyleName",
+        "runs",
+        "NumberingStyleName",
+        "NumberingLevel",
+        "ListLabelString",
+        "ParaTopMargin",
+        "ParaBottomMargin",
+        "ParaLineSpacing",
+        "ParaAdjust",
+    }
+)
+
+
+def _styled_para_landed(before_para: dict[str, Any], after_para: dict[str, Any], style: str) -> bool:
+    """True when *after_para* took *style* and kept text, marks, and non-text runs."""
+    if after_para.get("ParaStyleName") != style:
+        return False
+    # Heading 2 and Heading 3 apply Outline numbering, so list fields can change.
+    stay = ("text", "BreakType") if style in ("Heading 2", "Heading 3") else (
+        "text",
+        "NumberingStyleName",
+        "NumberingLevel",
+        "ListLabelString",
+        "BreakType",
+    )
+    # Text body drops Outline numbering that Heading styles had put on the paragraph.
+    skip_outline = style == "Text body" and before_para.get("NumberingStyleName") == "Outline"
+    for key in stay:
+        if skip_outline and key in ("NumberingStyleName", "NumberingLevel"):
+            continue
+        if before_para.get(key) != after_para.get(key):
+            return False
+    for prop in ("HyperLinkURL", "CharColor", "CharPosture"):
+        if _run_marks(before_para, prop) != _run_marks(after_para, prop):
+            return False
+    if _non_text_runs(before_para) != _non_text_runs(after_para):
+        return False
+    return para_unchanged_except(before_para, after_para, _STYLE_APPLY_MAY_CHANGE)
 
 
 def _apply_para(
@@ -130,33 +170,24 @@ def _apply_para(
                     a_paras = _block_paras(a_block)
                     if len(b_paras) != len(a_paras):
                         return False
-                    # Heading 2 and Heading 3 apply Outline numbering, so list fields can change.
-                    stay = ("text", "BreakType") if style in ("Heading 2", "Heading 3") else (
-                        "text",
-                        "NumberingStyleName",
-                        "NumberingLevel",
-                        "ListLabelString",
-                        "BreakType",
-                    )
                     for b_para, a_para in zip(b_paras, a_paras):
-                        if a_para.get("ParaStyleName") != style:
+                        if not _styled_para_landed(b_para, a_para, style):
                             return False
-                        for key in stay:
-                            if b_para.get(key) != a_para.get(key):
-                                return False
-                        for prop in ("HyperLinkURL", "CharColor"):
-                            before_marked = [
-                                (r[2], dict(r[1])[prop]) for r in b_para["runs"] if r[0] == "text" and prop in dict(r[1])
-                            ]
-                            after_marked = [
-                                (r[2], dict(r[1])[prop]) for r in a_para["runs"] if r[0] == "text" and prop in dict(r[1])
-                            ]
-                            if before_marked != after_marked:
-                                return False
+                text_paras = [
+                    para
+                    for block in after["body"]
+                    for para in _block_paras(block)
+                    if para.get("text")
+                ]
+                if len({para.get("ParaAdjust") for para in text_paras}) != 1:
+                    return False
+                crimson = next((para for para in text_paras if "crimson" in para["text"]), None)
+                if crimson is None or run_look(crimson, "crimson").get("CharWeight") not in (150, 150.0):
+                    return False
                 return True
-            if _style_of(after, idx) != style:
+            if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
-            if after["body"][idx]["text"] != before["body"][idx]["text"]:
+            if not _styled_para_landed(before["body"][idx], after["body"][idx], style):
                 return False
             if clear_direct == "all":
                 looks = [dict(run[1]) for run in after["body"][idx]["runs"] if run[0] == "text"]
@@ -292,7 +323,11 @@ def _format_action(
                 return True
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
-            return check(before["body"][idx], after["body"][idx], drawn or {}, phrase) and body_unchanged_except(
+            if not check(before["body"][idx], after["body"][idx], drawn or {}, phrase):
+                return False
+            # CharColor and reset rewrite runs; every other format tool changes one paragraph key.
+            keys = frozenset({"runs"}) if reset or "CharColor" in (drawn or {}) else frozenset(drawn or {})
+            return para_unchanged_except(before["body"][idx], after["body"][idx], keys) and body_unchanged_except(
                 before, after, {idx}
             )
 
@@ -323,24 +358,7 @@ def _runs_same_except_color(before: dict[str, Any], after: dict[str, Any]) -> bo
 
 def _reset_runs_landed(before: dict[str, Any], after: dict[str, Any]) -> bool:
     expected = expected_formatted_runs(before["runs"], "crimson", {"CharWeight": 100.0})
-    if expected is not None and after["runs"] == expected:
-        return True
-    # LibreOffice can drop CharWeight on reset instead of writing 100.
-    dropped = expected_formatted_runs(before["runs"], "crimson", {})
-    if dropped is None:
-        return False
-
-    def without_weight(runs: list[Any]) -> list[Any]:
-        out: list[Any] = []
-        for run in runs:
-            if run[0] == "text":
-                look = tuple((k, v) for k, v in dict(run[1]).items() if k != "CharWeight")
-                out.append(("text", look, run[2]))
-            else:
-                out.append(run)
-        return out
-
-    return without_weight(after["runs"]) == without_weight(dropped)
+    return expected is not None and after["runs"] == expected
 
 
 def _para_adjust_is(block: dict[str, Any], name: str) -> bool:
@@ -386,10 +404,11 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
                         continue
                     if after_catalog.get(fam, {}).get(name) != entry:
                         return False
+            old_entry = before["parts"]["styles"][family][style]
             if kind == "parent":
-                if after_styles.get("parent") != "Heading 2":
+                if after_styles != {**old_entry, "parent": "Heading 2"}:
                     return False
-            elif after_styles.get("CharColor") != color_int:
+            elif after_styles != {**old_entry, "CharColor": color_int}:
                 return False
             if family == "ParagraphStyles":
                 for idx, block in enumerate(before["body"]):
@@ -442,7 +461,9 @@ def _make_create(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
             created = after_styles.get(family, {}).get(token)
             if not isinstance(created, dict):
                 return False
-            return created.get("CharWeight") == 150.0 or created.get("CharWeight") == 150
+            if created.get("CharWeight") not in (150, 150.0):
+                return False
+            return kind != "conditional" or created.get("parent") == "Standard"
 
         return Call(args=args, allowed=Allowed(parts=_STYLE_PARTS), landed=landed)
 
@@ -546,7 +567,11 @@ def _make_import(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
                     if after_styles.get(fam, {}).get(name) != entry:
                         return False
             if kind == "overwrite":
-                return after_styles["ParagraphStyles"]["Heading 1"].get("CharColor") == 0x00AA00
+                old_heading = before_styles["ParagraphStyles"]["Heading 1"]
+                imported = after_styles["ParagraphStyles"].get("AgentImported")
+                return after_styles["ParagraphStyles"]["Heading 1"] == {**old_heading, "CharColor": 0x00AA00} and (
+                    isinstance(imported, dict) and imported.get("CharWeight") in (150, 150.0)
+                )
             if kind == "missing":
                 created = after_styles["ParagraphStyles"].get("AgentImported")
                 return isinstance(created, dict) and created.get("CharWeight") in (150, 150.0)

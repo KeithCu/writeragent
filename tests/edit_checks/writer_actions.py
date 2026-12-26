@@ -56,9 +56,6 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
 }
 
 
-
-
-
 # --- Text actions (apply_content) -------------------------------------------
 
 

@@ -496,7 +496,9 @@ def edited_cell_els(
         return None
     for idx, (b_cell, a_cell) in enumerate(zip(b_cells, a_cells)):
         if idx == cell_pos:
-            # Overwriting a formula cell clears ``formula``; that is the edit, not neighbour damage.
+            # Overwriting a formula cell must clear ``formula``; ignore it only on the before side.
+            if a_cell[1].get("formula"):
+                return None
             b_props = {k: v for k, v in b_cell[1].items() if k != "formula"}
             a_props = {k: v for k, v in a_cell[1].items() if k != "formula"}
             if b_cell[0] != a_cell[0] or b_props != a_props:
@@ -528,8 +530,6 @@ def plain_cell_texts(table_block: dict[str, Any]) -> list[str]:
     for _cname, _cprops, els in table_block["cells"]:
         out.append("\n".join(e["text"] for e in els if "cells" not in e))
     return out
-
-
 
 
 def token(rng: random.Random, stem: str = "Tok") -> str:

@@ -29,6 +29,7 @@ from tests.edit_checks.writer import (
     WRITER_APP,
     prepare_writer_document,
     sample_writer_snapshot,
+    writer_fixture_key,
 )
 from tests.edit_checks.writer_catalog import ACTIONS as WRITER_ALL_ACTIONS, KNOWN_FAILURES as WRITER_KNOWN_FAILURES
 
@@ -298,14 +299,44 @@ def run_clean_checks(
             continue
         all_failures: list[Failure] = []
         ran_names: list[str] = []
-        for action in selected:
-            ran_names.append(action.name)
-            with doc_opener(ctx, suite.doc_type) as doc:
-                prepare = _prepare_for_action(suite, ctx, doc, action.name)
-                prepare()
-                base_open = suite.app.snapshot(doc)
-                base_saved = suite.app.save_snapshots(ctx, doc)
-                act_failures, _needs_rebuild = run_clean_action(
+        if suite.doc_type == "writer":
+            # Style edits leak across Writer documents, so each action still gets a fresh one.
+            # Save one unedited baseline per fixture, matching run.py.
+            saved_by_fixture: dict[str, dict[str, Any]] = {}
+            for action in selected:
+                ran_names.append(action.name)
+                with doc_opener(ctx, suite.doc_type) as doc:
+                    prepare = _prepare_for_action(suite, ctx, doc, action.name)
+                    prepare()
+                    base_open = suite.app.snapshot(doc)
+                    key = writer_fixture_key(action.name)
+                    if key not in saved_by_fixture:
+                        saved_by_fixture[key] = suite.app.save_snapshots(ctx, doc)
+                    act_failures, _needs_rebuild = run_clean_action(
+                        ctx,
+                        doc,
+                        suite.app,
+                        action,
+                        seed=seed,
+                        initial_saved=saved_by_fixture[key],
+                        base_open=base_open,
+                        prepare=prepare,
+                        needs_rebuild=False,
+                        setup_calls=suite.setup_before.get(action.name, ()),
+                    )
+                    all_failures.extend(act_failures)
+            problems_by_app[suite.doc_type] = classify_known_failures(ran_names, all_failures, suite.known_failures)
+            continue
+
+        with doc_opener(ctx, suite.doc_type) as doc:
+            prepare = suite.make_preparer(ctx, doc)
+            prepare()
+            base_open = suite.app.snapshot(doc)
+            base_saved = suite.app.save_snapshots(ctx, doc)
+            needs_rebuild = False
+            for action in selected:
+                ran_names.append(action.name)
+                act_failures, needs_rebuild = run_clean_action(
                     ctx,
                     doc,
                     suite.app,
@@ -314,11 +345,11 @@ def run_clean_checks(
                     initial_saved=base_saved,
                     base_open=base_open,
                     prepare=prepare,
-                    needs_rebuild=False,
+                    needs_rebuild=needs_rebuild,
                     setup_calls=suite.setup_before.get(action.name, ()),
                 )
                 all_failures.extend(act_failures)
-        problems_by_app[suite.doc_type] = classify_known_failures(ran_names, all_failures, suite.known_failures)
+            problems_by_app[suite.doc_type] = classify_known_failures(ran_names, all_failures, suite.known_failures)
     return problems_by_app
 
 

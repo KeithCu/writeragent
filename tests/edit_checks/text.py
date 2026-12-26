@@ -77,10 +77,6 @@ def _choose_word(view: WriterSnap, rng: random.Random) -> tuple[int, str] | None
     return rng.choice(cands) if cands else None
 
 
-def _body_texts(view: WriterSnap) -> list[str]:
-    return [block["text"] for block in view["body"] if "cells" not in block]
-
-
 def _body_is_empty_para(block: dict[str, Any]) -> bool:
     return "cells" not in block and block["text"] == ""
 
@@ -413,13 +409,6 @@ def _content_insert(
         return Call(args={"target": "end", "content": html}, allowed=allowed, landed=landed)
 
     return Action(name, "apply_content", "text", make)
-
-
-def _added_para(after: WriterSnap, pred: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
-    for block in reversed(after["body"]):
-        if "cells" not in block and pred(block):
-            return block
-    return None
 
 
 def _make_search_delete(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
