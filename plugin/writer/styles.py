@@ -50,6 +50,7 @@ from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVI
 from plugin.framework.uno_context import create_property_value, get_toolkit
 from plugin.writer.recorded_edit import flag_style_unreviewed
 from .page import (
+    RegionContent,
     copy_page_style,
     flag_page_style_undo_cleared,
     get_page_style_properties,
@@ -1046,15 +1047,15 @@ class StyleImport(ToolWriterStyleBase):
         if hf_before:
             hf_after = snapshot_page_header_footer_content(ctx.doc)
             lost: list[str] = []
-            for (style_name, region), (old_text, old_images, old_table) in hf_before.items():
-                new_text, new_images, new_table = hf_after.get((style_name, region), ("", (), False))
+            for (style_name, region), old in hf_before.items():
+                new = hf_after.get((style_name, region), RegionContent())
                 parts: list[str] = []
-                if old_text and new_text != old_text:
-                    compact = " ".join(old_text.split())
+                if old.text and new.text != old.text:
+                    compact = " ".join(old.text.split())
                     preview = compact[:57] + "..." if len(compact) > 60 else compact
                     parts.append(f'"{preview}"')
-                parts.extend(f'picture "{name}"' for name in old_images if name not in new_images)
-                if old_table and not new_table:
+                parts.extend(f'picture "{image[0]}"' for image in old.images if image not in new.images)
+                if old.has_table and not new.has_table:
                     parts.append("table")
                 if parts:
                     lost.append(f"{style_name} ({region}: {', '.join(parts)})")

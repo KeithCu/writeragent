@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
@@ -279,17 +279,27 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
-def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], tuple[str, tuple[str, ...], bool]]:
-    """Return ``{(page_style_name, region): (text, picture_names, has_table)}`` for headers/footers that hold any.
+class RegionContent(NamedTuple):
+    """What one header or footer region holds, to tell whether a page-style load removed any of it."""
+
+    text: str = ""
+    # (name, width, height) of each shape anchored in the region.
+    images: tuple[tuple[str, int, int], ...] = ()
+    has_table: bool = False
+
+
+def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], RegionContent]:
+    """Return ``{(page_style_name, region): RegionContent}`` for headers/footers that hold anything.
 
     Covers enabled regions that are not a mirror of the shared one. Pictures and tables are
     read too, because ``getString()`` is empty for a region that holds only a logo or a table.
+    Pictures are told apart by name and size, so a swap between two that share both is not seen.
     """
     families = doc.getStyleFamilies()
     if not families.hasByName("PageStyles"):
         return {}
     page_styles = families.getByName("PageStyles")
-    snap: dict[tuple[str, str], tuple[str, tuple[str, ...], bool]] = {}
+    snap: dict[tuple[str, str], RegionContent] = {}
     for style_name in page_styles.getElementNames():
         style = page_styles.getByName(style_name)
         for region, (is_on_prop, text_prop) in REGION_PROPS.items():
@@ -299,11 +309,15 @@ def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], tuple
             if text_obj is None:
                 continue
             raw = uno_read(text_obj.getString, "")
-            text = raw.strip() if isinstance(raw, str) else ""
-            scan = uno_read(lambda t=text_obj: _scan_region_content(doc, t), _empty_scan())
-            images = tuple(scan["images"])
-            if text or images or scan["has_table"]:
-                snap[(str(style_name), region)] = (text, images, scan["has_table"])
+            no_shapes: list[tuple[Any, Any]] = []
+            shapes = uno_read(lambda t=text_obj: region_shapes(doc, t)[0], no_shapes)
+            content = RegionContent(
+                text=raw.strip() if isinstance(raw, str) else "",
+                images=tuple((shape_name(shape), shape.getSize().Width, shape.getSize().Height) for shape, _anchor in shapes),
+                has_table=uno_read(lambda t=text_obj: _scan_region_content(doc, t), _empty_scan())["has_table"],
+            )
+            if content != RegionContent():
+                snap[(str(style_name), region)] = content
     return snap
 
 

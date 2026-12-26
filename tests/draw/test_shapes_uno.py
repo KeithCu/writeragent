@@ -3862,6 +3862,84 @@ def test_writer_text_box_edit_drops_emptied_paragraphs_uno(ctx, doc):
     assert doc.getGraphicObjects().hasByName("Pic")
 
 
+def _append_table(doc, text):
+    """Add a paragraph break and a one-cell table at the end of *text*; an empty paragraph follows the table."""
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    return table
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_followed_by_text_uno(ctx, doc):
+    """A table with text under it is still there after the edit, a save to ODT, and a reopen."""
+    _shape, text = _writer_caption_box(doc, "", "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    _append_table(doc, text).getCellByName("A1").setString("cell")
+    text.insertString(text.getEnd(), "Tail", False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmp:
+        url = uno.systemPathToFileUrl(os.path.join(tmp, "box.odt"))
+        doc.storeToURL(url, ())
+        reopened = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+        try:
+            assert reopened.getTextTables().getCount() == 1
+        finally:
+            TestingFactory.close_doc(reopened)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_in_table_cell_uno(ctx, doc):
+    """A picture laid out in a table cell of the box survives an edit of the caption."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert "New words" in shape.getString()
+    assert doc.getGraphicObjects().hasByName("CellPic")
+    assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pending_deleted_picture_uno(ctx, doc):
+    """A picture whose deletion is still pending stays, so rejecting the deletion can bring it back."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    doc.RecordChanges = True
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(1, True)
+    cursor.setString("")
+    doc.RecordChanges = False
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_replaces_very_long_run_uno(ctx, doc):
+    """An old run longer than a UNO short (32767) is removed whole."""
+    shape, text = _writer_caption_box(doc, "x" * 40000)
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ctx, doc):

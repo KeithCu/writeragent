@@ -1314,3 +1314,22 @@ def test_indexes_create_empty_reports_empty_and_how_to_fill(kind: str, title: st
     assert res_full["status"] == "ok"
     assert "empty" not in res_full
     assert "empty" not in res_full["message"].lower()
+
+
+def test_indexes_create_empty_toc_without_outline_does_not_ask_for_headings():
+    ctx = MagicMock()
+    doc = ctx.doc
+    doc.getPropertyValue.return_value = False
+    doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+    idx = doc.createInstance.return_value
+    idx.getAnchor.return_value.getString.return_value = "Table of Contents"
+    idx.getPropertyValue.return_value.getAnchor.return_value.getString.return_value = "Table of Contents"
+    cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+
+    with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor):
+        res = IndexesCreate().execute(ctx, kind="toc", target="beginning", create_from_outline=False)
+
+    assert res["empty"] is True, res
+    assert "create_from_outline=true" in res["message"]
+    assert "Add headings" not in res["message"]

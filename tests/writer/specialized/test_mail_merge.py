@@ -6,9 +6,10 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-
+from com.sun.star.lang import DisposedException
 
 from plugin.writer.specialized.mail_merge import (
+    _DataSourceConnection,
     ListDataSources,
     RegisterDataSource,
     InsertField,
@@ -347,6 +348,16 @@ def test_insert_field_table_miss_points_to_query_command_type():
     assert res["code"] == "UNKNOWN_TABLE", res
     assert 'command_type="query"' in res["message"]
     doc.createInstance.assert_not_called()
+
+
+def test_data_source_close_failure_does_not_replace_the_block_error():
+    db_ctx = MagicMock()
+    conn = db_ctx.getByName.return_value.getConnection.return_value
+    conn.close.side_effect = DisposedException("connection gone", None)
+
+    with pytest.raises(KeyError):
+        with _DataSourceConnection(db_ctx, "Clients"):
+            raise KeyError("table")
 
 
 def test_insert_field_warns_when_source_cannot_be_read():

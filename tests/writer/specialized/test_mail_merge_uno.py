@@ -32,7 +32,7 @@ def _build_calc_odb(desktop, db_ctx, tmp_dir: str) -> str:
     ds = db_ctx.createInstance()
     ds.URL = "sdbc:calc:" + uno.systemPathToFileUrl(ods_path)
     ds.DatabaseDocument.storeAsURL(uno.systemPathToFileUrl(odb_path), ())
-    ds.DatabaseDocument.close(True)
+    TestingFactory.close_doc(ds.DatabaseDocument)
     return odb_path
 
 

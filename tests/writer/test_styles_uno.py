@@ -601,3 +601,57 @@ def test_style_import_undo_warning_and_lost_header_uno(ctx, doc):
         )
         assert res_logo["status"] == "ok", res_logo
         assert 'Standard (header: picture "OldLogo")' in res_logo["warning"], res_logo
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_reports_logo_replaced_under_the_same_name_uno(ctx, doc):
+    """Two header logos with one name but different sizes are different pictures."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+
+    def add_logo(target, img_path: str, size: int) -> None:
+        std = target.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        std.setPropertyValue("HeaderIsOn", True)
+        header = std.getPropertyValue("HeaderText")
+        logo = target.createInstance("com.sun.star.text.TextGraphicObject")
+        logo.setName("Image1")
+        logo.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        logo.setPropertyValue("AnchorType", AS_CHARACTER)
+        logo.setPropertyValue("Width", size)
+        logo.setPropertyValue("Height", size)
+        header.insertTextContent(header.createTextCursor(), logo, False)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        img_path = os.path.join(tmp, "logo.png")
+        with open(img_path, "wb") as f:
+            f.write(png_bytes(4, 4, (20, 80, 200)))
+        tpl_path = os.path.join(tmp, "tpl.odt")
+        src = desktop.loadComponentFromURL(
+            "private:factory/swriter", "_blank", 0, (create_property_value("Hidden", True),)
+        )
+        try:
+            add_logo(src, img_path, 2000)
+            src.storeToURL(uno.systemPathToFileUrl(tpl_path), ())
+        finally:
+            TestingFactory.close_doc(src)
+        add_logo(doc, img_path, 500)
+
+        def import_page_styles() -> dict:
+            return StyleImport().execute(
+                tool_ctx,
+                path=tpl_path,
+                overwrite=True,
+                load_paragraph_styles=False,
+                load_page_styles=True,
+                load_frame_styles=False,
+                load_numbering_styles=False,
+            )
+
+        swapped = import_page_styles()
+        assert swapped["status"] == "ok", swapped
+        assert 'picture "Image1"' in swapped["warning"], swapped
+
+        # Loading the same logo again removes nothing.
+        again = import_page_styles()
+        assert "picture" not in again["warning"], again

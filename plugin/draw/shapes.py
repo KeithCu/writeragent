@@ -31,13 +31,14 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
-from plugin.doc.text_helpers import anchors_paragraph_objects, iter_elements, iter_portions
+from plugin.doc.text_helpers import anchors_paragraph_objects, go_right, iter_elements, iter_portions
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
+from plugin.writer.range_copy import is_graphic, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -826,24 +827,13 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
-def _text_box_graphics(doc: Any, tb_frame: Any) -> list[str]:
-    """Names of Writer graphic objects anchored inside *tb_frame*'s text box."""
-    objs = uno_read(doc.getGraphicObjects, None)
-    if objs is None:
-        return []
-    tb_text = uno_read(lambda: tb_frame.getText(), None)
-    names: list[str] = []
-    for name in uno_read(objs.getElementNames, ()) or ():
-        g = uno_read(lambda n=name: objs.getByName(n), None)
-        if g is None:
-            continue
-        anchor = uno_read(g.getAnchor, None)
-        if anchor is None:
-            continue
-        anchor_text = uno_read(anchor.getText, None)
-        if (tb_text is not None and anchor_text is not None and uno_same(anchor_text, tb_text)) or uno_same(anchor, tb_frame):
-            names.append(str(name))
-    return names
+def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
+    """``(picture_names, has_struck)`` for a Writer text box, pictures in its table cells included.
+
+    *has_struck* is True when a picture is left out of the names because its deletion is pending.
+    """
+    shapes, has_struck = region_shapes(doc, tb_frame.getText())
+    return [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape)], has_struck
 
 
 def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
@@ -854,7 +844,8 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     """
     tb_text = tb_frame.getText()
     # A text box can also hold a table, which has no portions of its own.
-    paras = [p for p in iter_elements(tb_text.createEnumeration()) if p.supportsService("com.sun.star.text.Paragraph")]
+    elements = list(iter_elements(tb_text.createEnumeration()))
+    paras = [p for p in elements if p.supportsService("com.sun.star.text.Paragraph")]
     portions = [
         (portion, kind)
         for para in paras
@@ -862,7 +853,10 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
         if portion is not None and kind != "Frame"
     ]
     target = next((p for p, kind in portions if kind == "Text" and p.getString().strip()), None)
-    text_paras = [para for para in paras if para.getString()]
+    # A box with a table keeps its last paragraph: LibreOffice loses a table that ends a text box
+    # when it saves to ODT.
+    droppable = paras if len(paras) == len(elements) else paras[:-1]
+    text_paras = [para for para in droppable if para.getString()]
     # Clear the other runs first, last to first, while the target still holds only old text.
     for portion, _kind in reversed(portions):
         if portion is not target:
@@ -888,7 +882,7 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     old = owner.createTextCursorByRange(target.getStart())
     length = len(target.getString())
     owner.insertString(target.getEnd(), text, False)
-    old.goRight(length, True)
+    go_right(old, length, True)
     old.setString("")
 
 
@@ -1653,17 +1647,16 @@ def _execute_upsert_shape(
             if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
             else None
         )
-        tb_graphics_before = _text_box_graphics(ctx.doc, tb_frame) if tb_frame is not None else []
+        tb_pictures, tb_struck = _text_box_pictures(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
         failed_props = _apply_shape_properties(
             shape,
             kwargs,
-            preserve_tb_frame=tb_frame if tb_graphics_before else None,
+            preserve_tb_frame=tb_frame if (tb_pictures or tb_struck) else None,
         )
-        removed_tb_graphics = (
-            [n for n in tb_graphics_before if n not in set(_text_box_graphics(ctx.doc, tb_frame))]
-            if tb_frame is not None and tb_graphics_before
-            else []
-        )
+        removed_tb_pictures: list[str] = []
+        if tb_pictures:
+            kept = set(_text_box_pictures(ctx.doc, tb_frame)[0])
+            removed_tb_pictures = [n for n in tb_pictures if n not in kept]
         # Keep old_name in taken_names: another shape on a Word-origin page may
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
@@ -1692,9 +1685,9 @@ def _execute_upsert_shape(
             result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
-        if removed_tb_graphics:
+        if removed_tb_pictures:
             result["warnings"] = result.get("warnings", []) + [
-                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_graphics)
+                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
             ]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]

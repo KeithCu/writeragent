@@ -1479,11 +1479,15 @@ class IndexesCreate(ToolWriterIndexBase):
 
         empty = _index_has_no_entries(index)
         if empty:
-            how_to_fill = _EMPTY_INDEX_HINTS[index_kind].format(category=category)
-            message = (
-                f"Created '{index_kind}' index, but it is currently empty (only the title was inserted). "
-                f"Add {how_to_fill} and run index_update_all to populate it."
-            )
+            if index_kind == "toc" and not create_from_outline:
+                how_to_fill = (
+                    "This index ignores headings, so index_update_all will not fill it; "
+                    "it must be created with create_from_outline=true to collect them."
+                )
+            else:
+                source = _EMPTY_INDEX_HINTS[index_kind].format(category=category)
+                how_to_fill = f"Add {source} and run index_update_all to populate it."
+            message = f"Created '{index_kind}' index, but it is currently empty (only the title was inserted). {how_to_fill}"
         else:
             message = f"Created '{index_kind}' index successfully"
 

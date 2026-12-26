@@ -22,9 +22,8 @@ using LibreOffice's com.sun.star.text.MailMerge and DatabaseContext services.
 
 import logging
 import os
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 from ..recorded_edit import flag_tracked
@@ -89,17 +88,33 @@ def _create_global_service(ctx: Any, service_name: str) -> Any:
     return smgr.createInstanceWithContext(service_name, comp_ctx)
 
 
-@contextmanager
-def _data_source_connection(db_ctx: Any, name: str) -> Generator[Any]:
-    """Open a connection to registered data source *name* and close it on exit."""
-    conn = db_ctx.getByName(name).getConnection("", "")
-    try:
-        yield conn
-    finally:
+class _DataSourceConnection:
+    """``with _DataSourceConnection(db_ctx, name) as conn:`` opens a registered data source and closes it.
+
+    Class, not generator (docs/framework/exception-policy.md): a generator context manager
+    turns a UNO error raised in the block into a traceback-conversion error.
+    """
+
+    _db_ctx: Any
+    _name: str
+    _conn: Any
+
+    def __init__(self, db_ctx: Any, name: str) -> None:
+        self._db_ctx = db_ctx
+        self._name = name
+        self._conn = None
+
+    def __enter__(self) -> Any:
+        self._conn = self._db_ctx.getByName(self._name).getConnection("", "")
+        return self._conn
+
+    def __exit__(self, exc_type: Any, exc: BaseException | None, traceback: Any) -> None:
         try:
-            conn.close()
-        except Exception as exc:
-            reraise_if_disposed(exc)
+            self._conn.close()
+        except Exception as close_exc:
+            # The block's own error is the one to report.
+            if exc is None:
+                reraise_if_disposed(close_exc)
             log.debug("mail merge: closing data-source connection failed", exc_info=True)
 
 
@@ -156,7 +171,7 @@ class ListDataSources(ToolWriterMailMergeBase):
             source_entry["location"] = str(location or "")
             if include_tables:
                 try:
-                    with _data_source_connection(db_ctx, name) as conn:
+                    with _DataSourceConnection(db_ctx, name) as conn:
                         tables_container = conn.getTables()
                         table_names = list(tables_container.getElementNames())
 
@@ -309,7 +324,7 @@ def _verify_merge_column(
                 f"Data source '{data_source_name}' is not registered; "
                 f"inserted field without verifying column '{column_name}'."
             )
-        with _data_source_connection(db_ctx, data_source_name) as conn:
+        with _DataSourceConnection(db_ctx, data_source_name) as conn:
             container = conn.getTables() if command_type == "table" else conn.getQueries()
             if not container.hasByName(table_name):
                 available_tables = list(container.getElementNames())
