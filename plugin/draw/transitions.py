@@ -171,7 +171,7 @@ class SetSlideTransition(ToolDrawSlideTransitionsBase):
                 updated.append(label)
 
         try:
-            edit_with_property_undo(ctx.doc, _("Slide transition"), page, TRANSITION_UNDO_PROPS, write)
+            edit_with_property_undo(ctx.doc, _("Slide transition"), [(page, TRANSITION_UNDO_PROPS)], write)
         except Exception as exc:
             if is_disposal(exc):
                 raise

@@ -15,7 +15,7 @@ import pytest
 
 
 from plugin.framework.config import save
-from plugin.framework.errors import DocumentDisposedError, make_tool_error
+from plugin.framework.errors import DocumentDisposedError, ToolExecutionError, make_tool_error
 from plugin.framework.tool import prepare_tool_call
 from plugin.draw.shapes import (
     AlignShapes,
@@ -451,7 +451,6 @@ def test_shape_upsert_execute_line_zero_height():
     ],
 )
 def test_shape_tools_propagate_resolve_page_errors(tool_cls, kwargs, is_disposed, page_idx):
-    from plugin.framework.errors import ToolExecutionError
 
     ctx = MagicMock()
     ctx.active_page_index = 0
@@ -1486,15 +1485,15 @@ def test_shape_align_rejects_duplicate_indices() -> None:
     assert all(p.setPosition.call_count == 0 for p in proxies)
 
 
-def test_shape_group_null_group_returns_error() -> None:
+def test_shape_group_null_group_raises() -> None:
     ctx, _doc, page, _shapes, _created = _make_name_test_env(["Left", "Right"])
     page.group.return_value = None
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
         "plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        out = GroupShapes().execute(ctx, indices=["Left", "Right"])
-    assert out["status"] == "error"
+        with pytest.raises(ToolExecutionError):
+            GroupShapes().execute(ctx, indices=["Left", "Right"])
 
 
 def test_apply_shape_properties_sets_fill_and_line_style_via_uno_enum() -> None:
@@ -1626,6 +1625,8 @@ def test_shape_upsert_arrowheads_create_and_edit() -> None:
     doc = MagicMock()
     doc.supportsService.return_value = False
     doc.createInstance.return_value = line
+    # The fakes have no property values to remember; undo is covered by the native tests.
+    doc.getUndoManager.return_value.isLocked.return_value = True
 
     ctx = MagicMock()
     ctx.doc = doc
@@ -2759,7 +2760,6 @@ def test_upsert_many_exception_rollback_refetches_detached_proxy():
 
 def test_delete_shape_and_delete_many_preserve_tool_execution_error_details():
     from plugin.draw.shapes import DeleteShapesMany
-    from plugin.framework.errors import ToolExecutionError
 
     ctx = MagicMock()
     ctx.doc.supportsService.return_value = False
@@ -2950,7 +2950,7 @@ def test_resync_writer_connectors_for_only_syncs_attached_connectors():
         _resync_writer_connectors_for(doc, page, [moved])
 
     mock_flush.assert_called_once_with(doc)
-    mock_sync.assert_called_once_with(doc, attached_conn, flush=False)
+    mock_sync.assert_called_once_with(doc, attached_conn, flush=False, clamp=True)
 
 
 def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():
