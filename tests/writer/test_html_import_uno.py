@@ -8041,5 +8041,58 @@ def test_search_replace_link_in_automatic_color_text_stays_visible_uno(ctx: Any,
     word.goRight(len("Rep"), True)
     assert word.getString() == "Rep"
     assert word.getPropertyValue("HyperLinkURL") == "http://x.y/"
-    assert word.getPropertyValue("CharColor") != -1
-    assert word.getPropertyValue("CharTransparence") != 100
+    # Automatic colour (-1) reads as transparency 100; on a real colour that is invisible text.
+    assert word.getPropertyValue("CharTransparence") != 100 or word.getPropertyValue("CharColor") == -1
+
+
+@native_test
+@with_native_doc("writer")
+def test_search_replace_between_two_colors_is_not_white_uno(ctx: Any, doc: Any) -> None:
+    """Text put between, or over, runs of different direct colours is not painted white."""
+    tctx = native_writer_tool_context(doc, ctx)
+    for old, html in (("makes", "<b>Rep</b>"), ("The letter makes a point.", "one <b>Rep</b> two")):
+        reset_body(doc, ctx, "The letter makes a point.")
+        cur = doc.getText().createTextCursor()
+        cur.goRight(len("The letter makes"), True)
+        cur.setPropertyValue("CharColor", 0)
+        cur.collapseToEnd()
+        cur.gotoEnd(True)
+        cur.setPropertyValue("CharColor", 0x1F1F1F)
+        with without_edit_review():
+            res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=html)
+        assert res.get("status") == "ok", res
+        [para] = body_paragraphs(doc.getText())
+        word = doc.getText().createTextCursorByRange(para.getStart())
+        word.goRight(para.getString().index("Rep"), False)
+        word.goRight(len("Rep"), True)
+        assert word.getString() == "Rep"
+        assert word.getPropertyValue("CharColor") != 0xFFFFFF, html
+
+
+@native_test
+@with_native_doc("writer")
+def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, doc: Any) -> None:
+    """Text put between runs underlined in different colours keeps an automatic underline colour."""
+    reset_body(doc, ctx, "The letter makes a point.")
+    cur = doc.getText().createTextCursor()
+    cur.goRight(len("The letter makes"), True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0x0000FF)
+    with without_edit_review():
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="search", old_content="makes", content="<b>Rep</b>"
+        )
+    assert res.get("status") == "ok", res
+    [para] = body_paragraphs(doc.getText())
+    word = doc.getText().createTextCursorByRange(para.getStart())
+    word.goRight(len("The letter "), False)
+    word.goRight(len("Rep"), True)
+    assert word.getString() == "Rep"
+    assert word.getPropertyValue("CharUnderline") == 1
+    assert word.getPropertyValue("CharUnderlineHasColor") is False

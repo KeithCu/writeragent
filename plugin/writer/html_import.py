@@ -1054,6 +1054,24 @@ def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str,
     return props
 
 
+# Properties that only say something about a colour, keyed to that colour's property.
+_COLOR_FLAG_OWNERS = {
+    "CharTransparence": "CharColor",
+    "CharBackTransparent": "CharBackColor",
+    "CharUnderlineHasColor": "CharUnderlineColor",
+    "CharOverlineHasColor": "CharOverlineColor",
+}
+
+
+def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
+    """*props* without the flags whose colour is not in it.
+
+    Runs that differ in colour can still agree on the flag, and a flag written without its
+    colour turns an automatic colour into opaque white.
+    """
+    return {k: v for k, v in props.items() if k not in _COLOR_FLAG_OWNERS or _COLOR_FLAG_OWNERS[k] in props}
+
+
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """Direct ``Char*`` properties shared across every text run in *rng*, plus start language.
 
@@ -1079,7 +1097,7 @@ def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
         return language_at_start(rng)
     for k, v in language_at_start(rng).items():
         shared.setdefault(k, v)
-    return shared
+    return _drop_orphan_color_flags(shared)
 
 
 def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:
@@ -1106,7 +1124,7 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
     shared = {k: v for k, v in left_p.items() if k in right_p and right_p[k] == v}
     for k, v in language_at_start(cursor).items():
         shared.setdefault(k, v)
-    return shared
+    return _drop_orphan_color_flags(shared)
 
 
 def _char_style_fonts(model: Any, style_name: str, names: Sequence[str]) -> set[str]:
