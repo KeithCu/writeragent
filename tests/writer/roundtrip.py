@@ -117,6 +117,19 @@ class RecordedOutcomeError(RoundtripMismatchError):
         self.failed = failed
 
 
+# LibreOffice model::ThemeColorType indices and default LibreOffice theme RGB values.
+THEME_DARK1 = 0
+THEME_ACCENT1 = 4
+THEME_ACCENT2 = 5
+ACCENT1_RGB = 0x18A303
+ACCENT2_RGB = 0x0369A3
+
+
+def complex_color_theme(cc: Any) -> int:
+    """Return the theme color slot index (0..11) from an ``XComplexColor``, or ``-1`` when unthemed."""
+    return int(cc.getThemeColorType()) if cc is not None else -1
+
+
 _CHAR = (
     "CharStyleName",
     "CharWeight",
@@ -127,6 +140,7 @@ _CHAR = (
     "CharWordMode",
     "CharStrikeout",
     "CharColor",
+    "CharColorTheme",
     "CharBackColor",
     "CharHighlight",
     "CharFontName",
@@ -378,6 +392,7 @@ _SHAPE_PROPS = (
     "RotateAngle",
     "FillStyle",
     "FillColor",
+    "FillColorTheme",
     "FillTransparence",
     "LineStyle",
     "LineColor",
@@ -1055,6 +1070,10 @@ def shape_entry(shp: Any) -> dict[str, Any]:
     if present:
         for p, v in zip(present, shp.getPropertyValues(present)):
             sprops[p] = _plain(v)
+    if info.hasPropertyByName("LineComplexColor"):
+        sprops["LineColorTheme"] = complex_color_theme(shp.getPropertyValue("LineComplexColor"))
+    else:
+        sprops["LineColorTheme"] = None
     return {
         "type": shp_type,
         "text": shp_text,
@@ -1366,9 +1385,12 @@ def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ..
         # A blank has a width and a height, but no strokes to draw bold, slanted or colored.
         for name in ("CharWeight", "CharPosture"):
             seen.pop(name, None)
-    elif prop["CharColor"] not in (-1, 0):
-        # Automatic color draws black on a light background, as color 0 does.
-        seen["CharColor"] = prop["CharColor"]
+    else:
+        if prop["CharColor"] not in (-1, 0):
+            # Automatic color draws black on a light background, as color 0 does.
+            seen["CharColor"] = prop["CharColor"]
+        if prop["CharColorTheme"] not in (None, -1):
+            seen["CharColorTheme"] = prop["CharColorTheme"]
     for name in ("CharUnderline", "CharStrikeout"):
         if prop[name]:
             seen[name] = prop[name]

@@ -190,10 +190,28 @@ def ranges_overlap(start: int, end: int, spans: Sequence[tuple[int, int]]) -> bo
     return any(start < s_end and s_start < end for s_start, s_end in spans)
 
 
+def _outline_link_targets(view: WriterSnap) -> set[str]:
+    """Heading texts that a body hyperlink points at as ``#<text>|outline``."""
+    targets: set[str] = set()
+    for block in view["body"]:
+        blocks = [block] if "cells" not in block else [el for _n, _p, els in block["cells"] for el in els]
+        for item in blocks:
+            if "cells" in item:
+                continue
+            for run in item.get("runs", []):
+                if run[0] != "text":
+                    continue
+                url = dict(run[1]).get("HyperLinkURL")
+                if isinstance(url, str) and url.startswith("#") and url.endswith("|outline"):
+                    targets.add(url[1 : -len("|outline")])
+    return targets
+
+
 def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) -> list[tuple[int, str]]:
     """Return ``(body_idx, word)`` pairs for unique 4+ letter words in plain body paragraphs."""
     all_texts = all_searchable_texts(view)
     protected = [*comment_anchors(view), *bookmark_texts(view)]
+    linked_headings = _outline_link_targets(view)
     candidates: list[tuple[int, str]] = []
     form_depth = 0
     for idx, block in enumerate(view["body"]):
@@ -207,6 +225,9 @@ def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) 
         )
         # Skip paragraphs with footnotes/dynamic fields (\x00 markers) so search targets plain body text.
         if "\x00" in block["text"]:
+            continue
+        # LibreOffice rewrites a heading's outline link when that heading's text changes.
+        if block["text"] in linked_headings:
             continue
         blocked = [*f_spans, *protected_char_spans(block["text"], protected)]
         for match in WORD_RE.finditer(block["text"]):
@@ -311,6 +332,8 @@ def expected_formatted_runs(
                 raw_out.append(("text", run[1], pre))
             new_look = dict(run[1])
             new_look.update(updates)
+            if "CharColor" in updates:
+                new_look.pop("CharColorTheme", None)
             raw_out.append(("text", tuple(sorted(new_look.items())), word))
             if post:
                 raw_out.append(("text", run[1], post))

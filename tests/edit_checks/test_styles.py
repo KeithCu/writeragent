@@ -224,14 +224,17 @@ def test_update_paragraph_style_rejects_lost_parent_and_weight() -> None:
     before = sample_writer_snapshot()
     call = ACTIONS_BY_NAME["update a paragraph style"].make(before, random.Random(3))
     assert call is not None
+    style = call.args["style"]
+    assert before["parts"]["styles"]["ParagraphStyles"][style].get("CharColorTheme", -1) in (None, -1)
     after = copy.deepcopy(before)
     color = int(call.args["property_updates"]["CharColor"][1:], 16)
-    old = before["parts"]["styles"]["ParagraphStyles"]["Heading 1"]
-    after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {**old, "CharColor": color}
-    heading = after["body"][0]
-    heading["runs"] = [("text", (("CharColor", color),), heading["text"])]
+    old = before["parts"]["styles"]["ParagraphStyles"][style]
+    after["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharColor": color}
+    for block in after["body"]:
+        if "cells" not in block and block.get("ParaStyleName") == style:
+            block["runs"] = [("text", (("CharColor", color),), block["text"])]
     assert call.landed(before, after) is True
-    after["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": color, "CharWeight": 100.0}
+    after["parts"]["styles"]["ParagraphStyles"][style] = {"CharColor": color, "CharWeight": 100.0}
     assert call.landed(before, after) is False
 
 
@@ -266,11 +269,85 @@ def test_whole_doc_style_allows_title_to_lose_heading_colour() -> None:
     after = _apply_para_style(before, call.args["style"])
     after["body"][0]["runs"] = [("text", (), after["body"][0]["text"])]
     assert call.landed(before, after) is True
-    kept = copy.deepcopy(after)
-    kept["body"][0]["runs"] = [("text", (("CharColor", color),), kept["body"][0]["text"])]
     after_wrong = copy.deepcopy(after)
     after_wrong["body"][1]["runs"] = [("text", (("CharColor", 0xC00000),), after_wrong["body"][1]["text"])]
     assert call.landed(before, after_wrong) is False
+
+
+def _recolor_snapshot_text(snap: dict, color: int, *, keep_theme: bool) -> dict:
+    after = copy.deepcopy(snap)
+
+    def walk(block: dict) -> None:
+        if "cells" in block:
+            for _name, _props, els in block["cells"]:
+                for el in els:
+                    walk(el)
+            return
+        new_runs = []
+        for run in block.get("runs", []):
+            if run[0] != "text":
+                new_runs.append(run)
+                continue
+            look = dict(run[1])
+            if str(run[2]).strip() and not look.get("HyperLinkURL"):
+                look["CharColor"] = color
+                if not keep_theme:
+                    look.pop("CharColorTheme", None)
+            new_runs.append(("text", tuple(sorted(look.items())), run[2]))
+        block["runs"] = new_runs
+
+    for block in after["body"]:
+        walk(block)
+    return after
+
+
+def test_theme_cleared_is_accepted_and_theme_kept_is_rejected() -> None:
+    before = sample_writer_snapshot()
+    whole = ACTIONS_BY_NAME["format character properties on the whole document"].make(before, random.Random(3))
+    assert whole is not None
+    color = int(whole.args["properties"]["CharColor"][1:], 16)
+    cleared = _recolor_snapshot_text(before, color, keep_theme=False)
+    kept = _recolor_snapshot_text(before, color, keep_theme=True)
+    assert whole.landed(before, cleared) is True
+    assert whole.landed(before, kept) is False
+
+    overwrite = ACTIONS_BY_NAME["import styles and overwrite"].make(before, random.Random(3))
+    assert overwrite is not None
+    old_heading = before["parts"]["styles"]["ParagraphStyles"]["Heading 1"]
+    after_cleared = copy.deepcopy(before)
+    after_cleared["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {
+        **old_heading,
+        "CharColor": 0x00AA00,
+        "CharColorTheme": -1,
+    }
+    after_cleared["parts"]["styles"]["ParagraphStyles"]["AgentImported"] = {"CharWeight": 150.0}
+    after_kept = copy.deepcopy(after_cleared)
+    after_kept["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {
+        **old_heading,
+        "CharColor": 0x00AA00,
+    }
+    assert overwrite.landed(before, after_cleared) is True
+    assert overwrite.landed(before, after_kept) is False
+
+
+def test_clear_direct_accepts_theme_cleared_beside_crimson() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["apply a paragraph style and clear direct formatting"].make(before, random.Random(7))
+    assert call is not None
+    after = copy.deepcopy(before)
+    target = next(b for b in after["body"] if "cells" not in b and "crimson" in b["text"])
+    target["ParaStyleName"] = "Text body"
+    target["runs"] = [("text", (), target["text"])]
+    assert call.landed(before, after) is True
+    kept = copy.deepcopy(before)
+    kept_para = next(b for b in kept["body"] if "cells" not in b and "crimson" in b["text"])
+    kept_para["ParaStyleName"] = "Text body"
+    kept_para["runs"] = [
+        ("text", (), "The "),
+        next(run for run in kept_para["runs"] if run[0] == "text" and run[2] == "studio"),
+        ("text", (), " delivers crimson hardware on schedule."),
+    ]
+    assert call.landed(before, kept) is False
 
 
 def test_overwrite_import_rejects_missing_imported_style_and_lost_parent() -> None:

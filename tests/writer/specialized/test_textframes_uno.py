@@ -5,7 +5,9 @@
 """Native LibreOffice tests for text frame insert/delete tools."""
 
 import os
+import tempfile
 
+import uno
 from plugin.draw.shapes import UpsertShape
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
@@ -19,8 +21,10 @@ from plugin.writer.specialized.textframes import (
 from plugin.writer.structural import GetPageObjects
 from tests.writer.docx_objects_fixture import build_docx_objects_doc, build_grouped_text_boxes
 from com.sun.star.awt import Size
+from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.SizeType import FIX, MIN, VARIABLE
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
@@ -466,3 +470,113 @@ def test_inline_text_box_frame_get_info_reports_shape_anchor_uno(ctx, doc):
     info = FrameGetInfo().execute(tctx, name=frame_name)
     assert info["status"] == "ok", info
     assert info["anchor_type"] == 1, info
+
+
+def _roundtrip_writer_doc(ctx, doc, suffix, filter_name):
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    url = uno.systemPathToFileUrl(path)
+    doc.storeToURL(url, (PropertyValue(Name="FilterName", Value=filter_name),))
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+    ctrl = reloaded.getCurrentController()
+    if ctrl is not None:
+        ctrl.getPropertyValue("PageCount")
+    return reloaded, path
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_frame_height_min_and_growth_roundtrip_uno(ctx, doc):
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res_short = FrameInsert().execute(
+        tool_ctx,
+        target="beginning",
+        name="ShortFrame",
+        text="Word",
+        width_mm=80.0,
+        height_mm=30.0,
+        anchor_type=0,
+    )
+    assert res_short.get("status") == "ok", res_short
+
+    twenty_lines = "\n".join(f"Line {i}" for i in range(1, 21))
+    res_tall = FrameInsert().execute(
+        tool_ctx,
+        target="end",
+        name="TallFrame",
+        text=twenty_lines,
+        width_mm=80.0,
+        height_mm=30.0,
+        anchor_type=0,
+    )
+    assert res_tall.get("status") == "ok", res_tall
+
+    doc.getCurrentController().getPropertyValue("PageCount")
+    short_f = doc.getTextFrames().getByName("ShortFrame")
+    tall_f = doc.getTextFrames().getByName("TallFrame")
+    assert short_f.getPropertyValue("SizeType") == MIN
+    assert abs(short_f.getPropertyValue("LayoutSize").Height - 3000) <= 100
+    assert tall_f.getPropertyValue("SizeType") == MIN
+    assert tall_f.getPropertyValue("LayoutSize").Height > 4000
+
+    odt_doc, odt_path = _roundtrip_writer_doc(ctx, doc, ".odt", "writer8")
+    try:
+        odt_short = odt_doc.getTextFrames().getByName("ShortFrame")
+        odt_tall = odt_doc.getTextFrames().getByName("TallFrame")
+        assert odt_short.getPropertyValue("SizeType") == MIN
+        assert abs(odt_short.getPropertyValue("LayoutSize").Height - 3000) <= 100
+        assert odt_tall.getPropertyValue("LayoutSize").Height > 4000
+    finally:
+        TestingFactory.close_doc(odt_doc)
+        if os.path.exists(odt_path):
+            os.unlink(odt_path)
+
+    docx_doc, docx_path = _roundtrip_writer_doc(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        dp = docx_doc.getDrawPage()
+        by_name = {dp.getByIndex(i).getName(): dp.getByIndex(i) for i in range(dp.getCount())}
+        assert abs(by_name["ShortFrame"].getSize().Height - 3000) <= 100
+        assert by_name["TallFrame"].getSize().Height > 4000
+    finally:
+        TestingFactory.close_doc(docx_doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_frame_set_properties_height_promotes_variable_keeps_fix_uno(ctx, doc):
+    text = doc.getText()
+    cur = text.createTextCursor()
+
+    var_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    var_frame.setPropertyValue("Size", Size(8000, 1000))
+    var_frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(cur, var_frame, False)
+    var_frame.setName("VarFrame")
+    var_frame.getText().setString("One line")
+    assert var_frame.getPropertyValue("SizeType") == VARIABLE
+
+    fix_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    fix_frame.setPropertyValue("Size", Size(8000, 1000))
+    fix_frame.setPropertyValue("SizeType", FIX)
+    fix_frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(cur, fix_frame, False)
+    fix_frame.setName("FixFrame")
+    fix_frame.getText().setString("Fixed")
+    assert fix_frame.getPropertyValue("SizeType") == FIX
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res_var = FrameSetProperties().execute(tool_ctx, name="VarFrame", height_mm=35.0)
+    assert res_var.get("status") == "ok", res_var
+    res_fix = FrameSetProperties().execute(tool_ctx, name="FixFrame", height_mm=25.0)
+    assert res_fix.get("status") == "ok", res_fix
+
+    doc.getCurrentController().getPropertyValue("PageCount")
+    var_after = doc.getTextFrames().getByName("VarFrame")
+    fix_after = doc.getTextFrames().getByName("FixFrame")
+    assert var_after.getPropertyValue("SizeType") == MIN
+    assert abs(var_after.getPropertyValue("LayoutSize").Height - 3500) <= 100
+    assert fix_after.getPropertyValue("SizeType") == FIX
+    assert abs(fix_after.getPropertyValue("LayoutSize").Height - 2500) <= 100

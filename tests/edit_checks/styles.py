@@ -154,7 +154,9 @@ def _styled_para_landed(
     if text != _para_text(after_para):
         return False
     old_style = catalog.get(before_para.get("ParaStyleName")) or {}
-    for prop in ("HyperLinkURL", "CharColor", "CharPosture"):
+    new_style = catalog.get(style) or {}
+    stay_props = ("HyperLinkURL",) if clear_direct else ("HyperLinkURL", "CharColor", "CharPosture")
+    for prop in stay_props:
         before_vals = _char_props(before_para, prop)
         after_vals = _char_props(after_para, prop)
         if len(before_vals) != len(text) or len(after_vals) != len(text):
@@ -165,6 +167,24 @@ def _styled_para_landed(
             if prop == "CharColor" and before_val is not None and before_val == old_style.get("CharColor"):
                 continue
             if before_val != after_val:
+                return False
+    if clear_direct:
+        # clear_direct="all" drops every direct override, including a theme colour on another word
+        # in the same paragraph (basic_document themes "studio" beside bold "crimson").
+        new_color = new_style.get("CharColor")
+        after_colors = _char_props(after_para, "CharColor")
+        after_theme = _char_props(after_para, "CharColorTheme")
+        after_posture = _char_props(after_para, "CharPosture")
+        if len(after_colors) != len(text) or len(after_theme) != len(text) or len(after_posture) != len(text):
+            return False
+        for char, color, theme, posture in zip(text, after_colors, after_theme, after_posture):
+            if char.isspace():
+                continue
+            if theme is not None:
+                return False
+            if color is not None and color != new_color:
+                return False
+            if posture not in (None, "NONE"):
                 return False
     if not clear_direct and (old_style.get("CharWeight") or 100) < 150:
         before_weight = _char_props(before_para, "CharWeight")
@@ -277,7 +297,13 @@ def _prep_selection_para(view: WriterSnap, rng: random.Random) -> tuple[int, str
 
 
 def _prep_selection_word(view: WriterSnap, rng: random.Random) -> tuple[int, str] | None:
-    cands = unique_word_candidates(view)
+    plain: list[tuple[int, str]] = []
+    themed: list[tuple[int, str]] = []
+    for idx, word in unique_word_candidates(view):
+        runs = view["body"][idx]["runs"]
+        is_themed = any(run[0] == "text" and word in run[2] and "CharColorTheme" in dict(run[1]) for run in runs)
+        (themed if is_themed else plain).append((idx, word))
+    cands = plain or themed
     if not cands:
         return None
     idx, word = rng.choice(cands)
@@ -404,9 +430,9 @@ def _runs_same_except_color(before: dict[str, Any], after: dict[str, Any]) -> bo
         if b_run[0] == "text":
             if b_run[2] != a_run[2]:
                 return False
-            b_look = {k: v for k, v in dict(b_run[1]).items() if k != "CharColor"}
+            b_look = {k: v for k, v in dict(b_run[1]).items() if k not in ("CharColor", "CharColorTheme")}
             a_look = {k: v for k, v in dict(a_run[1]).items() if k != "CharColor"}
-            if b_look != a_look:
+            if "CharColorTheme" in dict(a_run[1]) or b_look != a_look:
                 return False
         elif b_run != a_run:
             return False
@@ -463,7 +489,16 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
             family, style = "ParagraphStyles", "Heading 3"
             updates = {}
         else:
-            family, style = "ParagraphStyles", "Heading 1"
+            family = "ParagraphStyles"
+            # Heading 1 carries a theme colour on basic_document; leave that case to "update a themed style color".
+            unthemed = [
+                name
+                for name, props in sorted(styles.get(family, {}).items())
+                if props.get("CharColorTheme", -1) in (None, -1)
+            ]
+            if not unthemed:
+                return None
+            style = rng.choice(unthemed)
             updates = {"CharColor": color}
         if style not in styles.get(family, {}):
             return None
@@ -650,9 +685,11 @@ def _make_import(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
             if kind == "overwrite":
                 old_heading = before_styles["ParagraphStyles"]["Heading 1"]
                 imported = after_styles["ParagraphStyles"].get("AgentImported")
-                return after_styles["ParagraphStyles"]["Heading 1"] == {**old_heading, "CharColor": 0x00AA00} and (
-                    isinstance(imported, dict) and imported.get("CharWeight") in (150, 150.0)
-                )
+                return after_styles["ParagraphStyles"]["Heading 1"] == {
+                    **old_heading,
+                    "CharColor": 0x00AA00,
+                    "CharColorTheme": -1,
+                } and (isinstance(imported, dict) and imported.get("CharWeight") in (150, 150.0))
             if kind == "missing":
                 created = after_styles["ParagraphStyles"].get("AgentImported")
                 return isinstance(created, dict) and created.get("CharWeight") in (150, 150.0)
@@ -736,7 +773,10 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
                 run[0] != "text"
                 or not str(run[2]).strip()
                 or dict(run[1]).get("HyperLinkURL")
-                or dict(run[1]).get("CharColor") == _LOOK_COLOR_INT[drawn["CharColor"]]
+                or (
+                    dict(run[1]).get("CharColor") == _LOOK_COLOR_INT[drawn["CharColor"]]
+                    and "CharColorTheme" not in dict(run[1])
+                )
                 for run in after.get("runs", [])
             )
         ),

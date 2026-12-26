@@ -29,6 +29,7 @@ from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
+from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, KNOWN_FAILURES
 from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
 from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
@@ -40,9 +41,12 @@ from tests.writer.doc_builders import (
     reloaded_as,
     reloaded_as_docx,
     seed_styled_body,
+    select_phrase,
     wipe_writer_doc,
 )
 from tests.writer.roundtrip import (
+    ACCENT1_RGB,
+    THEME_ACCENT1,
     comment_fields_by_name,
     comment_tuple,
     differences as roundtrip_differences,
@@ -103,6 +107,57 @@ _DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
 _DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
 _DOCX_HELPER_NUM_STYLE_PREFIX = "WWNum"
 _STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles", "FrameStyles", "PageStyles", "NumberingStyles")
+# Rounding of up to 2 units (1/100 mm) on untouched style lengths (e.g. margin 100 -> 101,
+# border width 5 -> 7) was seen on saved copies of real Word files whose edits did not touch
+# the style. This tolerance applies only to saved copies, never to the open document. The tuple
+# layouts indexed in _style_prop_equal_for_save come from _plain in tests/writer/roundtrip.py:530.
+_STYLE_LENGTH_TOLERANCE = 2
+_STYLE_LENGTH_PROPS = frozenset({
+    "CharKerning",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "ParaFirstLineIndent",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "HoriOrientPosition",
+    "VertOrientPosition",
+    "LeftMargin",
+    "RightMargin",
+    "TopMargin",
+    "BottomMargin",
+    "GutterMargin",
+    "Width",
+    "Height",
+    "BorderDistance",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+    "LeftBorderDistance",
+    "RightBorderDistance",
+    "HeaderHeight",
+    "HeaderBodyDistance",
+    "HeaderLeftMargin",
+    "HeaderRightMargin",
+    "FooterHeight",
+    "FooterBodyDistance",
+    "FooterLeftMargin",
+    "FooterRightMargin",
+    "FootnoteHeight",
+    "AutomaticDistance",
+    "SeparatorLineWidth",
+    "IndentAt",
+    "FirstLineIndent",
+    "ListtabStopPosition",
+})
+_STYLE_BORDER_PROPS = frozenset({
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorder",
+    "RightBorder",
+    "CharTopBorder",
+    "CharBottomBorder",
+    "CharLeftBorder",
+    "CharRightBorder",
+})
 _SAVE_MARKER_RE = re.compile(r"\x00[^\x00]*\x00")
 _SAVE_WORD_RE = re.compile(r"\w+")
 _LINE_END_WS_RE = re.compile(r"[ \t]+(?=\r?\n|$)")
@@ -1174,8 +1229,11 @@ def writer_save_snapshots(ctx: Any, doc: Any) -> dict[str, WriterSnap]:
     out: dict[str, WriterSnap] = {}
     with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
         out[".odt"] = writer_snapshot(odt_doc)
-    with reloaded_as_docx(ctx, doc) as docx_doc:
-        out[".docx"] = writer_snapshot(docx_doc)
+    docx_loader = reloaded_as_docx(ctx, doc)
+    with docx_loader as docx_doc:
+        snap = writer_snapshot(docx_doc)
+        snap["file_problems"] = check_saved_file(docx_loader.path)
+        out[".docx"] = snap
     return out
 
 
@@ -1528,6 +1586,90 @@ def _blank_formula_snap(snap: WriterSnap) -> WriterSnap:
     return out
 
 
+def _within_length_tolerance(a: Any, b: Any, tol: int = _STYLE_LENGTH_TOLERANCE) -> bool:
+    return type(a) is int and type(b) is int and abs(a - b) <= tol
+
+
+def _style_prop_equal_for_save(prop: str, a: Any, b: Any, tol: int = _STYLE_LENGTH_TOLERANCE) -> bool:
+    """True when style property *prop* matches within *tol* (1/100 mm) on length slots for saved-copy comparison."""
+    if a == b:
+        return True
+    if prop in _STYLE_LENGTH_PROPS:
+        return _within_length_tolerance(a, b, tol)
+    if prop in _STYLE_BORDER_PROPS:
+        # BorderLine / BorderLine2 tuple: (Color, InnerLineWidth, OuterLineWidth, LineDistance, LineStyle, LineWidth).
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 6):
+            return False
+        return (
+            a[0] == b[0]
+            and a[4] == b[4]
+            and all(a[i] == b[i] or _within_length_tolerance(a[i], b[i], tol) for i in (1, 2, 3, 5))
+        )
+    if prop == "ParaTabStops":
+        # Tuple of (Position, Alignment, FillChar); Position is 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b)):
+            return False
+        return all(
+            isinstance(x, tuple)
+            and isinstance(y, tuple)
+            and len(x) == len(y) == 3
+            and (x[0] == y[0] or _within_length_tolerance(x[0], y[0], tol))
+            and x[1:] == y[1:]
+            for x, y in zip(a, b)
+        )
+    if prop == "ParaLineSpacing":
+        # (Mode, Height); Height is 1/100 mm unless Mode == 0 (proportional percentage).
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 2):
+            return False
+        return a[0] == b[0] and a[0] != 0 and _within_length_tolerance(a[1], b[1], tol)
+    if prop == "DropCapFormat":
+        # (Lines, Count, Distance); Distance is 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) == 3):
+            return False
+        return a[:2] == b[:2] and _within_length_tolerance(a[2], b[2], tol)
+    if prop == "columns":
+        # TextColumns.columns: tuple of (Width, LeftMargin, RightMargin) where margins are 1/100 mm.
+        if not (isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b)):
+            return False
+        return all(
+            isinstance(x, tuple)
+            and isinstance(y, tuple)
+            and len(x) == len(y) == 3
+            and x[0] == y[0]
+            and (x[1] == y[1] or _within_length_tolerance(x[1], y[1], tol))
+            and (x[2] == y[2] or _within_length_tolerance(x[2], y[2], tol))
+            for x, y in zip(a, b)
+        )
+    return False
+
+
+def _save_style_diffs(a: Any, b: Any, path: str, out: list[str]) -> None:
+    """Compare untouched style mappings/level-tuples on saved copies, tolerating 1/100 mm length rounding."""
+    if a == b:
+        return
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in list(a) + [k for k in b if k not in a]:
+            subpath = f"{path}.{key}" if path else str(key)
+            if key not in a or key not in b:
+                out.append(f"{subpath}: {a.get(key, '<absent>')!r} -> {b.get(key, '<absent>')!r}")
+                continue
+            va, vb = a[key], b[key]
+            if _style_prop_equal_for_save(key, va, vb):
+                continue
+            if isinstance(va, dict) and isinstance(vb, dict):
+                _save_style_diffs(va, vb, subpath, out)
+            elif isinstance(va, tuple) and isinstance(vb, tuple) and all(isinstance(el, dict) for el in (*va, *vb)):
+                if len(va) != len(vb):
+                    out.append(f"{subpath}: length {len(va)} -> {len(vb)} ({va!r} -> {vb!r})")
+                else:
+                    for idx, (xa, xb) in enumerate(zip(va, vb)):
+                        _save_style_diffs(xa, xb, f"{subpath}[{idx}]", out)
+            else:
+                out.append(f"{subpath}: {va!r} -> {vb!r}")
+        return
+    out.append(f"{path}: {a!r} -> {b!r}")
+
+
 def writer_save_differences(
     history: list[WriterSnap],
     initial_saved: WriterSnap,
@@ -1620,7 +1762,26 @@ def writer_save_differences(
 
         if open_part == open_init_part:
             if s_init != s_final:
-                diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
+                if part_name == "styles":
+                    _save_style_diffs(s_init, s_final, "styles", diffs)
+                elif part_name == "page":
+                    if s_init["first"] != s_final["first"]:
+                        diffs.extend(
+                            roundtrip_differences({"page.first": s_init["first"]}, {"page.first": s_final["first"]})
+                        )
+                    _save_style_diffs(s_init["styles"], s_final["styles"], "page.styles", diffs)
+                elif part_name in ("header", "footer"):
+                    for sub in ("on", "regions", "objects"):
+                        if s_init[sub] != s_final[sub]:
+                            diffs.extend(
+                                roundtrip_differences(
+                                    {f"{part_name}.{sub}": s_init[sub]},
+                                    {f"{part_name}.{sub}": s_final[sub]},
+                                )
+                            )
+                    _save_style_diffs(s_init["props"], s_final["props"], f"{part_name}.props", diffs)
+                else:
+                    diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):
             o0_set, o1_set = _region_text_set(open_init_part), _region_text_set(open_part)
             s0_set, s1_set = _region_text_set(s_init), _region_text_set(s_final)
@@ -1656,6 +1817,9 @@ def writer_save_differences(
             if s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
 
+    for prob in new_file_problems(initial_saved.get("file_problems", ()), final_saved.get("file_problems", ())):
+        diffs.append(f"saved_file: {prob}")
+
     return diffs
 
 
@@ -1679,7 +1843,7 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 
 
 def basic_document(doc: Any) -> None:
-    """Populate *doc* from BASIC_RECIPE, then add the extra tables and objects remaining actions need."""
+    """Populate *doc* from BASIC_RECIPE, add the extra tables and objects remaining actions need, then apply Accent 1 theme colors."""
     build_recipe(doc, BASIC_RECIPE)
     text = doc.getText()
     # Extra tables and objects the remaining actions need. Keep them after the job-1 body
@@ -1724,6 +1888,16 @@ def basic_document(doc: Any) -> None:
     _find_phrase(doc, "milestones heading").setPropertyValue(
         "HyperLinkURL", "#Milestones and Schedules|outline"
     )
+
+    # Accent 1 theme color on Heading 1 style and on one body word ("studio").
+    heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading1.setPropertyValue("CharColor", ACCENT1_RGB)
+    heading1.setPropertyValue("CharColorTheme", THEME_ACCENT1)
+
+    paras = body_paragraphs(text)
+    themed_cur = select_phrase(text, paras[1], "studio")
+    themed_cur.setPropertyValue("CharColor", ACCENT1_RGB)
+    themed_cur.setPropertyValue("CharColorTheme", THEME_ACCENT1)
 
     doc.getUndoManager().clear()
 
@@ -2022,9 +2196,18 @@ def sample_writer_snapshot() -> WriterSnap:
         }
 
     nested = table("NestedBudget", (("A1", "NestWord"),), rows=1, cols=1)
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    heading_para = para("Quarterly Project Charter", "Heading 1")
+    heading_para["runs"] = [("text", themed_look, "Quarterly Project Charter")]
+    themed_body_para = para("The studio delivers crimson hardware on schedule.")
+    themed_body_para["runs"] = [
+        ("text", (), "The "),
+        ("text", themed_look, "studio"),
+        ("text", (), " delivers crimson hardware on schedule."),
+    ]
     body: list[dict[str, Any]] = [
-        para("Quarterly Project Charter", "Heading 1"),
-        para("The studio delivers crimson hardware on schedule."),
+        heading_para,
+        themed_body_para,
         para("Review the portal guide before launch."),
         para("Standard widget billing applies each quarter."),
         para("Secondary widget inspection follows delivery."),
@@ -2069,11 +2252,13 @@ def sample_writer_snapshot() -> WriterSnap:
                 for cname, cprops, els in block["cells"]
             ]
         elif "cells" not in block and "crimson" in block["text"]:
-            pre, post = block["text"].split("crimson", 1)
+            # Keep the themed "studio" run and bold only "crimson".
             block["runs"] = [
-                ("text", (), pre),
+                ("text", (), "The "),
+                ("text", themed_look, "studio"),
+                ("text", (), " delivers "),
                 ("text", (("CharWeight", 150.0),), "crimson"),
-                ("text", (), post),
+                ("text", (), " hardware on schedule."),
             ]
         elif "cells" not in block and block["text"] == "See milestones heading link.":
             block["runs"] = [
@@ -2121,7 +2306,11 @@ def sample_writer_snapshot() -> WriterSnap:
             "styles": {
                 "ParagraphStyles": {
                     "Standard": {},
-                    "Heading 1": {"parent": "Standard", "CharColor": 0},
+                    "Heading 1": {
+                        "parent": "Standard",
+                        "CharColor": ACCENT1_RGB,
+                        "CharColorTheme": THEME_ACCENT1,
+                    },
                     "Heading 2": {"parent": "Standard", "CharColor": 0},
                     "Heading 3": {"parent": "Heading", "CharColor": 0},
                     "Text body": {"parent": "Standard"},

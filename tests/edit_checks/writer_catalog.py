@@ -21,9 +21,27 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [*FIRST_ACTIONS, *TEXT_ACTIONS, *TA
 
 LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
 
-# Six remaining tools run in CI without the save check; the rest stay on the runner.
+# About half of the first-job actions skip the save check in CI; one action per kind of
+# saved content keeps it. Themed first-job actions keep save so their KNOWN_FAILURES
+# save lines cannot become unexpected passes. Remaining-job names below also skip save.
+# RUNNER_ONLY is built from the text, table, and style lists only, so first-job names
+# in CI_SAVE_SKIP stay in CI.
 CI_SAVE_SKIP: frozenset[str] = frozenset(
     {
+        "rewrite one paragraph",
+        "replace all matches",
+        "delete a paragraph",
+        "add a paragraph before",
+        "add a paragraph after",
+        "add a paragraph at the start",
+        "add a paragraph at the end",
+        "set a cell",
+        "delete a row",
+        "insert a column",
+        "delete a column",
+        "apply a paragraph style",
+        "set the header text",
+        "change one word in the footer",
         "merge a block of cells",
         "split a cell into rows",
         "update a paragraph style",

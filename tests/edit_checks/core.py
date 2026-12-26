@@ -54,6 +54,7 @@ class Call(Generic[SnapT, AllowT]):
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
+    expect_code: str = ""
     expect_undo: bool = True
     skip_save_formats: frozenset[str] = frozenset()
 
@@ -266,6 +267,8 @@ def check_edits(
             msg = result.get("message") or result.get("error")
             if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
                 problems.append(f"unexpected error code {code!r}: {msg}")
+            elif call.expect_code and code != call.expect_code:
+                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -351,10 +354,10 @@ def check_edits(
             for fmt, init_snap in saved_base.items():
                 if fmt in skip_formats:
                     continue
-                for diff in app.save_differences(history, init_snap, final_saved[fmt], fmt):
+                for diff in app.save_differences(history, init_snap, final_saved[fmt], fmt)[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
-                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20]), chain=True))
+                failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None

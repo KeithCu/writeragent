@@ -37,6 +37,9 @@ class _Shape:
     def setPosition(self, point):
         self._pos = _Pos(point.X, point.Y)
 
+    def getShapeType(self):
+        return "com.sun.star.drawing.RectangleShape"
+
 
 def test_align_shapes_left():
     shapes = [_Shape(100, 0, 50, 10), _Shape(200, 5, 50, 10)]

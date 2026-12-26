@@ -41,19 +41,22 @@ def _run_ci_action(
     return failures, skipped
 
 
-# First-job actions share one document, keep the save check, and rebuild between actions.
-# Merge and split share that document with the save check off. Style create/clone/update/import
-# each open a fresh document so user styles cannot leak, also with the save check off.
-# The suite timeout is 480s so every CI action still finishes when the machine is busy.
-@native_test(timeout=480)
+def _classify_ci_run(ran_names: list[str], skipped_actions: list[str], all_failures: list[Failure]) -> None:
+    assert not skipped_actions, f"actions returned None on basic_document: {skipped_actions!r}"
+    problems = classify_known_failures(ran_names, all_failures, KNOWN_FAILURES)
+    assert not problems, "writer action edit-check failures:\n" + "\n\n".join(problems)
+
+
+# Shared CI actions use one document, rebuilt between actions, with one open snapshot and
+# one saved baseline. About half of the first-job actions keep the save check.
+@native_test(timeout=300)
 def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
-    """Every CI Writer action runs once on its fixture and passes all checks (modulo KNOWN_FAILURES)."""
+    """Every shared CI Writer action runs once on its fixture and passes all checks (modulo KNOWN_FAILURES)."""
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     skipped_actions: list[str] = []
 
     shared = [action for action in CI_ACTIONS if action.name not in CI_FRESH_DOC]
-    fresh = [action for action in CI_ACTIONS if action.name in CI_FRESH_DOC]
 
     # writer_snapshot reads every built-in style (building Preformatted Text), so stay off the shared Writer pool.
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
@@ -78,6 +81,18 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
                 ran_names.append(action.name)
             all_failures.extend(act_failures)
 
+    _classify_ci_run(ran_names, skipped_actions, all_failures)
+
+
+# Style create/clone/update/import each open a fresh document so user styles cannot leak.
+@native_test(timeout=300)
+def test_writer_fresh_doc_style_actions_uno(ctx: Any) -> None:
+    """The four CI_FRESH_DOC style actions each run on a fresh basic_document with the save check off."""
+    all_failures: list[Failure] = []
+    ran_names: list[str] = []
+    skipped_actions: list[str] = []
+
+    fresh = [action for action in CI_ACTIONS if action.name in CI_FRESH_DOC]
     for action in fresh:
         with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
             basic_document(doc)
@@ -95,9 +110,7 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
                 ran_names.append(action.name)
             all_failures.extend(act_failures)
 
-    assert not skipped_actions, f"actions returned None on basic_document: {skipped_actions!r}"
-    problems = classify_known_failures(ran_names, all_failures, KNOWN_FAILURES)
-    assert not problems, "writer action edit-check failures:\n" + "\n\n".join(problems)
+    _classify_ci_run(ran_names, skipped_actions, all_failures)
 
 
 @native_test(timeout=60)
