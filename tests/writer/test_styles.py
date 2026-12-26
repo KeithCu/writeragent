@@ -968,3 +968,36 @@ def test_style_clone_page_style_warns_when_undo_cleared():
     with patch("plugin.writer.styles.copy_page_style", side_effect=DisposedException("gone")):
         with pytest.raises(DisposedException):
             StyleClone().execute(ctx, style="Standard", new_style="CopyDisp", family="PageStyles")
+
+
+def test_style_update_char_color_clears_char_color_theme():
+    style = MagicMock()
+    style.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
+    style.getPropertyValue.return_value = 0xCC3300
+    info = MagicMock()
+    info.hasPropertyByName.side_effect = lambda name: name == "CharColorTheme"
+    style.getPropertySetInfo.return_value = info
+    ctx = _ctx_with_families(ParagraphStyles=_style_family({"Heading 1": style}))
+
+    res = StyleUpdate().execute(
+        ctx,
+        style="Heading 1",
+        family="ParagraphStyles",
+        property_updates={"CharColor": "#CC3300"},
+    )
+    assert res["status"] == "ok"
+    style.setPropertyValue.assert_any_call("CharColor", 0xCC3300)
+    style.setPropertyValue.assert_any_call("CharColorTheme", -1)
+
+    # An explicit CharColorTheme must win even when passed before CharColor.
+    style.reset_mock()
+    res_theme = StyleUpdate().execute(
+        ctx,
+        style="Heading 1",
+        family="ParagraphStyles",
+        property_updates={"CharColorTheme": 5, "CharColor": "#ED7D31"},
+    )
+    assert res_theme["status"] == "ok"
+    style.setPropertyValue.assert_any_call("CharColorTheme", 5)
+    style.setPropertyValue.assert_any_call("CharColor", 0xED7D31)
+    assert not any(c.args == ("CharColorTheme", -1) for c in style.setPropertyValue.call_args_list)

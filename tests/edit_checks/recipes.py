@@ -1069,7 +1069,7 @@ def _is_list_para(para: Mapping[str, Any]) -> bool:
     return bool(para.get("NumberingStyleName") or para.get("ListLabelString"))
 
 
-def _partition_snapshot(
+def partition_snapshot(
     snap: WriterSnap,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[Any]], list[dict[str, Any]]]:
     """Partition a ``writer_snapshot`` into per-place elements, per-place objects, and TOC-index blocks."""
@@ -1288,7 +1288,7 @@ def _place_of_marked_text(
 def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
     """Compare *snap* (from ``writer_snapshot()``) against *recipe*; return a list of problems (empty means valid)."""
     errs: list[str] = []
-    by_place, objs_by_place, index_blocks = _partition_snapshot(snap)
+    by_place, objs_by_place, index_blocks = partition_snapshot(snap)
     specs = _recipe_specs(recipe)
     parts_snap = snap["parts"]
 

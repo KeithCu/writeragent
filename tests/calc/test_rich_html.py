@@ -377,3 +377,41 @@ def test_disposed_document_mid_insert_is_document_disposed():
         res = InsertCellHtml().execute_safe(ctx, cell="A1", html="<b>x</b>")
         assert res["status"] == "error"
         assert res["code"] == "DOCUMENT_DISPOSED"
+
+
+def test_insert_cell_html_rich_restores_active_sheet_and_selection():
+    from plugin.calc.rich_html import insert_cell_html_rich
+
+    calc_doc, cell, desktop, _temp_doc, calc_ctrl, _writer_ctrl = _cell_and_docs()
+    prior_sheet = MagicMock(name="Sales")
+    prior_sel = MagicMock(name="Sales.C3")
+    calc_ctrl.getActiveSheet.return_value = prior_sheet
+    calc_ctrl.getSelection.return_value = prior_sel
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        insert_cell_html_rich(calc_doc, MagicMock(), "Costs.A1", "<b>x</b>")
+
+    calc_ctrl.setActiveSheet.assert_called_once_with(prior_sheet)
+    assert calc_ctrl.select.call_args_list[-1].args == (prior_sel,)
+
+    calc_ctrl.setActiveSheet.reset_mock()
+    calc_ctrl.select.reset_mock()
+    calc_ctrl.insertTransferable.side_effect = RuntimeError("paste failed")
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        pytest.raises(ToolExecutionError),
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        insert_cell_html_rich(calc_doc, MagicMock(), "Costs.A1", "<b>y</b>")
+
+    calc_ctrl.setActiveSheet.assert_called_once_with(prior_sheet)
+    assert calc_ctrl.select.call_args_list[-1].args == (prior_sel,)
