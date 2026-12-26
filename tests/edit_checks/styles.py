@@ -450,25 +450,25 @@ def _para_adjust_is(block: dict[str, Any], name: str) -> bool:
     return got in (wanted, name, name.upper())
 
 
-def _style_update_color_landed(
+def _style_update_size_landed(
     before_para: dict[str, Any],
     after_para: dict[str, Any],
-    old_style_color: Any,
-    new_color: int,
+    old_style_size: Any,
+    new_size: float,
 ) -> bool:
-    """New style colour lands on text that had the old style colour (or none); other colours stay."""
+    """New style size lands on text that had the old style size (or none); other sizes stay."""
     text = _para_text(before_para)
     if text != _para_text(after_para):
         return False
-    before_vals = _char_props(before_para, "CharColor")
-    after_vals = _char_props(after_para, "CharColor")
+    before_vals = _char_props(before_para, "CharHeight")
+    after_vals = _char_props(after_para, "CharHeight")
     if len(before_vals) != len(text) or len(after_vals) != len(text):
         return False
     for char, before_val, after_val in zip(text, before_vals, after_vals):
         if char.isspace():
             continue
-        if before_val is None or before_val == old_style_color:
-            if after_val != new_color:
+        if before_val is None or before_val == old_style_size:
+            if after_val != new_size:
                 return False
         elif after_val != before_val:
             return False
@@ -482,6 +482,7 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
             return None
         color = rng.choice(_LOOK_COLORS)
         color_int = _LOOK_COLOR_INT[color]
+        size = 0.0
         if kind == "character":
             family, style = "CharacterStyles", "Emphasis"
             updates = {"CharColor": color}
@@ -489,17 +490,10 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
             family, style = "ParagraphStyles", "Heading 3"
             updates = {}
         else:
-            family = "ParagraphStyles"
-            # Heading 1 carries a theme colour on basic_document; leave that case to "update a themed style color".
-            unthemed = [
-                name
-                for name, props in sorted(styles.get(family, {}).items())
-                if props.get("CharColorTheme", -1) in (None, -1)
-            ]
-            if not unthemed:
-                return None
-            style = rng.choice(unthemed)
-            updates = {"CharColor": color}
+            # Heading 1 has a theme colour on basic_document ("update a themed style color" covers that), so change its size.
+            family, style = "ParagraphStyles", "Heading 1"
+            size = rng.choice((20.0, 22.0, 24.0))
+            updates = {"CharHeight": size}
         if style not in styles.get(family, {}):
             return None
         args: dict[str, Any] = {"style": style, "family": family}
@@ -525,16 +519,19 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
             if kind == "parent":
                 if after_styles != {**old_entry, "parent": "Heading 2"}:
                     return False
-            elif after_styles != {**old_entry, "CharColor": color_int}:
+            elif kind == "character":
+                if after_styles != {**old_entry, "CharColor": color_int}:
+                    return False
+            elif after_styles != {**old_entry, "CharHeight": size}:
                 return False
             if family == "ParagraphStyles":
-                old_color = old_entry.get("CharColor")
+                old_size = old_entry.get("CharHeight")
                 for idx, block in enumerate(before["body"]):
                     if "cells" in block:
                         continue
                     if idx in users:
-                        if kind != "parent" and not _style_update_color_landed(
-                            block, after["body"][idx], old_color, color_int
+                        if kind != "parent" and not _style_update_size_landed(
+                            block, after["body"][idx], old_size, size
                         ):
                             return False
                     elif comparable_block(block) != comparable_block(after["body"][idx]):

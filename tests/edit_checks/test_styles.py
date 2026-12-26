@@ -225,16 +225,18 @@ def test_update_paragraph_style_rejects_lost_parent_and_weight() -> None:
     call = ACTIONS_BY_NAME["update a paragraph style"].make(before, random.Random(3))
     assert call is not None
     style = call.args["style"]
-    assert before["parts"]["styles"]["ParagraphStyles"][style].get("CharColorTheme", -1) in (None, -1)
     after = copy.deepcopy(before)
-    color = int(call.args["property_updates"]["CharColor"][1:], 16)
+    size = call.args["property_updates"]["CharHeight"]
     old = before["parts"]["styles"]["ParagraphStyles"][style]
-    after["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharColor": color}
+    after["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharHeight": size}
     for block in after["body"]:
         if "cells" not in block and block.get("ParaStyleName") == style:
-            block["runs"] = [("text", (("CharColor", color),), block["text"])]
+            block["runs"] = [("text", (("CharHeight", size),), block["text"])]
     assert call.landed(before, after) is True
-    after["parts"]["styles"]["ParagraphStyles"][style] = {"CharColor": color, "CharWeight": 100.0}
+    style_only = copy.deepcopy(before)
+    style_only["parts"]["styles"]["ParagraphStyles"][style] = {**old, "CharHeight": size}
+    assert call.landed(before, style_only) is False
+    after["parts"]["styles"]["ParagraphStyles"][style] = {"CharHeight": size, "CharWeight": 100.0}
     assert call.landed(before, after) is False
 
 
