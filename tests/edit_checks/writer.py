@@ -25,6 +25,7 @@ from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
+from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.edit_checks.writer_actions import (
     ACTIONS,
     ACTIONS_BY_NAME,
@@ -43,8 +44,11 @@ from tests.writer.doc_builders import (
     reloaded_as,
     reloaded_as_docx,
     seed_styled_body,
+    select_phrase,
 )
 from tests.writer.roundtrip import (
+    ACCENT1_RGB,
+    THEME_ACCENT1,
     comment_fields_by_name,
     comment_tuple,
     differences as roundtrip_differences,
@@ -1023,8 +1027,11 @@ def writer_save_snapshots(ctx: Any, doc: Any) -> dict[str, WriterSnap]:
     out: dict[str, WriterSnap] = {}
     with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
         out[".odt"] = writer_snapshot(odt_doc)
-    with reloaded_as_docx(ctx, doc) as docx_doc:
-        out[".docx"] = writer_snapshot(docx_doc)
+    docx_loader = reloaded_as_docx(ctx, doc)
+    with docx_loader as docx_doc:
+        snap = writer_snapshot(docx_doc)
+        snap["file_problems"] = check_saved_file(docx_loader.path)
+        out[".docx"] = snap
     return out
 
 
@@ -1374,6 +1381,9 @@ def writer_save_differences(
             if s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")
 
+    for prob in new_file_problems(initial_saved.get("file_problems", ()), final_saved.get("file_problems", ())):
+        diffs.append(f"saved_file: {prob}")
+
     return diffs
 
 
@@ -1397,8 +1407,21 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 
 
 def basic_document(doc: Any) -> None:
-    """Populate *doc* via :data:`BASIC_RECIPE` with short, unique elements covering all Writer edit actions."""
+    """Populate *doc* via :data:`BASIC_RECIPE` and apply Accent 1 theme colors to Heading 1 and one body word."""
     build_recipe(doc, BASIC_RECIPE)
+
+    # Accent 1 theme color on Heading 1 style and on one body word ("studio").
+    heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading1.setPropertyValue("CharColor", ACCENT1_RGB)
+    heading1.setPropertyValue("CharColorTheme", THEME_ACCENT1)
+
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    themed_cur = select_phrase(text, paras[1], "studio")
+    themed_cur.setPropertyValue("CharColor", ACCENT1_RGB)
+    themed_cur.setPropertyValue("CharColorTheme", THEME_ACCENT1)
+
+    doc.getUndoManager().clear()
 
 
 @contextmanager
@@ -1591,10 +1614,19 @@ def sample_writer_snapshot() -> WriterSnap:
             "cells": [(cname, {}, [para(txt, "Standard")]) for cname, txt in cells],
         }
 
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    heading_para = para("Project Charter", "Heading 1")
+    heading_para["runs"] = [("text", themed_look, "Project Charter")]
+    themed_body_para = para("The vendor delivers quartz hardware on schedule.")
+    themed_body_para["runs"] = [
+        ("text", (), "The "),
+        ("text", themed_look, "vendor"),
+        ("text", (), " delivers quartz hardware on schedule."),
+    ]
     body: list[dict[str, Any]] = [
-        para("Project Charter", "Heading 1"),
+        heading_para,
         para("Overview", "Heading 2"),
-        para("The vendor delivers quartz hardware on schedule."),
+        themed_body_para,
         para("Every quartz milestone follows standard billing."),
         para("Confidentiality survives termination of this contract."),
         para("Closing notes summarize the deliverables."),
@@ -1637,7 +1669,9 @@ def sample_writer_snapshot() -> WriterSnap:
             "shapes": (),
             "indexes": 0,
             "styles": {
-                "ParagraphStyles": {},
+                "ParagraphStyles": {
+                    "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1},
+                },
                 "CharacterStyles": {},
                 "FrameStyles": {},
                 "PageStyles": {},

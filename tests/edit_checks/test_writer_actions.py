@@ -20,6 +20,7 @@ from tests.edit_checks.writer_actions import (
     Allowed,
     unique_word_candidates,
 )
+from tests.writer.roundtrip import ACCENT1_RGB, THEME_ACCENT1
 
 
 def _para(
@@ -83,6 +84,13 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
         "embedded": [],
         "shapes": (),
         "indexes": 0,
+        "styles": {
+            "ParagraphStyles": {},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
         "redlines": 0,
     }
     parts.update(part_overrides)
@@ -123,6 +131,8 @@ def test_targetless_actions_return_none() -> None:
         "delete the table",
         "apply a paragraph style",
         "format a word directly",
+        "format a themed word directly",
+        "update a themed style color",
         "change one word in the footer",
         "add a footnote",
         "add a comment",
@@ -617,6 +627,50 @@ def test_format_word_directly_rejects_whole_paragraph_formatting() -> None:
     if post:
         exact_runs.append(("text", (), post))
     assert call.landed(plain, _snap([_para("Crimson banner here", runs=exact_runs)]))
+
+
+def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    doc = _snap(
+        [
+            _para("Charter Heading", style="Heading 1", runs=[("text", themed_look, "Charter Heading")]),
+            _para(
+                "The studio delivers",
+                runs=[("text", (), "The "), ("text", themed_look, "studio"), ("text", (), " delivers")],
+            ),
+        ],
+        styles={
+            "ParagraphStyles": {"Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1}},
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
+    )
+
+    word_call = ACTIONS_BY_NAME["format a themed word directly"].make(doc, random.Random(0))
+    assert word_call is not None
+    assert word_call.args["old_content"] == "studio"
+    leftover_word = copy.deepcopy(doc)
+    leftover_word["body"][1]["runs"][1] = ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1)), "studio")
+    assert not word_call.landed(doc, leftover_word)
+    fixed_word = copy.deepcopy(doc)
+    fixed_word["body"][1]["runs"][1] = ("text", (("CharColor", 0xC00000),), "studio")
+    assert word_call.landed(doc, fixed_word)
+
+    style_call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
+    assert style_call is not None
+    assert style_call.args["style"] == "Heading 1"
+    leftover_style = copy.deepcopy(doc)
+    leftover_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["CharColor"] = 0xC00000
+    leftover_style["body"][0]["runs"] = [
+        ("text", (("CharColor", 0xC00000), ("CharColorTheme", THEME_ACCENT1)), "Charter Heading")
+    ]
+    assert not style_call.landed(doc, leftover_style)
+    fixed_style = copy.deepcopy(doc)
+    fixed_style["parts"]["styles"]["ParagraphStyles"]["Heading 1"] = {"CharColor": 0xC00000, "CharColorTheme": -1}
+    fixed_style["body"][0]["runs"] = [("text", (("CharColor", 0xC00000),), "Charter Heading")]
+    assert style_call.landed(doc, fixed_style)
 
 
 def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
