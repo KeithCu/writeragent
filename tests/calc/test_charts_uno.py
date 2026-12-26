@@ -461,7 +461,7 @@ def test_reading_a_word_chart_keeps_undo_working_uno(ctx, doc):
             assert "NEWPARA" not in text.getString()
             assert undo_titles(loaded) == (), undo_titles(loaded)
         finally:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)
 
 
 @native_test
@@ -475,4 +475,4 @@ def test_chart_list_works_in_print_preview_uno(ctx, doc):
             listed = _execute_writer(ctx, loaded, "chart_list")
             assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
         finally:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)

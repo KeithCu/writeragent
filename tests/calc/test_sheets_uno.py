@@ -14,7 +14,7 @@ from com.sun.star.awt import Rectangle
 from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 
 
 @native_test
@@ -221,7 +221,7 @@ def test_sheet_move_undo_keeps_redo_with_reused_shape_name_uno(ctx):
         assert state() == (["Other", "Sheet1"], "Box3")
         assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test
