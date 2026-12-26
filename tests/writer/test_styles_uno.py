@@ -692,6 +692,72 @@ def test_style_import_ignores_margin_resize_of_relative_width_logo_uno(ctx, doc)
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_style_import_reports_relative_width_logo_of_another_height_uno(ctx, doc):
+    """Two logos with one relative width but different fixed heights are different pictures."""
+
+    def add_relative_logo(target, tmp: str, height: int) -> None:
+        logo = _add_header_logo(target, tmp, 500)
+        logo.setPropertyValue("RelativeWidth", 50)
+        logo.setPropertyValue("Height", height)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = _save_template(ctx, tmp, lambda src: add_relative_logo(src, tmp, 1500))
+        add_relative_logo(doc, tmp, 500)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert 'picture "Image1"' in result["warning"], result
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_ignores_margin_resize_of_synced_logo_uno(ctx, doc):
+    """A height that follows a relative width changes with the margins, and the logo is the same."""
+    with tempfile.TemporaryDirectory() as tmp:
+
+        def add_synced_logo(target) -> None:
+            logo = _add_header_logo(target, tmp, 500)
+            logo.setPropertyValue("RelativeWidth", 50)
+            logo.setPropertyValue("IsSyncHeightToWidth", True)
+
+        def fill_template(src) -> None:
+            add_synced_logo(src)
+            src.getStyleFamilies().getByName("PageStyles").getByName("Standard").setPropertyValue("LeftMargin", 4000)
+
+        tpl_path = _save_template(ctx, tmp, fill_template)
+        add_synced_logo(doc)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert "removed header/footer content" not in result["warning"], result
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_reports_one_of_two_empty_header_tables_uno(ctx, doc):
+    """Losing one of two empty header tables is reported, though a table is left."""
+
+    def add_tables(target, count: int) -> None:
+        header = _standard_header(target)
+        for _idx in range(count):
+            table = target.createInstance("com.sun.star.text.TextTable")
+            table.initialize(1, 1)
+            header.insertTextContent(header.getEnd(), table, False)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = _save_template(ctx, tmp, lambda src: add_tables(src, 1))
+        add_tables(doc, 2)
+
+        first = _import_page_styles(ctx, doc, tpl_path)
+        assert "Standard (header: table)" in first["warning"], first
+
+        # Loading the same template again removes nothing.
+        again = _import_page_styles(ctx, doc, tpl_path)
+        assert "removed header/footer content" not in again["warning"], again
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_style_import_reports_replaced_header_table_and_frame_uno(ctx, doc):
     """Text in a header table is compared, and a lost shape that is no picture is not called one."""
 

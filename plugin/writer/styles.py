@@ -1064,7 +1064,7 @@ class StyleImport(ToolWriterStyleBase):
                     for shape in old.shapes
                     if shape not in new.shapes
                 )
-                if old.has_table and not new.has_table:
+                if new.table_cells < old.table_cells:
                     parts.append("table")
                 if parts:
                     lost.append(f"{style_name} ({region}: {', '.join(parts)})")

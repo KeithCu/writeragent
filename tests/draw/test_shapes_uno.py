@@ -4544,6 +4544,19 @@ def test_writer_text_box_edit_drops_emptied_paragraphs_uno(ctx, doc):
     assert doc.getGraphicObjects().hasByName("Pic")
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_drops_whitespace_paragraphs_uno(ctx, doc):
+    """A box with no text run does not keep the blank paragraphs the edit emptied."""
+    shape, text = _writer_caption_box(doc, "  ", "  ", "  ")
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "\nNew words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
 def _append_table(doc, text):
     """Add a paragraph break and a one-cell table at the end of *text*; an empty paragraph follows the table."""
     cursor = text.createTextCursor()

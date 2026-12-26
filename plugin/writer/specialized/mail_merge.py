@@ -344,10 +344,17 @@ def _verify_merge_column(
             columns = container.getByName(table_name).getColumns()
             if not columns.hasByName(column_name):
                 available_columns = list(columns.getElementNames())
+                if not available_columns:
+                    # A query whose SQL cannot run has no columns and raises nothing
+                    # (OQuery::rebuildColumns, dbaccess/source/core/api/query.cxx).
+                    return None, (
+                        f"Could not read the columns of '{data_source_name}.{table_name}'; "
+                        f"inserted field without verifying column '{column_name}'."
+                    )
                 return (
                     make_tool_error(
                         f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
-                        f"Available columns: {', '.join(available_columns) or '(none)'}.",
+                        f"Available columns: {', '.join(available_columns)}.",
                         code="UNKNOWN_COLUMN",
                         available_columns=available_columns,
                     ),

@@ -390,6 +390,40 @@ def test_insert_field_warns_when_source_cannot_be_read():
     field_mock.setPropertyValue.assert_any_call("CurrentPresentation", "<First>")
 
 
+def test_insert_field_warns_when_query_columns_cannot_be_read():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = db_ctx.getByName.return_value.getConnection.return_value
+    conn.getQueries.return_value.hasByName.return_value = True
+    columns = conn.getQueries.return_value.getByName.return_value.getColumns.return_value
+    columns.hasByName.return_value = False
+    columns.getElementNames.return_value = ()
+
+    cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    doc.getText().createTextCursor.return_value = cursor_mock
+    doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
+
+    master_mock = MagicMock()
+    field_mock = MagicMock()
+    doc.createInstance.side_effect = [master_mock, field_mock]
+
+    res = InsertField().execute(
+        ctx,
+        column_name="First",
+        data_source_name="Clients",
+        table_name="Names",
+        command_type="query",
+        target="beginning",
+    )
+
+    assert res["status"] == "ok", res
+    assert "Clients.Names" in res["warning"]
+    field_mock.setPropertyValue.assert_any_call("Content", "<First>")
+
+
 def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
     from plugin.tests.testing_utils import FakeUndoManager
 

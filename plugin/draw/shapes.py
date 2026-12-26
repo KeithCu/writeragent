@@ -869,17 +869,13 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     ]
     target = next((p for p, kind in portions if kind == "Text" and p.getString().strip()), None)
     # A box with a table keeps its last paragraph: LibreOffice loses a table that ends a text box
-    # when it saves to ODT.
-    droppable = paras if len(paras) == len(elements) else paras[:-1]
+    # when it saves to ODT. A box with no text run keeps it too, to take the new text.
+    droppable = paras if target is not None and len(paras) == len(elements) else paras[:-1]
     text_paras = [para for para in droppable if para.getString()]
     # Clear the other runs first, last to first, while the target still holds only old text.
     for portion, _kind in reversed(portions):
         if portion is not target:
             portion.setString("")
-    if target is None:
-        if text:
-            tb_text.insertString(tb_text.getEnd(), text, False)
-        return
     # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
     # before the insert so blank lines inside the new text stay.
     for para in text_paras:
@@ -889,6 +885,10 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
             and not any(kind == "Frame" for _portion, kind in iter_portions(para.createEnumeration()))
         ):
             para.dispose()
+    if target is None:
+        if text:
+            tb_text.insertString(tb_text.getEnd(), text, False)
+        return
     # Insert at the target's end, then delete the old characters in front of it. Text inserted at
     # the target's start takes the formatting of the run on its left, and clearing that run
     # afterwards deletes the new text (SwContentIndexReg::Update, sw/source/core/bastyp/index.cxx,

@@ -284,9 +284,9 @@ class RegionShape(NamedTuple):
 
     name: str
     is_picture: bool
-    # (RelativeWidth, RelativeHeight) when either is set, else the laid-out (width, height). The
-    # laid-out size of a relative shape changes with the page margins while the shape does not.
-    size: tuple[int, int]
+    # (RelativeWidth, RelativeHeight, width, height). Width and height are 0 for an axis that is
+    # relative or follows the other one, because the page margins change its laid-out size.
+    size: tuple[int, int, int, int]
 
 
 class RegionContent(NamedTuple):
@@ -294,15 +294,16 @@ class RegionContent(NamedTuple):
 
     text: str = ""
     shapes: tuple[RegionShape, ...] = ()
-    has_table: bool = False
+    table_cells: int = 0
 
 
 def _region_shape(shape: Any) -> RegionShape:
-    relative = (shape.RelativeWidth, shape.RelativeHeight)
-    if any(relative):
-        return RegionShape(shape_name(shape), is_graphic(shape), relative)
+    rel_width, rel_height = shape.RelativeWidth, shape.RelativeHeight
     size = shape.getSize()
-    return RegionShape(shape_name(shape), is_graphic(shape), (size.Width, size.Height))
+    # Drawing shapes have no IsSync properties (aShapeMap_Impl, sw/source/core/unocore/unomap.cxx).
+    width = 0 if rel_width or (rel_height and uno_read(lambda: shape.IsSyncWidthToHeight, False)) else size.Width
+    height = 0 if rel_height or (rel_width and uno_read(lambda: shape.IsSyncHeightToWidth, False)) else size.Height
+    return RegionShape(shape_name(shape), is_graphic(shape), (rel_width, rel_height, width, height))
 
 
 def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], RegionContent]:
@@ -337,7 +338,7 @@ def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], Regio
             content = RegionContent(
                 text=" ".join(string for string in strings if string),
                 shapes=tuple(_region_shape(shape) for shape, _anchor in shapes),
-                has_table=len(texts) > 1,
+                table_cells=len(texts) - 1,
             )
             if content != RegionContent():
                 snap[(str(style_name), region)] = content
