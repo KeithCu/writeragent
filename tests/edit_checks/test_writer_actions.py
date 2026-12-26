@@ -825,3 +825,33 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
     assert link_call.landed(link_doc, link_merged)
     link_dropped = _snap([_para("See portal guide now", style="Heading 2")])
     assert not link_call.landed(link_doc, link_dropped)
+
+    # A hyperlink moved to another identical substring in the same paragraph must fail.
+    moved_doc = _snap(
+        [
+            _para(
+                "abab",
+                style="Text body",
+                runs=[
+                    ("text", (("CharFontName", "Arial"), ("HyperLinkURL", "https://example.com")), "a"),
+                    ("text", (("CharFontName", "Calibri"), ("HyperLinkURL", "https://example.com")), "b"),
+                    ("text", (), "ab"),
+                ],
+            )
+        ]
+    )
+    moved_call = ACTIONS_BY_NAME["apply a paragraph style"].make(moved_doc, random.Random(0))
+    assert moved_call is not None
+    moved_after = _snap(
+        [
+            _para(
+                "abab",
+                style="Heading 2",
+                runs=[
+                    ("text", (), "ab"),
+                    ("text", (("HyperLinkURL", "https://example.com"),), "ab"),
+                ],
+            )
+        ]
+    )
+    assert not moved_call.landed(moved_doc, moved_after)

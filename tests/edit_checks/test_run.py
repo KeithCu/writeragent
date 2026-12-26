@@ -797,6 +797,17 @@ def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
     form_field_snap["body"][0]["runs"].append(("TextFieldStart", "", True, False))
     assert "fields" in snapshot_tags(form_field_snap)
 
+    # A table inside a header/footer frame triggers both tables and header_footer_table.
+    hf_frame_snap = copy.deepcopy(sample)
+    table = copy.deepcopy(sample["body"][10])
+    hf_frame_snap["body"] = [b for b in hf_frame_snap["body"] if "cells" not in b]
+    hf_frame_snap["parts"]["header"]["objects"]["Standard/HeaderText"] = (
+        ("frame", ("AT_PARAGRAPH", {}, [table])),
+    )
+    hf_frame_tags = snapshot_tags(hf_frame_snap)
+    assert "tables" in hf_frame_tags
+    assert "header_footer_table" in hf_frame_tags
+
 
 def test_file_mode_summary_groups_by_check_edit_property_smallest_file_and_tags(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -978,12 +989,14 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
     no_tables_snap["body"] = [b for b in no_tables_snap["body"] if "cells" not in b]
 
     open_calls: list[tuple[str, str]] = []
+    work_copy_counts: list[int] = []
     restarts: list[int] = []
     save_calls: list[str] = []
 
     def fake_open(_ctx: Any, path: Path) -> tuple[Any | None, str]:
         content = path.read_bytes().decode("ascii")
         open_calls.append((content, path.name))
+        work_copy_counts.append(len(list(path.parent.glob("work-*"))))
         if content == "bad":
             return None, "cannot open (damaged)"
         doc = MagicMock()
@@ -1047,6 +1060,8 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
 
     # f_ok opened 3 times: initial + after undo_cleared (#2) + after failure (#3), NOT after pass (#1).
     assert [c for c, _name in open_calls if c == "ok"] == ["ok", "ok", "ok"]
+    # Each reopen removes the previous work copy before making the next one.
+    assert work_copy_counts and all(count == 1 for count in work_copy_counts)
     # f_skip_tag lacked 'tables', so save_snapshots was never called for it.
     assert save_calls == ["ok", "crash"]
     # f_crash triggered one office restart, emitted one worker failure on chain 1, and marked the 3 remaining chains not_run.
@@ -1057,7 +1072,12 @@ def test_run_files_in_session_reuses_doc_reopens_on_failure_and_recovers_crash(t
     assert len(crash_recs) == 4
     assert crash_recs[0].failures[0]["check"] == "worker"
     assert [r.not_run for r in crash_recs] == [False, True, True, True]
-    assert [r for r in recs if r.file == str(f_skip_tag)] == []
+    skip_recs = [r for r in recs if r.file == str(f_skip_tag)]
+    assert len(skip_recs) == 1
+    assert skip_recs[0].names == []
+    assert not skip_recs[0].unusable
+    assert not skip_recs[0].failures
+    assert skip_recs[0].not_run is False
 
 
 def test_run_files_in_session_handles_unreadable_copy_and_snapshot_exception(tmp_path: Path) -> None:
@@ -1147,8 +1167,9 @@ def test_reconcile_file_worker_results_handles_dead_worker_tag_skip_unusable_and
     files = [f_skip, f_unusable, f_mid, f_later]
     seqs = [["replace a word"], ["add a paragraph after"], ["add a comment"]]
 
-    # Worker died after recording f_unusable (1 line) and 1 of 3 chains on f_mid; f_skip was skipped by --tag.
+    # Worker died after recording f_skip (empty names), f_unusable (1 line), and 1 of 3 chains on f_mid.
     done = [
+        SequenceRecord(names=[], failures=[], seconds=0.05, skipped=[], seed=2, file=str(f_skip), file_size=4),
         SequenceRecord(names=[], failures=[], seconds=0.1, skipped=[], seed=2, file=str(f_unusable), file_size=4, unusable="damaged"),
         SequenceRecord(names=["replace a word"], failures=[], seconds=0.2, skipped=[], seed=2, file=str(f_mid), file_size=4, tags=("tables",)),
     ]
@@ -1215,6 +1236,44 @@ def test_reconcile_file_worker_results_handles_dead_worker_tag_skip_unusable_and
     chain_part = [r for r in partial_unusable if not r.unusable]
     assert [r.names for r in chain_part] == seqs
     assert [r.not_run for r in chain_part] == [True, False, False]
+
+    # Tag-skip progress records keep dead-worker failures and not_run tails off skipped files.
+    f_a = tmp_path / "skip_a.docx"
+    f_b = tmp_path / "skip_b.docx"
+    f_a.write_bytes(b"aa")
+    f_b.write_bytes(b"bb")
+    ab_files = [f_a, f_b]
+    two_seqs = [["replace a word"], ["add a paragraph after"]]
+    a_skip = SequenceRecord(names=[], failures=[], seconds=0.05, skipped=[], seed=0, file=str(f_a), file_size=2)
+    b_skip = SequenceRecord(names=[], failures=[], seconds=0.05, skipped=[], seed=0, file=str(f_b), file_size=2)
+
+    died_after_a_skip = reconcile_file_worker_results(
+        ab_files, two_seqs, [(ab_files, two_seqs)], [[a_skip]], [1], seed=0, interrupted=False
+    )
+    assert [r for r in died_after_a_skip if r.file == str(f_a)] == []
+    b_after_a_skip = [r for r in died_after_a_skip if r.file == str(f_b)]
+    assert [r.names for r in b_after_a_skip] == two_seqs
+    assert b_after_a_skip[0].failures[0]["check"] == "worker"
+    assert b_after_a_skip[1].not_run is True
+
+    a_done_plus_b_skip = [
+        SequenceRecord(names=two_seqs[0], failures=[], seconds=0.1, skipped=[], seed=0, file=str(f_a), file_size=2),
+        SequenceRecord(names=two_seqs[1], failures=[], seconds=0.1, skipped=[], seed=0, file=str(f_a), file_size=2),
+        b_skip,
+    ]
+    died_after_b_skip = reconcile_file_worker_results(
+        ab_files, two_seqs, [(ab_files, two_seqs)], [a_done_plus_b_skip], [1], seed=0, interrupted=False
+    )
+    assert [r.file for r in died_after_b_skip] == [str(f_a), str(f_a)]
+    assert [r.names for r in died_after_b_skip] == two_seqs
+    assert all(not r.failures and not r.not_run for r in died_after_b_skip)
+
+    int_after_b_skip = reconcile_file_worker_results(
+        ab_files, two_seqs, [(ab_files, two_seqs)], [a_done_plus_b_skip], [130], seed=0, interrupted=True
+    )
+    assert [r.file for r in int_after_b_skip] == [str(f_a), str(f_a)]
+    assert [r.names for r in int_after_b_skip] == two_seqs
+    assert all(not r.failures and not r.not_run for r in int_after_b_skip)
 
 
 def test_run_files_in_session_recycles_when_unusable_open_kills_office(tmp_path: Path) -> None:
@@ -1344,6 +1403,17 @@ def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: py
     empty_err = capsys.readouterr().err
     for ext in (".doc", ".docx", ".odt", ".rtf"):
         assert ext in empty_err
+
+    # --out naming an input document (directly or via hard link) is refused before running.
+    alias = tmp_path / "alias.jsonl"
+    os.link(doc_a, alias)
+    try:
+        with patch("tests.edit_checks.run.run_file_sequences", return_value=([], 0)):
+            assert main(["--files", str(tmp_path), "--actions", "replace a word", "--out", str(doc_a)]) == 2
+            assert main(["--files", str(tmp_path), "--actions", "replace a word", "--out", str(alias)]) == 2
+        capsys.readouterr()
+    finally:
+        alias.unlink(missing_ok=True)
 
     # --tag matching no files prints a clear notice.
     with patch("tests.edit_checks.run.run_file_sequences", return_value=([], 0)):

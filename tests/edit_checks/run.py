@@ -255,11 +255,12 @@ def snapshot_tags(snap: Mapping[str, Any]) -> tuple[str, ...]:
         for els in reg.get("regions", {}).values():
             _scan_blocks(els, in_hf=True)
         for objs in reg.get("objects", {}).values():
-            for kind, _val in objs:
+            for kind, val in objs:
                 if kind == "graphic":
                     found.add("pictures")
                 elif kind == "frame":
                     found.add("frames")
+                    _scan_blocks(val[2], in_hf=True)
                 elif kind == "shape":
                     found.add("shapes")
 
@@ -1039,6 +1040,7 @@ def run_files_in_session(
 
             def _next_copy() -> Path:
                 nonlocal copy_idx
+                (work_dir / f"work-{copy_idx}{orig_path.suffix}").unlink(missing_ok=True)
                 copy_idx += 1
                 dest = work_dir / f"work-{copy_idx}{orig_path.suffix}"
                 shutil.copyfile(source_copy, dest)
@@ -1143,6 +1145,9 @@ def run_files_in_session(
                 continue
 
             if skip_by_tag:
+                # A skipped file writes an empty-names record so the coordinator counts it as
+                # progress and leaves it out of the assembled results.
+                _emit_file([], t_start=t_open, file_size=file_size, tags=file_tags)
                 continue
 
             # Step 3: run each chosen chain; reuse doc after clean pass+Undo, else reopen a fresh copy.
@@ -1636,8 +1641,8 @@ def reconcile_file_worker_results(
 ) -> list[SequenceRecord]:
     """Assemble file-mode records per worker bucket, marking dead-worker failures and ``not_run`` tails.
 
-    With ``--tag``, a file skipped before the last recorded file in a worker's bucket correctly has no
-    record and is left absent; an unusable file stays a single line (deduped across workers when one
+    With ``--tag``, a skipped file has a record with empty ``names``, which counts as progress and is
+    left out of the results; an unusable file stays a single line (deduped across workers when one
     file is split across ``--workers N``), and if only some workers hit an unusable open while others
     ran chains on the same file, those workers' chains are marked ``not_run``.
     """
@@ -1647,7 +1652,7 @@ def reconcile_file_worker_results(
         for rec in done:
             if rec.unusable:
                 unusable_workers.setdefault(rec.file, []).append((rec, bucket_seqs))
-            else:
+            elif rec.names:
                 assembled.append(rec)
         if rc == 0 and not interrupted:
             continue
@@ -1662,7 +1667,7 @@ def reconcile_file_worker_results(
         if last_idx >= 0:
             last_path = bucket_files[last_idx]
             last_recs = done_by_file[str(last_path)]
-            if not last_recs[0].unusable:
+            if last_recs[0].names:
                 seen = Counter(tuple(rec.names) for rec in last_recs)
                 last_size, last_tags = last_recs[0].file_size, last_recs[0].tags
                 for seq in bucket_seqs:
@@ -1896,6 +1901,8 @@ def main(argv: list[str] | None = None) -> int:
             if not files_list:
                 exts = ", ".join(sorted(WRITER_FILE_SUFFIXES))
                 raise ValueError(f"no matching files ({exts}) found in {args.files}")
+            if args.out is not None and args.out.exists() and any(args.out.samefile(p) for p in files_list):
+                raise ValueError(f"--out {args.out} is one of the --files inputs")
         sequences = plan_sequences(
             actions_arg=args.actions,
             each=args.each,

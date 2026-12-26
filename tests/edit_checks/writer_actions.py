@@ -1115,7 +1115,7 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 
 
 def _coalesced_run_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[tuple[str, Any]]:
-    """Coalesce adjacent text runs carrying the same *prop* value, keeping only runs where *prop* is set."""
+    """Coalesce adjacent text runs carrying the same *prop* value, returning every span (``None`` where unset) so positions are compared too."""
     spans: list[tuple[str, Any]] = []
     for run in runs:
         if run[0] != "text":
@@ -1125,7 +1125,7 @@ def _coalesced_run_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[tupl
             spans[-1] = (spans[-1][0] + run[2], val)
         else:
             spans.append((run[2], val))
-    return [(text, val) for text, val in spans if val is not None]
+    return spans
 
 
 def _visible_style_color(val: Any) -> int | None:
