@@ -1742,8 +1742,9 @@ def test_block_records_hold_margins_headings_and_asked_sizes() -> None:
         '<h5><font size="3">Font</font></h5><p style="margin-bottom:6pt">Body</p>'
     )
     extracted = html_import_styles.extract_block_lo_styles(html)
-    assert [(r.heading, r.sized) for r in extracted.records] == [
-        (True, False), (True, False), (True, True), (True, True), (True, True), (False, False),
+    assert [(r.heading, r.sized, r.sized_inside) for r in extracted.records] == [
+        (True, False, False), (True, False, False), (True, False, True),
+        (True, True, False), (True, False, True), (False, False, False),
     ]
     assert [r.margins for r in extracted.records] == [
         {}, {"margin-top": 0, "margin-bottom": 0}, {}, {}, {}, {"margin-bottom": 212},
@@ -1753,3 +1754,20 @@ def test_block_records_hold_margins_headings_and_asked_sizes() -> None:
     plain = html_import_styles.extract_block_lo_styles("<h2>Head</h2><p>Body</p>")
     assert [r.heading for r in plain.records] == [True, False]
     assert not plain.has_block_attrs()
+    # After text outside a block, the heading's record meets another paragraph.
+    assert not html_import_styles.extract_block_lo_styles("Intro<h2>Head</h2>").records[0].heading
+
+
+@pytest.mark.parametrize(
+    ("style", "sized"),
+    [
+        ("font:14pt Arial", True),
+        ("font: italic bold 14px/1.2 Arial", True),
+        ("font:1.5em/14pt Arial", False),
+        ("font-family: Arial 12pt", False),
+        ("mso-bidi-font-size:12pt", False),
+    ],
+)
+def test_block_records_read_the_size_of_the_font_shorthand(style: str, sized: bool) -> None:
+    extracted = html_import_styles.extract_block_lo_styles(f'<h2 style="{style}">Head</h2>')
+    assert extracted.records[0].sized is sized

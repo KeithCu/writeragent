@@ -258,9 +258,11 @@ class BlockRecord:
     inline_para_props: frozenset[str] = frozenset()
     # Top and bottom margins the inline style="..." names, by CSS name, in 1/100 mm.
     margins: dict[str, int] = field(default_factory=dict)
-    # A block that came from <h1>-<h6>, and whether it or a tag inside it asks for a font size.
+    # A block that came from <h1>-<h6>, whether its own tag asks for a font size, and whether a tag
+    # inside it does.
     heading: bool = False
     sized: bool = False
+    sized_inside: bool = False
 
     def has_list_attrs(self) -> bool:
         """True when this block carries any ``data-lo-list*`` attribute."""
@@ -309,6 +311,7 @@ class BlockRecord:
         self.margins = {**self.margins, **other.margins}
         self.heading = self.heading or other.heading
         self.sized = self.sized or other.sized
+        self.sized_inside = self.sized_inside or other.sized_inside
 
 
 # Slot tag of the paragraph that text directly in a transparent <div> makes.
@@ -394,8 +397,15 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
 # (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233; ParseCSS1_padding, :2464-2487).
 _SHORTHAND_SIDES = (("top", "right", "bottom", "left"), ("right", "left"), ("bottom",), ("left",))
 _VERTICAL_MARGINS = {"margin-top": "ParaTopMargin", "margin-bottom": "ParaBottomMargin"}
-# A font size in em, rem, ex or % does not count: SwHTMLParser leaves a heading's size alone for it.
-_FONT_SIZE_RE = re.compile(r"font-size\s*:(?!\s*[\d.]+\s*(?:em|rem|ex|%))", re.IGNORECASE)
+# A font-size or font declaration that gives a heading a size. ParseCSS1_font_size
+# (sw/source/filter/html/svxcss1.cxx:987-1040) takes a height only from a length, a pixel length or a
+# named size, not from em, rem, ex or %. In the font shorthand only a length before any "/" counts,
+# because ParseCSS1_font (:1679-1751) reads a name there as a style, variant or weight.
+_FONT_SIZE_RE = re.compile(
+    r"(?<![-\w])font(?:-size\s*:(?!\s*[\d.]+\s*(?:em|rem|ex|%))"
+    r"|\s*:[^;/]*?(?<![\w.])[\d.]+(?:pt|px|pc|in|cm|mm)(?!\w))",
+    re.IGNORECASE,
+)
 
 
 def inline_vertical_margins(css: str) -> dict[str, int]:
@@ -706,7 +716,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
             inline_para_props=frozenset() if self.loose_content else self._inline_para_props_of(tag, attrs),
             margins={} if self.loose_content or tag == "hr" else inline_vertical_margins(dict(attrs).get("style") or ""),
-            heading=tag in _HEADING_TAGS,
+            heading=tag in _HEADING_TAGS and not self.loose_content,
             sized=self._sets_size(attrs),
         )
         parent = self._open[-1] if self._open else None
@@ -825,7 +835,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             if para is not None:
                 self.skipped_para.append(para)
             if not self._table_depth and self._sets_size(attrs) and (slot := self._innermost_slot()) is not None:
-                self.records[slot].sized = True
+                self.records[slot].sized_inside = True
             self._out.append(_strip_data_lo_attrs(raw))
             return
         if not self._is_block(t, attrs):
@@ -1292,7 +1302,7 @@ class ExtractedBlockStyles(NamedTuple):
         return bool(rec.style or rec.para) or rec.has_list_attrs()
 
     def has_block_attrs(self) -> bool:
-        """True when any top-level block carries a paragraph, list ``data-lo-*``, or own alignment attribute."""
+        """True when any top-level block carries a paragraph or list ``data-lo-*``, own alignment, or own top or bottom margin."""
         return any(r.has_attrs() for r in self.records)
 
     def edge_indices(self, *, skip_first: bool = False, skip_last: bool = False) -> frozenset[int]:

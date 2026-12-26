@@ -7572,13 +7572,17 @@ def test_new_heading_keeps_word_files_own_heading_style_uno(ctx: Any) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         path = Path(folder) / "word_legal_headings.docx"
         write_word_legal_headings(path)
+        with TestingFactory.native_doc(ctx, reuse=False) as other:
+            heading_5 = _heading_looks(other)[4]
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
             own = _heading_looks(doc)[:2]
             res = ApplyDocumentContent().execute(
-                native_writer_tool_context(doc, ctx), target="end", content="<h1>New</h1><h2>Sub</h2>"
+                native_writer_tool_context(doc, ctx), target="end", content="<h1>New</h1><h2>Sub</h2><h5>Deep</h5>"
             )
             assert res.get("status") == "ok", res
             assert _heading_looks(doc)[:2] == own
+            # A level the file lacks gets LibreOffice's own look.
+            assert _heading_looks(doc)[4] == heading_5
 
 
 def _seed_sized(doc: Any, text: str, style: str, size: float) -> None:
@@ -7629,10 +7633,19 @@ def test_new_heading_takes_its_style_size_not_the_neighbors_uno(ctx: Any, doc: A
         ('<h2><span style="font-size:20pt">Head</span></h2>', [("Head", 20.0)]),
         ('<h2 data-lo-para="font-size:12pt">Head</h2>', [("Head", 12.0)]),
         ('<h2><span style="font-size:20pt">He</span>ad</h2>', [("He", 20.0), ("ad", size)]),
+        ('<h2 style="font-size:12pt"><span style="font-size:20pt">He</span>ad</h2>', [("He", 20.0), ("ad", 12.0)]),
+        ('<h2 style="font:12pt Arial">Head</h2>', [("Head", 12.0)]),
         ('<h2 style="font-size:1.5em">Head</h2>', [("Head", size)]),
     ):
         paras = apply(content)
         assert _run_sizes(paras["Head"]) == expected, content
+
+    # Text before the first block makes a paragraph of its own, which keeps the size.
+    _seed_sized(doc, "Dear Sir", "Standard", 20.0)
+    res = tool.execute(tctx, target="end", content="Intro line<h2>Head</h2><p>Body</p>")
+    assert res.get("status") == "ok", res
+    paras = {p.getString(): p for p in body_paragraphs(doc.getText())}
+    assert _run_sizes(paras["Intro line"]) == [("Intro line", 20.0)], _run_sizes(paras["Intro line"])
 
     # Replacing only the start of a paragraph merges the first block into it: no new heading there.
     _seed_sized(doc, "Dear Sir and Madam", "Standard", 20.0)
@@ -7665,3 +7678,23 @@ def test_replaced_heading_keeps_its_own_size_uno(ctx: Any, doc: Any) -> None:
     )
     assert res.get("status") == "ok", res
     assert _run_sizes(body_paragraphs(doc.getText())[0]) == [("New title", 20.0)]
+
+    # Each heading that replaces a heading keeps the size; an added one takes its style's size.
+    seed_styled_body(
+        doc,
+        [("Heading 2", "Old title"), ("Standard", "Body"), ("Heading 2", "Second title"), ("Standard", "Tail")],
+    )
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharHeight", 12.0)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Old title\nBody\nSecond title",
+        content="<h2>New title</h2><p>Body2</p><h2>Second new</h2><h2>Third, added</h2>",
+    )
+    assert res.get("status") == "ok", res
+    size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 2").getPropertyValue("CharHeight")
+    sizes = {p.getString(): p.getPropertyValue("CharHeight") for p in body_paragraphs(doc.getText())}
+    assert [sizes[t] for t in ("New title", "Second new", "Third, added")] == [12.0, 12.0, size], sizes

@@ -982,19 +982,18 @@ def reset_copied_heading_size(
     end: Any,
     records: Sequence[html_import_styles.BlockRecord],
     copied: Mapping[str, Any],
-    *,
-    keep_first: bool,
+    host_styles: Sequence[html_import_styles.HostStyle | None],
 ) -> None:
     """Give each imported heading its style's font size instead of the size copied onto it.
 
     The import sets the size at the insert point, *copied*, directly on every new paragraph
     (``SwHTMLParser::SetTextCollAttrs``, ``sw/source/filter/html/swhtml.cxx``). A size the content
-    asks for differs from *copied*, or is marked on its record. *keep_first* leaves a first block
-    that takes over the size of the heading it replaces.
+    asks for differs from *copied*, or is marked on its record. A block that replaces a heading
+    (``None`` at its position in *host_styles*) keeps the copied size.
     """
     with record_changes.record_changes(model, False):
         for idx, (rec, walk_cur) in enumerate(zip(records, _paragraph_starts(text_obj, start, end))):
-            if not rec.heading or (idx == 0 and keep_first):
+            if not rec.heading or (idx < len(host_styles) and host_styles[idx] is None):
                 continue
             para = paragraph_at(text_obj, walk_cur)
             if para is None:
@@ -1005,8 +1004,9 @@ def reset_copied_heading_size(
                 if state.value == "DIRECT_VALUE" and para.getPropertyValue(name) == copied[name]
             ]
             own_runs = _run_char_props(para, names)
-            # A size asked for on the whole heading can equal the copied one; then no run has its own.
-            if names and (own_runs or not rec.sized):
+            # A size the heading tag asks for can equal the copied one, and only the paragraph holds it.
+            # A size a tag inside asks for is on its run when it differs from the copied one.
+            if names and not rec.sized and (own_runs or not rec.sized_inside):
                 reset_properties_to_default(para, names)
                 for run, props in own_runs:
                     set_para_props(run, props)
@@ -1561,7 +1561,6 @@ def insert_mixed_or_plain_html(
     skip_last_style: bool = False,
     old_table_names: Sequence[str] = (),
     host_styles: Sequence[html_import_styles.HostStyle | None] = (),
-    keep_first_size: bool = False,
 ) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
@@ -1575,8 +1574,7 @@ def insert_mixed_or_plain_html(
     source block is not inside a list clear numbering inherited from a preceding list item.
     *host_styles* names the styles of the paragraphs being replaced: a block that names no style
     takes the one at its position, where ``SwHTMLParser`` would make it Text body.
-    New headings take their style's font size, not the one at the insert point;
-    *keep_first_size* leaves the first block the size of the heading it replaces.
+    New headings take their style's font size, not the one at the insert point.
     Returns the WriteReport for this import.
     """
     prepped = prep_import_html(
@@ -1708,7 +1706,7 @@ def insert_mixed_or_plain_html(
             tail,
             eff.records,
             copied_size,
-            keep_first=keep_first_size,
+            host_styles,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
@@ -2098,7 +2096,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
     # Raising lets the caller's undo group roll back any text a replace already deleted.
     tail = _parked_cursor(cursor)
-    insert_html_fragment_at_cursor(cursor, core, wrap=False)
+    insert_html_fragment_at_cursor(cursor, core, model=model, wrap=False)
     inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):
@@ -2158,7 +2156,6 @@ def import_and_drop_leftover(
     exit_list: bool = False,
     old_table_names: Sequence[str] = (),
     host_styles: Sequence[html_import_styles.HostStyle | None] = (),
-    keep_first_size: bool = False,
 ) -> write_report.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
@@ -2180,7 +2177,6 @@ def import_and_drop_leftover(
         exit_list=exit_list,
         old_table_names=old_table_names,
         host_styles=host_styles,
-        keep_first_size=keep_first_size,
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
