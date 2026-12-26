@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 from typing import Any
@@ -51,6 +52,7 @@ from tests.edit_checks.squares import (
     target_text_for,
     verdict_for_square,
 )
+from tests.edit_checks.test_recipes import _make_snap, _para
 
 # Live RULES currently has no known_bug entry; unit tests of that verdict inject this rule.
 _FRAME_KNOWN_BUG = Rule(
@@ -454,3 +456,70 @@ def test_plan_map_grouping_reconcile_and_cli_validation(capsys: pytest.CaptureFi
     # Invalid --square returns exit code 2.
     assert run_main(["--square", "bad/spec"]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def _body_call(content: str, action: str) -> tuple[Any, str]:
+    """Return the call for a ``body`` square and the random tag inside its generated tokens."""
+    call = edit_for(Square("body", content, action, "plain")).make(_make_snap(body=[]), random.Random(0))
+    assert call is not None
+    tag = re.findall(r"(?:FirstPara|ItemOne|CellA)(\d+)", call.args["content"])[0]
+    return call, tag
+
+
+def _landed(call: Any, *elements: dict[str, Any]) -> bool:
+    return call.landed(_make_snap(body=[]), _make_snap(body=list(elements)))
+
+
+@pytest.mark.parametrize("action", ["before", "after", "replace"])
+def test_two_paragraphs_landed_checks_order(action: str) -> None:
+    call, tag = _body_call("two_paragraphs", action)
+    first, second = _para(f"FirstPara{tag}"), _para(f"SecondPara{tag}")
+    target = [] if action == "replace" else [_para(target_text_for("body"))]
+
+    def around(*new: dict[str, Any]) -> bool:
+        return _landed(call, *new, *target) if action == "before" else _landed(call, *target, *new)
+
+    assert around(first, second)
+    assert not around(second, first)
+
+
+@pytest.mark.parametrize(
+    ("content", "labels", "wrong_labels", "levels", "wrong_levels"),
+    [
+        ("bullet_list", ("", ""), ("1.", "2."), (0, 0), (0, 1)),
+        ("numbered_list", ("1.", "2."), ("", ""), (0, 0), (0, 1)),
+        ("nested_list", ("1.", "a."), ("", ""), (0, 1), (0, 0)),
+    ],
+)
+def test_list_landed_checks_kind_order_and_level(
+    content: str,
+    labels: tuple[str, str],
+    wrong_labels: tuple[str, str],
+    levels: tuple[int, int],
+    wrong_levels: tuple[int, int],
+) -> None:
+    call, tag = _body_call(content, "after")
+    target = _para(target_text_for("body"))
+
+    def items(item_labels: tuple[str, str], item_levels: tuple[int, int]) -> list[dict[str, Any]]:
+        return [
+            _para(f"{name}{tag}", numbering="List 1", level=level, list_label=label)
+            for name, level, label in zip(("ItemOne", "ItemTwo"), item_levels, item_labels)
+        ]
+
+    assert _landed(call, target, *items(labels, levels))
+    assert not _landed(call, target, *items(wrong_labels, levels))
+    assert not _landed(call, target, *reversed(items(labels, levels)))
+    assert not _landed(call, target, *items(labels, wrong_levels))
+
+
+def test_table_landed_checks_cell_order() -> None:
+    call, tag = _body_call("table", "after")
+    target = _para(target_text_for("body"))
+
+    def table(*letters: str) -> dict[str, Any]:
+        cells = [(name, {}, [_para(f"Cell{ch}{tag}")]) for name, ch in zip(("A1", "B1", "A2", "B2"), letters)]
+        return {"table_name": "Table1", "cells": cells}
+
+    assert _landed(call, target, table("A", "B", "C", "D"))
+    assert not _landed(call, target, table("B", "A", "C", "D"))

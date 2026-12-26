@@ -358,6 +358,12 @@ def test_problems_keeps_section_lists_out_of_list_item_and_header_frames_out_of_
     assert any("paragraph@text_frame" in e and "missing" in e for e in hf_errs), hf_errs
 
 
+def test_problems_reports_missing_empty_paragraph_outside_body() -> None:
+    recipe = Recipe("header", (Part("paragraph", "header", {"empty": True}),))
+    errs = problems(_make_snap(body=[_para("")]), recipe)
+    assert any("missing empty paragraph" in e and "header" in e for e in errs), errs
+
+
 def test_recipe_specs_name_writer_column_27_as_a1() -> None:
     """Writer names column 27 ``a1``, so a 27-column recipe table uses that cell name."""
     recipe = Recipe("wide", (Part("table", "body", {"rows": 1, "cols": 27}),))

@@ -86,25 +86,43 @@ def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[s
     return out
 
 
-def collect_block_texts(blocks: Sequence[dict[str, Any]], out: list[str]) -> None:
+def _paragraphs_in_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flatten *blocks* to their paragraphs, descending into table cells."""
+    out: list[dict[str, Any]] = []
     for block in blocks:
         if "cells" in block:
             for _cname, _cprops, els in block["cells"]:
-                collect_block_texts(els, out)
+                out.extend(_paragraphs_in_blocks(els))
         else:
-            out.append(block["text"])
+            out.append(block)
+    return out
+
+
+def _story_paragraphs(view: WriterSnap, body_blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Paragraphs of *body_blocks*, then of every note, header, footer, and text frame."""
+    out = _paragraphs_in_blocks(body_blocks)
+    for _kind, _lbl, els in view["parts"]["notes"]:
+        out.extend(_paragraphs_in_blocks(els))
+    frames = list(view["parts"]["frames"])
+    for region_part in ("header", "footer"):
+        for els in view["parts"][region_part]["regions"].values():
+            out.extend(_paragraphs_in_blocks(els))
+        # A frame anchored in a header or footer is stored with that region's objects.
+        for objs in view["parts"][region_part]["objects"].values():
+            frames.extend(obj for kind, obj in objs if kind == "frame")
+    for _anchor, _props, els in frames:
+        out.extend(_paragraphs_in_blocks(els))
+    return out
+
+
+def paragraphs_outside_body_text(view: WriterSnap) -> list[dict[str, Any]]:
+    """Paragraphs in body table cells, notes, headers, footers, and frames (all but top-level body paragraphs)."""
+    return _story_paragraphs(view, [block for block in view["body"] if "cells" in block])
 
 
 def all_searchable_texts(view: WriterSnap) -> list[str]:
-    """Collect every searchable paragraph text across body, nested tables, notes, headers, and footers."""
-    texts: list[str] = []
-    collect_block_texts(view["body"], texts)
-    for _kind, _lbl, els in view["parts"]["notes"]:
-        collect_block_texts(els, texts)
-    for region_part in ("header", "footer"):
-        for els in view["parts"][region_part]["regions"].values():
-            collect_block_texts(els, texts)
-    return texts
+    """Collect every searchable paragraph text across body, nested tables, notes, headers, footers, and frames."""
+    return [para["text"] for para in _story_paragraphs(view, view["body"])]
 
 
 def field_spans(

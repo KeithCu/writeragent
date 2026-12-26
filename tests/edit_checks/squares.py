@@ -16,7 +16,7 @@ import shlex
 from typing import Any, Literal, cast
 
 from tests.edit_checks.core import Action, Call
-from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Part, Recipe, partition_snapshot
+from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Part, Recipe, partition_snapshot, table_all_texts
 from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 
@@ -603,6 +603,29 @@ def _blocks_on_side(
     return True
 
 
+def _two_blocks_landed(
+    elements: Sequence[dict[str, Any]],
+    first: str,
+    second: str,
+    needle: str,
+    action: str,
+) -> bool:
+    """Verify *first* and *second* landed once each, adjacent and in that order, on *action*'s side of *needle*."""
+    first_idxs = [i for i, el in enumerate(elements) if "cells" not in el and first in el["text"]]
+    second_idxs = [i for i, el in enumerate(elements) if "cells" not in el and second in el["text"]]
+    if len(first_idxs) != 1 or len(second_idxs) != 1 or second_idxs[0] != first_idxs[0] + 1:
+        return False
+    # A replace removes the target paragraph, so there is no side of it to check.
+    if action == "replace":
+        return True
+    return _blocks_on_side(
+        elements,
+        lambda el: "cells" not in el and (first in el["text"] or second in el["text"]),
+        needle,
+        action,
+    )
+
+
 def _run_on_side(
     paras: Sequence[dict[str, Any]],
     is_new_run: Callable[[tuple[Any, ...]], bool],
@@ -637,15 +660,6 @@ def _para_has_bold_and_italic(para: Mapping[str, Any], bold_word: str, italic_wo
         if italic_word in run[2] and str(look.get("CharPosture", "NONE")) != "NONE":
             has_italic = True
     return has_bold and has_italic
-
-
-def _table_cell_texts(tbl: Mapping[str, Any]) -> list[str]:
-    out: list[str] = []
-    for _cname, _cprops, els in tbl["cells"]:
-        for el in els:
-            if "cells" not in el:
-                out.append(el["text"])
-    return out
 
 
 def _place_has_bold_and_italic(snap: WriterSnap, place: str, bold_word: str, italic_word: str) -> bool:
@@ -950,19 +964,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             args = {"target": "search", "old_content": old, "content": f"<p>{p1}</p><p>{p2}</p>", "position": action}
 
             def landed_two(_b: WriterSnap, a: WriterSnap) -> bool:
-                els = _place_elements(a, place, body_for_list=True)
-                has_p1 = any("cells" not in el and p1 in el["text"] for el in els)
-                has_p2 = any("cells" not in el and p2 in el["text"] for el in els)
-                if not (has_p1 and has_p2):
-                    return False
-                if action == "replace":
-                    return True
-                return _blocks_on_side(
-                    els,
-                    lambda el: "cells" not in el and (p1 in el["text"] or p2 in el["text"]),
-                    needle,
-                    action,
-                )
+                return _two_blocks_landed(_place_elements(a, place, body_for_list=True), p1, p2, needle, action)
 
             return Call(
                 args=args,
@@ -992,19 +994,20 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 hit2 = [p for p in paras if i2 in p["text"] and (p.get("NumberingStyleName") or p.get("ListLabelString"))]
                 if not (hit1 and hit2):
                     return False
+                # A numbered item's label holds a digit or letter; a bullet label holds neither
+                # (LibreOffice reports an empty one for these bullets).
+                numbered = content != "bullet_list"
+                for hit in (hit1[0], hit2[0]):
+                    if any(ch.isalnum() for ch in hit.get("ListLabelString", "")) != numbered:
+                        return False
+                lvl1 = hit1[0].get("NumberingLevel")
+                lvl2 = hit2[0].get("NumberingLevel")
                 if content == "nested_list":
-                    lvl1 = hit1[0].get("NumberingLevel")
-                    lvl2 = hit2[0].get("NumberingLevel")
                     if not (isinstance(lvl1, int) and isinstance(lvl2, int) and lvl2 > lvl1):
                         return False
-                if action == "replace":
-                    return True
-                return _blocks_on_side(
-                    els,
-                    lambda el: "cells" not in el and (i1 in el["text"] or i2 in el["text"]),
-                    needle,
-                    action,
-                )
+                elif lvl1 != lvl2:
+                    return False
+                return _two_blocks_landed(els, i1, i2, needle, action)
 
             return Call(
                 args=args,
@@ -1023,10 +1026,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             args = {"target": "search", "old_content": old, "content": html, "position": action}
 
             def _matches_table(el: dict[str, Any]) -> bool:
-                if "cells" not in el:
-                    return False
-                joined = " ".join(_table_cell_texts(el))
-                return all(tok in joined for tok in (c1, c2, c3, c4))
+                return "cells" in el and table_all_texts(el) == [c1, c2, c3, c4]
 
             def landed_table(_b: WriterSnap, a: WriterSnap) -> bool:
                 els = _place_elements(a, place, body_for_list=True)

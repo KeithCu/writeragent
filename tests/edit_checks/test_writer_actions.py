@@ -130,7 +130,7 @@ def test_actions_registry_names_and_areas_are_unique() -> None:
 def test_targetless_actions_return_none() -> None:
     empty_doc = _snap(
         [],
-        footer={"on": {"Standard": False}, "regions": {}},
+        footer={"on": {"Standard": False}, "regions": {}, "objects": {}},
     )
     rng = random.Random(0)
     for name in (
@@ -733,6 +733,67 @@ def test_themed_word_and_style_actions_reject_leftover_theme_link() -> None:
     assert style_call.landed(doc, child_color)
 
 
+def _themed_heading_doc(*extra_body: dict[str, Any]) -> dict[str, Any]:
+    themed_look = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    runs = [
+        ("text", themed_look, "Charter "),
+        ("text", (("CharColor", 0x0000FF), ("HyperLinkURL", "https://example.invalid/")), "linked "),
+        ("text", (("CharColor", 0x00FF00),), "Heading"),
+    ]
+    return _snap(
+        [_para("Charter linked Heading", style="Heading 1", runs=runs), *extra_body],
+        styles={
+            "ParagraphStyles": {
+                "Heading 1": {"CharColor": ACCENT1_RGB, "CharColorTheme": THEME_ACCENT1, "NumberingStyleName": ""},
+                "Quotations": {"CharColor": -1, "CharColorTheme": -1},
+            },
+            "CharacterStyles": {},
+            "FrameStyles": {},
+            "PageStyles": {},
+            "NumberingStyles": {},
+        },
+    )
+
+
+def test_themed_style_update_compares_runs_and_other_styles() -> None:
+    doc = _themed_heading_doc()
+    call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
+    assert call is not None
+
+    updated = copy.deepcopy(doc)
+    styles = updated["parts"]["styles"]["ParagraphStyles"]
+    styles["Heading 1"].update(CharColor=0xC00000, CharColorTheme=-1)
+    updated["body"][0]["runs"][0] = ("text", (("CharColor", 0xC00000),), "Charter ")
+    # The linked run and the directly coloured run keep their look.
+    assert call.landed(doc, updated)
+
+    lost_link = copy.deepcopy(updated)
+    lost_link["body"][0]["runs"][1] = ("text", (("CharColor", 0x0000FF),), "linked ")
+    assert not call.landed(doc, lost_link)
+
+    lost_style = copy.deepcopy(updated)
+    del lost_style["parts"]["styles"]["ParagraphStyles"]["Quotations"]
+    assert not call.landed(doc, lost_style)
+
+    renumbered = copy.deepcopy(updated)
+    renumbered["parts"]["styles"]["ParagraphStyles"]["Heading 1"]["NumberingStyleName"] = "List 1"
+    assert not call.landed(doc, renumbered)
+
+
+@pytest.mark.parametrize("place", ["table_cell", "text_frame", "header_frame"])
+def test_themed_style_update_skips_styles_used_outside_body_paragraphs(place: str) -> None:
+    styled = _para("Elsewhere heading", style="Heading 1")
+    frame = ("AT_PARAGRAPH", {}, [styled])
+    doc = _themed_heading_doc()
+    if place == "table_cell":
+        doc = _themed_heading_doc(_table("Table1", 1, 1, [("A1", [styled])]))
+    elif place == "text_frame":
+        doc["parts"]["frames"] = [frame]
+    else:
+        doc["parts"]["header"]["objects"] = {"Standard/HeaderText": (("frame", frame),)}
+    assert ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0)) is None
+
+
 def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
     doc = _snap(
         [
@@ -756,6 +817,13 @@ def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
         ]
     )
     assert ACTIONS_BY_NAME["replace all matches"].make(with_table, random.Random(0)) is None
+
+    # So is a word that also appears in a text frame.
+    with_frame = _snap(
+        [_para("First widget alpha."), _para("Second widget bravo.")],
+        frames=[("AT_PARAGRAPH", {}, [_para("widget label")])],
+    )
+    assert ACTIONS_BY_NAME["replace all matches"].make(with_frame, random.Random(0)) is None
 
 
 def test_delete_paragraph_allows_formatted_prev_and_skips_lists() -> None:

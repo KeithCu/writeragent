@@ -1292,14 +1292,17 @@ def _conditional_by_cell(entries: Sequence[dict[str, Any]]) -> dict[str, list[di
     (such as fragments left by LibreOffice's ``handleOneRange`` typo in
     ``sc/source/core/tool/rangelst.cxx:577``, ``nDeleteRow1+1`` instead of
     ``nDeleteRow2+1``) do not duplicate that rule on the overlap cell, while
-    duplicate rules inside one entry stay distinct.
+    duplicate rules inside one entry stay distinct: a cell keeps as many copies
+    of a rule as the entry holding the most.
     """
     by_cell: dict[str, list[dict[str, Any]]] = {}
     for item in entries:
         rules = item.get("rules", [])
         for addr in sorted(merged_addrs(item.get("ranges", []))):
             cell_rules = by_cell.setdefault(addr, [])
-            cell_rules.extend([rule for rule in rules if rule not in cell_rules])
+            for rule in rules:
+                if cell_rules.count(rule) < rules.count(rule):
+                    cell_rules.append(rule)
     return by_cell
 
 
@@ -2031,7 +2034,8 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
                     and sl1.get("CharColorTheme") == THEME_DARK1
                     and sl1.get("CharColor") == ol1.get("CharColor")
                 ):
-                    sl1["CharColorTheme"] = -1
+                    # Cells with one format share a look dictionary, so build a new one for this cell.
+                    sc1["look"] = {**sl1, "CharColorTheme": -1}
             saved_cf = saved_sheet.get("conditional", {})
             for addr, o_rules in s1.get("conditional", {}).items():
                 s_rules = saved_cf.get(addr)
