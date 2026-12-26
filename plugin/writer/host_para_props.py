@@ -269,6 +269,9 @@ def restore_host_para_props(
     preserves direct siblings and writes back any host sibling in the same group. Each
     paragraph's restored properties are written in one call. Writes are untracked: a
     recorded write keeps the struck old paragraphs, and Reject restores them.
+
+    While Track Changes records, the first block's inline values do not count: the import
+    runs without ``_drop_leading_block_guard`` and can drop them, so the old value comes back.
     """
     elems = list(new_elems)
     if len(elems) == len(hosts):
@@ -280,6 +283,8 @@ def restore_host_para_props(
     else:
         return
     block_records = html_import_styles.extract_block_lo_styles(content).records
+    # Read before the block below turns recording off.
+    recording = record_changes.is_recording_changes(model)
     # Layout waits until this batch of paragraph writes ends (SwXTextDocument::lockControllers, unotxdoc.cxx).
     with ControllerLock(model), record_changes.record_changes(model, False):
         para_idx = -1
@@ -301,10 +306,9 @@ def restore_host_para_props(
                 if css
                 else set()
             )
-            if rec is not None and rec.inline_para_props:
+            if rec is not None and rec.inline_para_props and not (recording and para_idx == 0):
                 # Keep break and page-style names out of explicit_uno so inline CSS never
-                # clears an existing break or page style, and on the first block
-                # _drop_leading_block_guard has already combined opposite breaks.
+                # clears an existing break or page style.
                 explicit_uno |= rec.inline_para_props - frozenset(BREAK_CHECK_PROPS)
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten

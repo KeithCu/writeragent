@@ -877,12 +877,10 @@ _style = _create_mock_module("com.sun.star.style")
 setattr(_style, "DropCapFormat", MockBase)
 setattr(_style, "LineSpacing", MockBase)
 setattr(_style, "TabStop", MockBase)
-# Real UNO values: page.py, table_nesting.py, and html_import.py import these at load and write them into mocked properties.
+# Real UNO values: page.py and table_nesting.py import these at load and write them into mocked properties.
 _break_type = _create_mock_module("com.sun.star.style.BreakType")
 setattr(_break_type, "NONE", 0)
 setattr(_break_type, "PAGE_BEFORE", 4)
-setattr(_break_type, "PAGE_AFTER", 5)
-setattr(_break_type, "PAGE_BOTH", 6)
 _page_style_layout = _create_mock_module("com.sun.star.style.PageStyleLayout")
 for _idx, _layout_name in enumerate(("ALL", "LEFT", "RIGHT", "MIRRORED")):
     setattr(_page_style_layout, _layout_name, _idx)

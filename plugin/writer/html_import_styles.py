@@ -41,7 +41,7 @@ from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
 from .html_import_prep import INLINE_TAB_RE
 from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
-from .record_changes import record_changes
+from .record_changes import is_recording_changes, record_changes
 from .write_report import StyleTokenMiss
 
 if TYPE_CHECKING:
@@ -359,17 +359,10 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "text-indent": ("ParaFirstLineIndent",),
     "line-height": ("ParaLineSpacing",),
     "border": _ALL_BORDER_PROPS,
-    "border-width": _ALL_BORDER_PROPS,
-    "border-style": _ALL_BORDER_PROPS,
-    "border-color": _ALL_BORDER_PROPS,
     "border-left": ("LeftBorder", "LeftBorderDistance"),
-    "border-left-width": ("LeftBorder", "LeftBorderDistance"),
     "border-right": ("RightBorder", "RightBorderDistance"),
-    "border-right-width": ("RightBorder", "RightBorderDistance"),
     "border-top": ("TopBorder", "TopBorderDistance"),
-    "border-top-width": ("TopBorder", "TopBorderDistance"),
     "border-bottom": ("BottomBorder", "BottomBorderDistance"),
-    "border-bottom-width": ("BottomBorder", "BottomBorderDistance"),
     "padding-left": ("LeftBorderDistance",),
     "padding-right": ("RightBorderDistance",),
     "padding-top": ("TopBorderDistance",),
@@ -398,16 +391,22 @@ def inline_style_para_props(css: str) -> frozenset[str]:
     ``auto`` for margins, padding, and indents; see ``ParseCSS1_margin_left`` in
     ``sw/source/filter/html/svxcss1.cxx:1998``) is not counted, so the replaced paragraph
     keeps its own value.
+    ``border-width`` or ``border-<side>-width`` counts only together with ``border-style``, and
+    padding only for a side with a counted border: ``SvxCSS1BorderInfo::SetBorderLine`` draws no
+    line without both a style and a width, and ``SvxCSS1PropertyInfo::SetBoxItem`` sets the
+    distance to 0 on a side with no line (both in ``sw/source/filter/html/svxcss1.cxx``).
     """
     if not css:
         return frozenset()
     found: set[str] = set()
+    seen: set[str] = set()
     for part in css.split(";"):
         prop, sep, val = part.partition(":")
         val_low = re.sub(r"\s*!\s*important$", "", val.strip().lower())
         if not sep or not val_low:
             continue
         prop_low = prop.strip().lower()
+        seen.add(prop_low)
         if prop_low in ("break-before", "break-after"):
             if val_low == "page":
                 found.add("BreakType")
@@ -433,6 +432,11 @@ def inline_style_para_props(css: str) -> frozenset[str]:
             if _line_height_fields(val_low) is None and not re.fullmatch(r"\d*\.?\d+", val_low):
                 continue
         found.update(_INLINE_CSS_PARA_PROPS.get(prop_low, ()))
+    for side in ("Left", "Right", "Top", "Bottom"):
+        if "border-style" in seen and seen & {"border-width", f"border-{side.lower()}-width"}:
+            found.update((f"{side}Border", f"{side}BorderDistance"))
+        if f"{side}Border" not in found:
+            found.discard(f"{side}BorderDistance")
     return frozenset(found)
 
 
@@ -1725,7 +1729,9 @@ def apply_block_lo_styles(
     overwrite them. Consecutive slots that need the same style change, and carry no list
     attributes, are restyled with one call per run, split at tables. *inherited_names* are the
     character properties set directly on the paragraph the import started in, which it copies to
-    the new ones. Returns CSS property names that could not be applied.
+    the new ones. While Track Changes records, restyling the first block does not keep its inline
+    paragraph values, which the unguarded import can drop. Returns CSS property names that could
+    not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1782,6 +1788,8 @@ def apply_block_lo_styles(
     # are walked: partial edge slots are masked by ExtractedBlockStyles.masked,
     # and recorded whole-paragraph and region replaces import into fresh
     # paragraphs bounded by *end*.
+    # Read before the block below turns recording off.
+    recording = is_recording_changes(model)
     with record_changes(model, False):
         while step_limit is None or idx < step_limit:
             # Stop at the first paragraph that does not start before the parked end cursor.
@@ -1823,7 +1831,11 @@ def apply_block_lo_styles(
                             text_obj, first, records, idx, end, resolved, resolve, CAPTURE_PARA_LIMIT,
                         )
                         restyled_until = idx + count
-                        inline_para_obj = paragraph_at(text_obj, first) if rec.inline_para_props else None
+                        inline_para_obj = (
+                            paragraph_at(text_obj, first)
+                            if rec.inline_para_props and not (idx == 0 and recording)
+                            else None
+                        )
                         kept_inline = (
                             direct_para_values(inline_para_obj, tuple(sorted(rec.inline_para_props)))
                             if inline_para_obj is not None
