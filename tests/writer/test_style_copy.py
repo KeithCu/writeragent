@@ -13,7 +13,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -43,10 +43,9 @@ def test_copy_direct_style_properties_reraises_disposed():
     source.getPropertySetInfo.return_value.getProperties.return_value = props
     source.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
     source.getPropertyValue.return_value = 150
-    dest = MagicMock()
-    dest.setPropertyValue.side_effect = DisposedException("gone")
-    with pytest.raises(DocumentDisposedError):
-        copy_direct_style_properties(source, dest)
+    with patch("plugin.writer.style_copy.set_para_props", side_effect=DisposedException("gone")):
+        with pytest.raises(DocumentDisposedError):
+            copy_direct_style_properties(source, MagicMock())
 
     # Ordinary failures stay best-effort.
     source = MagicMock()
