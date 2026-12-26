@@ -1654,20 +1654,8 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_diagram_grid shape_diagram_custom shape_group shape_ungroup shape_delete_on_page "
             "shape_delete_list shape_delete_pattern frame_insert_page frame_insert_in_frame form_create_one"
         ),
-        ("undo", "the edit records no undo step"): (
-            "shape_edit_place_size shape_edit_text shape_edit_fill shape_edit_gradient shape_edit_outline "
-            "shape_edit_arrowheads shape_edit_font shape_edit_text_alignment shape_edit_flip "
-            "shape_edit_corner_radius shape_stack_back shape_stack_front shape_edit_in_group shape_align_left "
-            "shape_align_center_horizontal shape_align_right shape_align_center_vertical shape_align_bottom "
-            "shape_distribute_vertical chart_data chart_type chart_titles chart_legend chart_colors "
-            "chart_background chart_3d chart_stacked chart_percent image_crop_edges form_edit_place_size"
-        ),
-        ("undo", "the edit records two undo steps"): (
-            "shape_group"
-        ),
         ("undo", "undo does not restore the earlier state"): (
-            "shape_edit_end_points shape_edit_rotate shape_edit_rotate_about_point shape_many_mixed "
-            "shape_many_fail chart_delete image_delete image_anchor image_alignment"
+            "shape_edit_end_points shape_edit_flip chart_delete image_delete image_anchor image_alignment"
         ),
     }),
     "calc": _known({
@@ -1690,27 +1678,8 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_group shape_ungroup chart_create image_insert_page form_create_one form_create_many "
             "form_edit_rename form_edit_place_size form_delete"
         ),
-        ("undo", "the edit records no undo step"): (
-            "shape_edit_place_size shape_edit_end_points shape_edit_text shape_edit_fill shape_edit_gradient "
-            "shape_edit_outline shape_edit_arrowheads shape_edit_font shape_edit_text_alignment shape_edit_flip "
-            "shape_edit_rotate shape_edit_rotate_about_point shape_edit_corner_radius shape_stack_back "
-            "shape_stack_front shape_edit_in_group shape_align_left shape_align_center_horizontal "
-            "shape_align_right shape_align_center_vertical shape_align_bottom shape_distribute_vertical "
-            "chart_type chart_titles chart_legend chart_colors chart_background chart_3d chart_stacked "
-            "chart_percent image_replace_file image_replace_file_and_size image_size image_crop_edges image_crop "
-            "image_highlight form_edit_place_size"
-        ),
-        ("undo", "the edit records two undo steps"): (
-            "shape_group"
-        ),
-        ("undo", "undo does not restore the earlier state"): (
-            "shape_many_fail"
-        ),
         ("undo", "undo leaves the new objects in place"): (
-            "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_many_create shape_many_mixed shape_connect shape_diagram_horizontal_flow "
-            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom chart_delete image_insert_page "
-            "form_create_many"
+            "chart_delete form_create_many"
         ),
     }),
     "impress": _known({
@@ -1732,23 +1701,10 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "chart_titles image_alt_text math_insert_latex math_insert_mathml"
         ),
         ("undo", "the edit records no undo step"): (
-            "shape_align_left shape_align_center_horizontal shape_align_right shape_align_center_vertical "
-            "shape_align_bottom shape_distribute_vertical chart_data chart_type chart_titles chart_legend "
-            "chart_colors chart_background chart_3d chart_stacked chart_percent image_insert_page "
-            "image_replace_file image_replace_file_and_size image_size image_crop_edges image_crop "
-            "image_highlight shape_fill_textboxes shape_fill_control form_edit_value form_edit_items "
-            "form_edit_place_size"
-        ),
-        ("undo", "the edit records two undo steps"): (
-            "shape_group"
-        ),
-        ("undo", "undo does not restore the earlier state"): (
-            "form_edit_rename"
+            "shape_fill_textboxes shape_fill_control"
         ),
         ("undo", "undo leaves the new objects in place"): (
-            "shape_many_create shape_many_mixed shape_connect shape_diagram_horizontal_flow "
-            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom chart_create math_insert_latex "
-            "math_insert_mathml form_create_one form_create_many"
+            "math_insert_latex math_insert_mathml"
         ),
     }),
     "draw": _known({
@@ -1765,23 +1721,10 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_create_connector shape_edit_fill shape_edit_outline shape_many_mixed shape_many_fail"
         ),
         ("undo", "the edit records no undo step"): (
-            "shape_align_left shape_align_center_horizontal shape_align_right shape_align_center_vertical "
-            "shape_align_bottom shape_distribute_vertical chart_data chart_type chart_titles chart_legend "
-            "chart_colors chart_background chart_3d chart_stacked chart_percent image_insert_page "
-            "image_replace_file image_replace_file_and_size image_size image_crop_edges image_crop "
-            "image_highlight shape_fill_textboxes shape_fill_control form_edit_value form_edit_items "
-            "form_edit_place_size"
-        ),
-        ("undo", "the edit records two undo steps"): (
-            "shape_group"
-        ),
-        ("undo", "undo does not restore the earlier state"): (
-            "form_edit_rename"
+            "shape_fill_textboxes shape_fill_control"
         ),
         ("undo", "undo leaves the new objects in place"): (
-            "shape_many_create shape_many_mixed shape_connect shape_diagram_horizontal_flow "
-            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom chart_create math_insert_latex "
-            "math_insert_mathml form_create_one form_create_many"
+            "math_insert_latex math_insert_mathml"
         ),
     }),
 }

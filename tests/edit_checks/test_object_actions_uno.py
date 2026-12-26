@@ -43,7 +43,9 @@ def test_writer_object_edits(ctx: Any) -> None:
 
 @native_test
 def test_calc_object_edits(ctx: Any) -> None:
-    _run(ctx, "calc", ("shape_delete_on_page",), ("chart_data",), ("form_edit_value",))
+    # No chart edit here: over the UNO pipe, a Calc chart edit hangs once the chart has been
+    # read (LibreOffice never returns from the diagram's createClone). run.py covers charts.
+    _run(ctx, "calc", ("shape_delete_on_page",), ("image_size",), ("form_edit_value",))
 
 
 @native_test
