@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import random
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -40,6 +41,7 @@ from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
+from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
 from tests.testing_utils import libreoffice_version  # noqa: E402
 
@@ -75,6 +77,7 @@ class SequenceRecord:
     app: str = DEFAULT_APP
     lo_version: tuple[int, ...] = ()
     omitted_known: int = 0
+    recipe: str | None = None
 
     def to_json_line(self) -> str:
         payload: dict[str, Any] = {
@@ -90,11 +93,20 @@ class SequenceRecord:
             payload["app"] = self.app
         if self.lo_version:
             payload["lo_version"] = list(self.lo_version)
+        if self.recipe is not None:
+            payload["recipe"] = json.loads(self.recipe)
         return json.dumps(payload, ensure_ascii=False)
 
     @classmethod
     def from_json_line(cls, line: str) -> SequenceRecord:
         raw = json.loads(line)
+        raw_recipe = raw.get("recipe")
+        if isinstance(raw_recipe, Mapping):
+            recipe_str: str | None = json.dumps(raw_recipe, ensure_ascii=False, separators=(",", ":"))
+        elif isinstance(raw_recipe, str) and raw_recipe:
+            recipe_str = raw_recipe
+        else:
+            recipe_str = None
         return cls(
             names=[str(x) for x in raw["names"]],
             failures=[
@@ -112,6 +124,7 @@ class SequenceRecord:
             not_run=bool(raw.get("not_run", False)),
             app=str(raw.get("app", DEFAULT_APP)),
             lo_version=tuple(int(x) for x in raw.get("lo_version", ())),
+            recipe=recipe_str,
         )
 
 
@@ -125,6 +138,7 @@ class FailureGroup:
     shortest_names: tuple[str, ...]
     shortest_seed: int
     app: str = DEFAULT_APP
+    shortest_recipe: str | None = None
 
 
 def parse_action_names(
@@ -286,19 +300,57 @@ def filter_known_failures(
     return filtered, omitted
 
 
-def replay_command(names: Sequence[str], seed: int = 0, *, app: str = DEFAULT_APP) -> str:
-    """Format the CLI command that replays *names* with *seed*."""
+def resolve_recipes(
+    recipe_arg: str | None = None,
+    recipes_arg: str | None = None,
+    *,
+    app: str = DEFAULT_APP,
+) -> list[Recipe] | None:
+    """Resolve ``--recipe`` or ``--recipes`` into a list of Writer recipes, or ``None`` when neither is set."""
+    if recipe_arg is None and recipes_arg is None:
+        return None
+    if app != "writer":
+        raise ValueError("--recipe and --recipes are only supported with --app writer")
+    if recipe_arg is not None and recipes_arg is not None:
+        raise ValueError("specify at most one of --recipe or --recipes")
+    if recipe_arg is not None:
+        return [parse_recipe_spec(recipe_arg)]
+    if recipes_arg == "all":
+        return list(RECIPES)
+    raise ValueError(f"unknown --recipes value {recipes_arg!r}; expected 'all'")
+
+
+def replay_command(
+    names: Sequence[str],
+    seed: int = 0,
+    *,
+    app: str = DEFAULT_APP,
+    recipe: str | None = None,
+) -> str:
+    """Format the CLI command that replays *names* with *seed* (and *recipe* JSON when given)."""
     joined = ",".join(names)
     app_flag = f" --app {app}" if app != DEFAULT_APP else ""
     cmd = f'python tests/edit_checks/run.py{app_flag} --actions "{joined}"'
     if seed != 0:
         cmd += f" --seed {seed}"
+    if recipe:
+        cmd += f" --recipe {shlex.quote(recipe)}"
     return cmd
+
+
+def _recipe_label(recipe_json: str | None) -> str:
+    if not recipe_json:
+        return ""
+    try:
+        name = json.loads(recipe_json).get("name")
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+    return f"[{name}] " if name else ""
 
 
 def format_record_line(record: SequenceRecord) -> str:
     """Format one human-readable status line (plus failure details when failed)."""
-    label = ", ".join(record.names)
+    label = f"{_recipe_label(record.recipe)}{', '.join(record.names)}"
     if record.not_run:
         return f"NOT_RUN  {label}"
     if record.failures:
@@ -313,6 +365,10 @@ def format_record_line(record: SequenceRecord) -> str:
             details = str(fail["details"])
             detail_head = details.splitlines()[0] if details else ""
             lines.append(f"  [{fail['check']}] {fail['action']}: {detail_head}")
+        if record.recipe:
+            lines.append(
+                f"  replay: {replay_command(record.names, record.seed, app=record.app, recipe=record.recipe)}"
+            )
         return "\n".join(lines)
     if record.omitted_known:
         skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
@@ -325,9 +381,9 @@ def format_record_line(record: SequenceRecord) -> str:
 def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
     """Group failures by ``(app, check, action)`` and keep the shortest reproducing sequence for each group."""
     counts: dict[tuple[str, str, str], int] = {}
-    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int]] = {}
+    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int, str]] = {}
     for rec in records:
-        cand = (len(rec.names), tuple(rec.names), rec.seed)
+        cand = (len(rec.names), tuple(rec.names), rec.seed, rec.recipe or "")
         for fail in rec.failures:
             key = (rec.app, str(fail["check"]), str(fail["action"]))
             counts[key] = counts.get(key, 0) + 1
@@ -342,6 +398,7 @@ def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
             shortest_names=shortest[(app, check, action)][1],
             shortest_seed=shortest[(app, check, action)][2],
             app=app,
+            shortest_recipe=shortest[(app, check, action)][3] or None,
         )
         for app, check, action in counts
     ]
@@ -358,7 +415,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
         extra = f", {not_run} not run" if not_run else ""
         return f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
     lines = [
-        f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app)}"
+        f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app, recipe=g.shortest_recipe)}"
         for g in groups
     ]
     if not_run:
@@ -366,9 +423,29 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
     return "\n".join(lines)
 
 
+_Job = tuple[list[str], str | None]
+
+
+def _partition_contiguous(items: Sequence[_Job], workers: int) -> list[list[_Job]]:
+    """Split *items* into ``min(workers, len(items))`` contiguous buckets so same-recipe runs stay grouped."""
+    if workers < 1:
+        raise ValueError("--workers must be >= 1")
+    if not items:
+        return []
+    count = min(workers, len(items))
+    base, extra = divmod(len(items), count)
+    buckets: list[list[_Job]] = []
+    start = 0
+    for idx in range(count):
+        size = base + (1 if idx < extra else 0)
+        buckets.append(list(items[start : start + size]))
+        start += size
+    return buckets
+
+
 def reconcile_worker_results(
-    sequences: Sequence[list[str]],
-    buckets: Sequence[Sequence[list[str]]],
+    jobs: Sequence[_Job],
+    buckets: Sequence[Sequence[_Job]],
     worker_records: Sequence[Sequence[SequenceRecord]],
     worker_rcs: Sequence[int],
     *,
@@ -376,11 +453,11 @@ def reconcile_worker_results(
     app: str = DEFAULT_APP,
     interrupted: bool = False,
 ) -> list[SequenceRecord]:
-    """Assemble one record per planned sequence, marking dead-worker failures and unrun tails."""
-    by_key: dict[tuple[str, ...], list[SequenceRecord]] = {}
+    """Assemble one record per planned ``(names, recipe)`` job, marking dead-worker failures and unrun tails."""
+    by_key: dict[tuple[tuple[str, ...], str | None], list[SequenceRecord]] = {}
     for bucket, done, rc in zip(buckets, worker_records, worker_rcs):
         for rec in done:
-            by_key.setdefault(tuple(rec.names), []).append(rec)
+            by_key.setdefault((tuple(rec.names), rec.recipe), []).append(rec)
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
@@ -388,13 +465,13 @@ def reconcile_worker_results(
             fail["check"] in ("timeout", "worker") for fail in done[-1].failures
         )
         if not interrupted and not last_recorded_stop:
-            crashed = remaining[0]
+            crashed_names, crashed_recipe = remaining[0]
             crash_rec = SequenceRecord(
-                names=list(crashed),
+                names=list(crashed_names),
                 failures=[
                     {
                         "check": "worker",
-                        "action": crashed[-1],
+                        "action": crashed_names[-1],
                         "details": f"worker exited {rc} before completing sequence",
                     }
                 ],
@@ -402,24 +479,26 @@ def reconcile_worker_results(
                 skipped=[],
                 seed=seed,
                 app=app,
+                recipe=crashed_recipe,
             )
-            by_key.setdefault(tuple(crashed), []).append(crash_rec)
+            by_key.setdefault((tuple(crashed_names), crashed_recipe), []).append(crash_rec)
             remaining = remaining[1:]
-        for seq in remaining:
+        for seq_names, seq_recipe in remaining:
             unrun = SequenceRecord(
-                names=list(seq),
+                names=list(seq_names),
                 failures=[],
                 seconds=0.0,
                 skipped=[],
                 seed=seed,
                 not_run=True,
                 app=app,
+                recipe=seq_recipe,
             )
-            by_key.setdefault(tuple(seq), []).append(unrun)
+            by_key.setdefault((tuple(seq_names), seq_recipe), []).append(unrun)
 
     ordered: list[SequenceRecord] = []
-    for seq in sequences:
-        matches = by_key.get(tuple(seq))
+    for seq_names, seq_recipe in jobs:
+        matches = by_key.get((tuple(seq_names), seq_recipe))
         if matches:
             ordered.append(matches.pop(0))
     return ordered
@@ -537,7 +616,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     app_name = str(plan.get("app", DEFAULT_APP))
     target = TARGETS[app_name]
     by_name = {act.name: act for act in target.actions}
-    sequences: list[list[str]] = plan["sequences"]
+    jobs: list[_Job] = [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
 
@@ -558,12 +637,13 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         try:
-            base_open = target.app.snapshot(doc)
-            base_saved = target.app.save_snapshots(ctx, doc)
+            is_recipe_plan = bool(jobs) and jobs[0][1] is not None
+            base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
+            base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
 
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
-                for idx, seq_names in enumerate(sequences):
+                for idx, (seq_names, recipe_json) in enumerate(jobs):
                     seq_actions = [by_name[name] for name in seq_names]
                     step_skipped: list[str] = []
                     t0 = time.monotonic()
@@ -577,6 +657,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                             seed=seed,
                             app=app_name,
                             lo_version=lo_ver,
+                            recipe=recipe_json,
                         )
                         handle.write(rec.to_json_line() + "\n")
                         handle.flush()
@@ -586,7 +667,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     raised_tb = ""
                     failures: list[Failure] = []
                     try:
-                        if idx > 0:
+                        if recipe_json is not None:
+                            build_recipe(doc, Recipe.from_json(recipe_json))
+                            base_open = target.app.snapshot(doc)
+                            base_saved = target.app.save_snapshots(ctx, doc)
+                        elif idx > 0:
                             reset_doc()
                         setup_calls = _collect_setup_calls(seq_names, target.setup_before)
                         if setup_calls:
@@ -677,9 +762,10 @@ def run_sequences(
     timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
     out_file: Path | None = None,
     lo_python: str | None = None,
+    recipes: Sequence[Recipe] | None = None,
 ) -> tuple[list[SequenceRecord], int]:
     """Run *sequences* across *workers* isolated LibreOffice processes and return ``(records, worker_rc)``."""
-    if not sequences:
+    if not sequences or (recipes is not None and not recipes):
         if out_file is not None:
             write_jsonl(out_file, [])
         return [], 0
@@ -689,7 +775,14 @@ def run_sequences(
 
     uno_parallel.reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(resolved_py)
-    buckets = partition_sequences(sequences, workers)
+    if recipes is None:
+        jobs: list[_Job] = [(list(seq), None) for seq in sequences]
+        job_buckets: list[list[_Job]] = [
+            [(seq, None) for seq in bucket] for bucket in partition_sequences(sequences, workers)
+        ]
+    else:
+        jobs = [(list(seq), r.to_json()) for r in recipes for seq in sequences]
+        job_buckets = _partition_contiguous(jobs, workers)
     # Workers are numbered from 1, so index 0 is free for the coordinator's results directory.
     results_dir = uno_parallel.make_worker_tempdir(0)
     specs: list[uno_parallel.WorkerSpec] = []
@@ -697,13 +790,16 @@ def run_sequences(
     worker_results: list[uno_parallel.WorkerResult] = []
     interrupted = False
     try:
-        for idx, bucket in enumerate(buckets, start=1):
+        for idx, bucket in enumerate(job_buckets, start=1):
             worker_tmp = uno_parallel.make_worker_tempdir(idx)
             plan_path = worker_tmp / "plan.json"
-            plan_path.write_text(
-                json.dumps({"app": app, "sequences": bucket, "seed": seed, "timeout": timeout}),
-                encoding="utf-8",
-            )
+            plan_payload = {
+                "app": app,
+                "jobs": [{"names": seq, "recipe": r_json} for seq, r_json in bucket],
+                "seed": seed,
+                "timeout": timeout,
+            }
+            plan_path.write_text(json.dumps(plan_payload), encoding="utf-8")
             out_path = results_dir / f"worker-{idx}.jsonl"
             out_paths.append(out_path)
             cmd = [
@@ -742,11 +838,11 @@ def run_sequences(
             uno_parallel.report_worker_results(worker_results, label="edit-checks", log_dir=log_dir)
 
         rc_by_index = {res.index: res.returncode for res in worker_results}
-        worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(buckets) + 1)]
+        worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(job_buckets) + 1)]
         worker_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
         ordered = reconcile_worker_results(
-            sequences,
-            buckets,
+            jobs,
+            job_buckets,
             worker_recs,
             worker_rcs,
             seed=seed,
@@ -760,10 +856,10 @@ def run_sequences(
         if interrupted and out_file is not None:
             partial_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
             partial = reconcile_worker_results(
-                sequences,
-                buckets,
+                jobs,
+                job_buckets,
                 partial_recs,
-                [130] * len(buckets),
+                [130] * len(job_buckets),
                 seed=seed,
                 app=app,
                 interrupted=True,
@@ -791,6 +887,16 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--summary", type=Path, help="Summarize failures from a JSONL file produced by --out.")
 
     parser.add_argument("--area", help="Limit --each or --pairs to one action area of the selected --app.")
+    recipe_group = parser.add_mutually_exclusive_group()
+    recipe_group.add_argument(
+        "--recipe",
+        help="Writer document recipe: a name from RECIPES, JSON text, or random:SEED:SIZE.",
+    )
+    recipe_group.add_argument(
+        "--recipes",
+        choices=("all",),
+        help="Run every hand-written Writer recipe ('all').",
+    )
     parser.add_argument(
         "--known",
         action="store_true",
@@ -837,6 +943,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--app cannot be combined with --summary")
         if args.area is not None:
             parser.error("--area cannot be combined with --summary")
+        if args.recipe is not None or args.recipes is not None:
+            parser.error("--recipe and --recipes cannot be combined with --summary")
         if args.shuffle or args.limit is not None:
             parser.error("--shuffle and --limit cannot be combined with --summary")
         records = load_jsonl(args.summary)
@@ -851,6 +959,7 @@ def main(argv: list[str] | None = None) -> int:
     app_name = args.app or DEFAULT_APP
     target = TARGETS[app_name]
     try:
+        recipes = resolve_recipes(args.recipe, args.recipes, app=app_name)
         sequences = plan_sequences(
             actions_arg=args.actions,
             each=args.each,
@@ -877,6 +986,7 @@ def main(argv: list[str] | None = None) -> int:
         workers=args.workers,
         timeout=args.timeout,
         out_file=args.out,
+        recipes=recipes,
     )
 
     omitted = 0
@@ -900,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Summary: {passed} passed, {skipped} skipped, {failed} failed{extra} ({len(records)} sequence(s))")
     if args.known:
         print(f"Known failures omitted: {omitted}")
-    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != len(sequences):
+    expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
+    if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != expected_count:
         return 1
     return 0
 

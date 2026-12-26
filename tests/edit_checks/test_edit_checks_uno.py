@@ -54,7 +54,6 @@ from tests.edit_checks.writer import (
     WRITER_APP,
     dedup_hf_shapes,
     normalise_raw_snapshot,
-    wipe_writer_doc,
     writer_blind_spot_examples,
     writer_differences,
     writer_save_differences,
@@ -71,6 +70,7 @@ from tests.writer.doc_builders import (
     insert_named_table,
     reloaded_as_docx,
     seed_styled_body,
+    wipe_writer_doc,
 )
 from tests.writer.roundtrip import (
     differences as roundtrip_differences,
