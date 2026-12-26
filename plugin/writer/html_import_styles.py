@@ -11,7 +11,7 @@ import, and resolves/applies paragraph styles via UNO after import.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import difflib
 import functools
 import html as html_mod
@@ -256,6 +256,11 @@ class BlockRecord:
     # UNO paragraph property names declared in inline style="..." on this block (unioned from
     # shared wrappers in merge_from and copied to continuation <pre> lines).
     inline_para_props: frozenset[str] = frozenset()
+    # Top and bottom margins the inline style="..." names, by CSS name, in 1/100 mm.
+    margins: dict[str, int] = field(default_factory=dict)
+    # A block that came from <h1>-<h6>, and whether it or a tag inside it asks for a font size.
+    heading: bool = False
+    sized: bool = False
 
     def has_list_attrs(self) -> bool:
         """True when this block carries any ``data-lo-list*`` attribute."""
@@ -268,8 +273,8 @@ class BlockRecord:
         )
 
     def has_attrs(self) -> bool:
-        """True when this block carries any paragraph, list ``data-lo-*``, or own alignment attribute."""
-        return bool(self.style or self.para or self.align) or self.has_list_attrs()
+        """True when this block carries any paragraph or list ``data-lo-*``, own alignment, or own top or bottom margin."""
+        return bool(self.style or self.para or self.align or self.margins) or self.has_list_attrs()
 
     def para_css(self) -> str | None:
         """``para`` plus the block's own alignment. A ``text-align`` in ``para`` wins: the first declaration counts."""
@@ -301,6 +306,9 @@ class BlockRecord:
         self.plain = self.plain and other.plain
         if other.inline_para_props:
             self.inline_para_props = self.inline_para_props | other.inline_para_props
+        self.margins = {**self.margins, **other.margins}
+        self.heading = self.heading or other.heading
+        self.sized = self.sized or other.sized
 
 
 # Slot tag of the paragraph that text directly in a transparent <div> makes.
@@ -385,6 +393,34 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
 # Sides that each value of a margin or padding shorthand sets, by position
 # (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233; ParseCSS1_padding, :2464-2487).
 _SHORTHAND_SIDES = (("top", "right", "bottom", "left"), ("right", "left"), ("bottom",), ("left",))
+_VERTICAL_MARGINS = {"margin-top": "ParaTopMargin", "margin-bottom": "ParaBottomMargin"}
+# A font size in em, rem, ex or % does not count: SwHTMLParser leaves a heading's size alone for it.
+_FONT_SIZE_RE = re.compile(r"font-size\s*:(?!\s*[\d.]+\s*(?:em|rem|ex|%))", re.IGNORECASE)
+
+
+def inline_vertical_margins(css: str) -> dict[str, int]:
+    """The ``margin-top`` and ``margin-bottom`` an inline ``style`` names, in 1/100 mm; a later declaration wins.
+
+    A length LibreOffice cannot read (such as ``em``, ``%`` or ``auto``) is left out, and a negative
+    one is 0, as in ParseCSS1_margin_top (``sw/source/filter/html/svxcss1.cxx``).
+    """
+    found: dict[str, int] = {}
+    for part in css.split(";"):
+        prop, _sep, val = part.partition(":")
+        prop = prop.strip().lower()
+        val = re.sub(r"\s*!\s*important$", "", val.strip().lower())
+        if prop == "margin":
+            named = list(zip(_SHORTHAND_SIDES, val.split()))
+        elif prop in _VERTICAL_MARGINS:
+            named = [((prop.removeprefix("margin-"),), val)]
+        else:
+            continue
+        for sides, token in named:
+            length = _parse_length_to_unit(token)
+            if length is None:
+                continue
+            found.update({f"margin-{side}": max(length, 0) for side in sides if f"margin-{side}" in _VERTICAL_MARGINS})
+    return found
 
 
 def inline_style_para_props(css: str) -> frozenset[str]:
@@ -485,6 +521,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 list_no=base.list_no,
                 filled=True,
                 inline_para_props=base.inline_para_props,
+                margins=base.margins,
             )
         )
         self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
@@ -570,6 +607,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         if tag == "hr":
             return frozenset()
         return inline_style_para_props(dict(attrs).get("style") or "")
+
+    @staticmethod
+    def _sets_size(attrs: list[tuple[str, str | None]]) -> bool:
+        own = dict(attrs)
+        # size= is <font size="...">.
+        return bool(own.get("size") or _FONT_SIZE_RE.search(f"{own.get('style') or ''};{own.get('data-lo-para') or ''}"))
 
     @staticmethod
     def _list_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -662,6 +705,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_no=self._list_count if in_list else 0,
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
             inline_para_props=frozenset() if self.loose_content else self._inline_para_props_of(tag, attrs),
+            margins={} if self.loose_content or tag == "hr" else inline_vertical_margins(dict(attrs).get("style") or ""),
+            heading=tag in _HEADING_TAGS,
+            sized=self._sets_size(attrs),
         )
         parent = self._open[-1] if self._open else None
         if (
@@ -778,6 +824,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             para = self._para_of(attrs)
             if para is not None:
                 self.skipped_para.append(para)
+            if not self._table_depth and self._sets_size(attrs) and (slot := self._innermost_slot()) is not None:
+                self.records[slot].sized = True
             self._out.append(_strip_data_lo_attrs(raw))
             return
         if not self._is_block(t, attrs):
@@ -1305,13 +1353,13 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
     Short-circuits when *track_lists* is False and none of ``data-lo-para``,
-    ``data-lo-list*``, ``align``, or ``style`` (which also covers ``data-lo-style``)
-    is present in the markup."""
+    ``data-lo-list*``, ``align``, ``style`` (which also covers ``data-lo-style``), or a
+    heading tag is present in the markup."""
     if not html:
         return ExtractedBlockStyles(html, [], [])
     if not track_lists and "data-lo-para" not in html and "data-lo-list" not in html:
         low = html.lower()
-        if "align" not in low and "style" not in low:
+        if "align" not in low and "style" not in low and not any(f"<{tag}" in low for tag in _HEADING_TAGS):
             return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(escape_prose_angle_brackets(html))
@@ -1722,10 +1770,12 @@ def apply_block_lo_styles(
     inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
     numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
-    overwrite them. Consecutive slots that need the same style change, and carry no list
-    attributes, are restyled with one call per run, split at tables. *inherited_names* are the
-    character properties set directly on the paragraph the import started in, which it copies to
-    the new ones. Returns CSS property names that could not be applied.
+    overwrite them. A block whose inline style names a top or bottom margin gets that side
+    written here, and the other side from its paragraph style. Consecutive slots that need the
+    same style change, and carry no list attributes, are restyled with one call per run, split at
+    tables. *inherited_names* are the character properties set directly on the paragraph the
+    import started in, which it copies to the new ones. Returns CSS property names that could
+    not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1950,9 +2000,12 @@ def apply_block_lo_styles(
                     reraise_if_disposed(exc)
                     log.debug("exit_list: failed to clear inherited numbering", exc_info=True)
 
-            if para_css:
-                mapped, dropped = parse_data_lo_para(para_css)
+            if para_css or rec.margins:
+                mapped, dropped = parse_data_lo_para(para_css or "")
                 failed.extend(dropped)
+                # The import loses a margin of 0 or 0.5 cm, so each named side is written here.
+                for css_name, length in rec.margins.items():
+                    mapped.setdefault(css_name, (_VERTICAL_MARGINS[css_name], length))
                 if mapped:
                     # A cursor spanning just this paragraph enumerates exactly one element: the
                     # SwXParagraph at the walk position, never a paragraph elsewhere in the document.
@@ -1968,6 +2021,13 @@ def apply_block_lo_styles(
                     if para_obj is None:
                         failed.extend(mapped.keys())
                     else:
+                        if rec.margins:
+                            # The import writes both sides as one item, so a side the content
+                            # does not name arrives as 0 or as another style's value.
+                            para_styles = model.getStyleFamilies().getByName("ParagraphStyles")
+                            para_style = para_styles.getByName(para_obj.getPropertyValue("ParaStyleName"))
+                            for css_name, uno_prop in _VERTICAL_MARGINS.items():
+                                mapped.setdefault(css_name, (uno_prop, para_style.getPropertyValue(uno_prop)))
                         failed.extend(_apply_para_props(para_obj, mapped))
 
             idx += 1

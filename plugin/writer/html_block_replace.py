@@ -664,6 +664,7 @@ def _replace_whole_paragraphs(
         auto_list_rules=auto_list_rules,
         old_table_names=old_table_names,
         host_styles=host_styles,
+        keep_first_size=keep_layout,
     )
     first_host = hosts[0] if hosts else None
     whole_hosts = hosts if keep_layout else (None, *hosts[1:])

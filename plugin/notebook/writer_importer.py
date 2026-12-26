@@ -878,7 +878,7 @@ def _insert_html_at_body_end(doc: Any, html: str, *, lead_break: bool, exit_list
     from plugin.writer.html_import import insert_html_fragment_at_cursor
 
     try:
-        insert_html_fragment_at_cursor(cursor, html, wrap=True)
+        insert_html_fragment_at_cursor(cursor, html, model=doc, wrap=True)
         if ol_start is not None:
             target = _last_nonempty_para_cursor(text)
             if target is not None:

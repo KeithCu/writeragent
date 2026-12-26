@@ -1693,8 +1693,8 @@ def test_extract_block_lo_styles_records_inline_para_props() -> None:
     } <= recs[0].inline_para_props
     assert {"ParaRightMargin", "BreakType"} <= recs[1].inline_para_props
     assert recs[2].inline_para_props == frozenset()
-    # Inline CSS alone does not mark a block as needing data-lo-* style application.
-    assert [r.has_attrs() for r in recs] == [False, False, False]
+    # Of the inline CSS, only a top or bottom margin is written after the import.
+    assert [r.has_attrs() for r in recs] == [True, False, False]
 
     # Alignment stays owned by BlockRecord.align; modern break-* counts only for value "page";
     # legacy page-break-after distinguishes avoid (keep-with-next) from always (break).
@@ -1718,3 +1718,38 @@ def test_extract_block_lo_styles_records_inline_para_props() -> None:
     assert props_of("line-height:1.5") == frozenset({"ParaLineSpacing"})
     assert props_of("page-break-after: always !important") == frozenset({"BreakType"})
     assert props_of("break-before:page!important") == frozenset({"BreakType"})
+
+
+@pytest.mark.parametrize(
+    "css,expected",
+    [
+        ("margin:0", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin:12pt 0 0", {"margin-top": 423, "margin-bottom": 0}),
+        ("margin:0 auto", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin-bottom:0.5cm !important", {"margin-bottom": 500}),
+        ("margin:0; margin-top:-6pt", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin-top:1em; margin-left:2cm; color:red", {}),
+    ],
+)
+def test_inline_vertical_margins(css: str, expected: dict[str, int]) -> None:
+    assert html_import_styles.inline_vertical_margins(css) == expected
+
+
+def test_block_records_hold_margins_headings_and_asked_sizes() -> None:
+    html = (
+        '<h1>Plain</h1><h2 style="margin:0; font-size:1.5em">Em</h2>'
+        '<h3><span style="font-size:12pt">Run</span></h3><ul><li><h4 data-lo-para="font-size:9pt">Nested</h4></li></ul>'
+        '<h5><font size="3">Font</font></h5><p style="margin-bottom:6pt">Body</p>'
+    )
+    extracted = html_import_styles.extract_block_lo_styles(html)
+    assert [(r.heading, r.sized) for r in extracted.records] == [
+        (True, False), (True, False), (True, True), (True, True), (True, True), (False, False),
+    ]
+    assert [r.margins for r in extracted.records] == [
+        {}, {"margin-top": 0, "margin-bottom": 0}, {}, {}, {}, {"margin-bottom": 212},
+    ]
+    assert extracted.has_block_attrs()
+    # Headings alone are no block attributes, but their records are kept.
+    plain = html_import_styles.extract_block_lo_styles("<h2>Head</h2><p>Body</p>")
+    assert [r.heading for r in plain.records] == [True, False]
+    assert not plain.has_block_attrs()

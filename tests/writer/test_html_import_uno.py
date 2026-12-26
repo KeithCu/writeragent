@@ -17,13 +17,16 @@ from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, norma
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.page import PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
     native_writer_tool_context,
     with_native_doc,
     without_edit_review,
+    writer_services_tool_context,
 )
+from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
 from tests.writer.corpus_fixture import write_word_legal_headings
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -7506,3 +7509,159 @@ def test_first_block_inline_break_combines_with_existing_break_uno(ctx: Any, doc
         assert undone[1].getPropertyValue("BreakType") == old_break, (
             label, "undo", undone[1].getPropertyValue("BreakType")
         )
+
+
+_HEADING_LOOK_PROPS = ("CharFontName", "CharHeight", "CharWeight", "CharPosture", "NumberingStyleName")
+_ALL_HEADINGS = "".join(f"<h{n}>H{n}</h{n}>" for n in range(1, 7)) + "<p>Text</p>"
+
+
+def _heading_looks(doc: Any) -> list[tuple[Any, ...]]:
+    """The look of the Heading 1 to 6 styles. Reading creates them, so call it only after the edit."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    return [
+        tuple(styles.getByName(f"Heading {n}").getPropertyValue(p) for p in _HEADING_LOOK_PROPS)
+        for n in range(1, 7)
+    ]
+
+
+@native_test(timeout=180)
+def test_new_headings_keep_writer_heading_styles_uno(ctx: Any) -> None:
+    with TestingFactory.native_doc(ctx, reuse=False) as other:
+        expected = _heading_looks(other)
+    assert [look[-1] for look in expected] == ["Outline"] * 6
+
+    for target in ("end", "beginning", "full_document", "before", "after", "header"):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            doc.getText().setString("Anchor")
+            if target == "header":
+                page_style = doc.getText().createTextCursor().getPropertyValue("PageStyleName")
+                res = PageSetHeaderFooterText().execute(
+                    writer_services_tool_context(doc, ctx), style=page_style, region="header", content=_ALL_HEADINGS
+                )
+            else:
+                args = (
+                    {"target": "search", "old_content": "Anchor", "position": target}
+                    if target in ("before", "after")
+                    else {"target": target}
+                )
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx), content=_ALL_HEADINGS, **args
+                )
+            assert res.get("status") == "ok", (target, res)
+            assert _heading_looks(doc) == expected, target
+            if target == "end":
+                enable_chapter_numbering(doc, levels=2)
+                labels = {p.getString(): p.getPropertyValue("ListLabelString") for p in body_paragraphs(doc.getText())}
+                assert (labels["H1"], labels["H2"]) == ("1", "1.1"), labels
+
+
+@native_test(timeout=120)
+def test_undo_of_new_headings_leaves_writer_heading_styles_uno(ctx: Any) -> None:
+    with TestingFactory.native_doc(ctx, reuse=False) as other:
+        expected = _heading_looks(other)
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="end", content=_ALL_HEADINGS)
+        assert res.get("status") == "ok", res
+        doc.getUndoManager().undo()
+        assert body_texts(doc.getText()) == [""]
+        assert _heading_looks(doc) == expected
+
+
+@native_test(timeout=120)
+def test_new_heading_keeps_word_files_own_heading_style_uno(ctx: Any) -> None:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_legal_headings.docx"
+        write_word_legal_headings(path)
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            own = _heading_looks(doc)[:2]
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx), target="end", content="<h1>New</h1><h2>Sub</h2>"
+            )
+            assert res.get("status") == "ok", res
+            assert _heading_looks(doc)[:2] == own
+
+
+def _seed_sized(doc: Any, text: str, style: str, size: float) -> None:
+    """One paragraph in *style* with a font and size set directly on its text."""
+    seed_styled_body(doc, [(style, text)])
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValues(("CharFontName", "CharHeight"), ("Liberation Mono", size))
+
+
+def _run_sizes(para: Any) -> list[tuple[str, float]]:
+    return [(r.getString(), r.getPropertyValue("CharHeight")) for r in iter_elements(para.createEnumeration())]
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_new_heading_takes_its_style_size_not_the_neighbors_uno(ctx: Any, doc: Any) -> None:
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+
+    def apply(content: str, **args: Any) -> dict[str, Any]:
+        _seed_sized(doc, "Dear Sir", "Standard", 12.0)
+        res = tool.execute(tctx, content=content, **(args or {"target": "end"}))
+        assert res.get("status") == "ok", (content, res)
+        return {p.getString(): p for p in body_paragraphs(doc.getText())}
+
+    for args in (
+        {"target": "end"},
+        {"target": "beginning"},
+        {"target": "search", "old_content": "Dear Sir", "position": "before"},
+        {"target": "search", "old_content": "Dear Sir", "position": "after"},
+    ):
+        paras = apply('<h2>Head</h2><p style="font-size:9pt">Small</p><p>Body</p>', **args)
+        size = styles.getByName("Heading 2").getPropertyValue("CharHeight")
+        assert size != 12.0
+        assert _run_sizes(paras["Head"]) == [("Head", size)], args
+        # The font is still taken over, and body text keeps the size.
+        assert paras["Head"].getPropertyValue("CharFontName") == "Liberation Mono", args
+        assert paras["Body"].getPropertyValue("CharHeight") == 12.0, args
+
+    size = styles.getByName("Heading 2").getPropertyValue("CharHeight")
+    for content, expected in (
+        ('<h2 style="font-size:12pt">Head</h2>', [("Head", 12.0)]),
+        ('<h2 style="font-size:20pt">Head</h2>', [("Head", 20.0)]),
+        ('<h2><span style="font-size:12pt">Head</span></h2>', [("Head", 12.0)]),
+        ('<h2><span style="font-size:20pt">Head</span></h2>', [("Head", 20.0)]),
+        ('<h2 data-lo-para="font-size:12pt">Head</h2>', [("Head", 12.0)]),
+        ('<h2><span style="font-size:20pt">He</span>ad</h2>', [("He", 20.0), ("ad", size)]),
+        ('<h2 style="font-size:1.5em">Head</h2>', [("Head", size)]),
+    ):
+        paras = apply(content)
+        assert _run_sizes(paras["Head"]) == expected, content
+
+    # Replacing only the start of a paragraph merges the first block into it: no new heading there.
+    _seed_sized(doc, "Dear Sir and Madam", "Standard", 20.0)
+    res = tool.execute(tctx, target="search", old_content="Dear Sir", content="<h2>Head</h2><p>Body</p>")
+    assert res.get("status") == "ok", res
+    head = body_paragraphs(doc.getText())[0]
+    assert head.getPropertyValue("ParaStyleName") == "Standard"
+    assert _run_sizes(head) == [("Head", 20.0)], _run_sizes(head)
+
+    # A new heading inside a partial replace of several paragraphs keeps its style's size too.
+    seed_styled_body(doc, [("Standard", "Dear Sir and Madam"), ("Standard", "Second one")])
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharHeight", 20.0)
+    res = tool.execute(
+        tctx, target="search", old_content="Sir and Madam\nSecond", content="<p>x</p><h2>Head</h2><p>y</p>"
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [_run_sizes(p) for p in paras] == [[("Dear x", 20.0)], [("Head", size)], [("y one", 20.0)]]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replaced_heading_keeps_its_own_size_uno(ctx: Any, doc: Any) -> None:
+    _seed_sized(doc, "Old title", "Heading 2", 20.0)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx), target="search", old_content="Old title", content="<h2>New title</h2>"
+    )
+    assert res.get("status") == "ok", res
+    assert _run_sizes(body_paragraphs(doc.getText())[0]) == [("New title", 20.0)]
