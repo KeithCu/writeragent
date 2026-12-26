@@ -33,6 +33,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import (
+    direct_para_values,
     enumerable_range,
     go_right,
     iter_elements,
@@ -52,7 +53,6 @@ from .edit_locks import (
     portion_only_at_char_frames,
     raise_if_breaks_dropped,
 )
-from .host_para_props import direct_para_values
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
