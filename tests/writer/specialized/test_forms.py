@@ -181,7 +181,7 @@ def test_form_create_reports_field_failures(monkeypatch):
 def test_form_generate_reports_field_failures(monkeypatch):
     _patch_field_creator(monkeypatch, "bad")
     tool = FormGenerate()
-    monkeypatch.setattr(tool, "_insert_text", lambda ctx, text, page_cursors=None: None)
+    monkeypatch.setattr(tool, "_insert_text", lambda ctx, text, page_cursors=None: [])
 
     res = tool._process_form_content(_mock_form_ctx(), "Hello {FIELD:control='text',name='bad',label='X'} tail")
 
@@ -192,7 +192,7 @@ def test_form_generate_reports_field_failures(monkeypatch):
 
 def test_form_generate_reports_unparsed_field_tag():
     tool = FormGenerate()
-    tool._insert_text = lambda ctx, text, page_cursors=None: None
+    tool._insert_text = lambda ctx, text, page_cursors=None: []
 
     res = tool._process_form_content(_mock_form_ctx(), "Intro {FIELD:broken} end")
 
