@@ -7,8 +7,12 @@
 from __future__ import annotations
 
 import itertools
+import json
+import os
 from pathlib import Path
 import random
+import subprocess
+import sys
 from typing import Any
 from unittest.mock import patch
 
@@ -17,12 +21,12 @@ import pytest
 from tests.edit_checks.core import App, Failure
 from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Recipe
 from tests.edit_checks.run import (
+    SquareSession,
     group_squares_by_document,
     load_square_jsonl,
     main as run_main,
     plan_map,
     reconcile_square_results,
-    run_square_batch,
     write_square_jsonl,
 )
 from tests.edit_checks.squares import (
@@ -35,12 +39,14 @@ from tests.edit_checks.squares import (
     classify_square,
     document_for,
     edit_for,
+    format_map_report,
     format_square_record_line,
     is_not_possible,
     merge_square_records,
     plan,
     replay_square_command,
     target_text_for,
+    verdict_for_square,
 )
 
 
@@ -88,27 +94,80 @@ def test_rules_table_not_possible_refused_and_known_bug() -> None:
     assert is_not_possible(Square("body", "page_break", "replace", "plain"))
     assert not is_not_possible(Square("body", "page_break", "before", "plain"))
 
-    # Inserting before/after inside table cells is refused_by_design (except footnote_insert).
+    # Inserting before/after inside table cells is refused_by_design with INVALID_PARAM (except footnote_insert).
     for place in ("table_cell", "nested_table_cell"):
         for act in ("before", "after"):
             r = classify_square(Square(place, "paragraph", act, "plain"))
-            assert r is not None and r.verdict == "refused_by_design"
+            assert r is not None and r.verdict == "refused_by_design" and r.code == "INVALID_PARAM"
         fn_rule = classify_square(Square(place, "footnote", "after", "plain"))
         assert fn_rule is None
 
-    # HTML table into table_cell is refused_by_design; into footnote is not_possible.
-    tbl_cell_rule = classify_square(Square("table_cell", "table", "replace", "plain"))
-    assert tbl_cell_rule is not None and tbl_cell_rule.verdict == "refused_by_design"
-    assert is_not_possible(Square("footnote", "table", "replace", "plain"))
+    # HTML table replace into table_cell, nested_table_cell, or footnote is refused_by_design with TABLE_INSERT_FAILED.
+    for place in ("table_cell", "nested_table_cell", "footnote"):
+        tbl_rule = classify_square(Square(place, "table", "replace", "plain"))
+        assert tbl_rule is not None and tbl_rule.verdict == "refused_by_design" and tbl_rule.code == "TABLE_INSERT_FAILED"
 
-    # Text frames carry a known_bug rule for .docx reload.
+    # list_item is looked up as body for edit content, so plain/list/table/heading/page_break edits are possible.
+    for content, act in (
+        ("paragraph", "replace"),
+        ("formatted_paragraph", "after"),
+        ("bullet_list", "before"),
+        ("table", "after"),
+        ("heading", "replace"),
+        ("page_break", "before"),
+    ):
+        assert classify_square(Square("list_item", content, act, "plain")) is None
+
+    # Heading in header/footer/footnote stays not_possible per recipes.ALLOWED_PLACES.
+    for place in ("header", "first_page_header", "footer", "footnote"):
+        assert is_not_possible(Square(place, "heading", "replace", "plain"))
+
+    # Text frames carry a known_bug rule scoped to .docx save failures.
     frame_rule = classify_square(Square("text_frame", "paragraph", "replace", "plain"))
-    assert frame_rule is not None and frame_rule.verdict == "known_bug" and frame_rule.bug_id
+    assert (
+        frame_rule is not None
+        and frame_rule.verdict == "known_bug"
+        and frame_rule.bug_id
+        and frame_rule.check == "save"
+        and frame_rule.save_format == ".docx"
+    )
 
     # Every not_possible square from ALLOWED_PLACES agrees with recipes.py.
     for place in PLACES:
         if place not in ALLOWED_PLACES["picture"]:
             assert is_not_possible(Square(place, "picture", "replace", "plain"))
+
+
+def test_known_bug_verdict_requires_matching_check_and_save_format() -> None:
+    """A known_bug square reports known_bug only on matching .docx save failures; landed/.odt/mixed failures fail."""
+    sq = Square("text_frame", "paragraph", "replace", "plain")
+
+    # Matching .docx-only save failure -> known_bug.
+    verdict, _fails, bug_id, _reason = verdict_for_square(
+        sq,
+        [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.docx] shapes[0].text changed"}],
+    )
+    assert verdict == "known_bug" and bug_id == "LO-DOCX-FRAME"
+
+    # A landed failure on a known_bug square must fail, not hide behind known_bug.
+    v_landed, _, _, _ = verdict_for_square(
+        sq, [{"check": "landed", "action": sq.id, "details": "edit landed in body, not frame"}]
+    )
+    assert v_landed == "failed"
+
+    # An .odt save failure (or mixed .docx + .odt) must fail.
+    v_odt, _, _, _ = verdict_for_square(
+        sq, [{"check": "save", "action": sq.id, "details": "[.odt] frames missing"}]
+    )
+    assert v_odt == "failed"
+    v_mixed, _, _, _ = verdict_for_square(
+        sq, [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.odt] body diff"}]
+    )
+    assert v_mixed == "failed"
+
+    # Passing unexpectedly -> XPASS reported as failed.
+    v_xpass, xpass_fails, _, _ = verdict_for_square(sq, [])
+    assert v_xpass == "failed" and xpass_fails[0]["check"] == "xpass"
 
 
 def test_plan_covers_all_pairs_and_triples_excludes_not_possible_and_is_seeded() -> None:
@@ -142,18 +201,48 @@ def test_plan_covers_all_pairs_and_triples_excludes_not_possible_and_is_seeded()
         plan(universe, strength=5, seed=0)
 
 
+def test_plan_is_identical_across_pythonhashseed_subprocesses() -> None:
+    """Running plan() in separate Python processes with different PYTHONHASHSEED gives identical ids."""
+    script = (
+        "import json; "
+        "from tests.edit_checks.squares import all_squares, plan; "
+        "u = all_squares(); "
+        "print(json.dumps([[s.id for s in plan(u, 2, 0)], [s.id for s in plan(u, 3, 0)]]))"
+    )
+    outputs: list[str] = []
+    for hash_seed in ("1", "2"):
+        env = {**os.environ, "PYTHONHASHSEED": hash_seed}
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        outputs.append(res.stdout.strip())
+    parsed_a, parsed_b = json.loads(outputs[0]), json.loads(outputs[1])
+    assert parsed_a == parsed_b
+    assert len(parsed_a[0]) > 0 and len(parsed_a[1]) > len(parsed_a[0])
+
+
 def test_document_for_every_place_and_surroundings_is_valid_recipe() -> None:
-    """All 80 (place, surroundings) combinations build valid JSON-round-tripping Recipes."""
+    """All 80 (place, surroundings) combinations build valid JSON-round-tripping Recipes with distinct plain/empty_doc."""
     seen_names: set[str] = set()
     for place in PLACES:
+        by_surr: dict[str, Recipe] = {}
         for surroundings in SURROUNDINGS:
             sq = Square(place, NO_CONTENT, "delete", surroundings)
             recipe = document_for(sq)
             assert recipe.name not in seen_names
             seen_names.add(recipe.name)
             assert Recipe.from_json(recipe.to_json()) == recipe
-            # Target text is embedded in the recipe.
             assert target_text_for(place) in recipe.to_json()
+            by_surr[surroundings] = recipe
+        assert by_surr["plain"].parts != by_surr["empty_doc"].parts, f"{place}: plain and empty_doc have identical parts"
+        if place in ("table_cell", "nested_table_cell"):
+            # Extra table sits immediately before the host table with no filler paragraph in between.
+            tn_parts = by_surr["table_next"].parts
+            assert tn_parts[0].kind == "table" and tn_parts[1].kind == "table", tn_parts
 
 
 def test_edit_for_builds_calls_and_enforces_rules() -> None:
@@ -170,6 +259,7 @@ def test_edit_for_builds_calls_and_enforces_rules() -> None:
         assert call is not None
         expected_refused = rule is not None and rule.verdict == "refused_by_design"
         assert call.expect_refused is expected_refused
+        assert call.expect_code == (rule.code if expected_refused and rule is not None else "")
 
 
 def test_map_report_merges_two_files_newest_wins_and_prints_grid_and_replays(
@@ -255,11 +345,22 @@ def test_map_report_merges_two_files_newest_wins_and_prints_grid_and_replays(
     assert merged_rev[sq_fail_then_pass.id].verdict == "passed"
     assert merged_rev[sq_pass_then_fail.id].verdict == "failed"
 
+    # Grid severity: a partially passed cell still reports "." (not_tried > passed), and turns "OK" only when full.
+    partial_report = format_map_report({sq_pass.id: SquareRecord(sq_pass.id, "passed", [], 1.0)})
+    body_line = next(line for line in partial_report.splitlines() if line.startswith("body "))
+    assert body_line.split()[1] == "."
 
-def test_run_square_batch_reuses_doc_and_reruns_failure_fresh() -> None:
-    """Shared-doc reuse builds once for same (place, surroundings) and re-runs failures fresh to diagnose residue."""
+    all_body_para = [sq for sq in all_squares() if sq.place == "body" and sq.content == "paragraph"]
+    full_report = format_map_report({sq.id: SquareRecord(sq.id, "passed", [], 1.0) for sq in all_body_para})
+    body_full_line = next(line for line in full_report.splitlines() if line.startswith("body "))
+    assert body_full_line.split()[1] == "OK"
+
+
+def test_square_session_reuses_doc_and_reruns_failure_fresh() -> None:
+    """Shared-doc reuse builds once for same (place, surroundings), diagnoses residue, and keeps fresh failures."""
     sq1 = Square("body", "paragraph", "replace", "plain")
     sq2 = Square("body", "link", "replace", "plain")
+    sq3 = Square("body", "heading", "replace", "plain")
     sq_bug = Square("text_frame", "paragraph", "replace", "plain")
 
     builds: list[str] = []
@@ -275,11 +376,13 @@ def test_run_square_batch_reuses_doc_and_reruns_failure_fresh() -> None:
         save_differences=lambda _h, _i, _f: [],
     )
 
-    # Case 1: sq1 passes, sq2 reuses doc, fails on reused doc, then PASSES on fresh doc -> passed_fresh.
     call_outcomes: list[list[Failure]] = [
         [],  # sq1 passes -> doc stays reusable
         [Failure("neighbours", sq2.id, "leftover style")],  # sq2 fails on reused doc
-        [],  # sq2 passes on fresh rerun -> diagnosed as residue
+        [],  # sq2 passes on fresh rerun -> passed_fresh
+        [],  # sq1 passes again -> doc reusable for sq3
+        [Failure("neighbours", sq3.id, "reused failure")],  # sq3 fails on reused doc
+        [Failure("landed", sq3.id, "fresh standalone failure")],  # sq3 fails fresh -> failed_fresh keeps fresh failure
         [],  # sq_bug passes -> XPASS reported as failed
     ]
 
@@ -290,18 +393,25 @@ def test_run_square_batch_reuses_doc_and_reruns_failure_fresh() -> None:
         patch("tests.edit_checks.run.build_recipe", side_effect=fake_build),
         patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
     ):
-        recs = run_square_batch(None, object(), [sq1, sq2, sq_bug], app=fake_app)
+        recs = SquareSession(None, object(), app=fake_app).run_all([sq1, sq2, sq1, sq3, sq_bug])
 
-    assert len(recs) == 3
+    assert len(recs) == 5
     assert recs[0].verdict == "passed"
-    assert recs[1].verdict == "failed"
-    assert recs[1].fresh_rerun == "passed_fresh"
+    assert recs[1].verdict == "failed" and recs[1].fresh_rerun == "passed_fresh"
     assert "passed on fresh doc" in format_square_record_line(recs[1])
+    assert recs[3].verdict == "failed" and recs[3].fresh_rerun == "failed_fresh"
+    assert recs[3].failures == [
+        {"check": "landed", "action": sq3.id, "details": "fresh standalone failure"}
+    ]
     # sq_bug passed unexpectedly -> XPASS flagged as failed so rule can be removed.
-    assert recs[2].verdict == "failed"
-    assert recs[2].failures[0]["check"] == "xpass"
-    # Builds: 1 for sq1 (reused by sq2), 1 for sq2 fresh rerun, 1 for sq_bug = 3 total.
-    assert builds == ["map_body_plain", "map_body_plain", "map_text_frame_plain"]
+    assert recs[4].verdict == "failed" and recs[4].failures[0]["check"] == "xpass"
+    assert builds == [
+        "map_body_plain",  # sq1 (reused by sq2)
+        "map_body_plain",  # sq2 fresh rerun
+        "map_body_plain",  # second sq1 (reused by sq3)
+        "map_body_plain",  # sq3 fresh rerun
+        "map_text_frame_plain",  # sq_bug
+    ]
 
 
 def test_plan_map_grouping_reconcile_and_cli_validation(capsys: pytest.CaptureFixture[str]) -> None:

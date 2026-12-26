@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 import traceback
-from typing import Any, cast, get_args
+from typing import Any, Protocol, TypeVar, cast, get_args
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -43,7 +43,6 @@ from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.squares import (  # noqa: E402
-    ReportVerdict,
     Square,
     SquareRecord,
     all_squares,
@@ -54,6 +53,7 @@ from tests.edit_checks.squares import (  # noqa: E402
     format_square_record_line,
     merge_square_records,
     plan as plan_map_squares,
+    verdict_for_square,
 )
 from tests.edit_checks.writer import WRITER_APP, WRITER_TARGET  # noqa: E402
 from tests.testing_utils import libreoffice_version  # noqa: E402
@@ -437,17 +437,23 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
 
 
 _Job = tuple[list[str], str | None]
+_ItemT = TypeVar("_ItemT")
+_RecT = TypeVar("_RecT")
 
 
-def _partition_contiguous(items: Sequence[_Job], workers: int) -> list[list[_Job]]:
-    """Split *items* into ``min(workers, len(items))`` contiguous buckets so same-recipe runs stay grouped."""
+class _JsonLineRecord(Protocol):
+    def to_json_line(self) -> str: ...
+
+
+def _partition_contiguous(items: Sequence[_ItemT], workers: int) -> list[list[_ItemT]]:
+    """Split *items* into ``min(workers, len(items))`` contiguous buckets so same-doc runs stay grouped."""
     if workers < 1:
         raise ValueError("--workers must be >= 1")
     if not items:
         return []
     count = min(workers, len(items))
     base, extra = divmod(len(items), count)
-    buckets: list[list[_Job]] = []
+    buckets: list[list[_ItemT]] = []
     start = 0
     for idx in range(count):
         size = base + (1 if idx < extra else 0)
@@ -517,9 +523,9 @@ def reconcile_worker_results(
     return ordered
 
 
-def load_jsonl(path: Path) -> list[SequenceRecord]:
-    """Read complete JSON lines from *path*, stopping before an unterminated trailing line."""
-    records: list[SequenceRecord] = []
+def _load_jsonl_records(path: Path, parse_line: Callable[[str], _RecT]) -> list[_RecT]:
+    """Read complete JSON lines from *path* via *parse_line*, stopping before an unterminated trailing line."""
+    records: list[_RecT] = []
     with path.open("rb") as handle:
         for raw_line in handle:
             if not raw_line.endswith(b"\n"):
@@ -528,11 +534,11 @@ def load_jsonl(path: Path) -> list[SequenceRecord]:
                 break
             stripped = raw_line.decode("utf-8").strip()
             if stripped:
-                records.append(SequenceRecord.from_json_line(stripped))
+                records.append(parse_line(stripped))
     return records
 
 
-def write_jsonl(path: Path, records: Sequence[SequenceRecord]) -> None:
+def _write_jsonl_records(path: Path, records: Sequence[_JsonLineRecord]) -> None:
     """Write *records* as JSON lines to *path*."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
@@ -540,26 +546,24 @@ def write_jsonl(path: Path, records: Sequence[SequenceRecord]) -> None:
             handle.write(rec.to_json_line() + "\n")
 
 
+def load_jsonl(path: Path) -> list[SequenceRecord]:
+    """Read complete JSON lines from *path*, stopping before an unterminated trailing line."""
+    return _load_jsonl_records(path, SequenceRecord.from_json_line)
+
+
+def write_jsonl(path: Path, records: Sequence[SequenceRecord]) -> None:
+    """Write *records* as JSON lines to *path*."""
+    _write_jsonl_records(path, records)
+
+
 def load_square_jsonl(path: Path) -> list[SquareRecord]:
     """Read complete combination-map JSON lines from *path*, stopping before an unterminated trailing line."""
-    records: list[SquareRecord] = []
-    with path.open("rb") as handle:
-        for raw_line in handle:
-            if not raw_line.endswith(b"\n"):
-                print(f"warning: skipping unterminated last line in {path}", file=sys.stderr)
-                break
-            stripped = raw_line.decode("utf-8").strip()
-            if stripped:
-                records.append(SquareRecord.from_json_line(stripped))
-    return records
+    return _load_jsonl_records(path, SquareRecord.from_json_line)
 
 
 def write_square_jsonl(path: Path, records: Sequence[SquareRecord]) -> None:
     """Write combination-map *records* as JSON lines to *path*."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        for rec in records:
-            handle.write(rec.to_json_line() + "\n")
+    _write_jsonl_records(path, records)
 
 
 _MAP_STRENGTHS: dict[str, int] = {"pairs": 2, "triples": 3, "all": 4}
@@ -598,48 +602,7 @@ def group_squares_by_document(squares: Sequence[Square]) -> list[Square]:
     return [sq for group in buckets.values() for sq in group]
 
 
-def _partition_squares_contiguous(items: Sequence[Square], workers: int) -> list[list[Square]]:
-    if workers < 1:
-        raise ValueError("--workers must be >= 1")
-    if not items:
-        return []
-    count = min(workers, len(items))
-    base, extra = divmod(len(items), count)
-    buckets: list[list[Square]] = []
-    start = 0
-    for idx in range(count):
-        size = base + (1 if idx < extra else 0)
-        buckets.append(list(items[start : start + size]))
-        start += size
-    return buckets
-
-
-def _verdict_for_square(
-    square: Square,
-    failures: list[dict[str, Any]],
-) -> tuple[ReportVerdict, list[dict[str, Any]], str, str]:
-    """Combine a square's rule with observed *failures* into ``(verdict, final_failures, bug_id, reason)``."""
-    rule = classify_square(square)
-    if rule is None:
-        return ("passed" if not failures else "failed"), failures, "", ""
-    if rule.verdict == "not_possible":
-        return "not_possible", [], "", rule.reason
-    if rule.verdict == "refused_by_design":
-        return ("refused_by_design" if not failures else "failed"), failures, "", rule.reason
-    # known_bug: expected to fail; passing reports XPASS so the rule can be removed.
-    if failures:
-        return "known_bug", failures, rule.bug_id, rule.reason
-    xpass_fail = [
-        {
-            "check": "xpass",
-            "action": square.id,
-            "details": f"XPASS: known bug {rule.bug_id} passed; remove rule ({rule.reason})",
-        }
-    ]
-    return "failed", xpass_fail, rule.bug_id, rule.reason
-
-
-class _SquareSession:
+class SquareSession:
     """Runs squares against one Writer document, reusing builds after clean Undo and re-running failures fresh."""
 
     def __init__(
@@ -704,7 +667,7 @@ class _SquareSession:
             check_save=self.check_save,
         )
         fail_dicts = [_failure_to_dict(f) for f in raw_failures]
-        verdict, final_fails, bug_id, reason = _verdict_for_square(sq, fail_dicts)
+        verdict, final_fails, bug_id, reason = verdict_for_square(sq, fail_dicts)
         fresh_rerun = ""
 
         # On an unexpected failure against a reused document, re-run on a fresh build to tell
@@ -735,12 +698,12 @@ class _SquareSession:
                 ]
             else:
                 fresh_rerun = "failed_fresh"
+                final_fails = [_failure_to_dict(f) for f in fresh_raw]
             self._invalidate()
         elif fail_dicts:
             self._invalidate()
-        elif self.app.differences(self.base_open, self.app.snapshot(self.doc), None):
-            self._invalidate()
         else:
+            # check_edits already verified Undo (or refusal) left the document equal to base_open.
             self.reused_doc = True
 
         return SquareRecord(
@@ -756,27 +719,9 @@ class _SquareSession:
             timestamp=time.time(),
         )
 
-
-def run_square_batch(
-    ctx: Any,
-    doc: Any,
-    squares: Sequence[Square],
-    *,
-    seed: int = 0,
-    lo_version: tuple[int, ...] = (),
-    app: Any = WRITER_APP,
-    check_save: bool = True,
-    on_record: Callable[[SquareRecord], None] | None = None,
-) -> list[SquareRecord]:
-    """Run *squares* on *doc*, reusing built documents after clean Undo and re-running failures fresh."""
-    session = _SquareSession(ctx, doc, seed=seed, lo_version=lo_version, app=app, check_save=check_save)
-    results: list[SquareRecord] = []
-    for sq in squares:
-        rec = session.run_one(sq)
-        results.append(rec)
-        if on_record is not None:
-            on_record(rec)
-    return results
+    def run_all(self, squares: Sequence[Square]) -> list[SquareRecord]:
+        """Run every square in *squares* sequentially against this session's document."""
+        return [self.run_one(sq) for sq in squares]
 
 
 def reconcile_square_results(
@@ -926,7 +871,7 @@ def _run_map_worker_loop(
     """Execute *squares* in one LibreOffice worker with per-square watchdogs, shared docs, and fresh reruns."""
     timed_out = False
     worker_failed = False
-    session = _SquareSession(ctx, doc, seed=seed, lo_version=lo_ver)
+    session = SquareSession(ctx, doc, seed=seed, lo_version=lo_ver)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", encoding="utf-8") as handle:
@@ -1150,6 +1095,85 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
 # --- Parent coordinator -----------------------------------------------------
 
 
+def _run_worker_plans(
+    plan_entries: Sequence[tuple[dict[str, Any], str]],
+    *,
+    label: str,
+    load_fn: Callable[[Path], list[_RecT]],
+    write_fn: Callable[[Path, Sequence[_RecT]], None],
+    reconcile_fn: Callable[[list[list[_RecT]], list[int], bool], list[_RecT]],
+    out_file: Path | None,
+    lo_python: str | None,
+) -> tuple[list[_RecT], int]:
+    """Spawn parallel LibreOffice workers for *plan_entries*, reconcile outputs, and preserve partial runs."""
+    resolved_py = lo_python or (str(p) if (p := lo_paths.find_lo_python()) is not None else "")
+    if not resolved_py:
+        raise RuntimeError("LO_PYTHON not found; cannot launch LibreOffice worker")
+
+    uno_parallel.reap_stale_worker_dirs()
+    base_env = lo_paths.build_child_env(resolved_py)
+    # Workers are numbered from 1, so index 0 is free for the coordinator's results directory.
+    results_dir = uno_parallel.make_worker_tempdir(0)
+    specs: list[uno_parallel.WorkerSpec] = []
+    out_paths: list[Path] = []
+    interrupted = False
+    try:
+        for idx, (plan_payload, target_label) in enumerate(plan_entries, start=1):
+            worker_tmp = uno_parallel.make_worker_tempdir(idx)
+            plan_path = worker_tmp / "plan.json"
+            plan_path.write_text(json.dumps(plan_payload), encoding="utf-8")
+            out_path = results_dir / f"worker-{idx}.jsonl"
+            out_paths.append(out_path)
+            cmd = [
+                resolved_py,
+                "-u",
+                "-m",
+                "tests.edit_checks.run",
+                "--worker-plan",
+                str(plan_path),
+                "--worker-out",
+                str(out_path),
+            ]
+            specs.append(
+                uno_parallel.WorkerSpec(
+                    index=idx,
+                    files=[],
+                    cmd=cmd,
+                    env=uno_parallel.worker_tempdir_env(base_env, worker_tmp),
+                    cwd=REPO_ROOT,
+                    cleanup=functools.partial(uno_parallel.cleanup_worker_tempdir, worker_tmp),
+                    target_label=target_label,
+                )
+            )
+
+        try:
+            worker_results, log_dir = uno_parallel.run_workers(specs, label=label)
+        except BaseException:
+            interrupted = True
+            raise
+
+        # Keep the first non-zero code rather than max(): a signal-killed worker returns a negative code that max() would hide behind 0.
+        worker_rc = next((res.returncode for res in worker_results if res.returncode != 0), 0)
+        if worker_rc == 0 and log_dir is not None:
+            shutil.rmtree(log_dir, ignore_errors=True)
+        elif worker_rc != 0:
+            uno_parallel.report_worker_results(worker_results, label=label, log_dir=log_dir)
+
+        rc_by_index = {res.index: res.returncode for res in worker_results}
+        worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(plan_entries) + 1)]
+        worker_recs = [load_fn(path) if path.is_file() else [] for path in out_paths]
+        ordered = reconcile_fn(worker_recs, worker_rcs, False)
+        if out_file is not None:
+            write_fn(out_file, ordered)
+        return ordered, worker_rc
+    finally:
+        if interrupted and out_file is not None:
+            partial_recs = [load_fn(path) if path.is_file() else [] for path in out_paths]
+            partial = reconcile_fn(partial_recs, [130] * len(plan_entries), True)
+            write_fn(out_file, partial)
+        shutil.rmtree(results_dir, ignore_errors=True)
+
+
 def run_sequences(
     sequences: Sequence[list[str]],
     *,
@@ -1166,12 +1190,6 @@ def run_sequences(
         if out_file is not None:
             write_jsonl(out_file, [])
         return [], 0
-    resolved_py = lo_python or (str(p) if (p := lo_paths.find_lo_python()) is not None else "")
-    if not resolved_py:
-        raise RuntimeError("LO_PYTHON not found; cannot launch LibreOffice worker")
-
-    uno_parallel.reap_stale_worker_dirs()
-    base_env = lo_paths.build_child_env(resolved_py)
     if recipes is None:
         jobs: list[_Job] = [(list(seq), None) for seq in sequences]
         job_buckets: list[list[_Job]] = [
@@ -1180,89 +1198,29 @@ def run_sequences(
     else:
         jobs = [(list(seq), r.to_json()) for r in recipes for seq in sequences]
         job_buckets = _partition_contiguous(jobs, workers)
-    # Workers are numbered from 1, so index 0 is free for the coordinator's results directory.
-    results_dir = uno_parallel.make_worker_tempdir(0)
-    specs: list[uno_parallel.WorkerSpec] = []
-    out_paths: list[Path] = []
-    worker_results: list[uno_parallel.WorkerResult] = []
-    interrupted = False
-    try:
-        for idx, bucket in enumerate(job_buckets, start=1):
-            worker_tmp = uno_parallel.make_worker_tempdir(idx)
-            plan_path = worker_tmp / "plan.json"
-            plan_payload = {
+    plan_entries = [
+        (
+            {
                 "app": app,
                 "jobs": [{"names": seq, "recipe": r_json} for seq, r_json in bucket],
                 "seed": seed,
                 "timeout": timeout,
-            }
-            plan_path.write_text(json.dumps(plan_payload), encoding="utf-8")
-            out_path = results_dir / f"worker-{idx}.jsonl"
-            out_paths.append(out_path)
-            cmd = [
-                resolved_py,
-                "-u",
-                "-m",
-                "tests.edit_checks.run",
-                "--worker-plan",
-                str(plan_path),
-                "--worker-out",
-                str(out_path),
-            ]
-            specs.append(
-                uno_parallel.WorkerSpec(
-                    index=idx,
-                    files=[],
-                    cmd=cmd,
-                    env=uno_parallel.worker_tempdir_env(base_env, worker_tmp),
-                    cwd=REPO_ROOT,
-                    cleanup=functools.partial(uno_parallel.cleanup_worker_tempdir, worker_tmp),
-                    target_label=f"{len(bucket)} sequence(s)",
-                )
-            )
-
-        try:
-            worker_results, log_dir = uno_parallel.run_workers(specs, label="edit-checks")
-        except BaseException:
-            interrupted = True
-            raise
-
-        # Keep the first non-zero code rather than max(): a signal-killed worker returns a negative code that max() would hide behind 0.
-        worker_rc = next((res.returncode for res in worker_results if res.returncode != 0), 0)
-        if worker_rc == 0 and log_dir is not None:
-            shutil.rmtree(log_dir, ignore_errors=True)
-        elif worker_rc != 0:
-            uno_parallel.report_worker_results(worker_results, label="edit-checks", log_dir=log_dir)
-
-        rc_by_index = {res.index: res.returncode for res in worker_results}
-        worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(job_buckets) + 1)]
-        worker_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
-        ordered = reconcile_worker_results(
-            jobs,
-            job_buckets,
-            worker_recs,
-            worker_rcs,
-            seed=seed,
-            app=app,
-            interrupted=False,
+            },
+            f"{len(bucket)} sequence(s)",
         )
-        if out_file is not None:
-            write_jsonl(out_file, ordered)
-        return ordered, worker_rc
-    finally:
-        if interrupted and out_file is not None:
-            partial_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
-            partial = reconcile_worker_results(
-                jobs,
-                job_buckets,
-                partial_recs,
-                [130] * len(job_buckets),
-                seed=seed,
-                app=app,
-                interrupted=True,
-            )
-            write_jsonl(out_file, partial)
-        shutil.rmtree(results_dir, ignore_errors=True)
+        for bucket in job_buckets
+    ]
+    return _run_worker_plans(
+        plan_entries,
+        label="edit-checks",
+        load_fn=load_jsonl,
+        write_fn=write_jsonl,
+        reconcile_fn=lambda recs, rcs, intr: reconcile_worker_results(
+            jobs, job_buckets, recs, rcs, seed=seed, app=app, interrupted=intr
+        ),
+        out_file=out_file,
+        lo_python=lo_python,
+    )
 
 
 def run_map_squares(
@@ -1279,82 +1237,31 @@ def run_map_squares(
         if out_file is not None:
             write_square_jsonl(out_file, [])
         return [], 0
-    resolved_py = lo_python or (str(p) if (p := lo_paths.find_lo_python()) is not None else "")
-    if not resolved_py:
-        raise RuntimeError("LO_PYTHON not found; cannot launch LibreOffice worker")
-
-    uno_parallel.reap_stale_worker_dirs()
-    base_env = lo_paths.build_child_env(resolved_py)
     grouped = group_squares_by_document(squares)
-    buckets = _partition_squares_contiguous(grouped, workers)
-    results_dir = uno_parallel.make_worker_tempdir(0)
-    specs: list[uno_parallel.WorkerSpec] = []
-    out_paths: list[Path] = []
-    interrupted = False
-    try:
-        for idx, bucket in enumerate(buckets, start=1):
-            worker_tmp = uno_parallel.make_worker_tempdir(idx)
-            plan_path = worker_tmp / "plan.json"
-            plan_payload = {
+    buckets = _partition_contiguous(grouped, workers)
+    plan_entries = [
+        (
+            {
                 "app": "writer",
                 "squares": [sq.id for sq in bucket],
                 "seed": seed,
                 "timeout": timeout,
-            }
-            plan_path.write_text(json.dumps(plan_payload), encoding="utf-8")
-            out_path = results_dir / f"worker-{idx}.jsonl"
-            out_paths.append(out_path)
-            cmd = [
-                resolved_py,
-                "-u",
-                "-m",
-                "tests.edit_checks.run",
-                "--worker-plan",
-                str(plan_path),
-                "--worker-out",
-                str(out_path),
-            ]
-            specs.append(
-                uno_parallel.WorkerSpec(
-                    index=idx,
-                    files=[],
-                    cmd=cmd,
-                    env=uno_parallel.worker_tempdir_env(base_env, worker_tmp),
-                    cwd=REPO_ROOT,
-                    cleanup=functools.partial(uno_parallel.cleanup_worker_tempdir, worker_tmp),
-                    target_label=f"{len(bucket)} square(s)",
-                )
-            )
-
-        try:
-            worker_results, log_dir = uno_parallel.run_workers(specs, label="edit-checks-map")
-        except BaseException:
-            interrupted = True
-            raise
-
-        worker_rc = next((res.returncode for res in worker_results if res.returncode != 0), 0)
-        if worker_rc == 0 and log_dir is not None:
-            shutil.rmtree(log_dir, ignore_errors=True)
-        elif worker_rc != 0:
-            uno_parallel.report_worker_results(worker_results, label="edit-checks-map", log_dir=log_dir)
-
-        rc_by_index = {res.index: res.returncode for res in worker_results}
-        worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(buckets) + 1)]
-        worker_recs = [load_square_jsonl(path) if path.is_file() else [] for path in out_paths]
-        ordered = reconcile_square_results(
-            squares, buckets, worker_recs, worker_rcs, seed=seed, interrupted=False
+            },
+            f"{len(bucket)} square(s)",
         )
-        if out_file is not None:
-            write_square_jsonl(out_file, ordered)
-        return ordered, worker_rc
-    finally:
-        if interrupted and out_file is not None:
-            partial_recs = [load_square_jsonl(path) if path.is_file() else [] for path in out_paths]
-            partial = reconcile_square_results(
-                squares, buckets, partial_recs, [130] * len(buckets), seed=seed, interrupted=True
-            )
-            write_square_jsonl(out_file, partial)
-        shutil.rmtree(results_dir, ignore_errors=True)
+        for bucket in buckets
+    ]
+    return _run_worker_plans(
+        plan_entries,
+        label="edit-checks-map",
+        load_fn=load_square_jsonl,
+        write_fn=write_square_jsonl,
+        reconcile_fn=lambda recs, rcs, intr: reconcile_square_results(
+            squares, buckets, recs, rcs, seed=seed, interrupted=intr
+        ),
+        out_file=out_file,
+        lo_python=lo_python,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

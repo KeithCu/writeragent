@@ -54,6 +54,7 @@ class Call(Generic[SnapT, AllowT]):
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
+    expect_code: str = ""
     expect_undo: bool = True
     skip_save_formats: frozenset[str] = frozenset()
 
@@ -266,6 +267,8 @@ def check_edits(
             msg = result.get("message") or result.get("error")
             if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
                 problems.append(f"unexpected error code {code!r}: {msg}")
+            elif call.expect_code and code != call.expect_code:
+                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])

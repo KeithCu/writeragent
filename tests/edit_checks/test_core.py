@@ -495,3 +495,34 @@ def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
         assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")]) == []
         chain_odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx, _edit_line_action(1, "b")])
         assert [f.check for f in chain_odt_fails] == ["save"] and "[.odt]" in chain_odt_fails[0].details
+
+
+def test_check_edits_expect_code_rejects_mismatched_refusal_code() -> None:
+    """Call.expect_code fails the refused check when a refused tool returns a different error code."""
+    app = _make_fake_app()
+    action = Action(
+        name="refused_with_code",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=0,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="INVALID_PARAM",
+        ),
+    )
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "INVALID_PARAM", "message": "not supported"},
+    ):
+        assert check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False) == []
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "SEARCH_NOT_FOUND", "message": "missing"},
+    ):
+        fails = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False)
+    assert [f.check for f in fails] == ["refused"]
+    assert "INVALID_PARAM" in fails[0].details and "SEARCH_NOT_FOUND" in fails[0].details

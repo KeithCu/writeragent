@@ -107,12 +107,12 @@ REPORT_VERDICTS: tuple[ReportVerdict, ...] = (
     "not_tried",
 )
 
-# Worst-verdict ordering for the place x content grid: any failure or known bug surfaces over
-# passes, while tried outcomes surface over not_tried and not_possible.
+# Worst-verdict ordering for the place x content grid: failures, known bugs, refusals, and
+# untried squares all outrank passed so a partially covered cell stays "." until fully covered.
 _VERDICT_SEVERITY: dict[ReportVerdict, int] = {
     "not_possible": 0,
-    "not_tried": 1,
-    "passed": 2,
+    "passed": 1,
+    "not_tried": 2,
     "refused_by_design": 3,
     "known_bug": 4,
     "failed": 5,
@@ -203,21 +203,46 @@ class Rule:
     reason: str
     match: Callable[[Square], bool]
     bug_id: str = ""
+    code: str = ""
+    check: str = ""
+    save_format: str = ""
 
 
 def _disallowed_by_recipes(square: Square) -> bool:
-    """True when :data:`recipes.ALLOWED_PLACES` says LibreOffice cannot hold *square.content* in *square.place*."""
+    """True when :data:`recipes.ALLOWED_PLACES` does not place *square.content* in *square.place*."""
     if square.content == NO_CONTENT:
         return False
+    # A list item is a body paragraph to Writer's edit tools, even though recipes.ALLOWED_PLACES
+    # excludes list_item as a block-builder container.
+    place = "body" if square.place == "list_item" else square.place
     kinds = _CONTENT_RECIPE_KINDS[square.content]
-    return not any(square.place in ALLOWED_PLACES[kind] for kind in kinds)
+    return not any(place in ALLOWED_PLACES[kind] for kind in kinds)
 
 
 # Single rule table, evaluated top-to-bottom (first match wins).
+# Heading squares in header, first_page_header, footer, and footnote passed when tried and are
+# left not_possible here until recipes.ALLOWED_PLACES["heading"] is widened.
+# No rule is needed for .docx footnotes gaining a leading space/tab because
+# tests/edit_checks/writer.py (_note_key) already normalizes it in save comparisons.
 RULES: tuple[Rule, ...] = (
+    # Evaluated before ALLOWED_PLACES so nested_table_cell and footnote still run and verify that
+    # apply_content refuses HTML table writes with TABLE_INSERT_FAILED and leaves the doc intact.
+    Rule(
+        verdict="refused_by_design",
+        code="TABLE_INSERT_FAILED",
+        reason=(
+            "apply_content refuses HTML table writes into table cells, nested cells, and footnotes "
+            "(sits before ALLOWED_PLACES so nested_table_cell and footnote refusals are tested)"
+        ),
+        match=lambda sq: (
+            sq.place in ("table_cell", "nested_table_cell", "footnote")
+            and sq.content == "table"
+            and sq.action == "replace"
+        ),
+    ),
     Rule(
         verdict="not_possible",
-        reason="LibreOffice cannot hold this content in this place (recipes.ALLOWED_PLACES)",
+        reason="recipes.ALLOWED_PLACES does not place this content here",
         match=_disallowed_by_recipes,
     ),
     Rule(
@@ -232,6 +257,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         verdict="refused_by_design",
+        code="INVALID_PARAM",
         reason="apply_content refuses position='before'/'after' inside table cells (INVALID_PARAM: not supported yet)",
         match=lambda sq: (
             sq.place in ("table_cell", "nested_table_cell")
@@ -240,13 +266,10 @@ RULES: tuple[Rule, ...] = (
         ),
     ),
     Rule(
-        verdict="refused_by_design",
-        reason="apply_content refuses HTML table writes into a table cell (TABLE_INSERT_FAILED)",
-        match=lambda sq: sq.place == "table_cell" and sq.content == "table" and sq.action == "replace",
-    ),
-    Rule(
         verdict="known_bug",
         bug_id="LO-DOCX-FRAME",
+        check="save",
+        save_format=".docx",
         reason="After saving as .docx, LibreOffice reloads text frames as drawing shapes so frames cannot be found again",
         match=lambda sq: sq.place == "text_frame",
     ),
@@ -265,6 +288,45 @@ def is_not_possible(square: Square) -> bool:
     """True when *square* matches a ``not_possible`` rule and must never be planned or executed."""
     rule = classify_square(square)
     return rule is not None and rule.verdict == "not_possible"
+
+
+def _failure_matches_known_bug(fail: Mapping[str, Any], rule: Rule) -> bool:
+    if rule.check and str(fail.get("check", "")) != rule.check:
+        return False
+    if rule.save_format:
+        prefix = f"[{rule.save_format}]"
+        lines = [line for line in str(fail.get("details", "")).splitlines() if line]
+        if not lines or not all(line.startswith(prefix) for line in lines):
+            return False
+    return True
+
+
+def verdict_for_square(
+    square: Square,
+    failures: list[dict[str, Any]],
+) -> tuple[ReportVerdict, list[dict[str, Any]], str, str]:
+    """Combine *square*'s rule with observed *failures* into ``(verdict, final_failures, bug_id, reason)``."""
+    rule = classify_square(square)
+    if rule is None:
+        return ("passed" if not failures else "failed"), failures, "", ""
+    if rule.verdict == "not_possible":
+        return "not_possible", [], "", rule.reason
+    if rule.verdict == "refused_by_design":
+        return ("refused_by_design" if not failures else "failed"), failures, "", rule.reason
+    # known_bug: expected to fail only on the rule's check/format; passing reports XPASS so the
+    # rule can be removed, and any other failure (such as landed or .odt save) reports failed.
+    if not failures:
+        xpass_fail = [
+            {
+                "check": "xpass",
+                "action": square.id,
+                "details": f"XPASS: known bug {rule.bug_id} passed; remove rule ({rule.reason})",
+            }
+        ]
+        return "failed", xpass_fail, rule.bug_id, rule.reason
+    if all(_failure_matches_known_bug(f, rule) for f in failures):
+        return "known_bug", failures, rule.bug_id, rule.reason
+    return "failed", failures, rule.bug_id, rule.reason
 
 
 # --- Greedy combinatorial planner -------------------------------------------
@@ -318,8 +380,9 @@ def plan(squares: Sequence[Square], strength: int, seed: int = 0) -> list[Square
                 best_gain = gain
                 best_idx = idx
         if best_idx < 0:
-            # No sampled square covered an uncovered group; resolve directly from the rarest group.
-            target_group = next(iter(uncovered))
+            # No sampled square covered an uncovered group; pick the smallest in sort order so the
+            # plan is identical across processes regardless of PYTHONHASHSEED.
+            target_group = min(uncovered)
             fallback_pool = [idx for idx in by_group[target_group] if idx not in chosen_set]
             rng.shuffle(fallback_pool)
             for idx in fallback_pool:
@@ -403,9 +466,12 @@ def _host_parts_for_place(place: str, target_text: str, *, minimal: bool) -> lis
         body = Part("paragraph", "body", {"empty": True}) if minimal else Part("paragraph", "body")
         return [body, Part("paragraph", "footer", {"text": target_text})]
     if place == "footnote":
-        return [Part("paragraph", "body"), Part("footnote", "body", {"text": target_text})]
+        # recipes._host_para_for requires one non-empty host paragraph, so minimal keeps just that host.
+        host = [Part("paragraph", "body"), Part("footnote", "body", {"text": target_text})]
+        return host if minimal else [*host, Part("paragraph", "body")]
     if place == "text_frame":
-        return [Part("paragraph", "body"), Part("frame", "body", {"text": target_text})]
+        host = [Part("paragraph", "body"), Part("frame", "body", {"text": target_text})]
+        return host if minimal else [*host, Part("paragraph", "body")]
     if place == "section":
         sec = Part("section", "body", {"columns": 2, "text": target_text})
         return [sec] if minimal else [Part("paragraph", "body"), sec, Part("paragraph", "body")]
@@ -431,6 +497,12 @@ def document_for(square: Square) -> Recipe:
                 Part("table", "body", {"rows": 2, "cols": 2}),
                 Part("paragraph", "body", {"text": target_text}),
                 Part("table", "body", {"rows": 2, "cols": 2}),
+            ]
+        elif place in ("table_cell", "nested_table_cell"):
+            parts = [
+                Part("table", "body", {"rows": 2, "cols": 2}),
+                *_host_parts_for_place(place, target_text, minimal=True),
+                Part("paragraph", "body"),
             ]
         elif place in ALLOWED_PLACES["table"]:
             parts = [*_host_parts_for_place(place, target_text, minimal=False), Part("table", place, {"rows": 2, "cols": 2})]
@@ -507,18 +579,76 @@ def document_for(square: Square) -> Recipe:
 # --- Edit action builder: edit_for(square) ----------------------------------
 
 
-def _place_paras(snap: WriterSnap, place: str) -> list[dict[str, Any]]:
+def _place_elements(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[dict[str, Any]]:
     by_place, _objs, _idx = partition_snapshot(snap)
-    return [el for el in by_place[place] if "cells" not in el]
+    key = "body" if body_for_list and place == "list_item" else place
+    return by_place[key]
 
 
-def _place_tables(snap: WriterSnap, place: str) -> list[dict[str, Any]]:
-    by_place, _objs, _idx = partition_snapshot(snap)
-    return [el for el in by_place[place] if "cells" in el]
+def _place_paras(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[dict[str, Any]]:
+    return [el for el in _place_elements(snap, place, body_for_list=body_for_list) if "cells" not in el]
 
 
-def _place_texts(snap: WriterSnap, place: str) -> list[str]:
-    return [p["text"] for p in _place_paras(snap, place)]
+def _place_tables(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[dict[str, Any]]:
+    return [el for el in _place_elements(snap, place, body_for_list=body_for_list) if "cells" in el]
+
+
+def _place_texts(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[str]:
+    return [p["text"] for p in _place_paras(snap, place, body_for_list=body_for_list)]
+
+
+def _blocks_on_side(
+    elements: Sequence[dict[str, Any]],
+    is_new: Callable[[dict[str, Any]], bool],
+    needle: str,
+    action: str,
+) -> bool:
+    """Verify new block(s) landed on *action*'s side of the paragraph holding *needle*."""
+    target_idxs = [i for i, el in enumerate(elements) if "cells" not in el and needle in el["text"]]
+    new_idxs = [i for i, el in enumerate(elements) if is_new(el)]
+    if not target_idxs or not new_idxs:
+        return False
+    if action == "before":
+        return max(new_idxs) < min(target_idxs)
+    if action == "after":
+        return min(new_idxs) > max(target_idxs)
+    return True
+
+
+def _run_on_side(
+    paras: Sequence[dict[str, Any]],
+    is_new_run: Callable[[tuple[Any, ...]], bool],
+    needle: str,
+    action: str,
+) -> bool:
+    """Verify inline content landed on *action*'s side of *needle* inside the target paragraph's runs."""
+    for para in paras:
+        if needle not in para["text"]:
+            continue
+        runs = para.get("runs", ())
+        target_idxs = [i for i, run in enumerate(runs) if run[0] == "text" and needle in run[2]]
+        new_idxs = [i for i, run in enumerate(runs) if is_new_run(run)]
+        if not target_idxs or not new_idxs:
+            continue
+        if action == "before" and max(new_idxs) < min(target_idxs):
+            return True
+        if action == "after" and min(new_idxs) > max(target_idxs):
+            return True
+    return False
+
+
+def _para_has_bold_and_italic(para: Mapping[str, Any], bold_word: str, italic_word: str) -> bool:
+    has_bold = False
+    has_italic = False
+    for run in para.get("runs", ()):
+        if run[0] != "text":
+            continue
+        look = dict(run[1])
+        if bold_word in run[2] and float(look.get("CharWeight", 100.0)) >= 150.0:
+            has_bold = True
+        if italic_word in run[2] and str(look.get("CharPosture", "NONE")) != "NONE":
+            has_italic = True
+    return has_bold and has_italic
 
 
 def _table_cell_texts(tbl: Mapping[str, Any]) -> list[str]:
@@ -531,20 +661,7 @@ def _table_cell_texts(tbl: Mapping[str, Any]) -> list[str]:
 
 
 def _place_has_bold_and_italic(snap: WriterSnap, place: str, bold_word: str, italic_word: str) -> bool:
-    for para in _place_paras(snap, place):
-        has_bold = False
-        has_italic = False
-        for run in para.get("runs", ()):
-            if run[0] != "text":
-                continue
-            look = dict(run[1])
-            if bold_word in run[2] and float(look.get("CharWeight", 100.0)) >= 150.0:
-                has_bold = True
-            if italic_word in run[2] and str(look.get("CharPosture", "NONE")) != "NONE":
-                has_italic = True
-        if has_bold and has_italic:
-            return True
-    return False
+    return any(_para_has_bold_and_italic(para, bold_word, italic_word) for para in _place_paras(snap, place))
 
 
 def _place_has_link(snap: WriterSnap, place: str, label: str, url: str) -> bool:
@@ -570,11 +687,19 @@ def _place_page_number_count(snap: WriterSnap, place: str) -> int:
     return total
 
 
+def _is_graphic_run(run: tuple[Any, ...]) -> bool:
+    return run[0] == "object" and len(run) > 1 and run[1] == "graphic"
+
+
 def _place_picture_count(snap: WriterSnap, place: str) -> int:
     if place in ("header", "first_page_header", "footer"):
         _by_place, objs_by_place, _idx = partition_snapshot(snap)
         return sum(1 for obj_kind, _obj in objs_by_place[place] if obj_kind == "graphic")
-    return sum(1 for para in _place_paras(snap, place) for anc in para.get("anchored", ()) if anc[0] == "graphic")
+    total = 0
+    for para in _place_paras(snap, place):
+        total += sum(1 for anc in para.get("anchored", ()) if anc[0] == "graphic")
+        total += sum(1 for run in para.get("runs", ()) if _is_graphic_run(run))
+    return total
 
 
 def _allowed_for(square: Square, *, body_replaced: int = 0, body_added: int = 0, extra_parts: frozenset[str] = frozenset()) -> Allowed:
@@ -587,7 +712,8 @@ def _allowed_for(square: Square, *, body_replaced: int = 0, body_added: int = 0,
         # The body paragraph hosting the footnote anchor embeds ('Footnote', note_text) in its runs.
         return Allowed(replaced=1, parts=frozenset({"notes"}) | extra_parts)
     if place == "text_frame":
-        return Allowed(parts=frozenset({"frames"}) | extra_parts)
+        # The body paragraph hosting the frame embeds its text in anchored[i][4].
+        return Allowed(replaced=1, parts=frozenset({"frames"}) | extra_parts)
     if place in ("table_cell", "nested_table_cell"):
         # Editing inside a table cell modifies its enclosing body table block.
         return Allowed(replaced=1, parts=extra_parts)
@@ -600,6 +726,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
     if rule is not None and rule.verdict == "not_possible":
         raise ValueError(f"square {square.id!r} is not possible: {rule.reason}")
     expect_refused = rule is not None and rule.verdict == "refused_by_design"
+    expect_code = rule.code if expect_refused and rule is not None else ""
 
     place = square.place
     content = square.content
@@ -608,7 +735,13 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
     target_text = target_text_for(place)
 
     def _refused_call(args: dict[str, Any]) -> Call[WriterSnap, Allowed]:
-        return Call(args=args, allowed=NO_CHANGE, landed=lambda _b, _a: False, expect_refused=True)
+        return Call(
+            args=args,
+            allowed=NO_CHANGE,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code=expect_code,
+        )
 
     # 1. Restyle (apply_style, matching writer_actions.py)
     if action == "restyle":
@@ -685,9 +818,24 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
-                before_breaks = sum(1 for p in _place_paras(before, place) if p.get("BreakType") == "PAGE_BEFORE")
-                after_breaks = sum(1 for p in _place_paras(after, place) if p.get("BreakType") == "PAGE_BEFORE")
-                return after_breaks == before_breaks + 1
+                before_breaks = sum(
+                    1 for p in _place_paras(before, place, body_for_list=True) if p.get("BreakType") == "PAGE_BEFORE"
+                )
+                after_els = _place_elements(after, place, body_for_list=True)
+                after_breaks = sum(1 for el in after_els if "cells" not in el and el.get("BreakType") == "PAGE_BEFORE")
+                if after_breaks != before_breaks + 1:
+                    return False
+                target_idxs = [i for i, el in enumerate(after_els) if "cells" not in el and needle in el["text"]]
+                if not target_idxs:
+                    return False
+                t_idx = target_idxs[0]
+                if action == "before":
+                    return after_els[t_idx].get("BreakType") == "PAGE_BEFORE"
+                return (
+                    after_els[t_idx].get("BreakType") != "PAGE_BEFORE"
+                    and t_idx + 1 < len(after_els)
+                    and after_els[t_idx + 1].get("BreakType") == "PAGE_BEFORE"
+                )
 
             return Call(
                 args=args,
@@ -724,7 +872,14 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
-                return _place_page_number_count(after, place) == _place_page_number_count(before, place) + 1
+                if _place_page_number_count(after, place) != _place_page_number_count(before, place) + 1:
+                    return False
+                return _run_on_side(
+                    _place_paras(after, place),
+                    lambda run: run[0] == "TextField" and "PageNumber" in str(run[1]),
+                    needle,
+                    action,
+                )
 
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed)
 
@@ -741,10 +896,14 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_plain(_b: WriterSnap, a: WriterSnap) -> bool:
-                texts = _place_texts(a, place)
                 if action == "replace":
-                    return any(tok in t and needle not in t for t in texts)
-                return any(tok in t for t in texts) and any(needle in t for t in texts)
+                    return any(tok in t and needle not in t for t in _place_texts(a, place))
+                return _blocks_on_side(
+                    _place_elements(a, place, body_for_list=True),
+                    lambda el: "cells" not in el and tok in el["text"],
+                    needle,
+                    action,
+                )
 
             return Call(
                 args=args,
@@ -766,7 +925,14 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_fmt(_b: WriterSnap, a: WriterSnap) -> bool:
-                return _place_has_bold_and_italic(a, place, b_tok, i_tok)
+                if action == "replace":
+                    return _place_has_bold_and_italic(a, place, b_tok, i_tok)
+                return _blocks_on_side(
+                    _place_elements(a, place, body_for_list=True),
+                    lambda el: "cells" not in el and _para_has_bold_and_italic(el, b_tok, i_tok),
+                    needle,
+                    action,
+                )
 
             return Call(
                 args=args,
@@ -786,8 +952,19 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_two(_b: WriterSnap, a: WriterSnap) -> bool:
-                texts = _place_texts(a, place)
-                return any(p1 in t for t in texts) and any(p2 in t for t in texts)
+                els = _place_elements(a, place, body_for_list=True)
+                has_p1 = any("cells" not in el and p1 in el["text"] for el in els)
+                has_p2 = any("cells" not in el and p2 in el["text"] for el in els)
+                if not (has_p1 and has_p2):
+                    return False
+                if action == "replace":
+                    return True
+                return _blocks_on_side(
+                    els,
+                    lambda el: "cells" not in el and (p1 in el["text"] or p2 in el["text"]),
+                    needle,
+                    action,
+                )
 
             return Call(
                 args=args,
@@ -813,7 +990,8 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_list(_b: WriterSnap, a: WriterSnap) -> bool:
-                paras = _place_paras(a, place)
+                els = _place_elements(a, place, body_for_list=True)
+                paras = [el for el in els if "cells" not in el]
                 hit1 = [p for p in paras if i1 in p["text"] and (p.get("NumberingStyleName") or p.get("ListLabelString"))]
                 hit2 = [p for p in paras if i2 in p["text"] and (p.get("NumberingStyleName") or p.get("ListLabelString"))]
                 if not (hit1 and hit2):
@@ -821,8 +999,16 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 if content == "nested_list":
                     lvl1 = hit1[0].get("NumberingLevel")
                     lvl2 = hit2[0].get("NumberingLevel")
-                    return isinstance(lvl1, int) and isinstance(lvl2, int) and lvl2 > lvl1
-                return True
+                    if not (isinstance(lvl1, int) and isinstance(lvl2, int) and lvl2 > lvl1):
+                        return False
+                if action == "replace":
+                    return True
+                return _blocks_on_side(
+                    els,
+                    lambda el: "cells" not in el and (i1 in el["text"] or i2 in el["text"]),
+                    needle,
+                    action,
+                )
 
             return Call(
                 args=args,
@@ -842,19 +1028,27 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             if expect_refused:
                 return _refused_call(args)
 
-            def landed_table(_b: WriterSnap, a: WriterSnap) -> bool:
-                for tbl in _place_tables(a, place):
-                    joined = " ".join(_table_cell_texts(tbl))
-                    if all(tok in joined for tok in (c1, c2, c3, c4)):
-                        return True
-                return False
+            def _matches_table(el: dict[str, Any]) -> bool:
+                if "cells" not in el:
+                    return False
+                joined = " ".join(_table_cell_texts(el))
+                return all(tok in joined for tok in (c1, c2, c3, c4))
 
+            def landed_table(_b: WriterSnap, a: WriterSnap) -> bool:
+                els = _place_elements(a, place, body_for_list=True)
+                if action == "replace":
+                    return any(_matches_table(el) for el in els)
+                return _blocks_on_side(els, _matches_table, needle, action)
+
+            # TablesKeptApart (plugin/writer/table_nesting.py:46) inserts an empty separator
+            # paragraph when a new table would touch an adjacent table.
+            table_added = 2 if square.surroundings == "table_next" else 1
             return Call(
                 args=args,
                 allowed=_allowed_for(
                     square,
                     body_replaced=1 if action == "replace" else 0,
-                    body_added=1,
+                    body_added=table_added,
                 ),
                 landed=landed_table,
             )
@@ -866,11 +1060,14 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             if expect_refused:
                 return _refused_call(args)
 
+            def _matches_heading(el: dict[str, Any]) -> bool:
+                return "cells" not in el and h_tok in el["text"] and el.get("ParaStyleName") == "Heading 2"
+
             def landed_heading(_b: WriterSnap, a: WriterSnap) -> bool:
-                return any(
-                    h_tok in p["text"] and p.get("ParaStyleName") == "Heading 2"
-                    for p in _place_paras(a, place)
-                )
+                els = _place_elements(a, place, body_for_list=True)
+                if action == "replace":
+                    return any(_matches_heading(el) for el in els)
+                return _blocks_on_side(els, _matches_heading, needle, action)
 
             return Call(
                 args=args,
@@ -894,14 +1091,23 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_pic(b: WriterSnap, a: WriterSnap) -> bool:
-                return _place_picture_count(a, place) == _place_picture_count(b, place) + 1
+                if _place_picture_count(a, place) != _place_picture_count(b, place) + 1:
+                    return False
+                if action == "replace":
+                    return True
+                return _run_on_side(_place_paras(a, place), _is_graphic_run, needle, action)
 
-            extra = frozenset() if place in ("header", "first_page_header", "footer") else frozenset({"graphics"})
+            extra = (
+                frozenset()
+                if place in ("header", "first_page_header", "footer")
+                else frozenset({"graphics", "shapes"})
+            )
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1, extra_parts=extra), landed=landed_pic)
 
         if content == "link":
             lbl = f"MapLink{tag}"
             url = f"https://example.invalid/map/{tag}"
+            want_url = url.rstrip("/")
             args = {
                 "target": "search",
                 "old_content": needle,
@@ -912,7 +1118,20 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _refused_call(args)
 
             def landed_link(_b: WriterSnap, a: WriterSnap) -> bool:
-                return _place_has_link(a, place, lbl, url)
+                if not _place_has_link(a, place, lbl, url):
+                    return False
+                if action == "replace":
+                    return True
+                return _run_on_side(
+                    _place_paras(a, place),
+                    lambda run: (
+                        run[0] == "text"
+                        and lbl in run[2]
+                        and str(dict(run[1]).get("HyperLinkURL", "")).rstrip("/") == want_url
+                    ),
+                    needle,
+                    action,
+                )
 
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed_link)
 
@@ -1098,7 +1317,7 @@ def format_map_report(
     }
     place_w = max(len(p) for p in PLACES)
     col_w = 6
-    lines.append("Grid (place x content; worst verdict per cell: FAIL > BUG > REF > OK > . > --):")
+    lines.append("Grid (place x content; worst verdict per cell: FAIL > BUG > REF > . > OK > --):")
     header_row = f"{'place':<{place_w}}  " + " ".join(f"{col_headers[c]:<{col_w}}" for c in grid_cols)
     lines.append(header_row)
     lines.append("-" * len(header_row))
