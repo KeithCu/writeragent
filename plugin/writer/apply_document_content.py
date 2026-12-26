@@ -212,6 +212,29 @@ def _numbered_paragraph_labels(doc: Any, *, new_only: bool = False) -> list[str]
     return labels
 
 
+def _replace_all_order(doc: Any, ranges: list[Any]) -> list[Any]:
+    """The order in which ``all_matches`` edits *ranges*, which are in document order.
+
+    An HTML import at the point where two matches touch pushes the end of an unedited left
+    match over the new text, so touching matches are edited first to last. With Track Changes
+    off, deleting a note renumbers the later ones, which are read by number, so the runs of
+    touching matches are edited last to first. While recording, notes are only struck, and
+    every match is edited first to last.
+    """
+    if is_recording_changes(doc):
+        return ranges
+    runs: list[list[Any]] = []
+    for found in ranges:
+        if runs:
+            previous = runs[-1][-1]
+            text = previous.getText()
+            if uno_same(text, found.getText()) and text.compareRegionStarts(found, previous.getEnd()) == 0:
+                runs[-1].append(found)
+                continue
+        runs.append([found])
+    return [found for run in reversed(runs) for found in run]
+
+
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
     """Refuse recorded replaces of cell matches over another author's pending table or row insertion.
 
@@ -371,6 +394,9 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
+    # How many soft hyphens old_content starts / ends with; search itself ignores them.
+    soft_hyphen_lead: int = 0
+    soft_hyphen_trail: int = 0
 
     @property
     def grows_block_over_edge_space(self) -> bool:
@@ -1329,8 +1355,10 @@ class ApplyDocumentContent(ToolBase):
         occurrence = params.occurrence
 
         try:
-            ranges, mode = search_find.find_replaceable_ranges(
-                ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
+            ranges, mode = search_find.find_edit_ranges(
+                ctx.doc, params.pattern, params.regex, params.case_sensitive,
+                limit=search_options.MAX_SEARCH_REPLACEMENTS,
+                lead=params.soft_hyphen_lead, trail=params.soft_hyphen_trail, all_matches=params.all_matches,
             )
         except Exception as e:
             reraise_if_disposed(e)
@@ -1747,6 +1775,7 @@ class ApplyDocumentContent(ToolBase):
         cs = anchor.case_sensitive if anchor is not None else None
         old_text: str | None = None
         override: str | None = None
+        soft_hyphen_lead = soft_hyphen_trail = 0
 
         if target == "search" and not has_anchors:
             assert old_content is not None
@@ -1765,8 +1794,12 @@ class ApplyDocumentContent(ToolBase):
             regex, cs, pattern, rex_err = _search_options(ctx, kwargs, old_raw, search_string)
             if rex_err:
                 return self._invalid_regex(rex_err)
-            if use_preserve and not regex:
-                old_text = search_normalize.plain_old_content_for_diff(old_content)
+            if not regex:
+                plain_old = search_normalize.plain_old_content_for_diff(old_content)
+                soft_hyphen_lead = len(plain_old) - len(plain_old.lstrip(search_normalize.SOFT_HYPHEN))
+                soft_hyphen_trail = len(plain_old) - len(plain_old.rstrip(search_normalize.SOFT_HYPHEN))
+                if use_preserve:
+                    old_text = plain_old
 
             override, override_error = self._parse_hyperlink_url(kwargs)
             if override_error:
@@ -1791,6 +1824,8 @@ class ApplyDocumentContent(ToolBase):
             regex=regex,
             case_sensitive=cs,
             old_text=old_text,
+            soft_hyphen_lead=soft_hyphen_lead,
+            soft_hyphen_trail=soft_hyphen_trail,
             override=override,
             anchor=anchor,
             old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
@@ -1854,7 +1889,7 @@ class ApplyDocumentContent(ToolBase):
                 grow_block = params.grows_block_over_edge_space
                 value_cells: list[Any] = []
                 with TableFormulaRefresh(doc) as refresh:
-                    for found in reversed(ranges):
+                    for found in _replace_all_order(doc, ranges):
                         if doomed_names and table_and_name(found)[1] in doomed_names:
                             continue
                         if grow_block:
@@ -2040,12 +2075,15 @@ class ApplyDocumentContent(ToolBase):
             return res
 
         many = params.all_matches or params.occurrence is not None or params.old_is_block
-        ranges, mode = search_find.find_replaceable_ranges(
+        ranges, mode = search_find.find_edit_ranges(
             doc,
             params.pattern,
             params.regex,
             params.case_sensitive,
             limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
+            lead=params.soft_hyphen_lead,
+            trail=params.soft_hyphen_trail,
+            all_matches=params.all_matches,
         )
         if mode.decoded_entities and params.old_text:
             params = replace(
