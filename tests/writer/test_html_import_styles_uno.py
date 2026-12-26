@@ -29,6 +29,7 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
     list_redline_types,
+    reject_all_changes,
     seed_styled_body,
 )
 
@@ -1026,13 +1027,26 @@ _BEFORE_HEADING_CONTENTS = (
 )
 
 
+def _numbering_state(para: Any) -> tuple[Any, ...]:
+    return (
+        para.getString(),
+        para.getPropertyValue("NumberingStyleName"),
+        para.getPropertyValue("NumberingLevel"),
+        para.getPropertyValue("ListLabelString"),
+        # CharComplexColor is a UNO object that compares by identity; CharColor carries the colour.
+        tuple((v.Name, v.Value) for v in para.getPropertyValue("ListAutoFormat") or () if v.Name != "CharComplexColor"),
+        # A size set on the whole paragraph is the size of its number.
+        para.getPropertyValue("CharHeight"),
+    )
+
+
 def _paragraph_state(para: Any) -> tuple[Any, ...]:
     runs = [
         (r.getString(), r.getPropertyValue("CharWeight"), r.getPropertyValue("CharHeight"), r.getPropertyValue("CharColor"))
         for r in iter_elements(para.createEnumeration())
         if r.getString()
     ]
-    return para.getPropertyValue("ParaStyleName"), para.getPropertyValue("ParaAdjust"), runs
+    return para.getPropertyValue("ParaStyleName"), para.getPropertyValue("ParaAdjust"), runs, _numbering_state(para)
 
 
 @native_test
@@ -1079,7 +1093,13 @@ def test_bold_survives_blocks_put_before_a_heading_uno(ctx: Any, doc: Any) -> No
                 assert para.getPropertyValue("ParaStyleName") == "Text body", (style, content)
                 first = next(iter_elements(para.createEnumeration()))
                 assert (first.getString(), first.getPropertyValue("CharWeight")) == ("New", BOLD), (style, content)
-            assert _paragraph_state(paras[index + len(added)]) == before[index], (style, content)
+            after = _paragraph_state(paras[index + len(added)])
+            if restart:
+                # The restart moves to the first added block, so only the heading's label changes.
+                assert after[:3] == before[index][:3], (style, content)
+                assert after[3][:3] == before[index][3][:3], (style, content)
+            else:
+                assert after == before[index], (style, content)
             # The page break moves to the first added block, which now starts that page.
             assert new[0].getPropertyValue("BreakType").value == "PAGE_BEFORE", (style, content)
 
@@ -1087,3 +1107,116 @@ def test_bold_survives_blocks_put_before_a_heading_uno(ctx: Any, doc: Any) -> No
             undo_mgr.undo()
             assert [_paragraph_state(p) for p in body_paragraphs(text)] == before, (style, content)
             assert body_paragraphs(text)[index].getPropertyValue("BreakType").value == "PAGE_BEFORE"
+
+
+def _numbered_contract(path: Path) -> None:
+    """A .docx whose Heading 1 and Heading 2 are numbered levels, with the paragraphs a style switch can damage."""
+    run_font = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/>'
+    levels = "".join(
+        f'<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>{style}<w:lvlText w:val="{label}"/></w:lvl>'
+        for i, (style, label) in enumerate(
+            (('<w:pStyle w:val="Heading1"/>', "%1."), ('<w:pStyle w:val="Heading2"/>', "%1.%2"), ("", "%1.%2.%3"))
+        )
+    )
+    styles = (
+        f'<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr>{run_font}</w:rPr></w:style>'
+        + "".join(
+            f'<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/>'
+            f'<w:pPr><w:numPr><w:ilvl w:val="{n - 1}"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="{n - 1}"/></w:pPr>'
+            "<w:rPr><w:b/></w:rPr></w:style>"
+            for n in (1, 2)
+        )
+        + '<w:style w:type="paragraph" w:styleId="Clause"><w:name w:val="Clause"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr></w:style>'
+    )
+
+    def block(text: str, style: str, ppr: str = "") -> str:
+        return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr>{docx_run(text)}</w:p>'
+
+    def numbered(num_id: int, level: int) -> str:
+        return f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>'
+
+    write_docx(
+        path,
+        block("Parties", "Heading1")
+        # Word writes numId 0 for a heading whose number is turned off.
+        + block("Schedule heading", "Heading1", numbered(0, 0))
+        + block("Sub part", "Heading2")
+        + block("Demoted part", "Heading2", numbered(1, 2))
+        # The paragraph mark's formatting is the number's own formatting.
+        + block("The Seller shall deliver.", "Clause", '<w:rPr><w:b/><w:color w:val="C00000"/><w:sz w:val="32"/></w:rPr>')
+        + block("Linked heading", "Heading1")
+        + block("Tail", "Heading1"),
+        styles=styles,
+        numbering=(
+            f'<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{levels}</w:abstractNum>'
+            '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+            '<w:lvlText w:val="(%1)"/></w:lvl></w:abstractNum>'
+            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+            '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+        ),
+    )
+
+
+@native_test
+def test_insert_before_numbered_heading_keeps_numbering_uno(ctx: Any) -> None:
+    """Content put before a numbered heading or clause leaves every label and number format alone, also after Undo."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "numbered.docx"
+        _numbered_contract(path)
+        cases = (
+            # (target, whether its style is switched during the import, with Track Changes and Reject All)
+            ("Schedule heading", True, False),
+            ("Schedule heading", True, True),
+            ("The Seller shall deliver.", True, False),
+            ("The Seller shall deliver.", True, True),
+            # Left as they are: switching their style would damage their number.
+            ("Demoted part", False, False),
+            ("Linked heading", False, False),
+        )
+        for target, switched, track in cases:
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                text = doc.getText()
+                if target == "Linked heading":
+                    heading = next(p for p in body_paragraphs(text) if p.getString() == target)
+                    whole = text.createTextCursorByRange(heading.getStart())
+                    whole.gotoEndOfParagraph(True)
+                    whole.setPropertyValue("CharHeight", 40.0)
+                    whole.collapseToStart()
+                    whole.goRight(6, True)
+                    whole.setPropertyValue("HyperLinkURL", "http://example.org/")
+                before = [_paragraph_state(p) for p in body_paragraphs(text)]
+                if target == "The Seller shall deliver.":
+                    label, number_format = before[[s[3][0] for s in before].index(target)][3][3:5]
+                    assert label and number_format, "the fixture's clause must have a formatted number"
+                index = [state[3][0] for state in before].index(target)
+                doc.setPropertyValue("RecordChanges", track)
+
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx),
+                    content="<p><b>New</b> one</p>",
+                    target="search",
+                    old_content=target,
+                    position="before",
+                )
+                assert res["status"] == "ok", res
+                paras = body_paragraphs(text)
+                assert paras[index].getString() == "New one", target
+                after = [_paragraph_state(p) for p in paras]
+                del after[index]
+                if switched:
+                    first = next(r for r in iter_elements(paras[index].createEnumeration()) if r.getString())
+                    assert first.getPropertyValue("CharWeight") == BOLD, (target, track)
+                    assert after == before, (target, track)
+                else:
+                    # The added block takes a number of its own here, so later labels move on.
+                    def unlabelled(states: list[Any]) -> list[Any]:
+                        return [(s[:3], s[3][:3], s[3][4:]) for s in states]
+
+                    assert unlabelled(after) == unlabelled(before), (target, track)
+
+                if track:
+                    reject_all_changes(doc, ctx)
+                else:
+                    doc.getUndoManager().undo()
+                assert [_paragraph_state(p) for p in body_paragraphs(text)] == before, (target, track)

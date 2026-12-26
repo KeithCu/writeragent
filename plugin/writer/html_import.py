@@ -1353,23 +1353,42 @@ def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
 _ROOT_PARA_STYLE = "Paragraph style"
 
 
+def _whole_paragraph(cursor: Any) -> tuple[Any, Any]:
+    """A cursor over all of *cursor*'s paragraph, and that paragraph.
+
+    The paragraph enumerated from a collapsed cursor lists no runs, so the cursor has to span it.
+    """
+    whole = cursor.getText().createTextCursorByRange(cursor.getStart())
+    whole.gotoStartOfParagraph(False)
+    whole.gotoEndOfParagraph(True)
+    return whole, next(iter_elements(whole.createEnumeration()))
+
+
+def _direct_char_names(para: Any) -> tuple[str, ...]:
+    """Character properties of *para* that a paragraph style change has to carry over."""
+    return tuple(
+        n
+        for n in writable_char_names(para) or ()
+        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+    )
+
+
 def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
 
     Changing ``ParaStyleName`` runs ``lcl_RstAttr`` (``sw/source/core/doc/docfmt.cxx:101``),
     which clears direct character and paragraph formatting on the node; capture and reapply both
-    untracked so caller-preserved formatting survives the temporary style switch.
+    untracked so caller-preserved formatting survives the temporary style switch. It also drops
+    a numbering turned off on the paragraph (an empty ``NumberingStyleName``) and the number's
+    own formatting (``ListAutoFormat``), which would renumber later paragraphs for good.
     """
-    # The paragraph enumerated from a collapsed cursor lists no runs, so span the whole paragraph.
-    whole = cursor.getText().createTextCursorByRange(cursor.getStart())
-    whole.gotoStartOfParagraph(False)
-    whole.gotoEndOfParagraph(True)
-    para = next(iter_elements(whole.createEnumeration()))
-    chars = tuple(
-        n
-        for n in writable_char_names(para) or ()
-        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+    whole, para = _whole_paragraph(cursor)
+    chars = _direct_char_names(para)
+    unnumbered = (
+        para.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
+        and not para.getPropertyValue("NumberingStyleName")
     )
+    list_format = para.getPropertyValue("ListAutoFormat")
     para_names = supported_para_names(para, (*ABSORB_PARA_PROPERTIES, "ParaInteropGrabBag"))
     kept = direct_para_values(para, (*chars, *para_names))
     # ParaBackColor reads a gradient, hatch, bitmap or transparent fill as one colour; the Fill* names keep it.
@@ -1390,6 +1409,11 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
         set_para_props(para, fill)
         for run, props in own_runs:
             set_para_props(run, props)
+        if unnumbered:
+            whole.setPropertyValue("NumberingStyleName", "")
+        # Last, so the character writes above cannot restyle the number.
+        if list_format:
+            set_para_props(whole, {"ListAutoFormat": list_format})
 
 
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
@@ -1400,9 +1424,15 @@ def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
     before a bold heading would come out plain. It also splits the node twice: an empty target
     stamps with the style two ``FollowStyle`` hops away (``SwTextNode::MakeNewTextNode``,
     ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a target with text keeps its own style.
-    Only a collapsed cursor at paragraph start is handled, and an empty target that restarts
-    numbering is skipped so switching styles does not disturb restart state. Returns ``(host_style, tail_style)`` when
-    parked, where ``tail_style`` is the style to give the target back, or ``None``.
+    Only a collapsed cursor at paragraph start is handled. An empty target that restarts
+    numbering is skipped so switching styles does not disturb restart state. Two numbered targets
+    with text are skipped too, and bold is lost there, because the style change would damage
+    their number: one at another list level than its style's outline level
+    (``SwTextNode::ChgTextCollUpdateNum``, ``ndtxt.cxx:1674``), and one with character formatting
+    on the whole paragraph plus a character style or link (``SwTextNode::SetAttr``,
+    ``sw/source/core/txtnode/thints.cxx:1951``, puts the value back on the runs, not the number).
+    Returns ``(host_style, tail_style)`` when parked, where ``tail_style`` is the style to give
+    the target back, or ``None``.
     """
     if not cursor.isStartOfParagraph() or not cursor.isCollapsed():
         return None
@@ -1422,6 +1452,16 @@ def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
         frozenset(styles.getElementNames()),
     ):
         return None
+    if not empty and cursor.getPropertyValue("NumberingStyleName"):
+        outline_level = tail.getPropertyValue("OutlineLevel")
+        if outline_level and cursor.getPropertyValue("NumberingLevel") != outline_level - 1:
+            return None
+        _whole, para = _whole_paragraph(cursor)
+        if direct_para_values(para, _direct_char_names(para)) and any(
+            run.getPropertyValue("CharStyleName") or run.getPropertyValue("HyperLinkURL")
+            for run in iter_elements(para.createEnumeration())
+        ):
+            return None
     _set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
     return host_style, tail_style
 
