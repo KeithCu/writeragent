@@ -1538,6 +1538,45 @@ def test_delete_structure_failed_rollback_keeps_refs_details():
     assert "undo broke" in str(exc_info.value)
 
 
+def test_delete_structure_refused_restores_active_sheet_and_selection():
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    doc = MagicMock()
+    fake_undo = FakeUndoManager()
+    doc.getUndoManager.return_value = fake_undo
+    ctrl = doc.getCurrentController.return_value
+    prior_sheet = MagicMock(name="Sales")
+    prior_sel = MagicMock(name="Sales.C4")
+    ctrl.getActiveSheet.return_value = prior_sheet
+    ctrl.getSelection.return_value = prior_sel
+
+    sheet = MagicMock()
+    sheet.getName.return_value = "Costs"
+    sheet.getRows.return_value.getCount.return_value = 1048576
+    sheets = doc.getSheets.return_value
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = sheet
+    sheet.getRows.return_value.removeByIndex.side_effect = lambda _i, _c: fake_undo.record()
+
+    empty_ranges = MagicMock()
+    empty_ranges.getRangeAddresses.return_value = []
+    ra = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    after_ranges = MagicMock()
+    after_ranges.getRangeAddresses.return_value = [ra]
+    sheet.queryContentCells.side_effect = [empty_ranges, after_ranges]
+    sheet.getCellRangeByPosition.return_value.getFormulaArray.return_value = (("=#REF!",),)
+
+    bridge = SimpleNamespace(doc=doc, get_active_sheet=lambda: prior_sheet)
+    manipulator = CellManipulator(bridge)
+    with pytest.raises(CalcError) as exc_info:
+        manipulator.delete_structure("rows", 3, sheet=sheet, confirm=False)
+
+    assert exc_info.value.code == "REFS_WOULD_BREAK"
+    assert fake_undo.undone == 1
+    ctrl.setActiveSheet.assert_called_once_with(prior_sheet)
+    ctrl.select.assert_called_once_with(prior_sel)
+
+
 def test_ref_named_ranges_scans_global_and_all_sheet_scopes():
     class _FakeNamedRanges:
         def __init__(self, entries: dict[str, str]) -> None:

@@ -1,9 +1,10 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# Review each PR once, when it opens. Later pushes are not re-reviewed;
-# comment "@coderabbitai review" on a PR to ask for another pass.
+# Reviews are dispatched by the pool's centralized scheduler (GH via cr-gh label / @coderabbitai review, or local CLI).
 reviews:
   auto_review:
-    enabled: true
+    enabled: false
     auto_incremental_review: false
+    labels:
+      - "cr-gh"
     base_branches:
       - ".*"

@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
@@ -28,7 +28,7 @@ from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 from plugin.calc.address_utils import format_address, format_range, parse_address, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
-from plugin.framework.errors import ToolExecutionError, is_disposal, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, uno_read
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +102,51 @@ def get_cell_geometry(sheet: Any, cell: Any) -> tuple[Any, Any]:
 def sheet_is_rtl(sheet: Any) -> bool:
     """True when sheet writing direction is right-to-left (TableLayout == 1)."""
     return sheet.TableLayout == 1
+
+
+class PreserveCalcView:
+    """Restore the controller's active sheet and selection when leaving the block.
+
+    Implemented as a class rather than ``@contextmanager`` so pyuno exceptions
+    propagating out of the body are never wrapped in ``RuntimeException``.
+    When *when* is given, the view is restored only if ``when()`` returns True.
+    """
+
+    _doc: Any
+    _when: Callable[[], bool] | None
+    _controller: Any
+    _sheet: Any
+    _selection: Any
+
+    def __init__(self, doc: Any, *, when: Callable[[], bool] | None = None) -> None:
+        self._doc = doc
+        self._when = when
+        self._controller = None
+        self._sheet = None
+        self._selection = None
+
+    def __enter__(self) -> PreserveCalcView:
+        ctrl = uno_read(lambda: self._doc.getCurrentController(), None)
+        if ctrl is not None:
+            self._controller = ctrl
+            # Controllers such as ScPreviewObj (Print Preview, sc/inc/viewuno.hxx) lack
+            # getActiveSheet/getSelection; resolve the attributes inside the lambdas.
+            self._sheet = uno_read(lambda: ctrl.getActiveSheet(), None)
+            self._selection = uno_read(lambda: ctrl.getSelection(), None)
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if exc is not None and is_disposal(exc):
+            return
+        if self._when is not None and not self._when():
+            return
+        ctrl = self._controller
+        if ctrl is None:
+            return
+        if self._sheet is not None:
+            best_effort(lambda: ctrl.setActiveSheet(self._sheet), "restore active sheet")
+        if self._selection is not None:
+            best_effort(lambda: ctrl.select(self._selection), "restore selection")
 
 
 def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:
