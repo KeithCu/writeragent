@@ -825,7 +825,9 @@ def reconcile_worker_results(
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
-        last_recorded_stop = bool(done) and any(
+        # ``_run_worker`` exits 1 or 124 when it stops on purpose. A failed recipe build also writes a
+        # ``worker`` record but the worker goes on, so any other exit code means a later job killed it.
+        last_recorded_stop = rc in (1, 124) and bool(done) and any(
             fail["check"] in ("timeout", "worker") for fail in done[-1].failures
         )
         if not interrupted and not last_recorded_stop:
@@ -1826,10 +1828,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
-        doc_cm = target.open_doc(ctx)
+        doc_cm: Any = target.open_doc(ctx)
         loop_finished = False
         doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
+        need_fresh_doc = False
         try:
             if is_map_plan:
                 timed_out, worker_failed = _run_map_worker_loop(
@@ -1864,10 +1867,23 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                         watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                         raised: Exception | None = None
                         raised_tb = ""
+                        building_recipe = False
                         failures: list[Failure] = []
                         try:
+                            if need_fresh_doc:
+                                try:
+                                    doc_cm.__exit__(None, None, None)
+                                except Exception:
+                                    log.warning("document close failed after recipe build error", exc_info=True)
+                                # If the reopen fails, the teardown below must not close the old document again.
+                                doc_cm = None
+                                doc_cm = target.open_doc(ctx)
+                                doc, reset_doc = doc_cm.__enter__()
+                                need_fresh_doc = False
                             if recipe_json is not None:
+                                building_recipe = True
                                 build_recipe(doc, Recipe.from_json(recipe_json))
+                                building_recipe = False
                                 base_open = target.app.snapshot(doc)
                                 base_saved = target.app.save_snapshots(ctx, doc)
                             elif idx > 0:
@@ -1916,6 +1932,10 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                     }
                                 ]
                             )
+                            if building_recipe and not is_disposal(raised):
+                                # Report the broken recipe build and continue with the next job in a fresh document.
+                                need_fresh_doc = True
+                                continue
                             worker_failed = True
                             break
                         _write_record([_failure_to_dict(f) for f in failures])
@@ -1924,15 +1944,16 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
             doc_exc = sys.exc_info()
             raise
         finally:
-            try:
-                doc_cm.__exit__(*doc_exc)
-            except Exception:
-                # Once the sequence loop has written its records (or timed out after soffice was killed),
-                # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
-                if loop_finished or timed_out or worker_failed:
-                    log.warning("document close failed after worker loop finished", exc_info=True)
-                else:
-                    raise
+            if doc_cm is not None:
+                try:
+                    doc_cm.__exit__(*doc_exc)
+                except Exception:
+                    # Once the sequence loop has written its records (or timed out after soffice was killed),
+                    # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
+                    if loop_finished or timed_out or worker_failed:
+                        log.warning("document close failed after worker loop finished", exc_info=True)
+                    else:
+                        raise
     finally:
         if keeper is not None and not timed_out:
             try:

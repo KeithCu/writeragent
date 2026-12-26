@@ -619,9 +619,10 @@ def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dic
         cells: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
         for name in cell_names:
             cell = table.getCellByName(name)
-            # writer_snapshot (via visible_elements) only reads BackColor, VertOrient, and borders;
-            # skip cell.getString(), getFormula(), getValue(), getType(), and NumberFormat.
+            # writer_snapshot reads BackColor, VertOrient, borders, and the cell type;
+            # skip cell.getString(), getFormula(), getValue(), and NumberFormat.
             cprops: dict[str, Any] = {p: _get(cell, p) for p in _VIS_CELL_PROPS}
+            cprops["ctype"] = cell.getType().value
             for bname in _CELL_BORDERS:
                 bval = cell.getPropertyValue(bname)
                 cprops[bname] = _border_line(bval) if bval is not None else None

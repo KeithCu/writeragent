@@ -473,10 +473,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
-    ("slide_hide_footer", "save"): (
-        "LibreOffice .pptx export omits the footer placeholder when hidden "
-        "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
-    ),
     ("ppt_master_template_fill", "landed"): "apply_ppt_master_template_fill inserts a blank layout-20 slide so title replacement is skipped",
     ("ppt_master_template_fill", "undo"): "apply_ppt_master_template_fill leaves 7 undo steps instead of one compound step",
     ("ppt_master_template_fill", "save"): "apply_ppt_master_template_fill creates layout 20 open while .odp reloads layout 0",
@@ -487,8 +483,6 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
 }
 
 
@@ -534,8 +528,6 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
 }
 
 # Precondition tool calls for Impress actions whose target needs a second master or prior design.
