@@ -414,7 +414,11 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
                 _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
                 return make_tool_ok(range=range_str, removed_index=index)
             return self._tool_error(f"Rule index {index} not found on {range_str}.", code="INVALID_PARAM")
-        if formats is not None and _sheet_formats_on(cell_range):
+        # The guard reads the cell attribute, which every format type sets, color scales
+        # included. sheet.ConditionalFormats keeps a stale row after a partial clear
+        # (handleOneRange, sc/source/core/tool/rangelst.cxx:551), so a guard on that list
+        # would record an empty undo step each time those cells are cleared again.
+        if formats is not None and cell_range.getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE":
             formats.clear()
             _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
         return make_tool_ok(range=range_str, cleared=True)

@@ -493,12 +493,12 @@ def test_read_conditional_format_checks_source_position():
         g.getByIndex.return_value.getCellByPosition.return_value.getPropertyValue.return_value = fmt
         return g
 
-    def _sheet_format() -> MagicMock:
+    def _sheet_format(formula1: str = "A1>5", entry_type: int = 0) -> MagicMock:
         entry = MagicMock()
-        entry.getType.return_value = 0
+        entry.getType.return_value = entry_type
         entry.getPropertyValue.side_effect = {
             "Operator": 24,
-            "Formula1": "A1>5",
+            "Formula1": formula1,
             "Formula2": "",
             "StyleName": "Good",
         }.__getitem__
@@ -508,14 +508,14 @@ def test_read_conditional_format_checks_source_position():
         fmt.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
         return fmt
 
-    def _range_with_groups(mixed: MagicMock, groups: list[MagicMock]) -> MagicMock:
+    def _range_with_groups(mixed: MagicMock, groups: list[MagicMock], sheet_formats: list[MagicMock] | None = None) -> MagicMock:
         enum = MagicMock()
         enum.hasMoreElements.side_effect = [True] * len(groups) + [False]
         enum.nextElement.side_effect = groups
         rng = MagicMock()
         rng.getPropertyValue.return_value = mixed
         rng.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
-        rng.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [_sheet_format()]
+        rng.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = sheet_formats or [_sheet_format()]
         return rng
 
     # Distinct SourcePositions must NOT collapse into the first group's container.
@@ -527,3 +527,9 @@ def test_read_conditional_format_checks_source_position():
     # Cloned split IDs from Undo share one SourcePosition and DO recover the rules.
     split_clone = _container([_entry(0, 0)], "A4:A6 clone")
     assert _read_conditional_format(_range_with_groups(mixed, [_group(based_a1), _group(split_clone)])) is based_a1
+
+    # Those same cell groups must NOT recover when the sheet-level formats differ,
+    # or when one of them is not a classic condition (1 = color scale).
+    for sheet_formats in ([_sheet_format(), _sheet_format("A1<2")], [_sheet_format(entry_type=1)]):
+        rng = _range_with_groups(mixed, [_group(based_a1), _group(split_clone)], sheet_formats)
+        assert _read_conditional_format(rng) is mixed

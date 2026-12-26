@@ -307,8 +307,8 @@ def _create_sheet_format(doc, sheet, range_name: str, entry_type: int):
 @with_native_doc("calc")
 def test_conditional_formatting_clear_removes_color_scale_and_data_bar_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
-    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR.
-    for range_name, entry_type in (("G1:G4", 1), ("H1:H4", 2)):
+    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR, 3 = ICONSET.
+    for range_name, entry_type in (("G1:G4", 1), ("H1:H4", 2), ("I1:I4", 3)):
         _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": [range_name]})
         _create_sheet_format(doc, sheet, range_name, entry_type)
         before_touching = _touching_sheet_formats(sheet, range_name)
@@ -321,6 +321,23 @@ def test_conditional_formatting_clear_removes_color_scale_and_data_bar_uno(ctx, 
         doc.getUndoManager().undo()
         restored = _touching_sheet_formats(sheet, range_name)
         assert len(restored) == 1 and int(restored[0].getByIndex(0).getType()) == entry_type
+
+    # Clearing A1:A2 out of a rule on A1:A6 can leave a sheet-level entry that still
+    # covers A2, so clearing those rule-free cells again must add no undo step.
+    _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"]})
+    res_add = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    )
+    assert res_add.get("status") == "ok", res_add
+    res = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A2"]})
+    assert res.get("status") == "ok", res
+    before_titles = list(undo_titles(doc))
+    res = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A2"]})
+    assert res.get("status") == "ok", res
+    assert list(undo_titles(doc)) == before_titles
 
 
 @native_test
