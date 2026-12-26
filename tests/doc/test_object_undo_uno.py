@@ -557,7 +557,7 @@ def test_refused_data_range_adds_no_undo_step_uno(ctx, doc):
     _call(ctx, doc, "calc", "chart_upsert", {"chart_type": "column", "name": "Ch1", "data_range": "A1:B3"})
     doc.getUndoManager().clear()
     _refused(ctx, doc, "calc", "chart_upsert", {"name": "Ch1", "data_range": "Nope.A1:B3"})
-    assert not undo_titles(doc)
+    assert undo_titles(doc) == ()
 
 
 def _two_unnamed_boxes(ctx: Any, doc: Any) -> list[Any]:
