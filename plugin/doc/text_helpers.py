@@ -25,7 +25,7 @@ import logging
 import os
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar, cast
 
 if TYPE_CHECKING:
     import re
@@ -44,7 +44,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.thread_guard import main_thread_only
-from plugin.framework.uno_context import enum_has_more, lo_version_below, supports_service, uno_same
+from plugin.framework.uno_context import enum_has_more, lo_version_below, supports_service, uno_any, uno_same
 from plugin.framework import url_utils as _url_utils
 
 log = logging.getLogger(__name__)
@@ -766,6 +766,70 @@ def set_paragraph_background(para: Any, color: int) -> None:
     else:
         para.setPropertyValue("FillColor", color)
         para.setPropertyValue("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", "SOLID"))
+
+
+# An indent measured in characters, as East Asian Word files have, reads as None under its plain name,
+# which cannot be written back. The unit name carries the number with its unit.
+UNIT_PARA_PROPERTIES = {
+    "ParaLeftMargin": "ParaLeftMarginUnit",
+    "ParaRightMargin": "ParaRightMarginUnit",
+    "ParaFirstLineIndent": "ParaFirstLineIndentUnit",
+}
+
+_TYPED_SEQUENCE_PROPS = {
+    "ParaTabStops": "[]com.sun.star.style.TabStop",
+    "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+    "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
+}
+
+
+def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
+    """Write *props* onto *target* in one ``setPropertyValues`` call.
+
+    The call is one ``SwUnoCursorHelper::SetPropertyValues`` (``unoobj.cxx``) that
+    applies the values in mapping order to one item set. So ``PageDescName`` before
+    ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
+    and none of the batch is set.
+
+    Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
+    for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``, and
+    ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``) are wrapped with
+    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the nested
+    ``uno.Any`` typed before LibreOffice 26.8.
+    """
+    if not props:
+        return
+    values = tuple(
+        uno_any(_TYPED_SEQUENCE_PROPS[n], v) if n in _TYPED_SEQUENCE_PROPS else v
+        for n, v in props.items()
+    )
+    uno.invoke(target, "setPropertyValues", cast("Any", (tuple(props), values)))
+
+
+def direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
+    """Direct values of *names* on *para*; a solid fill is stored once under ``ParaBackColor``.
+
+    Every name must exist on *para*: ``getPropertyStates`` rejects the whole batch otherwise.
+    """
+    names = tuple(names)
+    direct = tuple(n for n, st in zip(names, para.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
+    kept = dict(zip(direct, para.getPropertyValues(direct))) if direct else {}
+    # A direct solid fill lives in XATTR_FILL* (see set_paragraph_background) and is stored once
+    # under ParaBackColor; a style-inherited fill is not captured.
+    if "ParaBackColor" in kept and para.getPropertyValue("FillStyle").value == "SOLID":
+        kept["ParaBackColor"] = para.getPropertyValue("FillColor")
+    for name, unit_name in UNIT_PARA_PROPERTIES.items():
+        if name in kept and kept[name] is None:
+            del kept[name]
+            kept[unit_name] = para.getPropertyValue(unit_name)
+    return kept
+
+
+def paragraph_at(text_obj: Any, pos: Any) -> Any | None:
+    """Return the paragraph element containing ``pos.getStart()``, or ``None`` if unavailable."""
+    para_cur = text_obj.createTextCursorByRange(pos.getStart())
+    para_cur.gotoEndOfParagraph(True)
+    return next(iter_elements(para_cur.createEnumeration()), None)
 
 
 def writable_char_names(rng: Any) -> list[str] | None:

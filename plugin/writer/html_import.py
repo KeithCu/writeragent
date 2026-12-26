@@ -38,6 +38,7 @@ import re
 import uuid
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, final
 
+from com.sun.star.style.BreakType import PAGE_BOTH
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
@@ -48,6 +49,7 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     cell_paragraphs,
     clear_direct_numbering,
+    direct_para_values,
     enumerable_range,
     go_left,
     go_right,
@@ -56,8 +58,10 @@ from plugin.doc.text_helpers import (
     iter_elements,
     language_at_start,
     normalize_linebreaks as _normalize,
+    paragraph_at,
     reset_direct_char_formatting,
     reset_properties_to_default,
+    set_para_props,
     set_paragraph_background,
     writable_char_names,
 )
@@ -78,9 +82,7 @@ from .host_para_props import (
     ABSORB_PARA_PROPERTIES,
     HOST_PARA_PROPERTIES,
     STAMPED_STYLE_PROPS,
-    direct_para_values,
     reset_para_props_preserving_siblings,
-    set_para_props,
     supported_para_names,
 )
 from .bookmark_restore import (
@@ -226,11 +228,10 @@ def _parked_cursor(cursor: Any) -> Any:
 
 
 _LINK_TAG_RE = re.compile(r"<(/?)a(?=[\s/>])([^>]*)>", re.IGNORECASE)
-_LINK_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 
 
 def _strip_link_anchor_attrs(open_tag: str) -> str:
-    return _LINK_ATTR_RE.sub(
+    return html_import_prep.TAG_ATTR_RE.sub(
         lambda attr: "" if attr.group(1).lower() in ("id", "name") else attr.group(0),
         open_tag,
     )
@@ -286,8 +287,10 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     """
-    html_fragment = html_import_prep.strip_export_list_labels(
-        _split_nested_links(escape_prose_angle_brackets(html_fragment))
+    html_fragment = html_import_prep.normalize_css_page_breaks(
+        html_import_prep.strip_export_list_labels(
+            _split_nested_links(escape_prose_angle_brackets(html_fragment))
+        )
     )
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
     tail = _parked_cursor(cursor) if advance else None
@@ -810,13 +813,6 @@ def _paragraph_starts(text_obj: Any, start: Any, end: Any | None) -> Iterator[An
             break
 
 
-def paragraph_at(text_obj: Any, pos: Any) -> Any | None:
-    """Return the paragraph element containing ``pos.getStart()``, or ``None`` if unavailable."""
-    para_cur = text_obj.createTextCursorByRange(pos.getStart())
-    para_cur.gotoEndOfParagraph(True)
-    return next(iter_elements(para_cur.createEnumeration()), None)
-
-
 def _clear_one_html_paragraph_space(
     fam: Any, element_names: frozenset[str], para: Any
 ) -> None:
@@ -1285,47 +1281,86 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
 
 
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
-_LEADING_LIST_RE = re.compile(
+_LEADING_WRAPPERS = (
     r"(?:\s|<!--(?:(?!-->)[\s\S])*-->"
     r"|</?(?:div|section|article|main|aside|nav|header|footer|blockquote|center|figure|form|address|span|font|a|b|i|u|em|strong)\b[^>]*>)*"
-    r"<(?:ul|ol|menu|li)(?=[\s/>])",
-    re.IGNORECASE,
 )
+_LEADING_LIST_RE = re.compile(_LEADING_WRAPPERS + r"<(?:ul|ol|menu|li)(?=[\s/>])", re.IGNORECASE)
+_LEADING_UNGUARDED_RE = re.compile(_LEADING_WRAPPERS + r"<(?:table|hr)(?=[\s/>])", re.IGNORECASE)
 _LIST_ITEM_TAG_RE = re.compile(r"<li(?=[\s/>])", re.IGNORECASE)
 
 
-def _inject_leading_list_guard(html: str, marker: str) -> str | None:
-    """Prepend a sacrificial ``<p>marker</p>`` when *html*'s body opens with a list containing ``<li>``.
+def _inject_leading_block_guard(
+    html: str,
+    marker: str,
+    *,
+    guard_first_block: bool = False,
+    keep_list: bool = False,
+) -> str | None:
+    """Prepend a sacrificial ``<p>marker</p>`` when *html*'s first block carries paragraph attributes.
 
     ``SwHTMLParser::Continue`` (``sw/source/filter/html/swhtml.cxx:766-807``) joins the empty
-    split node ``m_pSttNdIdx`` onto the first imported paragraph via ``SwTextNode::JoinNext``.
-    When that split node holds any direct attribute differing from its style,
-    ``SwTextNode::CutImpl`` (``sw/source/core/txtnode/ndtxt.cxx:2629-2696``) copies only
-    character attributes and drops ``RES_PARATR_NUMRULE`` (and the rest of the list item's
-    paragraph attributes). Putting a non-empty paragraph ahead of the list forces
-    ``SwHTMLParser::NewNumberBulletListItem`` (``sw/source/filter/html/htmlnumreader.cxx:464-465``)
-    to open a fresh node for the first ``<li>`` instead of reusing the joined node, while
-    leaving target attributes intact so intended inheritance (such as ``target="end"`` font
-    continuation) still reaches the list items and ``before``/``beginning`` anchors stay untouched.
+    split node ``m_pSttNdIdx`` onto the first imported paragraph via ``SwTextNode::JoinNext``
+    after switching ``m_pSttNdIdx``'s style via ``ChgFormatColl``. When that split node holds
+    any direct attribute differing from its style — either inherited from a formatted target
+    paragraph or written by ``SwTextNode::ChgTextCollUpdateNum`` (``ndtxt.cxx:1688``,
+    ``SetAttrListLevel``) for a heading style — ``SwTextNode::CutImpl``
+    (``sw/source/core/txtnode/ndtxt.cxx:2629-2696``) copies only character attributes and drops
+    all paragraph attributes of the first imported block (margins, indent, line height, borders,
+    page breaks, and list numbering). Putting a non-empty paragraph ahead of the block forces
+    StarWriter to open a fresh node for the real first block instead of reusing the joined node,
+    while leaving target attributes intact so intended inheritance (such as ``target="end"``
+    font continuation) still reaches the imported blocks and ``before``/``beginning`` anchors
+    stay untouched.
+
+    Guards a leading list containing ``<li>`` unless *keep_list* is True, or a non-list leading
+    block when *guard_first_block* is True (decided once by ``extract_block_lo_styles``) unless
+    the body opens with ``<table>`` or ``<hr>`` (tables never join across ``CanJoinNext`` and
+    ``<hr>`` makes an empty paragraph that ``sw_GetJoinFlags`` would not keep).
     """
     body = _BODY_OPEN_RE.search(html)
     pos = body.end() if body is not None else 0
-    if _LEADING_LIST_RE.match(html, pos) is None or _LIST_ITEM_TAG_RE.search(html, pos) is None:
+    if _LEADING_LIST_RE.match(html, pos) is not None:
+        if keep_list or _LIST_ITEM_TAG_RE.search(html, pos) is None:
+            return None
+        return f"{html[:pos]}<p>{marker}</p>{html[pos:]}"
+    if not guard_first_block or _LEADING_UNGUARDED_RE.match(html, pos) is not None:
         return None
     return f"{html[:pos]}<p>{marker}</p>{html[pos:]}"
 
 
-def _drop_leading_list_guard(
-    text_obj: Any, start_anchor: Any, cursor: Any, tail: Any, marker: str
+def _drop_leading_block_guard(
+    text_obj: Any,
+    start_anchor: Any,
+    cursor: Any,
+    tail: Any,
+    marker: str,
+    *,
+    keep_list: bool = False,
 ) -> None:
-    """Delete the sacrificial leading paragraph added by ``_inject_leading_list_guard``."""
+    """Delete the sacrificial leading paragraph added by ``_inject_leading_block_guard``.
+
+    Deleting from offset 0 of the guard to offset 0 of the first imported block keeps that
+    block's node and paragraph attributes, but ``sw_JoinText``
+    (``sw/source/core/doc/docedt.cxx:385-410``) resets ``RES_BREAK`` and ``RES_PAGEDESC`` on
+    the kept node and copies the guard's instead. Any direct break or page style the first
+    block imported is therefore saved first and written back afterward so both an existing
+    break on the target paragraph (when the first block asked for none) and a break asked for
+    by the first block survive; differing page breaks on the guard and the first block
+    combine into ``PAGE_BOTH`` (so neither an existing break nor a requested break on the
+    other side is lost). When *keep_list* is True (for example replacing a list item
+    with ``<p>`` under ``keep_layout``), direct list numbering that landed on the guard is
+    restored onto the first block if that block has no numbering of its own.
+    """
     first = insert_start_from_anchor(text_obj, start_anchor, cursor)
     guard = text_obj.createTextCursorByRange(first.getStart())
     guard.gotoStartOfParagraph(False)
     guard.gotoEndOfParagraph(True)
     if guard.getString() != marker:
-        raise ToolExecutionError("HTML import could not find the temporary leading list paragraph to remove.")
+        raise ToolExecutionError("HTML import could not find the temporary leading block paragraph to remove.")
     brk = text_obj.createTextCursorByRange(guard.getEnd())
+    first_break: dict[str, Any] = {}
+    guard_num: dict[str, Any] = {}
     if (
         brk.goRight(1, True)
         and brk.getString() in PARAGRAPH_BREAKS
@@ -1333,11 +1368,28 @@ def _drop_leading_list_guard(
         # into the user's following paragraph.
         and text_obj.compareRegionStarts(brk.getEnd(), tail.getStart()) == 1
     ):
-        # Deleting from offset 0 of the guard to offset 0 of the first list item keeps the
-        # list item's node and numbering while moving any BreakType/PageDescName onto it
-        # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
+        first_para = paragraph_at(text_obj, brk.getEnd())
+        if first_para is not None:
+            raw_break = direct_para_values(first_para, ("BreakType", "PageDescName"))
+            bt = raw_break.get("BreakType")
+            if bt is not None and bt.value != "NONE":
+                first_break["BreakType"] = bt
+            pd = raw_break.get("PageDescName")
+            if isinstance(pd, str) and pd:
+                first_break["PageDescName"] = pd
+            if keep_list and not first_para.getPropertyValue("NumberingStyleName"):
+                guard_num = numbering_format(guard)
         guard.gotoRange(brk.getEnd(), True)
     guard.setString("")
+    bt = first_break.get("BreakType")
+    if bt is not None:
+        old_bt = guard.getPropertyValue("BreakType").value
+        if {bt.value, old_bt} <= {"PAGE_BEFORE", "PAGE_AFTER", "PAGE_BOTH"} and bt.value != old_bt:
+            first_break["BreakType"] = PAGE_BOTH
+    if first_break:
+        set_para_props(guard, first_break)
+    if guard_num.get("NumberingStyleName"):
+        restore_numbering(guard, guard_num)
 
 
 def import_at_unstyled_target(
@@ -1348,13 +1400,19 @@ def import_at_unstyled_target(
     start_anchor: Any,
     *,
     post_walk: bool,
-    guard_leading_list: bool = False,
+    guard_leading_block: bool = False,
+    guard_first_block: bool = False,
+    keep_list: bool = False,
 ) -> tuple[str | None, dict[str, Any], Any | None]:
     """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
 
-    When *guard_leading_list* is True and *cursor* sits at paragraph start, a leading list is
-    imported behind a temporary paragraph that is removed right afterward so direct attributes
-    on the target paragraph cannot strip the first item's numbering.
+    When *guard_leading_block* is True and *cursor* sits at paragraph start, a guardable first
+    block is imported behind a temporary paragraph that is removed right afterward so direct
+    attributes on the target paragraph (or outline list-level updates on headings) cannot strip
+    the first block's paragraph attributes. *guard_first_block* enables the guard for a non-list
+    first block with inline paragraph CSS. *keep_list* means the cursor sits in a list the
+    content should stay in: leading lists skip the guard, while a guarded non-list first block
+    takes back the guard's direct list numbering.
 
     Returns ``(stamp_source, stamped, imported_end)``: what ``clear_stamped_style_attrs`` still has to
     clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
@@ -1367,9 +1425,11 @@ def import_at_unstyled_target(
         else (None, _root_style_stamp(model, cursor))
     )
     guard_marker: str | None = None
-    if guard_leading_list and cursor.isStartOfParagraph():
-        candidate = f"[[WA-LIST:{uuid.uuid4().hex[:8]}]]"
-        guarded = _inject_leading_list_guard(html, candidate)
+    if guard_leading_block and cursor.isStartOfParagraph():
+        candidate = f"[[WA-BLOCK:{uuid.uuid4().hex[:8]}]]"
+        guarded = _inject_leading_block_guard(
+            html, candidate, guard_first_block=guard_first_block, keep_list=keep_list
+        )
         if guarded is not None:
             html = guarded
             guard_marker = candidate
@@ -1382,7 +1442,14 @@ def import_at_unstyled_target(
             _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
         raise
     if guard_marker is not None:
-        _drop_leading_list_guard(text_obj, start_anchor, cursor, imported_end or cursor, guard_marker)
+        _drop_leading_block_guard(
+            text_obj,
+            start_anchor,
+            cursor,
+            imported_end or cursor,
+            guard_marker,
+            keep_list=keep_list,
+        )
     if unstyled is not None:
         _restore_unstyled_target(
             model,
@@ -1453,12 +1520,16 @@ def insert_mixed_or_plain_html(
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
     # content, so anchor one character to the left and step back right after the import.
     start_anchor = insert_start_anchor(text_obj, cursor)
-    # Guard leading lists when not recording unless cursor is already in a list with exit_list
-    # False (same-kind list replace under keep_layout, or a caret in an empty list item via
-    # html_block_replace.insert_into_empty_paragraph).
-    guard_leading_list = (
-        not record_changes.is_recording_changes(model)
-        and (exit_list or not cursor_in_list(cursor))
+    # Guard the first imported block when not recording so direct attributes on the target
+    # paragraph (or outline list-level writes on headings) cannot drop its layout. When
+    # keep_list is True (cursor in a list with exit_list False: same-kind list replace under
+    # keep_layout, or a caret in an empty list item via html_block_replace.insert_into_empty_paragraph),
+    # leading lists skip the guard while a guarded non-list first block restores the guard's
+    # direct list numbering.
+    keep_list = cursor_in_list(cursor) and not exit_list
+    guard_leading_block = not record_changes.is_recording_changes(model)
+    guard_first_block = bool(
+        extracted.records and extracted.records[0].filled and extracted.records[0].inline_para_props
     )
     stamp_source, stamped, imported_end = import_at_unstyled_target(
         model,
@@ -1467,7 +1538,9 @@ def insert_mixed_or_plain_html(
         ensure_html_linebreaks(clean),
         start_anchor,
         post_walk=styled or exit_list,
-        guard_leading_list=guard_leading_list,
+        guard_leading_block=guard_leading_block,
+        guard_first_block=guard_first_block,
+        keep_list=keep_list,
     )
 
     tables_after = table_count(model) if tables_before is not None else None
