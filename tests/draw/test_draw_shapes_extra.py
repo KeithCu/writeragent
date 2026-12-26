@@ -81,7 +81,7 @@ def test_create_diagram_reuses_upsert():
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn:
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn, patch("plugin.draw.shapes._sync_writer_connector"):
             mock_upsert.side_effect = [
                 {"status": "ok", "index": 0},
                 {"status": "ok", "index": 1},
@@ -135,7 +135,7 @@ def test_create_diagram_numeric_ids_pass_connection_check():
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn:
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn, patch("plugin.draw.shapes._sync_writer_connector"):
             mock_upsert.side_effect = [
                 {"status": "ok", "index": 0},
                 {"status": "ok", "index": 1},
@@ -199,7 +199,7 @@ def test_create_diagram_null_arrowhead_is_omitted():
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
         bridge_cls.return_value.get_pages.return_value.getByIndex.return_value = page
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn:
+        with patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert, patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn, patch("plugin.draw.shapes._sync_writer_connector"):
             mock_upsert.side_effect = [
                 {"status": "ok", "index": 0},
                 {"status": "ok", "index": 1},
@@ -425,6 +425,7 @@ def test_create_diagram_writer_invalidates_once_after_unlock():
         patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
         patch("plugin.draw.shapes.WriterCompoundUndo"),
         patch("plugin.draw.shapes._try_writer_invalidate_and_pump", side_effect=lambda _d: events.append("invalidate")),
+        patch("plugin.draw.shapes._sync_writer_connector"),
         patch("plugin.draw.shapes._execute_upsert_shape") as mock_upsert,
         patch("plugin.draw.shapes._execute_connect_shapes") as mock_conn,
     ):

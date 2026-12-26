@@ -2950,7 +2950,7 @@ def test_resync_writer_connectors_for_only_syncs_attached_connectors():
         _resync_writer_connectors_for(doc, page, [moved])
 
     mock_flush.assert_called_once_with(doc)
-    mock_sync.assert_called_once_with(doc, attached_conn, flush=False, clamp=True)
+    mock_sync.assert_called_once_with(doc, attached_conn, flush=False, restyle=True)
 
 
 def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():

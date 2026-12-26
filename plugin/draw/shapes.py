@@ -242,6 +242,9 @@ def _try_writer_invalidate_and_pump(doc: Any) -> None:
 
 
 _CONNECTOR_SHAPE_TYPE = "com.sun.star.drawing.ConnectorShape"
+# How far, in 1/100 mm, a route may stray sideways and still count as straight up and down:
+# shape centres that round to different twips leave a jog of a few units.
+_UPRIGHT_SLACK = 10
 
 
 def _flush_writer_layout(doc: Any) -> None:
@@ -294,11 +297,21 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
                     _("Edit shape"),
                     [(conn, (prop,))],
                     partial(conn.setPropertyValue, prop, limit_twips),
-                    after_write=partial(_sync_writer_connector, doc, conn, clamp=False),
+                    after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
                 )
 
 
-def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bool = True) -> None:
+def _runs_upright(conn: Any) -> bool:
+    """True when the connector's routed track is one straight line up or down."""
+    poly = conn.getPropertyValue("PolyPolygonBezier")
+    if poly is None or not poly.Coordinates:
+        return False
+    xs = [p.X for p in poly.Coordinates[0]]
+    ys = [p.Y for p in poly.Coordinates[0]]
+    return max(xs) - min(xs) <= _UPRIGHT_SLACK < max(ys) - min(ys)
+
+
+def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: bool = True) -> None:
     """Sync a Writer ``ConnectorShape``'s logic rect and frame-format position to its routed track.
 
     ``SdrEdgeObj::ImpRecalcEdgeTrack`` (``svx/source/svdraw/svdoedge.cxx:574``)
@@ -330,11 +343,21 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bo
         )
         _try_writer_at_page_shape_finalize(conn, max(1, page_no) - 1, _ORIGIN_RELATION["page"])
 
-    if clamp and start_shape is not None and end_shape is not None:
+    if restyle and start_shape is not None and end_shape is not None:
         _clamp_writer_connector_node_dist(doc, conn, start_shape, end_shape)
 
     # Force ImpRecalcEdgeTrack before reading the routed track and FrameRect.
     conn.getPropertyValue("BoundRect")
+    line = _drawing_enum("ConnectorType", "LINE")
+    if restyle and conn.getPropertyValue("EdgeKind") != line and _runs_upright(conn):
+        edit_with_property_undo(
+            doc,
+            _("Edit shape"),
+            [(conn, ("EdgeKind",))],
+            partial(conn.setPropertyValue, "EdgeKind", line),
+            after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
+        )
+        conn.getPropertyValue("BoundRect")
     poly = conn.getPropertyValue("PolyPolygonBezier")
     if poly is not None and poly.Coordinates:
         conn.setPropertyValue("PolyPolygonBezier", poly)
@@ -365,7 +388,7 @@ def _edit_moves_shape(kwargs: dict[str, Any]) -> bool:
     return any(kwargs.get(key) is not None for key in ("x", "y", "width", "height", "points", "rotation_angle"))
 
 
-def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, clamp: bool = True) -> None:
+def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, restyle: bool = True) -> None:
     """Re-sync any Writer connectors on *page* attached to one of *moved_shapes* or a shape inside a moved group."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
         return
@@ -389,7 +412,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
     _flush_writer_layout(doc)
     for conn in connectors:
         try:
-            _sync_writer_connector(doc, conn, flush=False, clamp=clamp)
+            _sync_writer_connector(doc, conn, flush=False, restyle=restyle)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -1621,7 +1644,7 @@ def _record_shape_edit_undo(
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
         if geo_pairs:
-            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], clamp=False)
+            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
     add_undo_action(
         um,
@@ -2235,7 +2258,7 @@ class GroupShapes(_AnyDocumentShapeTool):
         if um is not None:
             # Writer's own Undo of a group can leave a connector on a member mis-routed. Undo runs
             # a step's entries last first, so this one is added before the group to run after it.
-            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes, clamp=False)
+            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes, restyle=False)
             add_undo_action(um, _("WriterAgent: Group shapes"), resync_members, lambda: None)
 
         # page.group is the first page mutation; failure propagates to execute_safe.
@@ -2265,7 +2288,7 @@ class GroupShapes(_AnyDocumentShapeTool):
 
         if um is not None:
             # Writer's own Redo of a group leaves a connector on a member mis-routed too.
-            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group], clamp=False))
+            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group], restyle=False))
 
         grouped = group.getCount()
         if grouped < len(resolved_shapes):
@@ -2338,7 +2361,7 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
         resync = partial(_resync_writer_connectors_for, ctx.doc, page, shapes)
-        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, clamp=False))
+        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, restyle=False))
         resync()
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
