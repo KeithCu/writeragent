@@ -49,6 +49,10 @@ class Call(Generic[SnapT, AllowT]):
     When *allowed* masks out an entire snapshot record (such as a named range,
     pivot table, comment, or slide transition), *landed* must check that
     record's remaining fields because ``neighbours`` ignores the masked entry.
+    *history_steps* marks a ``document_undo`` (negative) or ``document_redo``
+    (positive) call, which must give back the state that many edits away.
+    *partial* goes with *expect_refused* for a tool that refuses but keeps its
+    earlier work: the call is then judged like an edit.
     """
 
     args: dict[str, Any]
@@ -58,6 +62,8 @@ class Call(Generic[SnapT, AllowT]):
     expect_code: str = ""
     expect_undo: bool = True
     skip_save_formats: frozenset[str] = frozenset()
+    history_steps: int = 0
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,6 +251,9 @@ def check_edits(
     titles_before = undo_titles(um)
     undo_actions: list[str] = []
     undo_broken = False
+    # Document states by undo depth, and the states Redo can bring back (the next one last).
+    undo_states: list[SnapT] = [current]
+    redo_states: list[SnapT] = []
     last_edit_action = ""
     skip_formats: set[str] = set()
 
@@ -275,7 +284,8 @@ def check_edits(
         after = app.snapshot(doc)
         titles_after = undo_titles(um)
 
-        if result.get("status") == "error":
+        partial_refusal = result.get("status") == "error" and call.partial
+        if result.get("status") == "error" and not partial_refusal:
             problems: list[str] = []
             code = result.get("code")
             msg = result.get("message") or result.get("error")
@@ -299,7 +309,38 @@ def check_edits(
             titles_before = titles_after
             continue
 
-        if result.get("status") != "ok":
+        if call.history_steps:
+            undoing = call.history_steps < 0
+            steps = abs(call.history_steps)
+            source, target = (undo_states, redo_states) if undoing else (redo_states, undo_states)
+            # The first undo state is the document before any edit, which no Undo leaves.
+            if steps > len(source) - (1 if undoing else 0):
+                failures.append(Failure("undo", action.name, f"{steps} step(s) asked, fewer were recorded"))
+                undo_broken = True
+            else:
+                for _step in range(steps):
+                    target.append(source.pop())
+                    if undoing:
+                        undo_actions.pop()
+                    else:
+                        undo_actions.append(action.name)
+                state_diffs = app.differences(undo_states[-1], after, app.undo_allowed)
+                if state_diffs:
+                    failures.append(Failure("undo", action.name, "\n".join(state_diffs[:20])))
+                    undo_broken = True
+            if result.get("status") != "ok" or not call.landed(before, after):
+                failures.append(Failure("landed", action.name, f"edit did not land for args={call.args!r}: {result}"))
+            history.append(after)
+            last_edit_action = action.name
+            current = after
+            titles_before = titles_after
+            continue
+
+        if partial_refusal:
+            code = result.get("code")
+            if not call.expect_refused or not code or code == "TOOL_EXECUTION_ERROR":
+                failures.append(Failure("refused", action.name, f"unexpected refusal (code={code!r}): {result}"))
+        if result.get("status") != "ok" and not partial_refusal:
             failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
         else:
             try:
@@ -324,6 +365,7 @@ def check_edits(
 
         if app.undo_cleared(result):
             undo_base = after
+            undo_states, redo_states = [after], []
             undo_actions = []
             undo_broken = False
         elif not call.expect_undo:
@@ -356,6 +398,8 @@ def check_edits(
                 undo_broken = True
             else:
                 undo_actions.append(action.name)
+                undo_states.append(after)
+                redo_states = []
 
         current = after
         titles_before = titles_after

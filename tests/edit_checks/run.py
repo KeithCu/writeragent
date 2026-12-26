@@ -66,6 +66,7 @@ from tests.edit_checks.core import (  # noqa: E402
 )
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
+from tests.edit_checks.object_actions import OBJECT_TARGETS  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.saved_files import LIBRARY_PYTHON_ENV  # noqa: E402
 from tests.edit_checks.shrink import DEFAULT_TRIES, shrink  # noqa: E402
@@ -93,7 +94,8 @@ from tests.testing_utils import forget_office_documents, libreoffice_version  # 
 _T = TypeVar("_T")
 
 TARGETS: dict[str, AppTarget[Any, Any]] = {
-    target.name: target for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET)
+    target.name: target
+    for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
 }
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions

@@ -629,7 +629,7 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
         pos, size = shape.getPosition(), shape.getSize()
         shapes.append({
             "type": shape_type,
-            "name": str(shape.getPropertyValue("Name")),
+            "name": str(shape.getName()),
             "place": (int(pos.X), int(pos.Y)),
             "size": (int(size.Width), int(size.Height)),
             "anchor": _shape_anchor(shape),

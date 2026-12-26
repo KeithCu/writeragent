@@ -432,10 +432,11 @@ def test_group_failures_picks_shortest_replay_and_summary_cli(
 
 
 def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
-    assert set(TARGETS) == {"writer", "calc", "impress", "draw"}
+    apps = ("writer", "calc", "impress", "draw")
+    assert set(TARGETS) == {*apps, *(f"{app}-objects" for app in apps)}
     for name, target in TARGETS.items():
         assert target.name == name
-        assert target.app.doc_type == name
+        assert target.app.doc_type == name.removesuffix("-objects")
         assert target.actions
         assert callable(target.open_doc)
 

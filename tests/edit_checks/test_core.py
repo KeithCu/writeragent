@@ -638,3 +638,67 @@ def test_check_edits_keeps_the_other_calls_when_one_edit_is_taken_out() -> None:
     assert drawn == [full[0], full[2], full[3]]
     # The same action draws differently the second time it comes up.
     assert full[0] != full[3]
+
+
+def test_check_edits_history_steps_walk_the_undo_states() -> None:
+    doc = _FakeDoc(["a", "b"])
+    redo: list[tuple[str, list[str]]] = []
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "undo":
+            redo.append((d.um.getAllUndoActionTitles()[0], list(d.lines)))
+            d.um.undo()
+        elif name == "redo":
+            title, lines = redo.pop()
+            d.um.push(title, d.lines)
+            d.lines = lines
+        elif name == "bad_undo":
+            # Takes the step off the stack but leaves the document as it was.
+            d.um._stack.pop()
+        else:
+            d.um.push("edit", d.lines)
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    def history(name: str, steps: int) -> Action[list[str], int]:
+        return Action(
+            name=name,
+            tool=name,
+            area="history",
+            make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, _a: True, history_steps=steps),
+        )
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        chain = [_edit_line_action(0, "A"), _edit_line_action(1, "B"), history("undo", -1), history("redo", 1)]
+        assert check_edits(None, doc, _make_fake_app(), chain, check_save=False) == []
+
+        wrong = check_edits(
+            None,
+            _FakeDoc(["a", "b"]),
+            _make_fake_app(),
+            [_edit_line_action(0, "A"), history("bad_undo", -1)],
+            check_save=False,
+        )
+    assert [(f.check, f.action) for f in wrong] == [("undo", "bad_undo")]
+
+
+def test_check_edits_partial_refusal_checks_what_landed() -> None:
+    def fails_after_first(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.um.push("partial", d.lines)
+        d.lines[0] = "A"
+        return {"status": "error", "code": "ITEM_FAILED", "message": "second item failed"}
+
+    action: Action[list[str], int] = Action(
+        name="batch",
+        tool="batch",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            expect_refused=True,
+            partial=True,
+        ),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fails_after_first):
+        assert check_edits(None, _FakeDoc(["a", "b"]), _make_fake_app(), [action], check_save=False) == []
