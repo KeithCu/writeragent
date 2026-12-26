@@ -2937,3 +2937,30 @@ def test_resync_writer_connectors_for_only_syncs_attached_connectors():
 
     mock_flush.assert_called_once_with(doc)
     mock_sync.assert_called_once_with(doc, attached_conn, flush=False)
+
+
+def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():
+    frame = MagicMock()
+    frame.Name = "Frame1"
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextFrame"
+    frame.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = frame
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Frame1", width=5000)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_FRAME_OBJECT"
+    assert "frame_set_properties" in res["message"]
+    frame.getPosition.assert_not_called()

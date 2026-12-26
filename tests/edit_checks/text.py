@@ -15,7 +15,6 @@ from tests.edit_checks.writer_helpers import (
     all_table_cell_texts,
     body_unchanged_except,
     comparable_block,
-    comparable_body,
     edited_cell_els,
     expected_formatted_runs,
     expected_replaced_runs,
@@ -539,6 +538,9 @@ def _search_replaced(old: Any, new: Any, phrase: str, tok: str) -> bool:
         return old.keys() == new.keys() and all(_search_replaced(old[key], new[key], phrase, tok) for key in old)
     if isinstance(old, (list, tuple)):
         return len(old) == len(new) and all(_search_replaced(o, n, phrase, tok) for o, n in zip(old, new))
+    # Footnote and frame anchors store the note or caption as a plain string inside a run.
+    if isinstance(old, str) and phrase in old:
+        return new == old.replace(phrase, tok, 1)
     return old == new
 
 
@@ -562,7 +564,12 @@ def _make_part_search(
         tok = token(rng, stem)
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            return _search_replaced(before["parts"][part], after["parts"][part], phrase, tok)
+            if not _search_replaced(before["parts"][part], after["parts"][part], phrase, tok):
+                return False
+            # Footnote and frame searches also rewrite the body paragraph that holds the anchor.
+            if replaced:
+                return _search_replaced(before["body"], after["body"], phrase, tok)
+            return True
 
         return Call(
             args={"target": "search", "old_content": phrase, "content": tok},
@@ -644,10 +651,8 @@ def _norm_formula(text: str) -> str:
 
 
 def _formula_insert_landed(before: WriterSnap, after: WriterSnap, expected: str) -> bool:
-    """True when the body gained one last block and exactly one formula whose source is *expected*."""
-    if len(after["body"]) != len(before["body"]) + 1:
-        return False
-    if comparable_body(before) != comparable_body(after)[:-1]:
+    """True when the body gained one empty last block and exactly one formula whose source is *expected*."""
+    if not inserted_blocks_at(before, after, len(before["body"]), [""]):
         return False
     before_f = before["parts"]["formulas"]
     after_f = after["parts"]["formulas"]

@@ -842,7 +842,7 @@ def _collect_formulas(doc: Any) -> tuple[str, ...]:
     """Record ``Formula`` source from embedded objects that support FormulaProperties.
 
     ``getEmbeddedObject()`` can be ``None`` for an object whose model is not loaded
-    (``offapi/com/sun/star/formula/FormulaProperties.idl``).
+    (``sw/source/core/unocore/unoframe.cxx:3456-3460``).
     """
     found: list[str] = []
     embeds = doc.getEmbeddedObjects()

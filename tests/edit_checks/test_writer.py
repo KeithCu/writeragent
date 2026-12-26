@@ -51,6 +51,32 @@ def test_save_ignores_stale_formula_shown_value_when_a_neighbour_cell_changes() 
     assert writer_save_differences([before, after], before, saved_lost_edit) != []
 
 
+def test_save_reports_lost_formula_cell_look() -> None:
+    """Save comparison still sees a formula cell that lost colour or bold in the saved copy."""
+    before = sample_writer_snapshot()
+    table = next(block for block in before["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (("CharColor", 0x1F4E79), ("CharWeight", 150.0)), para["text"])]
+        table["cells"][idx] = (cname, props, [para])
+        break
+    after = copy.deepcopy(before)
+    saved_kept = copy.deepcopy(after)
+    assert writer_save_differences([before, after], before, saved_kept) == []
+    saved_lost = copy.deepcopy(after)
+    saved_table = next(block for block in saved_lost["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(saved_table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (), para["text"])]
+        saved_table["cells"][idx] = (cname, props, [para])
+        break
+    assert writer_save_differences([before, after], before, saved_lost) != []
+
+
 def test_docx_frame_save_reports_changed_shape_text() -> None:
     """A .docx reload stores frame text on shapes; a changed shape text is a frames difference."""
     before = sample_writer_snapshot()

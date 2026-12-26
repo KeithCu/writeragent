@@ -328,11 +328,7 @@ def without_shown_value(els: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for el in els:
         if "cells" in el:
-            nested = dict(el)
-            nested["cells"] = [
-                (cname, cprops, without_shown_value(cell_els)) for cname, cprops, cell_els in el["cells"]
-            ]
-            out.append(nested)
+            out.append(el)
             continue
         looks: set[tuple[Any, ...]] = set()
         non_text: list[Any] = []

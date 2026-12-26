@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.core import Action, App, Call, CheckName, Failure, check_edits, undo_titles
+from tests.edit_checks.core import Action, App, Call, CheckName, Failure, check_edits, edit_rng, undo_titles
 
 GenericFaultName = Literal[
     "nothing_done",
@@ -448,7 +448,7 @@ def can_attempt_fault(
     seed: int = 0,
 ) -> bool:
     """Fast pure-Python pre-check for whether *fault* can be attempted on *action* given *view*."""
-    call = action.make(view, random.Random(seed))
+    call = action.make(view, edit_rng(seed, action.name))
     if call is None or call.expect_refused:
         return False
     if fault.name == "wrong_place":
@@ -477,7 +477,7 @@ def run_generic_fault(
     """
     before = app.snapshot(doc)
     view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
-    call = action.make(view, random.Random(seed))
+    call = action.make(view, edit_rng(seed, action.name))
     if call is None:
         return _inapplicable(app, action, fault, "action.make() returned None on this document")
     if call.expect_refused:

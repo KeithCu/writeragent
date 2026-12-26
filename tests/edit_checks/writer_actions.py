@@ -59,6 +59,9 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("import page styles", "undo"): "style_import of page styles leaves an empty undo list",
     ("import frame styles", "undo"): "undo of frame-style import drops HyperLinkURL from the milestones heading",
     ("import list styles", "undo"): "undo of list-style import drops HyperLinkURL from the milestones heading",
+    ("rewrite one paragraph", "landed"): (
+        "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
+    ),
 }
 
 

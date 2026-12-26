@@ -372,7 +372,11 @@ def test_conditional_style_rejects_missing_parent() -> None:
     call = ACTIONS_BY_NAME["create a conditional paragraph style"].make(before, random.Random(3))
     assert call is not None
     after = copy.deepcopy(before)
-    after["parts"]["styles"]["ParagraphStyles"][call.args["style"]] = {"CharWeight": 150.0, "parent": ""}
+    after["parts"]["styles"]["ParagraphStyles"][call.args["style"]] = {
+        "CharWeight": 150.0,
+        "parent": "",
+        "conditions": (("Table", "Text body"),),
+    }
     assert call.landed(before, after) is False
 
 
@@ -397,9 +401,16 @@ def test_character_style_covers_only_the_word() -> None:
     assert call.landed(before, extra) is False
 
 
-def _recolor_all(snap: dict, color: int) -> dict:
-    after = _recolor_snapshot_text(snap, color, keep_theme=False)
-    return after
+def test_character_style_skips_an_already_styled_word() -> None:
+    before = sample_writer_snapshot()
+    first = ACTIONS_BY_NAME["apply a character style"].make(before, random.Random(3))
+    assert first is not None
+    word = first.args["old_content"]
+    idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and word in block["text"])
+    before["parts"]["char_styles"] = ((before["body"][idx]["text"], word, "Strong Emphasis"),)
+    second = ACTIONS_BY_NAME["apply a character style"].make(before, random.Random(3))
+    assert second is not None
+    assert second.args["old_content"] != word
 
 
 def test_recolor_accepts_merged_runs() -> None:
@@ -412,7 +423,7 @@ def test_recolor_accepts_merged_runs() -> None:
     call = ACTIONS_BY_NAME["format character properties on the whole document"].make(before, random.Random(3))
     assert call is not None
     color = int(call.args["properties"]["CharColor"][1:], 16)
-    after = _recolor_all(before, color)
+    after = _recolor_snapshot_text(before, color, keep_theme=False)
     target = next(block for block in after["body"] if "cells" not in block and "crimson" in block["text"])
     target["runs"] = [("text", (("CharColor", color), ("CharWeight", 150.0)), target["text"])]
     assert call.landed(before, after) is True
@@ -458,6 +469,15 @@ def test_style_size_update_and_overwrite_import_keep_title_look() -> None:
     lost_bold = copy.deepcopy(imported)
     lost_bold["body"][0]["runs"] = [("text", (("CharColor", 0x00AA00),), lost_bold["body"][0]["text"])]
     assert overwrite.landed(before, lost_bold) is False
+    kept_theme = copy.deepcopy(imported)
+    kept_theme["body"][0]["runs"] = [
+        (
+            "text",
+            (("CharColor", 0x00AA00), ("CharColorTheme", title_look["CharColorTheme"]), ("CharWeight", 150.0)),
+            kept_theme["body"][0]["text"],
+        )
+    ]
+    assert overwrite.landed(before, kept_theme) is False
     recentred = copy.deepcopy(imported)
     recentred["body"][1]["ParaAdjust"] = 3
     assert overwrite.landed(before, recentred) is False

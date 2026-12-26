@@ -318,10 +318,12 @@ def _prep_selection_word(view: WriterSnap, rng: random.Random) -> tuple[int, str
 
 
 def _make_character_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+    styled = {(para_text, run_text) for para_text, run_text, _style in view["parts"]["char_styles"]}
     cands = [
         (idx, word)
         for idx, word in unique_word_candidates(view)
         if view["body"][idx].get("ParaStyleName") == "Text body"
+        and (view["body"][idx]["text"], word) not in styled
     ]
     if not cands:
         return None
@@ -518,12 +520,9 @@ def _make_style_update(kind: str) -> Callable[[WriterSnap, random.Random], Call[
                     if "cells" in block:
                         continue
                     if idx in users:
-                        if kind != "parent" and not _style_update_size_landed(
-                            block, after["body"][idx], old_size, size
-                        ):
-                            return False
-                        if kind != "parent" and not runs_same_except(
-                            block, after["body"][idx], {"CharHeight"}
+                        if kind != "parent" and (
+                            not _style_update_size_landed(block, after["body"][idx], old_size, size)
+                            or not runs_same_except(block, after["body"][idx], {"CharHeight"})
                         ):
                             return False
                     elif comparable_block(block) != comparable_block(after["body"][idx]):

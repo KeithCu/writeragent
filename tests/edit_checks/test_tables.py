@@ -174,6 +174,21 @@ def test_merge_and_split_compare_cells_in_document_order() -> None:
     table["cell_names"] = tuple(name for name, _p, _e in table["cells"])
     table["cols"] = 1
     assert merge.landed(before, merged) is True
+    empty_b1 = sample_writer_snapshot()
+    _idx, empty_tbl = _schedule(empty_b1)
+    empty_tbl["cells"][1] = ("B1", {}, [_empty_cell_para()])
+    empty_merge = ACTIONS_BY_NAME["merge a block of cells"].make(empty_b1, random.Random(3))
+    assert empty_merge is not None
+    empty_after = copy.deepcopy(empty_b1)
+    _idx, empty_after_tbl = _schedule(empty_after)
+    empty_after_tbl["cells"] = [empty_after_tbl["cells"][0], *empty_after_tbl["cells"][2:]]
+    empty_after_tbl["cell_names"] = tuple(name for name, _p, _e in empty_after_tbl["cells"])
+    empty_after_tbl["cols"] = 1
+    assert empty_merge.landed(empty_b1, empty_after) is True
+    appended = copy.deepcopy(empty_after)
+    _idx, appended_tbl = _schedule(appended)
+    appended_tbl["cells"][0] = ("A1", {}, appended_tbl["cells"][0][2] + [_empty_cell_para()])
+    assert empty_merge.landed(empty_b1, appended) is False
     swapped = copy.deepcopy(merged)
     _idx, swapped_tbl = _schedule(swapped)
     swapped_tbl["cells"][1], swapped_tbl["cells"][2] = swapped_tbl["cells"][2], swapped_tbl["cells"][1]
@@ -225,11 +240,44 @@ def test_merge_and_split_compare_cells_in_document_order() -> None:
     col_after = copy.deepcopy(before)
     _idx, col_tbl = _schedule(col_after)
     b2 = next(i for i, (name, _p, _e) in enumerate(col_tbl["cells"]) if name == "B2")
-    for offset in range(parts := cols.args["parts"] - 1):
+    extra = cols.args["parts"] - 1
+    for offset in range(extra):
         col_tbl["cells"].insert(b2 + 1 + offset, (f"C{offset}", {}, [_empty_cell_para()]))
-    col_tbl["cols"] = col_tbl["cols"] + parts
+    col_tbl["cols"] = col_tbl["cols"] + extra
     col_tbl["cell_names"] = tuple(name for name, _p, _e in col_tbl["cells"])
     assert cols.landed(before, col_after) is True
+    assert rows.landed(before, col_after) is False
+
+    three = sample_writer_snapshot()
+    _idx, three_tbl = _schedule(three)
+    extra_cell = copy.deepcopy(three_tbl["cells"][1])
+    three_tbl["cells"] = [
+        three_tbl["cells"][0],
+        three_tbl["cells"][1],
+        ("C1", {}, extra_cell[2]),
+        three_tbl["cells"][2],
+        three_tbl["cells"][3],
+        ("C2", {}, extra_cell[2]),
+    ]
+    three_tbl["cols"] = 3
+    three_tbl["cell_names"] = tuple(name for name, _p, _e in three_tbl["cells"])
+    three_rows = ACTIONS_BY_NAME["split a cell into rows"].make(three, random.Random(3))
+    assert three_rows is not None
+    three_after = copy.deepcopy(three)
+    _idx, three_after_tbl = _schedule(three_after)
+    for _n in range(three_rows.args["parts"] - 1):
+        three_after_tbl["cells"].append((f"A{3 + _n}", {}, [_empty_cell_para()]))
+    three_after_tbl["rows"] = three_after_tbl["rows"] + (three_rows.args["parts"] - 1)
+    three_after_tbl["cell_names"] = tuple(name for name, _p, _e in three_after_tbl["cells"])
+    assert three_rows.landed(three, three_after) is True
+    after_b2 = copy.deepcopy(three)
+    _idx, after_b2_tbl = _schedule(after_b2)
+    b2_pos = next(i for i, (name, _p, _e) in enumerate(after_b2_tbl["cells"]) if name == "B2")
+    for offset in range(three_rows.args["parts"] - 1):
+        after_b2_tbl["cells"].insert(b2_pos + 1 + offset, (f"X{offset}", {}, [_empty_cell_para()]))
+    after_b2_tbl["rows"] = after_b2_tbl["rows"] + (three_rows.args["parts"] - 1)
+    after_b2_tbl["cell_names"] = tuple(name for name, _p, _e in after_b2_tbl["cells"])
+    assert three_rows.landed(three, after_b2) is False
     wrong_cell = copy.deepcopy(before)
     _idx, wrong_tbl = _schedule(wrong_cell)
     a2 = next(i for i, (name, _p, _e) in enumerate(wrong_tbl["cells"]) if name == "A2")

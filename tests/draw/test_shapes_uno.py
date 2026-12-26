@@ -19,6 +19,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
+from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
@@ -42,7 +43,7 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
-from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
+from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -4390,3 +4391,301 @@ def test_writer_shapes_inside_content_controls_stay_listed_uno(ctx, doc):
             assert (addr, err) == (slots[name][-1], None), (name, ref, addr, err)
     for i in slots["Twin"]:
         assert find_shape_on_page(page, index=i)[0] == i, slots
+
+
+def _writer_caption_box(doc, *paragraphs):
+    """A Writer text box named CaptionBox that holds *paragraphs*; returns (shape, box XText)."""
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(6000, 4000))
+    shape.Name = "CaptionBox"
+    doc.getDrawPage().add(shape)
+    shape.setPropertyValue("TextBox", True)
+    text = shape.getPropertyValue("TextBoxContent").getText()
+    cursor = text.createTextCursor()
+    for i, paragraph in enumerate(paragraphs):
+        if i:
+            text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        text.insertString(cursor, paragraph, False)
+    return shape, text
+
+
+def _anchor_picture(doc, text, name, anchor):
+    """Anchor a small picture at the start of *text*."""
+    with tempfile.TemporaryDirectory() as tmp:
+        img_path = os.path.join(tmp, "dot.png")
+        with open(img_path, "wb") as f:
+            f.write(png_bytes(4, 4, (20, 80, 200)))
+        cursor = text.createTextCursor()
+        cursor.gotoStart(False)
+        pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        pic.setName(name)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        pic.setPropertyValue("AnchorType", anchor)
+        pic.setPropertyValue("Width", 500)
+        pic.setPropertyValue("Height", 500)
+        text.insertTextContent(cursor, pic, False)
+
+
+_TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
+
+
+def _edit_caption_box(ctx, doc, new_text, *, warnings=()):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="CaptionBox", text=new_text)
+    assert res["status"] == "ok", res
+    assert res.get("warnings", []) == list(warnings), res
+
+
+def _text_weights(text):
+    """``(string, CharWeight)`` for every non-empty text run in *text*."""
+    return [
+        (portion.getString(), portion.CharWeight)
+        for para in iter_elements(text.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text" and portion.getString()
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pictures_uno(ctx, doc):
+    """Editing text on a Writer text box keeps pictures anchored inside the box."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "PicInline", AS_CHARACTER)
+    _anchor_picture(doc, text, "PicPara", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("PicInline")
+    assert doc.getGraphicObjects().hasByName("PicPara")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_blank_formatted_run_uno(ctx, doc):
+    """A differently formatted blank run before the caption does not take the new text with it."""
+    shape, text = _writer_caption_box(doc, "  Old caption")
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(2, True)
+    cursor.CharWeight = 150.0
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert _text_weights(text) == [("New words", 100.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_replaces_sequence_caption_uno(ctx, doc):
+    """A SEQ field and the text around it are all replaced by the new caption."""
+    shape, text = _writer_caption_box(doc, "", "Figure ")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    masters = doc.getTextFieldMasters()
+    field = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+    field.attachTextFieldMaster(masters.getByName("com.sun.star.text.fieldmaster.SetExpression.Figure"))
+    field.setPropertyValue("Content", "Figure+1")
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    text.insertTextContent(cursor, field, False)
+    text.insertString(cursor, ": Old caption", False)
+    doc.getTextFields().refresh()
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "\nNew words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_paragraph_anchored_picture_uno(ctx, doc):
+    """The only picture of a one-paragraph caption, anchored to that paragraph, survives."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_caption_formatting_after_picture_uno(ctx, doc):
+    """A bold caption after an inline picture stays bold."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(True)
+    cursor.CharWeight = 150.0
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    cursor.gotoStart(False)
+    cursor.goRight(1, True)
+    cursor.CharWeight = 100.0
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert _text_weights(text) == [("New words", 150.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_drops_emptied_paragraphs_uno(ctx, doc):
+    """Old paragraphs do not stay as blank lines, and blank lines in the new text do."""
+    shape, text = _writer_caption_box(doc, "One", "Two", "Three")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "A\n\nB")
+
+    assert shape.getString() == "A\n\nB"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_drops_whitespace_paragraphs_uno(ctx, doc):
+    """A box with no text run does not keep the blank paragraphs the edit emptied."""
+    shape, text = _writer_caption_box(doc, "  ", "  ", "  ")
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "\nNew words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+def _edit_blank_box_with_anchored_picture(ctx, doc, paragraph):
+    """Edit a one-paragraph box holding *paragraph* and a picture anchored to it."""
+    shape, text = _writer_caption_box(doc, paragraph)
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_empty_paragraph_uno(ctx, doc):
+    """A box that holds only a logo keeps it when a caption is added."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_blank_paragraph_uno(ctx, doc):
+    """The same, when the logo's paragraph holds only spaces."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "  ")
+
+
+def _append_table(doc, text):
+    """Add a paragraph break and a one-cell table at the end of *text*; an empty paragraph follows the table."""
+    cursor = text.createTextCursor()
+    cursor.gotoEnd(False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    return table
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_followed_by_text_uno(ctx, doc):
+    """A table with text under it is still there after the edit, a save to ODT, and a reopen."""
+    _shape, text = _writer_caption_box(doc, "", "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    _append_table(doc, text).getCellByName("A1").setString("cell")
+    text.insertString(text.getEnd(), "Tail", False)
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmp:
+        url = uno.systemPathToFileUrl(os.path.join(tmp, "box.odt"))
+        doc.storeToURL(url, ())
+        reopened = desktop.loadComponentFromURL(url, "_blank", 0, (PropertyValue(Name="Hidden", Value=True),))
+        try:
+            assert reopened.getTextTables().getCount() == 1
+        finally:
+            TestingFactory.close_doc(reopened)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_in_table_cell_uno(ctx, doc):
+    """A picture laid out in a table cell of the box survives an edit of the caption."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert "New words" in shape.getString()
+    assert doc.getGraphicObjects().hasByName("CellPic")
+    assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_warns_about_caption_in_table_cell_uno(ctx, doc):
+    """A caption inside a table cell is not rewritten, and the result says so."""
+    _shape, text = _writer_caption_box(doc, "")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("Old caption")
+    _anchor_picture(doc, cell, "CellPic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert cell.getString() == "Old caption"
+    assert doc.getGraphicObjects().hasByName("CellPic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pending_deleted_picture_uno(ctx, doc):
+    """A picture whose deletion is still pending stays, so rejecting the deletion can bring it back."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+    doc.RecordChanges = True
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(1, True)
+    cursor.setString("")
+    doc.RecordChanges = False
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_replaces_very_long_run_uno(ctx, doc):
+    """An old run longer than a UNO short (32767) is removed whole."""
+    shape, text = _writer_caption_box(doc, "x" * 40000)
+    _anchor_picture(doc, text, "Pic", AS_CHARACTER)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ctx, doc):
+    """shape_upsert on a Writer TextFrame returns an error pointing to frame_set_properties."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("Frame1")
+    frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 3000, 2000))
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Frame1", width=5000)
+    assert res["status"] == "error", res
+    assert res["code"] == "TEXT_FRAME_OBJECT"
+    assert "frame_set_properties" in res["message"]

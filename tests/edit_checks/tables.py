@@ -46,7 +46,11 @@ def _cell_pos(table: dict[str, Any], cell_name: str) -> int | None:
 
 
 def _cell_els(table: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """Cell element lists in document order, with table names stripped."""
+    """Cell element lists in document order, dropping cell names.
+
+    Writer renames cells after a merge (C1 becomes B1), so a name check would
+    reject a correct merge. ``comparable_block`` also drops the table name.
+    """
     return [els for _name, _props, els in comparable_block(table)["cells"]]
 
 
@@ -140,6 +144,7 @@ def _make_split(direction: str) -> Any:
             if direction == "rows":
                 if after_tbl["rows"] != before_tbl["rows"] + extra:
                     return False
+                # A row split of B2 places the new cells after the last cell of row 2.
                 insert_after = max(
                     idx
                     for idx, (cname, _props, _els) in enumerate(before_tbl["cells"])

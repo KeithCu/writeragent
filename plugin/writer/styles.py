@@ -32,7 +32,7 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import clear_complex_color, color_param
 from plugin.framework.i18n import _
@@ -49,7 +49,14 @@ from plugin.framework.errors import (
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.uno_context import create_property_value, get_toolkit
 from plugin.writer.recorded_edit import flag_style_unreviewed
-from .page import copy_page_style, flag_page_style_undo_cleared, get_page_style_properties
+from .page import (
+    RegionContent,
+    copy_page_style,
+    flag_page_style_undo_cleared,
+    get_page_style_properties,
+    page_style_write_cleared_undo,
+    snapshot_page_header_footer_content,
+)
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
 from .style_copy import copy_direct_style_properties
 from .style_values import (
@@ -1018,10 +1025,59 @@ class StyleImport(ToolWriterStyleBase):
             create_property_value("LoadNumberingStyles", load_num),
         )
 
+        undo_before = undo_titles(ctx.doc) if load_page else None
+        hf_before = snapshot_page_header_footer_content(ctx.doc) if (load_page and overwrite) else {}
+
         # XStyleLoader is implemented by the style families, not the document
         # (sw/source/core/unocore/unostyle.cxx:SwXStyleFamilies::loadStylesFromURL).
-        ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
+        # SwReader::Read (sw/source/filter/basflt/shellio.cxx:146-163) disables undo while
+        # importing styles and wraps the no-op in StartUndo/EndUndo(INSDOKUMENT) ("Insert file")
+        # unless DoesUndo() is already false. Locking undo suppresses that useless step while
+        # keeping prior undo history intact; when load_page is True, SwReader::Read calls
+        # DelAllUndoObj() instead, so we let it run unlocked.
+        if load_page:
+            ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
+        else:
+            with UndoLock(ctx.doc):
+                ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
 
-        result = {"status": "ok", "file_path": file_path, "overwrite": overwrite}
+        warnings: list[str] = []
+        if load_page and page_style_write_cleared_undo(ctx.doc, undo_before):
+            warnings.append(
+                _("Undo does not revert imported styles, and importing page styles cleared earlier undo history.")
+            )
+        else:
+            warnings.append(_("Undo does not revert imported styles."))
+
+        if hf_before:
+            hf_after = snapshot_page_header_footer_content(ctx.doc)
+            lost: list[str] = []
+            for (style_name, region), old in hf_before.items():
+                new = hf_after.get((style_name, region), RegionContent())
+                parts: list[str] = []
+                if old.text and new.text != old.text:
+                    compact = " ".join(old.text.split())
+                    preview = compact[:57] + "..." if len(compact) > 60 else compact
+                    parts.append(f'"{preview}"')
+                parts.extend(
+                    f'{"picture" if shape.is_picture else "object"} "{shape.name}"'
+                    for shape in old.shapes
+                    if shape not in new.shapes
+                )
+                if new.table_cells < old.table_cells:
+                    parts.append("table")
+                if parts:
+                    lost.append(f"{style_name} ({region}: {', '.join(parts)})")
+            if lost:
+                warnings.append(
+                    _("Overwriting page styles removed header/footer content: %s.") % "; ".join(lost)
+                )
+
+        result: dict[str, Any] = {
+            "status": "ok",
+            "file_path": file_path,
+            "overwrite": overwrite,
+            "warning": " ".join(warnings),
+        }
         flag_style_unreviewed(result, ctx.doc)
         return result

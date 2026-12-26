@@ -274,6 +274,26 @@ def test_part_searches_check_the_whole_part() -> None:
     changed_frame["parts"]["frames"][0] = (anchor, {**props, "Width": 9999}, els)
     assert frame_call.landed(before_frame, changed_frame) is False
 
+    for name, part, phrase, run in (
+        ("search in a footnote", "notes", "thirty days", ("Footnote", "Net thirty days from receipt.")),
+        ("search in a frame", "frames", "Frame caption", None),
+    ):
+        before = sample_writer_snapshot()
+        idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and block["text"])
+        if run is not None:
+            before["body"][idx]["runs"].append(run)
+        call = ACTIONS_BY_NAME[name].make(before, random.Random(3))
+        assert call is not None, name
+        tok = call.args["content"]
+        good = copy.deepcopy(before)
+        good["parts"][part] = _replace_in_part(before["parts"][part], phrase, tok)
+        if run is not None:
+            good["body"][idx]["runs"][-1] = ("Footnote", run[1].replace(phrase, tok, 1))
+        assert call.landed(before, good) is True, name
+        wiped = copy.deepcopy(good)
+        wiped["body"][idx] = _plain_para("WIPED")
+        assert call.landed(before, wiped) is False, name
+
 
 def test_formula_inserts_require_place_and_source() -> None:
     for name, formula in (("insert a TeX formula", "{ E = m c ^ 2 }"), ("insert a MathML formula", "x + 1")):
@@ -291,3 +311,6 @@ def test_formula_inserts_require_place_and_source() -> None:
         start["parts"]["formulas"] = (formula,)
         start["parts"]["embedded"] = [("at-para",)]
         assert call.landed(before, start) is False
+        leftover = copy.deepcopy(after)
+        leftover["body"][-1] = _plain_para("$E=mc^2$" if "TeX" in name else "x + 1")
+        assert call.landed(before, leftover) is False

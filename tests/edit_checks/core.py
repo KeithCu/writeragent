@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import traceback
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
@@ -202,6 +203,14 @@ def apply_setup(
     doc.getUndoManager().clear()
 
 
+def edit_rng(seed: int, action_name: str, earlier: int = 0) -> random.Random:
+    """Return the generator for one edit, where *earlier* counts previous uses of *action_name* in the chain.
+
+    Each edit has its own generator, so removing one edit from a chain leaves the other draws as they are.
+    """
+    return random.Random(f"{seed}:{action_name}:{earlier}")
+
+
 def check_edits(
     ctx: Any,
     doc: Any,
@@ -224,7 +233,7 @@ def check_edits(
     when a harness opts out of export/reload checks (for example non-save planted faults, or
     actions a suite chooses not to save-check).
     """
-    rng = random.Random(seed)
+    uses: Counter[str] = Counter()
     failures: list[Failure] = []
 
     current = app.snapshot(doc) if initial_snapshot is None else initial_snapshot
@@ -240,6 +249,8 @@ def check_edits(
     skip_formats: set[str] = set()
 
     for action in actions:
+        rng = edit_rng(seed, action.name, uses[action.name])
+        uses[action.name] += 1
         before = current
         view = app.prepare_view(ctx, doc, before) if app.prepare_view is not None else before
         try:
