@@ -548,3 +548,41 @@ def test_calc_save_xlsx_multiline_wrap_and_col_width_rounding() -> None:
     ods_rounded = copy.deepcopy(open_1)
     ods_rounded["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 1198)]
     assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_rounded) != []
+
+
+def test_calc_save_ods_allows_cf_style_look_dark1_theme_inheritance() -> None:
+    """In .ods, conditional style_look CharColorTheme 0 -> -1 passes when RGB CharColor matches, but fails on color drift or .xlsx."""
+    open_0 = _wb({"C2": _cell("1.5", 1.5, "1.5")})
+    cf_rule = {
+        "type": 0,
+        "operator": 2,
+        "formula1": "2",
+        "formula2": "",
+        "style": "Good",
+        "style_look": {
+            "CharWeight": 100.0,
+            "CharColor": 0x006100,
+            "CharColorTheme": -1,
+            "CellBackColor": 0xC6EFCE,
+            "CellBackColorTheme": -1,
+            "IsCellBackgroundTransparent": False,
+        },
+    }
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["C2:C3"], "rules": [copy.deepcopy(cf_rule)]}]
+
+    ods_saved = copy.deepcopy(open_1)
+    ods_saved["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColorTheme"] = 0
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_saved) == []
+
+    # Fail: explicit RGB CharColor drifted in .ods, or .xlsx lost the theme clear, or open rule had a non-(-1) theme.
+    ods_bad_color = copy.deepcopy(ods_saved)
+    ods_bad_color["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColor"] = 0x990000
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_bad_color) != []
+
+    xlsx_saved = _xlsx_copy(ods_saved)
+    assert calc_save_differences([open_0, open_1], _xlsx_copy(open_0), xlsx_saved) != []
+
+    open_themed = copy.deepcopy(open_1)
+    open_themed["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["style_look"]["CharColorTheme"] = 4
+    assert calc_save_differences([open_0, open_themed], copy.deepcopy(open_0), ods_saved) != []

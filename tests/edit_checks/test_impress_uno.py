@@ -166,7 +166,7 @@ def _run_impress_actions(
         else:
             snap_for_make = base_open
             init_saved = base_saved if action.name in _IMPRESS_PPTX_ACTIONS else odp_saved
-        call = action.make(snap_for_make, random.Random(_SEED))
+        call = action.make(snap_for_make, edit_rng(_SEED, action.name))
         assert call is not None, f"{action.name}.make() returned None on the basic Impress document"
         ran_names.append(action.name)
         check_save = action.name not in _IMPRESS_SKIP_SAVE_ACTIONS
@@ -353,7 +353,7 @@ def test_draw_actions_uno(ctx: Any) -> None:
                 build_basic_draw(ctx, doc)
             else:
                 doc.getUndoManager().clear()
-            assert action.make(base_open, random.Random(_SEED)) is not None, (
+            assert action.make(base_open, edit_rng(_SEED, action.name)) is not None, (
                 f"{action.name}.make() returned None on the basic Draw document"
             )
             ran_names.append(action.name)

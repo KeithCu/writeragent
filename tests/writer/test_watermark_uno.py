@@ -18,6 +18,7 @@ from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.shape_text_search import iter_draw_shapes
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _shape_custom_type(shape: Any) -> str:
@@ -488,3 +489,28 @@ def test_remove_watermark_keeps_picture_removal_undoable_uno(ctx: Any, doc: Any)
 
     names = [s.getName() for s in iter_draw_shapes(doc.getDrawPage())]
     assert names == ["WordPictureWatermark1"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_remove_watermark_warns_when_cover_page_has_no_header_uno(ctx: Any, doc: Any) -> None:
+    """Page 1's style has its header off; the watermark shows on page 2 only."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx)
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    page_styles.insertByName("BodyPages", doc.createInstance("com.sun.star.style.PageStyle"))
+    text_body = doc.getText()
+    cursor = text_body.createTextCursor()
+    text_body.insertString(cursor, "Cover", False)
+    text_body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    cursor.setPropertyValue("PageDescName", "BodyPages")
+    text_body.insertString(cursor, "Body", False)
+    assert PageSetWatermark().execute(tool_ctx, text="DRAFT")["status"] == "ok"
+    page_styles.getByName("Standard").setPropertyValue("HeaderIsOn", False)
+    text_body.insertString(text_body.getEnd(), " typed", False)
+    undo_mgr = doc.getUndoManager()
+    assert undo_mgr.isUndoPossible() is True
+
+    rem = PageSetWatermark().execute(tool_ctx, text="")
+    assert rem["status"] == "ok", rem
+    assert undo_mgr.isUndoPossible() is False
+    assert "warning" in rem, rem

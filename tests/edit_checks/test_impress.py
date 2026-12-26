@@ -9,7 +9,13 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from tests.edit_checks.impress import ImpressSnap, impress_save_differences
+from tests.edit_checks.impress import (
+    NO_CHANGE,
+    UNDO_VIEW_ONLY,
+    ImpressSnap,
+    impress_differences,
+    impress_save_differences,
+)
 
 
 def _shape(
@@ -216,11 +222,11 @@ def test_impress_save_layout_and_transition_format_limits() -> None:
 
 
 def test_impress_save_pptx_hidden_footer_and_fixed_date_shape() -> None:
-    """On .pptx, dropping hidden footer text fails (known loss), while fixed-date DateTimeShape reload passes and missing/wrong date fails."""
+    """On .pptx, hidden footer text loss is tolerated (while visible or .odp loss fails), and fixed-date DateTimeShape reload works."""
     s0 = _slide("Overview", footer="Confidential Deck")
     open_0 = _snap([s0])
 
-    # Hidden footer: dropping FooterText on save fails on both .pptx and .odp (whether text was unchanged or edited while hidden).
+    # Hidden footer: .pptx omits the footer placeholder when hidden, so dropped FooterText passes on .pptx.
     hide_open = copy.deepcopy(open_0)
     hide_open["slides"][0]["header_footer"]["IsFooterVisible"] = False
     hide_pptx_kept = _pptx(hide_open)
@@ -228,11 +234,16 @@ def test_impress_save_pptx_hidden_footer_and_fixed_date_shape() -> None:
 
     hide_pptx_lost = _pptx(hide_open)
     hide_pptx_lost["slides"][0]["header_footer"]["FooterText"] = ""
-    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx_lost) != []
+    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx_lost) == []
 
-    hide_new_text = copy.deepcopy(hide_open)
-    hide_new_text["slides"][0]["header_footer"]["FooterText"] = "New text"
-    assert impress_save_differences([open_0, hide_new_text], _pptx(open_0), hide_pptx_lost) != []
+    # Fail: visible footer text dropped on .pptx, visibility not saved, or hidden footer text dropped on .odp.
+    vis_pptx_lost = _pptx(open_0)
+    vis_pptx_lost["slides"][0]["header_footer"]["FooterText"] = ""
+    assert impress_save_differences([open_0, open_0], _pptx(open_0), vis_pptx_lost) != []
+
+    hide_pptx_still_vis = copy.deepcopy(hide_pptx_lost)
+    hide_pptx_still_vis["slides"][0]["header_footer"]["IsFooterVisible"] = True
+    assert impress_save_differences([open_0, hide_open], _pptx(open_0), hide_pptx_still_vis) != []
 
     hide_odp_lost = copy.deepcopy(hide_open)
     hide_odp_lost["slides"][0]["header_footer"]["FooterText"] = ""
@@ -259,3 +270,55 @@ def test_impress_save_pptx_hidden_footer_and_fixed_date_shape() -> None:
     date_odp_lost = copy.deepcopy(date_open)
     date_odp_lost["slides"][0]["header_footer"]["DateTimeText"] = ""
     assert impress_save_differences([open_0, date_open], copy.deepcopy(open_0), date_odp_lost) != []
+
+
+def test_impress_save_odp_allows_new_master_shape_theme_when_rgb_matches() -> None:
+    """In .odp, a newly added master shape with theme -1 reloading as theme 4 passes when RGB color matches and fails on color drift."""
+    open_0 = _snap([_slide("Overview")])
+    new_shape = _shape("BgDecor", fill_color=0x336699)
+    new_shape["fill"]["theme"] = -1
+    new_shape["outline"]["theme"] = -1
+    open_1 = copy.deepcopy(open_0)
+    open_1["masters"].append({"name": "Beehive", "used_by": [0], "shapes": [new_shape]})
+    open_1["slides"][0]["master"] = 1
+
+    odp_saved = copy.deepcopy(open_1)
+    odp_saved["masters"][1]["shapes"][0]["fill"]["theme"] = 4
+    odp_saved["masters"][1]["shapes"][0]["outline"]["theme"] = 4
+    assert impress_save_differences([open_0, open_1], copy.deepcopy(open_0), odp_saved) == []
+
+    # Real RGB color drift on that master shape still fails.
+    odp_bad_color = copy.deepcopy(odp_saved)
+    odp_bad_color["masters"][1]["shapes"][0]["fill"]["color"] = 0x112233
+    assert impress_save_differences([open_0, open_1], copy.deepcopy(open_0), odp_bad_color) != []
+
+    # Open theme != -1 changing on save still fails.
+    open_themed = copy.deepcopy(open_1)
+    open_themed["masters"][1]["shapes"][0]["fill"]["theme"] = 5
+    assert impress_save_differences([open_0, open_themed], copy.deepcopy(open_0), odp_saved) != []
+
+
+def test_impress_undo_tolerates_small_table_size_rounding_only() -> None:
+    """UNDO_VIEW_ONLY tolerates <=2 unit TableShape size rounding on undo, rejecting >2, non-tables, and non-undo checks."""
+    tbl = {**_shape("Table1"), "type": "TableShape", "size": (21000, 9000)}
+    rect = _shape("BoxA")
+    before = _snap([_slide("Metrics", shapes=[rect, tbl])])
+
+    undone_ok = copy.deepcopy(before)
+    undone_ok["slides"][0]["shapes"][1]["size"] = (20999, 8999)
+    assert impress_differences(before, undone_ok, UNDO_VIEW_ONLY) == []
+
+    undone_2 = copy.deepcopy(before)
+    undone_2["slides"][0]["shapes"][1]["size"] = (20998, 9002)
+    assert impress_differences(before, undone_2, UNDO_VIEW_ONLY) == []
+
+    # Fail: 3-unit TableShape drift, 1-unit RectangleShape drift, or 1-unit TableShape drift outside undo.
+    undone_3 = copy.deepcopy(before)
+    undone_3["slides"][0]["shapes"][1]["size"] = (20997, 9000)
+    assert impress_differences(before, undone_3, UNDO_VIEW_ONLY) != []
+
+    rect_drift = copy.deepcopy(before)
+    rect_drift["slides"][0]["shapes"][0]["size"] = (4999, 3000)
+    assert impress_differences(before, rect_drift, UNDO_VIEW_ONLY) != []
+
+    assert impress_differences(before, undone_ok, NO_CHANGE) != []

@@ -140,7 +140,7 @@ def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
 
     assert format_record_line(loaded[0]).startswith("PASS  set a cell, insert a row")
     skip_line = format_record_line(loaded[1])
-    assert skip_line.startswith("SKIP  delete the table, set a cell")
+    assert skip_line.startswith("PASS  delete the table, set a cell")
     assert "skipped by rule: set a cell" in skip_line
     fail_line = format_record_line(loaded[2])
     assert fail_line.startswith("FAIL  add a comment")
@@ -212,6 +212,20 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
         assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
         assert after_stop[2].names == ["delete a row"] and not after_stop[2].failures and after_stop[2].not_run is True
+
+    # A recipe-build ``worker`` record does not stop the worker, so a later crash is blamed on the next job.
+    build_failed = [
+        SequenceRecord(
+            names=["set a cell"],
+            failures=[{"check": "worker", "action": "set a cell", "details": "RuntimeError: build"}],
+            seconds=0.0,
+            skipped=[],
+            seed=2,
+        )
+    ]
+    after_crash = reconcile_worker_results(jobs, buckets, [build_failed], [-6], interrupted=False)
+    assert after_crash[1].failures[0]["details"] == "worker exited -6 before completing sequence"
+    assert after_crash[2].names == ["delete a row"] and after_crash[2].not_run is True
 
     # Interrupt during run_workers still writes completed + not_run records to --out and cleans up worker tempdirs.
     out_file = tmp_path / "interrupted.jsonl"
@@ -412,7 +426,7 @@ def test_group_failures_picks_shortest_replay_and_summary_cli(
 
     clean_summary = format_summary([
         SequenceRecord(names=["set a cell"], failures=[], seconds=0.4, skipped=[]),
-        SequenceRecord(names=["delete the table", "set a cell"], failures=[], seconds=0.4, skipped=["set a cell"]),
+        SequenceRecord(names=["delete the table"], failures=[], seconds=0.4, skipped=["delete the table"]),
     ])
     assert clean_summary == "No failures (2 sequence(s), 1 skipped by rule)."
 
@@ -623,7 +637,7 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
     plan_path = tmp_path / "plan.json"
     out_path = tmp_path / "out.jsonl"
     plan_path.write_text(
-        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None, "seed": 0}], "seed": 0, "timeout": 30}),
+        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None, "seed": 0}], "timeout": 30}),
         encoding="utf-8",
     )
 
@@ -701,7 +715,6 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
                 {"names": ["replace a word"], "recipe": recipe_json, "seed": 3},
                 {"names": ["add a comment"], "recipe": recipe_json, "seed": 3},
             ],
-            "seed": 3,
             "timeout": 30,
         }),
         encoding="utf-8",
@@ -750,6 +763,83 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         ({"open": 1}, {".odt": {"saved": 1}}),
         ({"open": 2}, {".odt": {"saved": 2}}),
     ]
+
+
+def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-disposal recipe build error records a worker failure, opens a fresh doc, and runs later recipes."""
+    recipe_a = RECIPES[0].to_json()
+    recipe_b = RECIPES[1].to_json()
+    plan_path = tmp_path / "recipe-recover-plan.json"
+    out_path = tmp_path / "recipe-recover-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": recipe_a, "seed": 3},
+                {"names": ["add a comment"], "recipe": recipe_b, "seed": 3},
+            ],
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    opened_docs: list[str] = []
+    closed_docs: list[str] = []
+
+    @contextmanager
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        try:
+            yield doc_id, lambda: None
+        finally:
+            closed_docs.append(doc_id)
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
+    fake_target.app.snapshot.return_value = {"open": 2}
+    fake_target.app.save_snapshots.return_value = {".odt": {"saved": 2}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    build_docs: list[str] = []
+
+    def _build_side_effect(doc: Any, recipe: Any) -> None:
+        build_docs.append(str(doc))
+        if recipe.name == RECIPES[0].name:
+            raise RuntimeError("IndexOutOfBoundsException during wipe")
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.build_recipe", side_effect=_build_side_effect),
+        patch("tests.edit_checks.run.check_edits", return_value=[]),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
+    assert closed_docs == ["doc-1", "doc-2"]
+    assert build_docs == ["doc-1", "doc-2"]
+    records = load_jsonl(out_path)
+    assert len(records) == 2
+    assert records[0].failures and records[0].failures[0]["check"] == "worker"
+    assert "IndexOutOfBoundsException" in records[0].failures[0]["details"]
+    assert records[1].failures == [] and not records[1].not_run
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
@@ -1700,7 +1790,6 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
                 {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None, "seed": 0},
                 {"names": ["write_value"], "recipe": None, "seed": 0},
             ],
-            "seed": 0,
             "timeout": 30,
         }),
         encoding="utf-8",

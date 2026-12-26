@@ -8,11 +8,18 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from pathlib import Path
+import re
+import tempfile
+import zipfile
+
 from plugin.doc.compound_undo import undo_titles
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from tests.writer.doc_builders import reloaded_as
 from com.sun.star.awt import FontWeight
+from tests.calc.test_cells_uno import _write_theme_color_xlsx
 
 
 @native_test
@@ -199,6 +206,62 @@ def test_conditional_formatting_refused_on_protected_sheet_uno(ctx, doc):
         assert len(rules) == 1, rules
     finally:
         sheet.unprotect("")
+
+
+@native_test
+def test_conditional_formatting_inline_clears_theme_colors_xlsx_uno(ctx):
+    """Inline conditional formatting clears inherited Default theme colours so saved <dxfs> keeps RGB."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        src_path = Path(tmp_dir) / "themed_cf.xlsx"
+        out_path = Path(tmp_dir) / "saved_cf.xlsx"
+        _write_theme_color_xlsx(src_path)
+        desktop = get_desktop(ctx)
+        xlsx_doc = desktop.loadComponentFromURL(
+            src_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            cell_styles = xlsx_doc.getStyleFamilies().getByName("CellStyles")
+            default_style = cell_styles.getByName("Default")
+            a1 = xlsx_doc.getSheets().getByIndex(0).getCellRangeByName("A1")
+            default_style.setPropertyValue("CharComplexColor", a1.getPropertyValue("CharComplexColor"))
+            default_style.setPropertyValue(
+                "CellBackgroundComplexColor", a1.getPropertyValue("CellBackgroundComplexColor")
+            )
+
+            res = _execute_calc_tool(
+                xlsx_doc,
+                ctx,
+                "conditional_formatting_add",
+                {
+                    "range": ["A5:B9"],
+                    "operator": "FORMULA",
+                    "formula1": "TRUE()",
+                    "bg_color": "#CC3300",
+                    "font_color": "#0000FF",
+                },
+            )
+            assert res.get("status") == "ok", res
+            cf_style = cell_styles.getByName(res["style"])
+            assert cf_style.getPropertyValue("CharComplexColor").getThemeColorType() == -1
+            assert cf_style.getPropertyValue("CellBackgroundComplexColor").getThemeColorType() == -1
+
+            xlsx_doc.storeToURL(
+                out_path.resolve().as_uri(),
+                (create_property_value("FilterName", "Calc MS Excel 2007 XML"),),
+            )
+            with zipfile.ZipFile(out_path) as zf:
+                styles_xml = zf.read("xl/styles.xml").decode("utf-8")
+            dxfs_match = re.search(r"<dxfs\b.*?</dxfs>", styles_xml, re.DOTALL)
+            assert dxfs_match is not None, styles_xml
+            dxfs_xml = dxfs_match.group(0)
+            assert "theme=" not in dxfs_xml, dxfs_xml
+            assert "0000FF" in dxfs_xml.upper(), dxfs_xml
+            assert "CC3300" in dxfs_xml.upper(), dxfs_xml
+        finally:
+            TestingFactory.close_doc(xlsx_doc)
 
 
 @native_test

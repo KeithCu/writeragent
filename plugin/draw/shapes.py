@@ -37,8 +37,9 @@ from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SE
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
+from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
-from plugin.writer.shape_text_search import shape_text_boxes
+from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
@@ -334,8 +335,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
         if is_group(shape):
             moved.extend(child for _addr, child, _parent in iter_shape_addresses(shape))
     connectors: list[Any] = []
-    for idx in range(int(page.getCount())):
-        candidate = page.getByIndex(idx)
+    for _idx, candidate in iter_children(page):
         if candidate.getShapeType() != _CONNECTOR_SHAPE_TYPE:
             continue
         start = candidate.getPropertyValue("StartShape")
@@ -424,20 +424,27 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         keep = {"index", *fields} if fields is not None else None
         writer = is_writer(ctx.doc)
 
+        hf_lookup = WriterHeaderFooterLookup(ctx.doc) if writer else None
+        top_location: str | None = None
         shapes = []
         for addr, s, _parent in iter_shape_addresses(page):
-            if top_level_only and "." in addr:
+            is_child = "." in addr
+            if not is_child:
+                top_location = hf_lookup.location(s) if hf_lookup is not None else None
+            if top_level_only and is_child:
                 continue
             shape_name = uno_read(lambda: str(s.Name or ""), "")
             if pattern is not None and not fnmatch.fnmatchcase(shape_name, pattern):
                 continue
-            row_index: int | str = int(addr) if "." not in addr else addr
+            row_index: int | str = int(addr) if not is_child else addr
             shape_type = s.getShapeType()
             info: dict[str, Any] = {
                 "index": row_index,
                 "name": shape_name,
                 "type": shape_type,
             }
+            if top_location is not None:
+                info["location"] = top_location
             # Writer pictures, frames and embedded objects have no draw-page position (SwXFrame::getPosition in
             # sw/source/core/unocore/unoframe.cxx always throws), so their rows carry no geometry, as in shape_get_tree.
             info.update(shape_geometry(s) or {})
@@ -825,6 +832,27 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> None:
+    """Apply the character properties in *char_props* to existing runs in *shape*.
+
+    Setting a character property on an ``SvxShape`` updates only paragraph attributes
+    (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
+    so runs with their own formatting (``<a:rPr>`` from ``.pptx``) keep it unless the
+    write is repeated over them. Colour writes also clear the theme link.
+    Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
+    """
+    # A Writer shape with TextBox=True keeps its text in an attached Writer TextFrame,
+    # where a cursor write acts as a normal Writer edit that changes runs and records
+    # a Format redline under the user's author while shape_upsert reports tracked=False.
+    # Skip those shapes so Writer text-box runs stay unchanged.
+    if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
+        return
+    cursor = shape.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    apply_character_properties(cursor, **char_props)
+
+
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -983,17 +1011,17 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     ):
 
         def _apply_text_properties() -> None:
-            char_res = apply_character_properties(
-                shape,
-                font_name=kwargs.get("font_name"),
-                font_size_pt=kwargs.get("font_size"),
-                bold=kwargs.get("bold"),
-                italic=kwargs.get("italic"),
-                color=kwargs.get("text_color"),
-            )
-            for prop_name, ok in char_res.items():
+            char_props = {
+                "font_name": kwargs.get("font_name"),
+                "font_size_pt": kwargs.get("font_size"),
+                "bold": kwargs.get("bold"),
+                "italic": kwargs.get("italic"),
+                "color": kwargs.get("text_color"),
+            }
+            for prop_name, ok in apply_character_properties(shape, **char_props).items():
                 if not ok:
                     failed_props.append(prop_name)
+            _apply_run_character_properties(shape, char_props)
 
         _try(failed_props, "text_properties", _apply_text_properties)
 
@@ -2202,7 +2230,12 @@ class ShapeCount(_AnyDocumentShapeTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         pattern = kwargs.get("match")
-        count = len(_matching_addresses(page, pattern)) if pattern is not None else int(page.getCount())
+        if pattern is not None:
+            count = len(_matching_addresses(page, pattern))
+        elif is_writer(ctx.doc):
+            count = sum(1 for _unused in iter_children(page))
+        else:
+            count = int(page.getCount())
         return {"status": "ok", "page": actual_idx, "count": count}
 
 

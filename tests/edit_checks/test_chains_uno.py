@@ -15,14 +15,24 @@ from tests.edit_checks.chains import plan_chains
 from tests.edit_checks.run import run_chains_in_session
 from tests.edit_checks.writer_actions import ACTIONS
 
-# Three chains that pass and build small enough documents to run in about a minute.
-_SEED = 3
+# A fixed list, so that adding a Writer action does not change which chains this test runs.
+_NAMES = (
+    "add a paragraph at the start",
+    "add a paragraph at the end",
+    "set the header text",
+    "add a paragraph after",
+    "format a word directly",
+    "add a comment",
+)
+# With these names, this seed builds small documents without tables and every edit finds a target.
+_SEED = 487
 
 
 @native_test(timeout=300)
 def test_three_short_chains_repeat_the_same_calls_uno(ctx: Any) -> None:
     """Three planned chains pass, and running one again on a new document makes the same tool calls."""
-    chains = plan_chains(ACTIONS, 3, seed=_SEED, min_length=2, max_length=3)
+    by_name = {action.name: action for action in ACTIONS}
+    chains = plan_chains([by_name[name] for name in _NAMES], 3, seed=_SEED, min_length=2, max_length=3)
     jobs = [(list(c.names), c.recipe.to_json(), c.seed) for c in chains]
     calls: list[tuple[str, dict[str, Any]]] = []
     real_exec = TestingFactory.execute_tool
@@ -41,6 +51,7 @@ def test_three_short_chains_repeat_the_same_calls_uno(ctx: Any) -> None:
 
     for record in records:
         assert not record.failures, f"chain {record.names} seed={record.seed} failed: {record.failures}"
+        assert len(record.names) - len(record.skipped) >= 2, f"chain {record.names} skipped {record.skipped}"
     assert last_calls, "the repeated chain made no tool call"
     assert again.skipped == records[2].skipped
     assert calls == last_calls

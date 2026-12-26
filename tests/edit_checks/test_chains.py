@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from collections.abc import Iterator
 from dataclasses import replace
+import io
 import json
 from pathlib import Path
 import random
@@ -27,7 +28,11 @@ from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.chains import plan_chains
 from tests.edit_checks.core import Action, App, AppTarget, Call
 from tests.edit_checks.run import (
+    SequenceRecord,
+    _Attempt,
+    _confirm_chain,
     _run_worker,
+    filter_known_failures,
     format_record_line,
     format_summary,
     load_jsonl,
@@ -188,8 +193,8 @@ def test_failure_that_passes_on_the_second_run_is_flaky_and_exits_zero(
     printed = capsys.readouterr().out
     assert "FLAKY  " in printed
     assert "Summary: 2 passed, 0 skipped, 0 failed (3 sequence(s))" in printed
-    assert "Flaky: 1 chain(s)" in printed
-    assert format_summary(records).splitlines()[-1] == "flaky | 1 chain(s) passed on a second run"
+    assert "Flaky: 1 chain(s) failed once and did not repeat" in printed
+    assert format_summary(records).splitlines()[-1] == "flaky | 1 chain(s) failed once and did not repeat"
 
 
 def test_replay_command_of_a_failing_chain_gives_the_same_failure(
@@ -289,6 +294,83 @@ def test_files_mode_chains_rerun_on_a_fresh_copy_and_go_on_after_a_crash(tmp_pat
         (3, False, False, False),
     ]
     assert restarts == [1]
-    # One copy to start, one after the crash, and one for the second run of the failing chain.
-    assert len(opened) >= 3
+    # One copy to start, one after the crash, one for the second run of the failing chain, one for the last chain.
+    assert len(opened) == 4
     assert json.loads(records[1].to_json_line())["flaky"] is True
+
+
+def _failure(check: str, action: str) -> dict[str, Any]:
+    return {"check": check, "action": action, "details": f"{check} detail"}
+
+
+def _confirm(*runs: list[dict[str, Any]]) -> tuple[list[tuple[str, str]], bool]:
+    attempts = iter(_Attempt(failures, []) for failures in runs)
+    failures, _skipped, flaky, restart = _confirm_chain(lambda: next(attempts))
+    assert not restart
+    return [(f["check"], f["action"]) for f in failures], flaky
+
+
+def test_a_different_failure_on_the_second_run_is_flaky_and_keeps_both() -> None:
+    assert _confirm([_failure("save", "x")], [_failure("neighbours", "x")]) == ([("save", "x"), ("neighbours", "x")], True)
+
+
+def test_only_the_failures_that_repeat_count() -> None:
+    first = [_failure("save", "k"), _failure("undo", "x")]
+    found, flaky = _confirm(first, [_failure("save", "k")])
+    assert (found, flaky) == ([("save", "k")], False)
+
+    # With the repeating failure known, the one-off does not fail the run.
+    record = SequenceRecord(names=["k", "x"], failures=[first[0]], seconds=1.0, skipped=[], seed=5, flaky=flaky)
+    [kept], omitted = filter_known_failures([record], {("k", "save"): "known"})
+    assert kept.failures == [] and omitted == 1
+
+
+def test_a_sequence_counts_as_skipped_only_when_every_edit_was_skipped() -> None:
+    partly = SequenceRecord(names=["a", "b"], failures=[], seconds=1.0, skipped=["b"])
+    wholly = SequenceRecord(names=["a", "b"], failures=[], seconds=1.0, skipped=["a", "b"])
+    assert format_record_line(partly).startswith("PASS  a, b (skipped by rule: b;")
+    assert format_record_line(wholly).startswith("SKIP  ")
+    assert "2 sequence(s), 1 skipped by rule" in format_summary([partly, wholly])
+
+
+def test_timeout_is_written_before_libreoffice_is_started_again() -> None:
+    watchdog = MagicMock()
+    watchdog.return_value.disarm.return_value = True
+    out = io.StringIO()
+
+    def restart() -> Any:
+        raise RuntimeError("cannot connect to soffice")
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"calc": _FAKE_TARGET}),
+        patch.object(TestingFactory, "execute_tool", side_effect=_execute({})),
+        pytest.raises(RuntimeError, match="cannot connect"),
+    ):
+        run_chains_in_session(
+            MagicMock(),
+            [(["alpha"], None, 1)],
+            app="calc",
+            lo_version_getter=lambda _ctx: (26, 8),
+            restart_office=restart,
+            arm_watchdog=watchdog,
+            out_handle=out,
+        )
+
+    assert [f["check"] for f in json.loads(out.getvalue())["failures"]] == ["timeout"]
+
+
+def test_a_disposed_document_close_is_a_crash_of_that_chain() -> None:
+    @contextmanager
+    def open_then_abort(_ctx: Any) -> Iterator[tuple[_Doc, Any]]:
+        yield _Doc(), lambda: None
+        raise DisposedException("close aborted", None)
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"calc": replace(_FAKE_TARGET, open_doc=open_then_abort)}),
+        patch.object(TestingFactory, "execute_tool", side_effect=_execute({})),
+    ):
+        [record] = run_chains_in_session(
+            MagicMock(), [(["alpha"], None, 1)], app="calc", lo_version_getter=lambda _ctx: (26, 8)
+        )
+
+    assert [f["check"] for f in record.failures] == ["worker"]

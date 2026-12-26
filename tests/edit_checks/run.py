@@ -137,6 +137,11 @@ class SequenceRecord:
     # A --chains failure that did not happen again on a fresh document.
     flaky: bool = False
 
+    @property
+    def all_skipped(self) -> bool:
+        """True when no edit of the sequence ran; one that skipped only some edits still tested the rest."""
+        return bool(self.skipped) and len(self.skipped) == len(self.names)
+
     def to_json_line(self) -> str:
         payload: dict[str, Any] = {
             "names": list(self.names),
@@ -567,7 +572,8 @@ def format_record_line(record: SequenceRecord) -> str:
         skip_note = f"; skipped: {', '.join(record.skipped)}" if record.skipped else ""
         return f"KNOWN  {label} ({record.omitted_known} omitted; {record.seconds:.2f}s{skip_note})"
     if record.skipped:
-        return f"SKIP  {label} (skipped by rule: {', '.join(record.skipped)}; {record.seconds:.2f}s)"
+        status = "SKIP" if record.all_skipped else "PASS"
+        return f"{status}  {label} (skipped by rule: {', '.join(record.skipped)}; {record.seconds:.2f}s)"
     return f"PASS  {label} ({record.seconds:.2f}s)"
 
 
@@ -744,7 +750,7 @@ def tag_failure_counts(records: Sequence[SequenceRecord]) -> list[tuple[str, int
 def format_summary(records: Sequence[SequenceRecord]) -> str:
     """Format ``--summary`` output for either basic-doc runs or ``--files`` runs."""
     flaky = sum(1 for rec in records if rec.flaky and rec.failures)
-    flaky_line = f"flaky | {flaky} chain(s) passed on a second run"
+    flaky_line = f"flaky | {flaky} chain(s) failed once and did not repeat"
     records = [replace(rec, failures=[]) if rec.flaky else rec for rec in records]
     not_run = sum(1 for rec in records if rec.not_run)
     if any(rec.file for rec in records):
@@ -753,7 +759,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
         tested_files = {rec.file for rec in records if rec.file and not rec.unusable and not rec.not_run}
         chain_recs = [rec for rec in records if not rec.unusable]
         if not file_groups:
-            skipped = sum(1 for rec in chain_recs if rec.skipped and not rec.failures and not rec.not_run)
+            skipped = sum(1 for rec in chain_recs if rec.all_skipped and not rec.failures and not rec.not_run)
             extras: list[str] = []
             if unusable:
                 extras.append(f"{unusable} unusable file(s)")
@@ -781,7 +787,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
     else:
         groups = group_failures(records)
         if not groups:
-            skipped = sum(1 for rec in records if rec.skipped and not rec.failures and not rec.not_run)
+            skipped = sum(1 for rec in records if rec.all_skipped and not rec.failures and not rec.not_run)
             extra = f", {not_run} not run" if not_run else ""
             clean = f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
             return f"{clean}\n{flaky_line}" if flaky else clean
@@ -839,7 +845,9 @@ def reconcile_worker_results(
         remaining = list(bucket[len(done) :])
         if not remaining:
             continue
-        last_recorded_stop = bool(done) and any(
+        # ``_run_worker`` exits 1 or 124 when it stops on purpose. A failed recipe build also writes a
+        # ``worker`` record but the worker goes on, so any other exit code means a later job killed it.
+        last_recorded_stop = rc in (1, 124) and bool(done) and any(
             fail["check"] in ("timeout", "worker") for fail in done[-1].failures
         )
         if not interrupted and not last_recorded_stop:
@@ -1286,27 +1294,28 @@ class _Attempt:
     stop: bool = False
 
 
-def _confirm_chain(
-    attempt: Callable[[], _Attempt], restart: Callable[[], None]
-) -> tuple[list[dict[str, Any]], list[str], bool]:
-    """Run a chain, and once more if it fails, returning ``(failures, skipped, flaky)``.
+def _confirm_chain(attempt: Callable[[], _Attempt]) -> tuple[list[dict[str, Any]], list[str], bool, bool]:
+    """Run a chain, and once more if it fails, returning ``(failures, skipped, flaky, restart)``.
 
-    A crash or timeout is always a failure. Any other failure is flaky when the second run passes.
+    A crash or timeout is always a failure. Otherwise only the first run's failures that come up
+    again count; when none does, the chain is flaky and keeps everything both runs saw. *restart*
+    says LibreOffice has to be started again, which the caller does after writing the record.
     """
     first = attempt()
     if first.fatal:
-        restart()
-        return first.failures, first.skipped, False
+        return first.failures, first.skipped, False, True
     if not first.failures:
-        return [], first.skipped, False
+        return [], first.skipped, False, False
     second = attempt()
-    if second.fatal:
-        restart()
-    if not second.failures:
-        return first.failures, first.skipped, True
     seen = {(f["check"], f["action"]) for f in first.failures}
     new = [f for f in second.failures if (f["check"], f["action"]) not in seen]
-    return first.failures + new, first.skipped, False
+    if second.fatal:
+        return first.failures + new, first.skipped, False, True
+    again = {(f["check"], f["action"]) for f in second.failures}
+    repeated = [f for f in first.failures if (f["check"], f["action"]) in again]
+    if repeated:
+        return repeated, first.skipped, False, False
+    return first.failures + new, first.skipped, True, False
 
 
 def run_files_in_session(
@@ -1541,6 +1550,7 @@ def run_files_in_session(
                 continue
 
             # Step 3: run each chosen chain; reuse doc after clean pass+Undo, else reopen a fresh copy.
+            # --chains always reopens, so no chain sees what an earlier one left behind.
             need_fresh = False
 
             def _attempt(seq_names: list[str], seq_seed: int) -> _Attempt:
@@ -1643,7 +1653,9 @@ def run_files_in_session(
                     return _Attempt(found, step_skipped, fatal=True, stop=True)
                 # Reusing doc assumes no failure and no cleared undo stack restores base_open; this holds
                 # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
-                if failures or saw_undo_cleared:
+                # A --chains run does not reuse it: a replay starts from a fresh copy, and leftovers that
+                # the snapshot does not see would otherwise look like a flaky failure.
+                if failures or saw_undo_cleared or chain_seeds is not None:
                     need_fresh = True
                 else:
                     doc.getUndoManager().clear()
@@ -1652,14 +1664,14 @@ def run_files_in_session(
             for seq_idx, (seq_names, seq_seed) in enumerate(zip(sequences, seeds)):
                 t0 = time.monotonic()
                 stop: _Attempt | None = None
-                flaky = False
+                flaky = restart = False
                 if chain_seeds is None:
                     result = _attempt(seq_names, seq_seed)
                     found, step_skipped = result.failures, result.skipped
                     stop = result if result.stop else None
                 else:
-                    found, step_skipped, flaky = _confirm_chain(
-                        functools.partial(_attempt, seq_names, seq_seed), _recycle_office
+                    found, step_skipped, flaky, restart = _confirm_chain(
+                        functools.partial(_attempt, seq_names, seq_seed)
                     )
                 _emit_file(
                     seq_names,
@@ -1671,6 +1683,8 @@ def run_files_in_session(
                     record_seed=seq_seed,
                     flaky=flaky,
                 )
+                if restart:
+                    _recycle_office()
                 if stop is not None:
                     rest = list(zip(sequences[seq_idx + 1 :], seeds[seq_idx + 1 :]))
                     _stop_file(rest, recycle=stop.fatal, file_size=file_size, tags=file_tags)
@@ -1762,6 +1776,7 @@ def _attempt_chain(
     failures: list[Failure] = []
     raised: Exception | None = None
     raised_tb = ""
+    close_disposed = False
     watchdog = watchdog_fn(f"edit-checks:{','.join(names)}", float(timeout))
     try:
         doc_cm = target.open_doc(ctx)
@@ -1769,34 +1784,30 @@ def _attempt_chain(
         try:
             if recipe_json is not None:
                 build_recipe(doc, Recipe.from_json(recipe_json))
-            base_open: Any = target.app.snapshot(doc)
-            base_saved: Any = target.app.save_snapshots(ctx, doc)
             setup_calls = _collect_setup_calls(names, target.setup_before)
             if setup_calls:
                 apply_setup(ctx, doc, target.app.doc_type, ",".join(names), setup_calls)
-                base_open = None
-                base_saved = None
             failures = check_edits(
                 ctx,
                 doc,
                 target.app,
                 [by_name[name] for name in names],
                 seed=seed,
-                initial_snapshot=base_open,
-                initial_saved=base_saved,
                 skipped=skipped,
             )
         finally:
             try:
                 doc_cm.__exit__(None, None, None)
-            except Exception:
-                # A close that fails must not replace the result of the chain.
+            except Exception as exc:
+                # A close that fails must not replace the result of the chain. A disposed bridge
+                # means LibreOffice is going down, even if its process has not exited yet.
+                close_disposed = is_disposal(exc)
                 log.warning("document close failed after a chain", exc_info=True)
     except Exception as exc:
         raised = exc
         raised_tb = traceback.format_exc()
     fired = watchdog.disarm()
-    dead = is_office_dead is not None and is_office_dead()
+    dead = close_disposed or (is_office_dead is not None and is_office_dead())
 
     if fired:
         detail = f"Timeout ({timeout}s): soffice stopped"
@@ -1843,7 +1854,7 @@ def run_chains_in_session(
     for job in jobs:
         names, recipe_json, seed = job
         t0 = time.monotonic()
-        failures, skipped, flaky = _confirm_chain(functools.partial(_attempt, job), _restart)
+        failures, skipped, flaky, restart = _confirm_chain(functools.partial(_attempt, job))
         rec = SequenceRecord(
             names=names,
             failures=failures,
@@ -1859,6 +1870,8 @@ def run_chains_in_session(
         if out_handle is not None:
             out_handle.write(rec.to_json_line() + "\n")
             out_handle.flush()
+        if restart:
+            _restart()
     return records
 
 
@@ -2036,10 +2049,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
-        doc_cm = target.open_doc(ctx)
+        doc_cm: Any = target.open_doc(ctx)
         loop_finished = False
         doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
+        need_fresh_doc = False
         try:
             if is_map_plan:
                 timed_out, worker_failed = _run_map_worker_loop(
@@ -2074,10 +2088,23 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                         watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                         raised: Exception | None = None
                         raised_tb = ""
+                        building_recipe = False
                         failures: list[Failure] = []
                         try:
+                            if need_fresh_doc:
+                                try:
+                                    doc_cm.__exit__(None, None, None)
+                                except Exception:
+                                    log.warning("document close failed after recipe build error", exc_info=True)
+                                # If the reopen fails, the teardown below must not close the old document again.
+                                doc_cm = None
+                                doc_cm = target.open_doc(ctx)
+                                doc, reset_doc = doc_cm.__enter__()
+                                need_fresh_doc = False
                             if recipe_json is not None:
+                                building_recipe = True
                                 build_recipe(doc, Recipe.from_json(recipe_json))
+                                building_recipe = False
                                 base_open = target.app.snapshot(doc)
                                 base_saved = target.app.save_snapshots(ctx, doc)
                             elif idx > 0:
@@ -2126,6 +2153,10 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                     }
                                 ]
                             )
+                            if building_recipe and not is_disposal(raised):
+                                # Report the broken recipe build and continue with the next job in a fresh document.
+                                need_fresh_doc = True
+                                continue
                             worker_failed = True
                             break
                         _write_record([_failure_to_dict(f) for f in failures])
@@ -2134,15 +2165,16 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
             doc_exc = sys.exc_info()
             raise
         finally:
-            try:
-                doc_cm.__exit__(*doc_exc)
-            except Exception:
-                # Once the sequence loop has written its records (or timed out after soffice was killed),
-                # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
-                if loop_finished or timed_out or worker_failed:
-                    log.warning("document close failed after worker loop finished", exc_info=True)
-                else:
-                    raise
+            if doc_cm is not None:
+                try:
+                    doc_cm.__exit__(*doc_exc)
+                except Exception:
+                    # Once the sequence loop has written its records (or timed out after soffice was killed),
+                    # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
+                    if loop_finished or timed_out or worker_failed:
+                        log.warning("document close failed after worker loop finished", exc_info=True)
+                    else:
+                        raise
     finally:
         if keeper is not None and not timed_out:
             try:
@@ -2698,6 +2730,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--worker-plan requires --worker-out")
         return _run_worker(args.worker_plan, args.worker_out)
 
+    if args.length is not None and args.chains is None:
+        parser.error("--length requires --chains")
+
     if args.summary is not None:
         if args.app is not None:
             parser.error("--app cannot be combined with --summary")
@@ -2733,9 +2768,6 @@ def main(argv: list[str] | None = None) -> int:
         merged = merge_square_records(batches)
         print(format_map_report(merged))
         return 0
-
-    if args.length is not None and args.chains is None:
-        parser.error("--length requires --chains")
 
     app_name = args.app or DEFAULT_APP
     if args.map_mode is not None or args.square is not None:
@@ -2871,9 +2903,9 @@ def main(argv: list[str] | None = None) -> int:
     chain_records = [r for r in records if not r.unusable]
     if args.tag is not None and not chain_records:
         print(f"No files matched --tag {args.tag!r}.")
-    passed = sum(1 for r in chain_records if not r.failures and not r.skipped and not r.not_run and not r.omitted_known)
+    passed = sum(1 for r in chain_records if not r.failures and not r.all_skipped and not r.not_run and not r.omitted_known)
     known_only = sum(1 for r in chain_records if not r.failures and r.omitted_known and not r.not_run)
-    skipped = sum(1 for r in chain_records if not r.failures and not r.omitted_known and r.skipped and not r.not_run)
+    skipped = sum(1 for r in chain_records if not r.failures and not r.omitted_known and r.all_skipped and not r.not_run)
     flaky = sum(1 for r in chain_records if r.failures and r.flaky)
     failed = sum(1 for r in chain_records if r.failures and not r.flaky)
     not_run = sum(1 for r in chain_records if r.not_run)
@@ -2887,7 +2919,7 @@ def main(argv: list[str] | None = None) -> int:
     extra = f", {', '.join(extras)}" if extras else ""
     print(f"Summary: {passed} passed, {skipped} skipped, {failed} failed{extra} ({len(chain_records)} sequence(s))")
     if flaky:
-        print(f"Flaky: {flaky} chain(s) failed once and passed on a second run")
+        print(f"Flaky: {flaky} chain(s) failed once and did not repeat")
     if args.known:
         print(f"Known failures omitted: {omitted}")
     if files_list is not None:
