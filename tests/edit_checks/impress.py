@@ -696,11 +696,13 @@ class ImpressAllowed:
     master_op: Literal["assign", "design", "edit_hf"] | None = None
     master_index: int | None = None
     master_name: str | None = None
+    table_size_tol: int = 0
 
 
 NO_CHANGE = ImpressAllowed()
-# LibreOffice switches the active slide view to the undone slide during undo().
-UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True)
+# LibreOffice switches the active slide view to the undone slide during undo(),
+# and table row-insert / column-delete undo rounds TableShape size by 1 unit (0.01 mm).
+UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True, table_size_tol=2)
 
 
 def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
@@ -783,6 +785,25 @@ def _shape_diff_with_fields(
     return roundtrip_differences({label: b_cmp}, {label: a_cmp})
 
 
+def _align_table_sizes(
+    b_shapes: list[dict[str, Any]],
+    a_shapes: list[dict[str, Any]],
+    tol: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Treat ``TableShape`` size pairs within *tol* (1/100 mm) as equal while keeping all other fields strict."""
+    out_a: list[dict[str, Any]] = []
+    for bs, as_ in zip(b_shapes, a_shapes):
+        if (
+            bs.get("type") == "TableShape"
+            and as_.get("type") == "TableShape"
+            and _coords_close(bs.get("size"), as_.get("size"), tol=tol)
+        ):
+            out_a.append({**as_, "size": bs["size"]})
+        else:
+            out_a.append(as_)
+    return b_shapes, out_a
+
+
 def _diff_slide_shapes(
     b_shapes: list[dict[str, Any]],
     a_shapes: list[dict[str, Any]],
@@ -790,6 +811,8 @@ def _diff_slide_shapes(
     slide_label: str,
 ) -> list[str]:
     if rule.shape_op is None:
+        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
+            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "add_top":
@@ -938,7 +961,14 @@ def impress_differences(
             continue
         if idx != rule.slide_index:
             if bs != as_:
-                diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
+                if rule.table_size_tol > 0:
+                    b_rest = {k: v for k, v in bs.items() if k != "shapes"}
+                    a_rest = {k: v for k, v in as_.items() if k != "shapes"}
+                    if b_rest != a_rest:
+                        diffs.extend(roundtrip_differences({label: b_rest}, {label: a_rest}))
+                    diffs.extend(_diff_slide_shapes(bs["shapes"], as_["shapes"], rule, label))
+                else:
+                    diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
             continue
         b_rest = {k: v for k, v in bs.items() if k != "shapes" and k not in rule.slide_fields}
         a_rest = {k: v for k, v in as_.items() if k != "shapes" and k not in rule.slide_fields}
@@ -1082,6 +1112,14 @@ def _normalize_saved_slide(
                     sa_hf["DateTimeText"] = dt_text
                     sa_hf["IsDateTimeVisible"] = True
                     out["shapes"] = [s for i, s in enumerate(sa_shapes) if i != dt_idx]
+        # PPTX export omits the footer placeholder when hidden (sd/source/filter/eppt/pptx-epptooxml.cxx,
+        # PowerPointExport::WritePlaceholderReferenceShapes), so reloaded FooterText is empty while hidden.
+        if (
+            oa_hf.get("IsFooterVisible") is False
+            and sa_hf.get("IsFooterVisible") is False
+            and sa_hf.get("FooterText") == ""
+        ):
+            sa_hf["FooterText"] = oa_hf["FooterText"]
         out["header_footer"] = sa_hf
 
     return out
@@ -1161,13 +1199,13 @@ def _save_rule(
                 continue
             # XMLComplexColorExport::doExport (xmloff/source/text/XMLComplexColorExport.cxx:38-40)
             # skips ThemeColorType::Unknown, so .odp/.odg reload re-inherits the parent style's
-            # fill/line theme even when an explicit RGB color saved faithfully.
+            # fill/line theme even when an explicit RGB color saved faithfully (including on newly
+            # added masters/shapes where sb is _MISSING, such as design_apply).
             if (
                 is_odf
                 and key == "theme"
                 and oa.get("theme") == -1
-                and isinstance(sb, dict)
-                and sa.get("theme") == sb.get("theme")
+                and (sb is _MISSING or (isinstance(sb, dict) and sa.get("theme") == sb.get("theme")))
                 and "color" in oa
                 and sa.get("color") == oa.get("color")
             ):

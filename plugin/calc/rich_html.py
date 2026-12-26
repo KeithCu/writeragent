@@ -31,7 +31,7 @@ from plugin.framework.scratch_writer import (
 )
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import FORMULA
+from plugin.calc.calc_utils import FORMULA, PreserveCalcView
 from plugin.calc.manipulator import check_editable
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
@@ -160,15 +160,18 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
 
         # Group the clear and the paste into one Ctrl+Z step; if the paste raises,
         # UndoStepOrRollback undoes the clear so the cell keeps its previous text.
-        with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
-            cell.getText().setString("")
+        # Restore the user's active sheet and selection afterwards because
+        # insertTransferable requires selecting the target cell first.
+        with PreserveCalcView(doc):
+            with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
+                cell.getText().setString("")
 
-            c_ctrl = doc.getCurrentController()
-            step = "select cell"
-            c_ctrl.select(cell)
-            step = "insert transferable"
-            # The Calc view (ScTabViewObj) is an XTransferableSupplier.
-            c_ctrl.insertTransferable(transferable)
+                c_ctrl = doc.getCurrentController()
+                step = "select cell"
+                c_ctrl.select(cell)
+                step = "insert transferable"
+                # The Calc view (ScTabViewObj) is an XTransferableSupplier.
+                c_ctrl.insertTransferable(transferable)
     except ToolExecutionError:
         raise
     except Exception as e:
