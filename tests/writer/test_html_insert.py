@@ -110,6 +110,10 @@ def test_insert_content_at_position_two_ranges_clears_non_collapsed_range():
         "plugin.writer.html_import.insert_mixed_or_plain_html"
     ), patch(
         "plugin.writer.html_insert.raise_if_range_hosts_nested_table",
+    ), patch(
+        # The mock text's canned comparisons cannot say where a cursor lands.
+        "plugin.writer.html_block_replace.insert_start_anchor",
+        return_value=None,
     ):
         insert_content_at_position(model, MagicMock(), "<p>hi</p>", "selection")
 

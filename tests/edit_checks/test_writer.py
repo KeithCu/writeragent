@@ -9,18 +9,93 @@ from __future__ import annotations
 import copy
 import random
 from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tests.edit_checks.writer import (
     EMPTY_ANCHORS,
     EMPTY_DOC_OBJECTS,
+    _anchored_in_cells,
+    _mask_field_results,
     heading_style_differences,
     normalise_raw_snapshot,
     sample_writer_snapshot,
+    writer_can_undo,
     writer_differences,
     writer_save_differences,
 )
-from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, Allowed
-from tests.writer.roundtrip import visible
+from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
+from tests.edit_checks.writer_types import Allowed
+from tests.writer.roundtrip import CHART_CLSID, SnapshotParts, _SnapshotState, _table, is_range_anchor, visible
+
+
+def _set_cell_text(snap: dict[str, Any], table_name: str, cell_name: str, text: str) -> None:
+    table = next(block for block in snap["body"] if block.get("table_name") == table_name)
+    for idx, (cname, props, els) in enumerate(table["cells"]):
+        if cname != cell_name:
+            continue
+        para = copy.deepcopy(els[0])
+        para["text"] = text
+        para["runs"] = [("text", (), text)]
+        table["cells"][idx] = (cname, props, [para])
+        return
+    raise AssertionError(f"{table_name}.{cell_name} missing")
+
+
+def test_save_ignores_stale_formula_shown_value_when_a_neighbour_cell_changes() -> None:
+    """A formula cell can keep its old shown value until reload; the save delta must still match."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    _set_cell_text(after, "CalcTable", "B2", "Set431")
+    saved_after = copy.deepcopy(after)
+    _set_cell_text(saved_after, "CalcTable", "A2", "10")
+    assert writer_save_differences([before, after], before, saved_after) == []
+
+    saved_lost_edit = copy.deepcopy(before)
+    _set_cell_text(saved_lost_edit, "CalcTable", "A2", "10")
+    assert writer_save_differences([before, after], before, saved_lost_edit) != []
+
+
+def test_save_reports_lost_formula_cell_look() -> None:
+    """Save comparison still sees a formula cell that lost colour or bold in the saved copy."""
+    before = sample_writer_snapshot()
+    table = next(block for block in before["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (("CharColor", 0x1F4E79), ("CharWeight", 150.0)), para["text"])]
+        table["cells"][idx] = (cname, props, [para])
+        break
+    after = copy.deepcopy(before)
+    saved_kept = copy.deepcopy(after)
+    assert writer_save_differences([before, after], before, saved_kept) == []
+    saved_lost = copy.deepcopy(after)
+    saved_table = next(block for block in saved_lost["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(saved_table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (), para["text"])]
+        saved_table["cells"][idx] = (cname, props, [para])
+        break
+    assert writer_save_differences([before, after], before, saved_lost) != []
+
+
+def test_docx_frame_save_reports_changed_shape_text() -> None:
+    """A .docx reload stores frame text on shapes; a changed shape text is a frames difference."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    saved_init = copy.deepcopy(before)
+    saved_final = copy.deepcopy(before)
+    for snap in (saved_init, saved_final):
+        snap["parts"]["frames"] = []
+        snap["parts"]["shapes"] = ({"text": "Frame caption sits here."},)
+    saved_final["parts"]["shapes"] = ({"text": "changed frame text"},)
+    diffs = writer_save_differences([before, after], saved_init, saved_final, ".docx")
+    assert diffs
+    assert any("frames" in diff for diff in diffs)
 
 
 def _para(
@@ -65,6 +140,20 @@ def _snap(body: list[dict[str, Any]]) -> dict[str, Any]:
         "anchor_blocks": EMPTY_ANCHORS,
         "region_heights": {},
     }
+
+
+def test_save_ignores_docx_default_note_tab_stop_rewrite() -> None:
+    """A .docx reload can rewrite a footnote DEFAULT tab stop from 20003 to 1251."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    saved_init = copy.deepcopy(before)
+    saved_final = copy.deepcopy(before)
+    saved_init["parts"]["notes"][0][2][0]["ParaTabStops"] = ((20003, "DEFAULT", " "),)
+    saved_final["parts"]["notes"][0][2][0]["ParaTabStops"] = ((1251, "DEFAULT", " "),)
+    assert writer_save_differences([before, after], saved_init, saved_final, ".docx") == []
+
+    saved_final["parts"]["notes"][0][2][0]["text"] = "changed note"
+    assert writer_save_differences([before, after], saved_init, saved_final, ".docx") != []
 
 
 def test_writer_differences_allows_break_transfer_to_added_block() -> None:
@@ -214,8 +303,8 @@ def test_save_ignores_docx_header_table_rename_but_catches_header_text_change() 
     assert writer_save_differences([open_0, open_1], saved_0, saved_bad) != []
 
 
-def test_save_allows_footnote_section_column_balance_flip_only_when_notes_change() -> None:
-    """Adding a footnote allows .docx DontBalanceTextColumns False -> True on a multi-column section, catching all other drifts."""
+def test_save_allows_section_column_balance_flip_only_in_docx() -> None:
+    """A .docx copy may turn DontBalanceTextColumns on for a multi-column section; other drifts and other formats fail."""
     sec_two_col = {
         "IsVisible": True,
         "SectionLeftMargin": 0,
@@ -236,16 +325,14 @@ def test_save_allows_footnote_section_column_balance_flip_only_when_notes_change
     open_with_note = copy.deepcopy(open_0)
     open_with_note["parts"]["notes"] = [("Footnotes", "", [_para("Added note.")])]
     saved_0 = copy.deepcopy(open_0)
+    saved_0["file_problems"] = []
     saved_flipped = copy.deepcopy(open_with_note)
     saved_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
     assert writer_save_differences([open_0, open_with_note], saved_0, saved_flipped) == []
 
-    # Without a footnote change, the same DontBalanceTextColumns flip still fails.
-    open_no_note = copy.deepcopy(open_0)
-    open_no_note["body"][0] = _para("Intro edited.")
-    saved_no_note_flipped = copy.deepcopy(open_no_note)
-    saved_no_note_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
-    assert writer_save_differences([open_0, open_no_note], saved_0, saved_no_note_flipped) != []
+    # Without a .docx copy the same flip still fails.
+    odt_0 = copy.deepcopy(open_0)
+    assert writer_save_differences([open_0, open_with_note], odt_0, saved_flipped) != []
 
     # Flipping True -> False, changing a 1-column section, or changing another section property still fails.
     saved_other_prop = copy.deepcopy(saved_flipped)
@@ -346,3 +433,203 @@ def test_add_paragraph_start_and_end_judge_empty_boundary_paragraphs_like_apply_
             call = ACTIONS_BY_NAME[name].make(snap, random.Random(0))
             assert call is not None
             assert call.allowed == (Allowed(added=1) if added else Allowed(replaced=1)), (runs, name)
+
+
+def _docx_pair(open_0: dict[str, Any], open_1: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Saved .docx copies of *open_0* and *open_1*."""
+    saved_0, saved_1 = copy.deepcopy(open_0), copy.deepcopy(open_1)
+    saved_0["file_problems"] = []
+    return saved_0, saved_1
+
+
+def _with_header_props(snap: dict[str, Any]) -> dict[str, Any]:
+    for name in ("header", "footer"):
+        snap["parts"][name]["props"] = {}
+    snap["region_heights"] = {}
+    return snap
+
+
+def test_save_allows_docx_text_column_width_rounding_only() -> None:
+    open_0 = _with_header_props(_snap([_para("Intro.")]))
+    columns = ((32767, 0, 250), (32768, 250, 0))
+    open_0["parts"]["sections"] = [{"TextColumns": {"count": 2, "columns": columns}}]
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("Intro edited.")
+
+    def saved_with(width: int) -> list[str]:
+        saved_0, saved_1 = _docx_pair(open_0, open_1)
+        saved_1["parts"]["sections"][0]["TextColumns"]["columns"] = ((width, 0, 250), columns[1])
+        return writer_save_differences([open_0, open_1], saved_0, saved_1)
+
+    assert saved_with(32765) == []
+    assert saved_with(32760) != []
+
+
+def test_save_ignores_table_names_in_header_frames_of_a_docx() -> None:
+    cell = ("A1", {}, [_para("Cell")])
+    frame = ("frame", ("AT_PARAGRAPH", {}, [{"table_name": "Table1", "rows": 1, "cols": 1, "cells": [cell]}]))
+    open_0 = _with_header_props(_snap([_para("Intro.")]))
+    open_0["parts"]["header"]["on"] = {"Standard": True}
+    open_0["parts"]["header"]["objects"] = {"Standard/HeaderText": (frame,)}
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("Intro edited.")
+    saved_0, saved_1 = _docx_pair(open_0, open_1)
+    renamed = saved_1["parts"]["header"]["objects"]["Standard/HeaderText"][0][1][2][0]
+    renamed["table_name"] = "Table2"
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) == []
+    renamed["cells"][0][2][0] = _para("Other cell")
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) != []
+
+
+def test_save_matches_converted_page_styles_by_content() -> None:
+    """A page break before them swaps the numbers of the .docx importer's page styles."""
+
+    def pages(first: str, second: str) -> dict[str, Any]:
+        snap = _with_header_props(_snap([_para("One."), _para("Two.", break_type="PAGE_BEFORE", page_desc=first)]))
+        # A page style follows itself by default.
+        snap["parts"]["page"]["styles"] = {
+            first: {"LeftMargin": 1000, "FollowStyle": first},
+            second: {"LeftMargin": 3000, "FollowStyle": second},
+        }
+        return snap
+
+    open_0 = pages("Converted1", "Converted2")
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("One edited.")
+    saved_0, _unused = _docx_pair(open_0, open_1)
+    swapped = pages("Converted2", "Converted1")
+    swapped["body"][0] = _para("One edited.")
+    assert writer_save_differences([open_0, open_1], saved_0, swapped) == []
+    swapped["parts"]["page"]["styles"]["Converted2"]["LeftMargin"] = 1500
+    assert writer_save_differences([open_0, open_1], saved_0, swapped) != []
+
+
+def test_save_ignores_the_tab_behind_a_footnote_number() -> None:
+    """Restyling a note leaves the body alone, though the .docx copy loses the tab at the note's start."""
+
+    def noted(note: str) -> dict[str, Any]:
+        para = _para("Intro\x00fn\x00")
+        para["runs"] = [("text", (), "Intro"), ("Footnote", note)]
+        return _with_header_props(_snap([para]))
+
+    open_0, saved_0 = noted("\tNote."), noted("\tNote.")
+    saved_0["file_problems"] = []
+    assert writer_save_differences([open_0, noted("\tNote.")], saved_0, noted("Note.")) == []
+    assert writer_save_differences([open_0, noted("\tNote.")], saved_0, noted("Another note.")) != []
+
+
+def test_mask_field_results_replaces_only_dynamic_field_text() -> None:
+    def para(number: str) -> dict[str, Any]:
+        runs = [("text", (), "See page "), ("TextField", ("PageNumber",), number, ()), ("text", (), " for terms.")]
+        return {"runs": runs}
+
+    masked = _mask_field_results("page B for", [para("B")])
+    assert masked == _mask_field_results("page AA for", [para("AA")])
+    assert masked != _mask_field_results("page B far", [para("B")])
+    assert _mask_field_results("terms.", [para("B")]) == "terms."
+
+
+def _chart_entry(width: int, sub: str | None, values: tuple[float, ...] = (1.0,)) -> tuple[Any, ...]:
+    chart = {"diagram_type": "bar", "values": values, "titles": {"main": "Sales", "sub": sub}}
+    return ("AS_CHARACTER", CHART_CLSID, (width, 9000), {"Width": width, "Height": 9000}, chart)
+
+
+def test_differences_allow_the_drift_of_a_chart_that_was_read() -> None:
+    before = _snap([_para("Intro.")])
+    before["parts"]["embedded"] = [_chart_entry(15240, None)]
+
+    def after(entry: tuple[Any, ...]) -> list[str]:
+        snap = copy.deepcopy(before)
+        snap["parts"]["embedded"] = [entry]
+        return writer_differences(before, snap)
+
+    assert after(_chart_entry(15243, "")) == []
+    assert after(_chart_entry(15250, "")) != []
+    assert after(_chart_entry(15240, "Subtitle")) != []
+    assert after(_chart_entry(15240, None, (2.0,))) != []
+
+
+@pytest.mark.parametrize(
+    ("url", "clsid", "can"),
+    [
+        ("file:///a.docx", CHART_CLSID, False),
+        ("file:///a.doc", CHART_CLSID.lower(), False),
+        ("file:///a.docx", "other", True),
+        ("file:///a.odt", CHART_CLSID, True),
+    ],
+)
+def test_only_a_word_file_with_a_chart_skips_undo(url: str, clsid: str, can: bool) -> None:
+    doc = MagicMock()
+    doc.getURL.return_value = url
+    doc.getEmbeddedObjects.return_value.getElementNames.return_value = ("Object1",)
+    doc.getEmbeddedObjects.return_value.getByName.return_value.getPropertyValue.return_value = clsid
+    assert writer_can_undo(doc) is can
+
+
+def test_a_bookmark_without_a_text_is_a_point() -> None:
+    anchor = MagicMock()
+    anchor.getString.return_value = ""
+    anchor.getText.return_value = None
+    assert is_range_anchor(anchor) is False
+    anchor.getText.return_value = MagicMock()
+    anchor.getText.return_value.createTextCursorByRange.return_value.isCollapsed.return_value = False
+    assert is_range_anchor(anchor) is True
+
+
+def test_mask_field_results_takes_the_characters_where_the_mark_starts() -> None:
+    def number_marked(number: str) -> str:
+        runs = [("text", (), "Big page "), ("Bookmark", "", True, False), ("TextField", ("PageNumber",), number, ())]
+        return _mask_field_results(number, [{"runs": runs}])
+
+    assert number_marked("B") == number_marked("C")
+
+    def plain_marked(number: str) -> str:
+        runs = [
+            ("text", (), "Page "),
+            ("TextField", ("PageNumber",), number, ()),
+            ("text", (), ", item "),
+            ("Annotation", "Ada", "note", False, False),
+            ("text", (), "1"),
+        ]
+        return _mask_field_results("1", [{"runs": runs}])
+
+    assert plain_marked("1") == plain_marked("2") == "1"
+
+
+def test_cells_leave_out_keeps_page_anchored_objects_and_takes_footnote_contents() -> None:
+    doc = MagicMock()
+    table = doc.getTextTables.return_value.getByName.return_value
+    table.getName.return_value = "T1"
+    table.getCellByName.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+    inside = _anchored_in_cells(doc, "T1", ["A1"])
+    assert inside(None, SnapshotParts()) is False
+
+    in_cell = MagicMock()
+    text = in_cell.getText.return_value
+    text.getImplementationName.return_value = "SwXCell"
+    cursor = text.createTextCursorByRange.return_value
+    cursor.getPropertyValue.side_effect = lambda name: MagicMock(
+        getName=lambda: "T1", getPropertyValue=lambda _cell_name: "A1"
+    )
+    in_note = MagicMock()
+    in_note.getText.return_value.getImplementationName.return_value = "SwXFootnote"
+    in_note.getText.return_value.getAnchor.return_value = in_cell
+    assert inside(in_note, SnapshotParts()) is True
+    in_note.getText.return_value.getAnchor.return_value = None
+    assert inside(in_note, SnapshotParts()) is False
+
+
+def test_table_snapshot_without_cell_content_keeps_formulas() -> None:
+    """Edit checks snapshot without cell content but still follow the references in formulas."""
+    table = MagicMock()
+    table.getCellNames.return_value = ("A1",)
+    cell = table.getCellByName.return_value
+    cell.getFormula.return_value = "=<B1>+<C1>"
+    cell.createEnumeration.return_value.hasMoreElements.return_value = False
+    cell.getPropertyValue.return_value = None  # no borders
+    table.getPropertyValue.return_value = None
+    table.getRows.return_value.getCount.return_value = 0
+    state = _SnapshotState(named_lists=frozenset(), include_direct=False, cell_content=False)
+    # The property readers need real PyUNO types, and no property matters here.
+    with patch("tests.writer.roundtrip._get", return_value=None):
+        assert _table(table, state)["cells"][0][2]["formula"] == "=<B1>+<C1>"

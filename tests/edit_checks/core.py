@@ -70,6 +70,10 @@ class Action(Generic[SnapT, AllowT]):
     make: Callable[[SnapT, random.Random], Call[SnapT, AllowT] | None]
 
 
+def _can_always_undo(doc: Any) -> bool:
+    return True
+
+
 def _never_clears_undo(_result: dict[str, Any]) -> bool:
     return False
 
@@ -82,10 +86,12 @@ class App(Generic[SnapT, AllowT]):
     snapshot: Callable[[Any], SnapT]
     differences: Callable[[SnapT, SnapT, AllowT | None], list[str]]
     save_snapshots: Callable[[Any, Any], dict[str, SnapT]]
-    save_differences: Callable[[list[SnapT], SnapT, SnapT], list[str]]
+    save_differences: Callable[..., list[str]]
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
+    # False for a document on which LibreOffice's own Undo is broken; the final rollback is then not checked.
+    can_undo: Callable[[Any], bool] = _can_always_undo
 
 
 @dataclass(frozen=True)
@@ -254,6 +260,8 @@ def check_edits(
     undo_broken = False
     last_edit_action = ""
     skip_formats: set[str] = set()
+    # Asked of the unedited document: an edit can delete what breaks Undo while Undo stays broken.
+    can_undo = app.can_undo(doc)
 
     for action in actions:
         rng = edit_rng(seed, action.name, uses[action.name])
@@ -382,12 +390,15 @@ def check_edits(
             for fmt, init_snap in saved_base.items():
                 if fmt in skip_formats:
                     continue
-                for diff in app.save_differences(history, init_snap, final_saved[fmt])[:20]:
+                for diff in app.save_differences(history, init_snap, final_saved[fmt], fmt)[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
-        if not undo_broken and undo_actions:
+        if not can_undo:
+            if end_snapshot is not None:
+                end_snapshot.append(current)
+        elif not undo_broken and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
             for step_idx in range(total_steps):

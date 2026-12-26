@@ -55,12 +55,21 @@ from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.chains import Chain, plan_chains  # noqa: E402
-from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
+from tests.edit_checks.core import (  # noqa: E402
+    Action,
+    AppTarget,
+    CheckName,
+    Failure,
+    apply_setup,
+    check_edits,
+    classify_known_failures,
+)
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.saved_files import LIBRARY_PYTHON_ENV  # noqa: E402
 from tests.edit_checks.shrink import DEFAULT_TRIES, shrink  # noqa: E402
+from tests.edit_checks import two_ways  # noqa: E402
 from tests.edit_checks.squares import (  # noqa: E402
     Square,
     SquareRecord,
@@ -74,7 +83,12 @@ from tests.edit_checks.squares import (  # noqa: E402
     plan as plan_map_squares,
     verdict_for_square,
 )
-from tests.edit_checks.writer import WRITER_APP, WRITER_TARGET  # noqa: E402
+from tests.edit_checks.writer import (  # noqa: E402
+    WRITER_APP,
+    WRITER_TARGET,
+    prepare_writer_document,
+    writer_fixture_key,
+)
 from tests.testing_utils import forget_office_documents, libreoffice_version  # noqa: E402
 
 _T = TypeVar("_T")
@@ -490,6 +504,8 @@ def filter_known_failures(
     for rec in records:
         if known is not None:
             rec_known = known
+        elif rec.names and rec.names[0] in two_ways.CASES:
+            rec_known = two_ways.KNOWN_FAILURES
         else:
             target = targets.get(rec.app)
             rec_known = target.known_for_version(rec.lo_version) if target is not None else {}
@@ -533,7 +549,12 @@ def replay_command(
     files: str | Path | None = None,
     recipe: str | None = None,
 ) -> str:
-    """Format the CLI command that replays *names* with *seed* (and *files* or *recipe* JSON when given)."""
+    """Format the CLI command that replays *names* with *seed* (and *files* or *recipe* JSON when given).
+
+    A ``--two-ways`` record holds its case id in place of action names.
+    """
+    if names[0] in two_ways.CASES:
+        return f"python tests/edit_checks/run.py --two-ways --case {shlex.quote(names[0])}"
     joined = ",".join(names)
     app_flag = f" --app {app}" if app != DEFAULT_APP else ""
     files_flag = f" --files {shlex.quote(str(files))}" if files is not None and str(files) else ""
@@ -1551,10 +1572,13 @@ class DocSession:
         plants: str = "",
     ) -> None:
         self.ctx = ctx
+        self.app_name = app
         self.target = TARGETS[app]
         self.seed = seed
         self.lo_ver = tuple(lo_ver)
         self.first_snapshots = first_snapshots
+        # Unedited saves keyed by Writer fixture, reused across sequences that share that fixture.
+        self.saved_by_fixture: dict[str, Any] = {}
         self.by_name = {act.name: act for act in self.target.actions}
         if plants:
             # Tests add actions that hang or crash LibreOffice; they must exist wherever the chain runs.
@@ -1603,22 +1627,55 @@ class DocSession:
             log.warning("document close failed before reopening", exc_info=True)
         self.open()
 
+    def _open_writer_sequence_doc(self) -> None:
+        """Open a fresh Writer document; the job snapshots after the recipe or fixture is built."""
+        self.ready = False
+        try:
+            self.close()
+        except Exception:
+            log.warning("document close failed before reopening", exc_info=True)
+        take_first = self.first_snapshots
+        self.first_snapshots = False
+        try:
+            self.open()
+        finally:
+            self.first_snapshots = take_first
+
     def run(self, names: Sequence[str], recipe_json: str | None, seed: int) -> dict[str, Any]:
         out: dict[str, Any] = {"failures": [], "skipped": [], "building_recipe": False}
 
         def _chain() -> None:
             actions = [self.by_name[name] for name in names]
-            self._open_fresh_if_needed()
-            if recipe_json is not None:
-                out["building_recipe"] = True
-                build_recipe(self.doc, Recipe.from_json(recipe_json))
-                out["building_recipe"] = False
-                self.base_open = self.target.app.snapshot(self.doc)
-                self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
-            elif self.ran:
-                assert self.reset_doc is not None  # open() set it
-                self.reset_doc()
-            self.ran += 1
+            if self.app_name == "writer":
+                # A fresh document keeps style_update / style_import from leaking into the next sequence.
+                self._open_writer_sequence_doc()
+                if recipe_json is not None:
+                    out["building_recipe"] = True
+                    build_recipe(self.doc, Recipe.from_json(recipe_json))
+                    out["building_recipe"] = False
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+                else:
+                    fixture = names[0] if len(names) == 1 else None
+                    prepare_writer_document(self.doc, fixture)
+                    # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    key = writer_fixture_key(fixture)
+                    if key not in self.saved_by_fixture:
+                        self.saved_by_fixture[key] = self.target.app.save_snapshots(self.ctx, self.doc)
+                    self.base_saved = self.saved_by_fixture[key]
+            else:
+                self._open_fresh_if_needed()
+                if recipe_json is not None:
+                    out["building_recipe"] = True
+                    build_recipe(self.doc, Recipe.from_json(recipe_json))
+                    out["building_recipe"] = False
+                    self.base_open = self.target.app.snapshot(self.doc)
+                    self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
+                elif self.ran:
+                    assert self.reset_doc is not None  # open() set it
+                    self.reset_doc()
+                self.ran += 1
             setup_calls = _collect_setup_calls(names, self.target.setup_before)
             if setup_calls:
                 apply_setup(self.ctx, self.doc, self.target.app.doc_type, ",".join(names), setup_calls)
@@ -1670,6 +1727,17 @@ class DocSession:
             self.ready = False
         return out
 
+    def run_two_ways(self, case_id: str) -> dict[str, Any]:
+        """Run one ``--two-ways`` case, which opens its own documents."""
+        out: dict[str, Any] = {"failures": []}
+
+        def _case() -> None:
+            run_variant = functools.partial(two_ways.run_in_writer, self.ctx)
+            failures = two_ways.check_case(two_ways.CASES[case_id], run_variant)
+            out["failures"] = [_failure_to_dict(f) for f in failures]
+
+        return _reply(out, _case)
+
 
 class FileSession:
     """One open copy of a real Writer file and the first snapshots taken from it."""
@@ -1715,7 +1783,8 @@ class FileSession:
         return _reply(out, _snapshot)
 
     def run(self, names: Sequence[str], seed: int) -> dict[str, Any]:
-        out: dict[str, Any] = {"failures": [], "skipped": [], "undo_cleared": False}
+        # ``not_rolled_back``: the chain's edits may still be in the copy, whatever the failures say.
+        out: dict[str, Any] = {"failures": [], "skipped": [], "not_rolled_back": False}
 
         def _chain() -> None:
             # An earlier chain may have left steps on a reused copy's undo stack.
@@ -1727,13 +1796,19 @@ class FileSession:
             def _track_undo_cleared(res: dict[str, Any]) -> bool:
                 cleared = orig_undo_cleared(res)
                 if cleared:
-                    out["undo_cleared"] = True
+                    out["not_rolled_back"] = True
                 return cleared
+
+            def _track_can_undo(doc: Any) -> bool:
+                can_undo = target.app.can_undo(doc)
+                if not can_undo:
+                    out["not_rolled_back"] = True
+                return can_undo
 
             failures = check_edits(
                 self.ctx,
                 self.doc,
-                replace(target.app, undo_cleared=_track_undo_cleared),
+                replace(target.app, undo_cleared=_track_undo_cleared, can_undo=_track_can_undo),
                 [by_name[name] for name in names],
                 seed=seed,
                 initial_snapshot=self.base_open,
@@ -1783,6 +1858,9 @@ class _RemoteSession:
 
     def run_square(self, square_id: str) -> dict[str, Any]:
         return self._call("run_square", square_id)
+
+    def run_two_ways(self, case_id: str) -> dict[str, Any]:
+        return self._call("run_two_ways", case_id)
 
     def close(self) -> dict[str, Any]:
         return self._call("close")
@@ -2104,8 +2182,9 @@ def run_files_in_session(
                     failures.append({"check": "worker", "action": seq_names[-1], "details": "LibreOffice exited"})
                     is_open = False
                     return _Attempt(failures, step_skipped, fatal=True, stop=True)
-                # Reusing the copy assumes Undo restored base_open and no cleared undo stack; this holds
-                # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
+                # Reusing the copy assumes Undo restored base_open. The session reports when it did not try
+                # (cleared undo stack, or a Word file with a chart); otherwise this holds for Writer because
+                # WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
                 # A --chains run does not reuse it: a replay starts from a fresh copy, and leftovers that
                 # the snapshot does not see would otherwise look like a flaky failure.
                 if chain_seeds is not None:
@@ -2114,7 +2193,7 @@ def run_files_in_session(
                     dirty = any(f["check"] in ("undo", "refused") for f in failures)
                 else:
                     dirty = bool(failures)
-                need_fresh = dirty or reply["undo_cleared"]
+                need_fresh = dirty or reply["not_rolled_back"]
                 return _Attempt(failures, step_skipped)
 
             def _attempt_and_close(seq_names: list[str], seq_seed: int) -> _Attempt:
@@ -2421,6 +2500,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
     app_name = str(plan.get("app", DEFAULT_APP))
     inproc = bool(plan.get("inproc"))
     is_map_plan = "squares" in plan
+    is_two_ways = bool(plan.get("two_ways"))
     jobs: list[_Job] = (
         [([str(s)], None, int(plan["seed"])) for s in plan["squares"]]
         if is_map_plan
@@ -2444,7 +2524,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                 "seed": int(plan.get("seed", 0)),
                 "lo_ver": lo_ver,
                 # Recipe jobs and map squares build their own document and snapshot it then.
-                "first_snapshots": not is_map_plan and bool(jobs) and jobs[0][1] is None,
+                "first_snapshots": not (is_map_plan or is_two_ways) and bool(jobs) and jobs[0][1] is None,
                 "plants": str(plan.get("plants", "")),
             }
             if inproc:
@@ -2456,7 +2536,8 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         try:
             # Inside soffice the session opens its document in the first chain, under that chain's watchdog.
-            if isinstance(session, DocSession):
+            # Writer sequences open a fresh document in run(); map squares and other apps reuse one document.
+            if isinstance(session, DocSession) and (is_map_plan or app_name != "writer"):
                 session.open()
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
@@ -2464,7 +2545,12 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     label = ",".join(names)
                     t0 = time.monotonic()
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{label}", float(timeout_sec))
-                    reply = session.run_square(names[0]) if is_map_plan else session.run(names, recipe_json, seed)
+                    if is_map_plan:
+                        reply = session.run_square(names[0])
+                    elif is_two_ways:
+                        reply = session.run_two_ways(names[0])
+                    else:
+                        reply = session.run(names, recipe_json, seed)
                     fired = watchdog.disarm()
 
                     if fired:
@@ -2691,6 +2777,27 @@ def run_chains(
         _partition_contiguous(jobs, workers),
         {"app": app, "chains": True, "timeout": timeout, "inproc": not urp, "plants": plants},
         app=app,
+        out_file=out_file,
+        lo_python=lo_python,
+    )
+
+
+def run_two_ways(
+    case_ids: Sequence[str],
+    *,
+    workers: int = 1,
+    timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
+    out_file: Path | None = None,
+    lo_python: str | None = None,
+    urp: bool = False,
+) -> tuple[list[SequenceRecord], int]:
+    """Run :mod:`tests.edit_checks.two_ways` cases across *workers* isolated LibreOffice processes."""
+    jobs: list[_Job] = [([case_id], None, 0) for case_id in case_ids]
+    return _run_jobs(
+        jobs,
+        _partition_contiguous(jobs, workers),
+        {"app": "writer", "two_ways": True, "timeout": timeout, "inproc": not urp},
+        app="writer",
         out_file=out_file,
         lo_python=lo_python,
     )
@@ -3065,6 +3172,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the Writer combination map (pairs, triples, or all).",
     )
     mode.add_argument(
+        "--two-ways",
+        action="store_true",
+        help="Run the Writer rules that make the same change in two ways and compare the results.",
+    )
+    mode.add_argument(
         "--square",
         help="Run one Writer combination-map square (place/content/action/surroundings).",
     )
@@ -3076,6 +3188,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Combine one or more combination-map --out JSONL files and print the map report.",
     )
 
+    parser.add_argument("--case", choices=tuple(two_ways.CASES), metavar="ID", help="With --two-ways: run only this case.")
     parser.add_argument(
         "--files",
         type=Path,
@@ -3166,6 +3279,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.shrink and args.chains is None and args.list_file is None and args.actions is None:
         parser.error("--shrink requires --chains, --list, or --actions")
 
+    if args.case is not None and not args.two_ways:
+        parser.error("--case requires --two-ways")
+
     if args.summary is not None:
         if args.app is not None:
             parser.error("--app cannot be combined with --summary")
@@ -3205,6 +3321,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     app_name = args.app or DEFAULT_APP
+    if args.two_ways:
+        unused = (args.files, args.tag, args.recipe, args.recipes, args.area, args.limit)
+        if app_name != "writer" or args.shuffle or args.seed != 0 or any(value is not None for value in unused):
+            parser.error("--two-ways takes only --case, --known, --workers, --timeout, --out, and --urp")
+        if args.workers < 1 or args.timeout < 1:
+            parser.error("--workers and --timeout must be >= 1")
+        case_ids = list(two_ways.CASES) if args.case is None else [args.case]
+        records, worker_rc = run_two_ways(
+            case_ids, workers=args.workers, timeout=args.timeout, out_file=args.out, urp=args.urp
+        )
+        # Before --known filters, when a record without failures still means that its case passed.
+        for rec in records:
+            if (rec.names[0], "neighbours") in two_ways.KNOWN_FAILURES and not (rec.failures or rec.not_run):
+                print(f"Known failure now passes, remove it from KNOWN_FAILURES: {rec.names[0]}")
+        omitted = 0
+        if args.known:
+            records, omitted = filter_known_failures(records)
+        for rec in records:
+            print(format_record_line(rec))
+        failed = sum(1 for r in records if r.failures)
+        not_run = sum(1 for r in records if r.not_run)
+        print(f"Summary: {failed} failed, {not_run} not run ({len(records)} case(s))")
+        if args.known:
+            print(f"Known failures omitted: {omitted}")
+        return 1 if worker_rc != 0 or failed or not_run or len(records) != len(case_ids) else 0
+
     if args.map_mode is not None or args.square is not None:
         if args.area is not None:
             parser.error("--area cannot be combined with --map or --square")
@@ -3385,6 +3527,26 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
+    if args.each and not args.known:
+        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        observed = [
+            Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
+            for rec in records
+            for fail in rec.failures
+        ]
+        lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
+        known_table = target.known_for_version(lo_ver)
+        classify_problems = classify_known_failures(ran_names, observed, known_table)
+        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
+        if classify_problems:
+            print("Known-failure classification:")
+            for item in classify_problems:
+                print(f"  {item}")
+        else:
+            print(f"{known} known failures, none unexpected")
+        if worker_rc != 0 or not_run > 0 or len(records) != expected_count or classify_problems:
+            return 1
+        return 0
     if worker_rc != 0 or failed > 0 or not_run > 0 or len(records) != expected_count:
         return 1
     return 0
