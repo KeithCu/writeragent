@@ -32,7 +32,7 @@ from plugin.calc.address_utils import (
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, is_agent_visible_sheet
 from plugin.calc.calc_utils import range_args
-from plugin.calc.formula_dialect import make_cell_address, to_api
+from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, to_api
 from plugin.calc.manipulator import (
     SheetRefs,
     check_editable,
@@ -425,10 +425,14 @@ class NamedRangeEdit(ToolCalcRangeBase):
         # keep resolving by index), but SetNewRangeNames recompiles formula cells via
         # PreprocessRangeNameUpdate + CompileHybridFormula, which turns uses of the old name into
         # #NAME?. Snapshotting each using cell's or array's FormulaToken sequence before setName
-        # and writing it back via setTokens / setArrayTokens inside the same undo group keeps the
-        # TokenIndex bound to the renamed range.
+        # and writing it back inside the same undo group keeps the TokenIndex bound to the renamed
+        # range. Array formulas print the saved tokens after setName and write via setArrayFormula
+        # rather than setArrayTokens because ScCellRangeObj::setArrayTokens
+        # (sc/source/ui/unoobj/cellsuno.cxx:4867) passes an empty formula string to
+        # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx:4497), leaving
+        # ScUndoEnterMatrix::Redo (sc/source/ui/undo/undoblk.cxx:2040-2042) empty on LO 26.2.
         scalar_writes: list[tuple[Any, Any]] = []
-        array_writes: list[tuple[Any, Any]] = []
+        array_writes: list[tuple[Any, Any, Any]] = []
         if new_clean:
             target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
             used_cells, used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
@@ -474,7 +478,8 @@ class NamedRangeEdit(ToolCalcRangeBase):
                         seen_arrays.add(box)
                         arr_rng = sh.getCellRangeByPosition(*box[1:])
                         check_editable(doc, cell_range=arr_rng)
-                        array_writes.append((arr_rng, arr_rng.getArrayTokens()))
+                        origin = make_cell_address(int(ra.Sheet), int(ra.StartColumn), int(ra.StartRow))
+                        array_writes.append((arr_rng, origin, arr_rng.getArrayTokens()))
                     else:
                         check_editable(doc, cell_range=cell)
                         scalar_writes.append((cell, cell.getTokens()))
@@ -486,8 +491,10 @@ class NamedRangeEdit(ToolCalcRangeBase):
                 setter(new)
             for cell, tokens in scalar_writes:
                 cell.setTokens(tokens)
-            for arr_rng, tokens in array_writes:
-                arr_rng.setArrayTokens(tokens)
+            if array_writes:
+                dialects = FormulaDialects(doc)
+                for arr_rng, origin, tokens in array_writes:
+                    arr_rng.setArrayFormula("=" + dialects.print_api(tokens, origin))
 
         log.info("Named range edited: [%s] %s (new_name=%s)", effective_scope, name, new_name)
         return make_tool_ok(message=f"Named range '{new_clean or old_name}' updated successfully in scope '{effective_scope}'.")
