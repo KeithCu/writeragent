@@ -44,13 +44,15 @@ from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import (
+    BREAK_CHECK_PROPS,
     ZERO_RANGE_TEXT_PORTIONS,
     classify_portion,
     note_label,
     note_labels_in,
-    raise_if_breaks_dropped,
     portion_only_at_char_frames,
+    raise_if_breaks_dropped,
 )
+from .host_para_props import direct_para_values
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
@@ -1192,13 +1194,15 @@ def _replace_untracked_multi_para(
     for idx in sorted(pairing.deletes):
         if (label := _kept_object_label(parsed_paras[idx], allow_notes)) is not None:
             raise _object_in_replace_error(label)
-    # The first paragraph's break always stays. When that paragraph is removed, the next surviving
-    # one takes its attributes (_removed_paragraph_spans deletes up to that one's start), so the
-    # survivor loses its own break along with the removed paragraphs.
-    lost = {idx for idx in pairing.deletes if idx}
-    survivor = next(idx for idx in range(len(parsed_paras) + 1) if idx not in pairing.deletes)
-    if 0 < survivor < len(parsed_paras):
-        lost.add(survivor)
+    # The first paragraph's break always stays. When that paragraph is removed, the first surviving
+    # one takes its direct break and page style (sw_JoinText, sw/source/core/doc/docedt.cxx), so the
+    # survivor's own are lost unless they are the same.
+    kept = next(idx for idx in range(len(parsed_paras)) if idx not in pairing.deletes)
+    lost = pairing.deletes - {0}
+    if kept and direct_para_values(parsed_paras[kept].para, BREAK_CHECK_PROPS) != direct_para_values(
+        parsed_paras[0].para, BREAK_CHECK_PROPS
+    ):
+        lost.add(kept)
     raise_if_breaks_dropped([parsed_paras[idx].para for idx in sorted(lost)])
     gone = _note_portions(parsed_paras[idx] for idx in sorted(pairing.deletes))
     if doomed:

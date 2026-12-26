@@ -963,10 +963,11 @@ def object_lock_message(
     has_footnote: bool = False,
     dropped_break: bool = False,
 ) -> str:
-    """The refusal text for *subject*; *dropped_break* adds how to delete a paragraph that has a break."""
+    """The refusal text for *subject*; *dropped_break* adds how to delete a paragraph without losing a break."""
     break_advice = (
-        " To delete the paragraph that has the break, replace it together with the paragraph "
-        "after it, sending only the latter's text: the break stays."
+        " If a paragraph you are deleting has the break, replace it together with the paragraph "
+        "after it; if the paragraph you are keeping has it, replace the deleted one together with "
+        "the paragraph before it. Send only the kept paragraph's text, as plain text."
         if dropped_break
         else ""
     )
