@@ -61,6 +61,15 @@ ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
 _T = TypeVar("_T")
 
+# True when these checks run inside soffice (inproc_worker), already on the VCL main thread.
+_on_vcl_main = False
+
+
+def set_on_vcl_main() -> None:
+    """Make :func:`_run_on_vcl_main` call directly; posting to the current thread and waiting never returns."""
+    global _on_vcl_main
+    _on_vcl_main = True
+
 
 class _VclCallback(unohelper.Base, XCallback):
     def __init__(self, fn: Callable[[], _T]) -> None:
@@ -89,6 +98,8 @@ def _run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
     heap under repeated rebuilds.
     """
+    if _on_vcl_main:
+        return fn()
     cb = _VclCallback(fn)
     raw_ctx = unwrap_uno(ctx)
     poster = raw_ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", raw_ctx)
@@ -1543,6 +1554,14 @@ def _tiny_png_bytes(width: int = 12, height: int = 8) -> bytes:
 def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     """Reset *doc* to a single empty page, clean stray non-placeholder shapes from masters, and release proxies."""
     release_held_shapes(doc)
+
+    # Drop the view's selection before anything is removed. A selected comment marker stays on
+    # the mark list until the event loop runs, which it does not between an in-soffice wipe and
+    # rebuild; renaming a page then reads the freed shape (SdDrawPage::setName,
+    # sd/source/ui/unoidl/unopage.cxx:2263 -> DrawViewShell::GetSidebarContextName,
+    # sd/source/ui/view/drviewsa.cxx:805 -> SelectionAnalyzer::GetContextForSelection_SD,
+    # svx/source/sidebar/SelectionAnalyzer.cxx:98) and LibreOffice segfaults.
+    doc.getCurrentController().select(None)
 
     # Remove all annotations under SolarMutex before removing slides or shapes: removing an
     # AnnotationShape via page.remove leaves its SdAnnotation pointing at freed memory, and
