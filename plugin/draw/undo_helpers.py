@@ -424,8 +424,11 @@ def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
             if num_rules is not None:
                 nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
                 if nr is not None:
+                    # replaceByIndex rejects a plain tuple with IllegalArgumentException,
+                    # so each level is passed as a typed PropertyValue sequence.
                     for lvl, rule in enumerate(num_rules):
-                        nr.replaceByIndex(lvl, rule)
+                        seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(rule))
+                        uno.invoke(nr, "replaceByIndex", cast("Any", (lvl, seq)))
                     uno_write(partial(para.setPropertyValue, "NumberingRules", nr))
             for pn, pv in p_direct:
                 uno_write(partial(para.setPropertyValue, pn, pv))
