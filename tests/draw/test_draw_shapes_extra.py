@@ -489,7 +489,8 @@ def test_connect_shapes_failure_removes_connector_and_raises():
     ctx = MagicMock()
     ctx.doc.supportsService.return_value = False
     um = ctx.doc.getUndoManager.return_value
-    um.isLocked.return_value = False
+    # UndoLock leaves a locked manager alone, so the mock has to report the lock it took.
+    um.isLocked.side_effect = lambda: um.lock.call_count > um.unlock.call_count
     page = MagicMock()
     page.getCount.return_value = 2
     page.getByIndex.side_effect = lambda i: MagicMock()
