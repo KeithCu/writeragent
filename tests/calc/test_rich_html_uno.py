@@ -11,6 +11,7 @@
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
+    TestingFactory,
     execute_calc_tool as _execute_calc_tool,
     note_windows_html_paste_leftover,
     with_native_doc,
@@ -317,3 +318,31 @@ def test_insert_cell_html_escaped_tag_stays_text_uno(ctx, doc):
     assert res.get("status") == "ok", res
     note_windows_html_paste_leftover()
     assert sheet.getCellByPosition(0, 0).getString() == "<b>literal</b>"
+
+
+@native_test
+def test_insert_cell_html_other_sheet_keeps_active_sheet_and_selection_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Costs", 1)
+        costs = sheets.getByName("Costs")
+
+        ctrl = doc.getCurrentController()
+        ctrl.setActiveSheet(sales)
+        ctrl.select(sales.getCellRangeByName("C3"))
+
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "insert_html",
+            {"cell": "Costs.A1", "html": "<table><tr><td>H1</td><td>H2</td></tr><tr><td>1</td><td>2</td></tr></table>"},
+        )
+        note_windows_html_paste_leftover()
+        assert res.get("status") == "ok", res
+        assert ctrl.getActiveSheet().getName() == "Sales"
+        sel_addr = ctrl.getSelection().getRangeAddress()
+        assert (sel_addr.Sheet, sel_addr.StartColumn, sel_addr.StartRow) == (0, 2, 2)
+        assert costs.getCellRangeByName("A1").getString() == ""
+        assert costs.getCellRangeByName("A2").getString() == "H1"
