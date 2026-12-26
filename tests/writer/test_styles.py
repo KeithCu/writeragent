@@ -970,6 +970,58 @@ def test_style_clone_page_style_warns_when_undo_cleared():
             StyleClone().execute(ctx, style="Standard", new_style="CopyDisp", family="PageStyles")
 
 
+@patch("os.path.isfile", return_value=True)
+def test_style_import_warns_no_undo_locks_and_reports_lost_header(_mock_isfile):
+    header_text = MagicMock()
+    header_text.getString.return_value = "Quarterly Board Confidential Header " + ("X" * 50)
+    state = {"HeaderIsOn": True, "HeaderText": header_text, "FirstIsShared": True, "HeaderIsShared": True}
+    std_style = MagicMock()
+    std_style.getPropertyValue.side_effect = lambda p: state.get(p)
+
+    page_family = _style_family({"Standard": std_style})
+    ctx = _ctx_with_families(PageStyles=page_family)
+    families = ctx.doc.getStyleFamilies()
+    ctx.doc.getStyleFamilies = lambda: families
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.side_effect = [("Prior edit",), ()]
+    ctx.doc.getUndoManager = MagicMock(return_value=um)
+
+    # Non-page import locks undo to prevent a no-op "Insert file" step and warns Undo won't revert styles.
+    res_para = StyleImport().execute(
+        ctx,
+        path=os.path.abspath("/tmp/tpl.odt"),
+        overwrite=True,
+        load_paragraph_styles=True,
+        load_page_styles=False,
+    )
+    assert res_para["status"] == "ok"
+    assert "Undo" in res_para["warning"]
+    um.lock.assert_called_once()
+    um.unlock.assert_called_once()
+
+    # Overwriting page styles when a header goes away names the page style and shortened lost text.
+    orig_load = ctx.doc.getStyleFamilies().loadStylesFromURL
+
+    def _wipe_header(url, opts):
+        orig_load(url, opts)
+        state["HeaderIsOn"] = False
+
+    ctx.doc.getStyleFamilies().loadStylesFromURL = _wipe_header
+    res_page = StyleImport().execute(
+        ctx,
+        path=os.path.abspath("/tmp/tpl.odt"),
+        overwrite=True,
+        load_paragraph_styles=False,
+        load_page_styles=True,
+    )
+    assert res_page["status"] == "ok"
+    assert "Undo" in res_page["warning"]
+    assert "Standard" in res_page["warning"]
+    assert "Quarterly Board Confidential Header" in res_page["warning"]
+    assert "..." in res_page["warning"]
+
+
 def test_style_update_char_color_clears_char_color_theme():
     style = MagicMock()
     style.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")

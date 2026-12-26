@@ -1270,3 +1270,66 @@ def test_refresh_toc_entry_capture_failure_and_disposal():
          patch("plugin.writer.specialized.indexes.replace_refusal", return_value=(None, False)):
         with pytest.raises(DocumentDisposedError):
             tool.execute(ctx, old_content="Old", content="New")
+
+
+@pytest.mark.parametrize(
+    ("kind", "title", "expected_hint"),
+    [
+        ("alphabetical", "Alphabetical Index", "index marks"),
+        ("illustration", "Table of Figures", "'figure' category"),
+        ("table", "Index of Tables", "'table' category"),
+        ("object", "Table of Objects", "embedded objects"),
+    ],
+)
+def test_indexes_create_empty_reports_empty_and_how_to_fill(kind: str, title: str, expected_hint: str):
+    tool = IndexesCreate()
+    ctx = MagicMock()
+    doc = ctx.doc
+    doc.getPropertyValue.return_value = False
+    doc.getRedlines.return_value.getCount.return_value = 0
+    doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+
+    idx = MagicMock()
+    idx.getAnchor.return_value.getString.return_value = title
+    hdr = MagicMock()
+    hdr.getAnchor.return_value.getString.return_value = title
+    idx.getPropertyValue.side_effect = lambda p: hdr if p == "HeaderSection" else None
+    doc.createInstance.return_value = idx
+
+    cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor):
+        res = tool.execute(ctx, kind=kind, title=title, target="beginning", create_from_outline=True)
+
+    assert res["status"] == "ok"
+    assert res["empty"] is True
+    assert "empty" in res["message"].lower()
+    assert expected_hint in res["message"].lower()
+
+    # Populated index does not flag empty.
+    idx.getAnchor.return_value.getString.return_value = f"{title}\nEntry 1\t1"
+    with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor):
+        res_full = tool.execute(ctx, kind=kind, title=title, target="beginning", create_from_outline=True)
+
+    assert res_full["status"] == "ok"
+    assert "empty" not in res_full
+    assert "empty" not in res_full["message"].lower()
+
+
+def test_indexes_create_empty_toc_without_outline_does_not_ask_for_headings():
+    ctx = MagicMock()
+    doc = ctx.doc
+    doc.getPropertyValue.return_value = False
+    doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
+    idx = doc.createInstance.return_value
+    idx.getAnchor.return_value.getString.return_value = "Table of Contents"
+    idx.getPropertyValue.return_value.getAnchor.return_value.getString.return_value = "Table of Contents"
+    cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+
+    with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor):
+        res = IndexesCreate().execute(ctx, kind="toc", target="beginning", create_from_outline=False)
+
+    assert res["empty"] is True, res
+    assert "create_from_outline=true" in res["message"]
+    assert "Add headings" not in res["message"]

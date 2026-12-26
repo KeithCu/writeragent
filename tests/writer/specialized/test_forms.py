@@ -181,7 +181,7 @@ def test_form_create_reports_field_failures(monkeypatch):
 def test_form_generate_reports_field_failures(monkeypatch):
     _patch_field_creator(monkeypatch, "bad")
     tool = FormGenerate()
-    monkeypatch.setattr(tool, "_insert_text", lambda ctx, text, page_cursors=None: None)
+    monkeypatch.setattr(tool, "_insert_text", lambda ctx, text, page_cursors=None: [])
 
     res = tool._process_form_content(_mock_form_ctx(), "Hello {FIELD:control='text',name='bad',label='X'} tail")
 
@@ -192,7 +192,7 @@ def test_form_generate_reports_field_failures(monkeypatch):
 
 def test_form_generate_reports_unparsed_field_tag():
     tool = FormGenerate()
-    tool._insert_text = lambda ctx, text, page_cursors=None: None
+    tool._insert_text = lambda ctx, text, page_cursors=None: []
 
     res = tool._process_form_content(_mock_form_ctx(), "Intro {FIELD:broken} end")
 
@@ -1194,3 +1194,24 @@ def test_form_edit_control_text_field_sets_text(text, stored):
     assert res["status"] == "ok", res
     assert model.Text == stored
     assert res["text"] == stored
+
+
+def test_form_create_missing_control_key_names_key_and_allowed_values():
+    from plugin.writer.specialized.forms import CONTROL_TYPE_MAP
+
+    ctx = _mock_form_ctx()
+    res = FormCreate().execute(ctx, fields=[{"name": "agree", "label": "Agree"}])
+    assert res["status"] == "error"
+    assert "Unknown control type ''" not in res["message"]
+    assert "'control'" in res["message"]
+    for allowed in CONTROL_TYPE_MAP:
+        assert allowed in res["message"]
+
+
+@pytest.mark.parametrize("control", ["slider", ""])
+def test_form_create_bad_control_is_an_invalid_param(control):
+    res = FormCreate().execute(_mock_form_ctx(), fields=[{"name": "agree", "control": control}])
+    assert res["status"] == "error"
+    entry = res["details"]["results"][0]
+    assert entry["code"] == "INVALID_PARAM", res
+    assert entry["details"]["parameter"] == "control", res

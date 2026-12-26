@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.framework.errors import ToolExecutionError
+from plugin.writer.edit_locks import open_edge_paragraph
 from plugin.writer.target_resolver import insert_at_target, require_selection_range, resolve_target_cursor
 from plugin.tests.testing_utils import DisposedException
 
@@ -364,3 +365,29 @@ def test_covering_cursors_extends_cell_to_last_paragraph_but_not_body():
     tbl_cell_cur.gotoEnd.assert_called_once_with(True)
     body_cur.gotoRange.assert_called_once_with("bend-1", True)
     assert body_enum.hasMoreElements() is True
+
+
+def _edge_doc(*, protected: bool, recording: bool = False):
+    doc = MagicMock()
+    doc.getPropertyValue.side_effect = lambda name: recording if name == "RecordChanges" else MagicMock()
+    doc.getTextSections.return_value.hasElements.return_value = True
+    section = MagicMock()
+    section.getParentSection.return_value = None
+    section.getPropertyValue.side_effect = {"DocumentIndex": None, "IsProtected": protected}.get
+    doc.getText.return_value.getEnd.return_value.getPropertyValue.return_value = section
+    return doc, section
+
+
+def test_open_edge_paragraph_after_protected_section():
+    doc, section = _edge_doc(protected=True)
+
+    assert open_edge_paragraph(doc, "end") is True
+    doc.getText.return_value.insertTextContentAfter.assert_called_once_with(doc.createInstance.return_value, section)
+
+
+@pytest.mark.parametrize("protected,recording", [(False, False), (True, True)])
+def test_open_edge_paragraph_adds_nothing(protected, recording):
+    doc, _section = _edge_doc(protected=protected, recording=recording)
+
+    assert open_edge_paragraph(doc, "end") is False
+    doc.getText.return_value.insertTextContentAfter.assert_not_called()
