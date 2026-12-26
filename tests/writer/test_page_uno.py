@@ -52,6 +52,7 @@ from plugin.writer.page import (
     resolve_page_style,
 )
 from plugin.writer.styles import StyleClone
+from plugin.writer.surgical_replace import record_preserve_replace
 from com.sun.star.drawing.FillStyle import NONE as FILL_NONE, SOLID
 from com.sun.star.style.BreakType import NONE, PAGE_BEFORE
 from com.sun.star.text import GraphicCrop
@@ -649,6 +650,213 @@ def test_replace_footer_keeps_field_and_graphic(ctx, doc):
         if s.getPropertyValue("HyperLinkURL") == "https://example.com/index"
     ]
     assert linked, "footer graphic or its hyperlink was dropped"
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_footer_new_word_keeps_the_old_words_look(ctx, doc):
+    """The new word looks like the word it replaces, not like the text in front of it.
+
+    Bold, red and a link are the three cases; a bookmark starting with the word keeps the new
+    word inside it, page fields on both sides stay, and one Undo takes each replace back.
+    """
+    style, name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Confidential Page tail")
+
+    def span(start, length):
+        cursor = footer.createTextCursor()
+        cursor.gotoStart(False)
+        cursor.goRight(start, False)
+        cursor.goRight(length, True)
+        return cursor
+
+    lead = span(0, len("Confidential "))
+    lead.setPropertyValue("CharWeight", 150.0)
+    lead.setPropertyValue("CharColor", 0xFF0000)
+    word = span(len("Confidential "), len("Page"))
+    word.setPropertyValue("HyperLinkURL", "https://example.com/page")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.setName("footer_mark")
+    footer.insertTextContent(span(len("Confidential "), len("Page tail")), bookmark, True)
+    end = footer.createTextCursor()
+    end.gotoEnd(False)
+    footer.insertTextContent(end, doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    start = footer.createTextCursor()
+    start.gotoStart(False)
+    footer.insertTextContent(start, doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    before = footer.getString()
+    undo = doc.getUndoManager()
+    undo.clear()
+
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style=name, region="footer",
+        old_content="Page", content="Sheet", all_matches=False,
+    )
+    assert res["status"] == "ok", res
+    assert res["fields_preserved"] == 2, res
+    new_word = span(1 + len("Confidential "), len("Sheet"))
+    assert new_word.getString() == "Sheet", footer.getString()
+    assert new_word.getPropertyValue("CharWeight") == 100.0
+    assert new_word.getPropertyValue("CharColor") != 0xFF0000
+    assert new_word.getPropertyValue("HyperLinkURL") == "https://example.com/page"
+    assert doc.getBookmarks().getByName("footer_mark").getAnchor().getString() == "Sheet tail"
+    undo.undo()
+    assert footer.getString() == before
+    assert not undo.isUndoPossible(), undo.getAllUndoActionTitles()
+
+    # Emptying the bookmark's whole text is refused with the body's error code.
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style=name, region="footer",
+        old_content="Page tail", content="", all_matches=False,
+    )
+    assert res["status"] == "error" and res["code"] == "OBJECT_IN_REPLACE_RANGE", res
+    assert footer.getString() == before
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_footer_all_matches_keep_their_own_look(ctx, doc):
+    """Two matches with different formatting each keep theirs, and one Undo restores both."""
+    style, name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("a Page b Page c")
+
+    def span(start, length):
+        cursor = footer.createTextCursor()
+        cursor.gotoStart(False)
+        cursor.goRight(start, False)
+        cursor.goRight(length, True)
+        return cursor
+
+    span(0, 2).setPropertyValue("CharWeight", 150.0)
+    span(2, 4).setPropertyValue("CharUnderline", 1)
+    span(9, 4).setPropertyValue("CharColor", 0xFF0000)
+    undo = doc.getUndoManager()
+    undo.clear()
+
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style=name, region="footer",
+        old_content="Page", content="Sheet", all_matches=True,
+    )
+    assert res["status"] == "ok" and res["replaced_count"] == 2, res
+    assert footer.getString() == "a Sheet b Sheet c"
+    first, second = span(2, 5), span(10, 5)
+    assert first.getPropertyValue("CharWeight") == 100.0
+    assert first.getPropertyValue("CharUnderline") == 1
+    assert first.getPropertyValue("CharColor") != 0xFF0000
+    assert second.getPropertyValue("CharUnderline") == 0
+    assert second.getPropertyValue("CharColor") == 0xFF0000
+    undo.undo()
+    assert footer.getString() == "a Page b Page c"
+    assert not undo.isUndoPossible(), undo.getAllUndoActionTitles()
+
+    # A CRLF in the new text is one line break, not a new paragraph followed by a line break.
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style=name, region="footer",
+        old_content="b", content="L1\r\nL2", all_matches=False,
+    )
+    assert res["status"] == "ok", res
+    assert footer.getString().replace("\r\n", "\n") == "a Page L1\nL2 Page c"
+    assert len(list(iter_elements(footer.createEnumeration()))) == 1
+
+
+def _footer_runs(footer):
+    """``(text, bold, link)`` for each non-empty portion of the footer's first paragraph."""
+    paragraph = next(iter(iter_elements(footer.createEnumeration())))
+    return [
+        (p.getString(), p.getPropertyValue("CharWeight") == 150.0, p.getPropertyValue("HyperLinkURL"))
+        for p, _kind in iter_portions(paragraph.createEnumeration())
+        if p.getString()
+    ]
+
+
+def _replace_in_footer(doc, ctx, name, old, new):
+    return PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx), style=name, region="footer",
+        old_content=old, content=new, all_matches=False,
+    )
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_footer_changes_only_the_words_that_differ(ctx, doc):
+    """Bold and links stay on their words when the match mixes formats; a full rewrite warns."""
+    style, name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+
+    def fill(text, start, length, prop, value):
+        footer.setString(text)
+        cursor = footer.createTextCursor()
+        cursor.gotoStart(False)
+        cursor.goRight(start, False)
+        cursor.goRight(length, True)
+        cursor.setPropertyValue(prop, value)
+
+    fill("Confidential Draft v1 end", 0, 12, "CharWeight", 150.0)
+    res = _replace_in_footer(doc, ctx, name, "Confidential Draft v1", "Strictly Confidential Draft v1")
+    assert res["status"] == "ok" and "warnings" not in res, res
+    assert _footer_runs(footer) == [("Strictly Confidential", True, ""), (" Draft v1 end", False, "")]
+
+    url = "https://a.example/"
+    fill("See Acme site for v1", 4, 9, "HyperLinkURL", url)
+    res = _replace_in_footer(doc, ctx, name, "See Acme site for", "Please visit Acme site for")
+    assert res["status"] == "ok", res
+    assert _footer_runs(footer) == [("Please visit ", False, ""), ("Acme site", False, url), (" for v1", False, "")]
+
+    fill("Confidential Draft v1 end", 0, 12, "CharWeight", 150.0)
+    res = _replace_in_footer(doc, ctx, name, "Confidential Draft v1", "Public release version 2")
+    assert res["status"] == "ok", res
+    assert any("may have shifted" in warning for warning in res.get("warnings", [])), res
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_footer_reports_no_change_when_text_already_reads_so(ctx, doc):
+    """A case-insensitive match that already reads as asked is not reported as a change or a redline."""
+    style, name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("See Draft end")
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", recording)
+        res = _replace_in_footer(doc, ctx, name, "draft", "Draft")
+        assert res["status"] == "ok" and res["replaced_count"] == 0, res
+        assert res["message"].startswith("No change needed") and "tracked" not in res, res
+        assert not list_redlines(doc)
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_footer_failed_second_match_drops_the_first_review_record(ctx, doc):
+    """In Record mode a later match that fails rolls back the text and the earlier match's record."""
+    style, name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("a Page b Page c")
+    sessions = []
+
+    def fail_second(session, *args):
+        sessions.append(session)
+        if len(sessions) == 2:
+            assert session.changes, "the first match recorded nothing"
+            raise RuntimeError("second write failed")
+        return record_preserve_replace(session, *args)
+
+    with (
+        unittest.mock.patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True),
+        unittest.mock.patch("plugin.writer.page.record_preserve_replace", fail_second),
+    ):
+        res = PageReplaceHeaderFooterText().execute(
+            writer_services_tool_context(doc, ctx), style=name, region="footer",
+            old_content="Page", content="Sheet", all_matches=True,
+        )
+    assert res["status"] == "error" and "second write failed" in res["message"], res
+    assert footer.getString() == "a Page b Page c"
+    assert not sessions[0].changes
 
 
 @native_test

@@ -642,6 +642,17 @@ def test_region_graphics_report_counts_and_skips():
 # --- header/footer: replace one substring, leave fields and graphics -----------
 
 
+@pytest.fixture
+def fake_cursor_replace(monkeypatch):
+    """The fake cursors have no portions for the real replace; record the write on the cursor."""
+
+    def replace(_session, _doc, cursor, text, _review):
+        cursor.setString(text)
+        return write_report.FORMATTING_KEPT
+
+    monkeypatch.setattr("plugin.writer.page.record_preserve_replace", replace)
+
+
 class _ReplaceCursor:
     """goRight cursor over a portion-index string. ``\\x01`` is one field step."""
 
@@ -752,6 +763,7 @@ def test_replace_header_footer_skips_mirrored_region_without_writing():
     text_obj.createTextCursorByRange.assert_not_called()
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_occurrence_and_all_matches():
     portions = [_text_portion("Annex and Annex")]
     hay = "Annex and Annex"
@@ -772,15 +784,6 @@ def test_replace_header_footer_occurrence_and_all_matches():
     assert past["status"] == "error" and "past the end" in past["message"]
 
 
-def test_replace_header_footer_writes_crlf_as_one_line_break():
-    hay = "Annex"
-    doc, text_obj = _replace_doc([_text_portion(hay)], hay=hay)
-    seen = _cursors_for(text_obj, hay)
-    res = _replace(doc, content="L1\r\nL2")
-    assert res["status"] == "ok"
-    assert seen[0].written == "L1\nL2"
-
-
 def test_fold_case_sensitivity():
     from plugin.writer.page import _fold
 
@@ -794,6 +797,7 @@ def test_fold_case_sensitivity():
     assert _fold(turkish_i, turkish_i, case_sensitive=False) == (turkish_i, turkish_i)
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_default_case_insensitive():
     portions = [_text_portion("Hello World")]
     hay = "Hello World"
@@ -806,6 +810,7 @@ def test_replace_header_footer_default_case_insensitive():
     assert len(seen) == 1 and seen[0].written == "Hi"
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_emoji_all_matches_uses_cursor_indexes():
     hay = "😀 x 😀 y 😀"
     portions = [_text_portion(hay)]
@@ -817,6 +822,7 @@ def test_replace_header_footer_emoji_all_matches_uses_cursor_indexes():
     assert res["replaced_count"] == 3
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_undo_leak_says_text_was_written():
     doc, text_obj = _replace_doc([_text_portion("Annex")], hay="Annex")
     seen = _cursors_for(text_obj, "Annex")
@@ -831,6 +837,7 @@ def test_replace_header_footer_undo_leak_says_text_was_written():
     assert [c.written for c in seen] == ["Appendix"]
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_refused_write_is_not_reported_as_written():
     doc, text_obj = _replace_doc([_text_portion("Annex")], hay="Annex")
     failing_cursor = MagicMock()
@@ -1443,6 +1450,7 @@ def test_set_header_footer_keeps_error_code():
     assert res["code"] == "TABLE_INSERT_FAILED"
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_codes():
     from plugin.doc.compound_undo import undo_unavailable_message
 
@@ -1453,7 +1461,7 @@ def test_replace_header_footer_codes():
     res = _replace(doc, all_matches=True)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
-    assert undo_unavailable_message("this edit") in res["message"]
+    assert undo_unavailable_message("this header or footer replace") in res["message"]
     assert seen and all(c.written is None for c in seen)
 
     # Locked undo with one match -> UNDO_UNAVAILABLE, nothing written
@@ -1463,7 +1471,7 @@ def test_replace_header_footer_codes():
     res2 = _replace(doc2)
     assert res2["status"] == "error"
     assert res2["code"] == "UNDO_UNAVAILABLE"
-    assert undo_unavailable_message("this edit") in res2["message"]
+    assert undo_unavailable_message("this header or footer replace") in res2["message"]
     assert seen2 and all(c.written is None for c in seen2)
 
     # setString fails and undo raises -> ROLLBACK_FAILED
@@ -1536,6 +1544,7 @@ def _cursor_para(portions, *, is_table: bool = False):
     return para
 
 
+@pytest.mark.usefixtures("fake_cursor_replace")
 def test_replace_header_footer_skips_struck_portions():
     from plugin.writer.page import _find_region_matches
 

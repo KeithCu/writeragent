@@ -242,7 +242,7 @@ def build_search_replace_response(
     already identical.
     """
     if use_preserve and report is not None and report.formatting == write_report.FORMATTING_UNCHANGED:
-        return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
+        return {"status": "ok", "message": write_report.NO_CHANGE_MESSAGE, "replaced_count": 0}
     if message is not None:
         msg = message
     elif replaced_count == 1:
