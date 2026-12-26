@@ -33,7 +33,7 @@ from plugin.calc.calc_utils import range_args
 from plugin.calc.cells import opt_color
 from plugin.calc.formula_dialect import make_cell_address, to_api
 from plugin.calc.manipulator import check_editable
-from plugin.doc.visual_helpers import color_param
+from plugin.doc.visual_helpers import clear_complex_color, color_param
 
 from com.sun.star.awt import FontWeight
 
@@ -350,8 +350,10 @@ class AddConditionalFormat(ToolCalcConditionalBase):
             # Re-apply properties even on reuse so user edits to the hidden style do not stick.
             if bg is not None:
                 st.setPropertyValue("CellBackColor", bg)
+                clear_complex_color(st, "CellBackgroundComplexColor", doc=ctx.doc)
             if font is not None:
                 st.setPropertyValue("CharColor", font)
+                clear_complex_color(st, "CharComplexColor", doc=ctx.doc)
             if bold is not None:
                 st.setPropertyValue("CharWeight", FontWeight.BOLD if bold else FontWeight.NORMAL)
             # Hidden keeps the Styles deck clean while Calc's Conditional Formatting dialog
