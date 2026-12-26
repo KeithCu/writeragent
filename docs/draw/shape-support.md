@@ -58,6 +58,15 @@ When the user requests a `shape_type`:
 
 The tool's JSON schema summarizes CustomShape types **by category** (with a few examples each); the full set is defined by LibreOffice (see `svx/source/customshapes/EnhancedCustomShapeTypeNames.cxx` in LibreOffice core). Any valid type string from that catalog can be passed as `shape_type`.
 
+### Writer Header and Footer Shape Copies
+In Writer, a shape anchored in a header or footer appears once per page on `SwFmDrawPage`; every slot before the real master object is a `SwDrawVirtObj` layout copy (`SwDrawVirtObj::AddToDrawingPage`, `sw/source/core/draw/dcontact.cxx:2374-2438`), and repeated fly `FrameShape`s return the same UNO object at each slot. Writing `PolyPolygon` on a `SwDrawVirtObj` crashes LibreOffice (`SvxShapePolyPolygon::SetPolygon` casts it to `SdrPathObj`, `svx/source/unodraw/unoshap2.cxx:1155-1161`), and `dispose()`/`setString()` on copies do not persist.
+
+`plugin/draw/tree.py` (`iter_children`, `resolve_writer_shape`, `find_shape_on_page`) is the single owner that identifies real shapes via anchor text content enumeration (`FrameClientToXTextContent` → `SwDrawContact::GetMaster()`, `sw/source/core/unocore/unoobj2.cxx:1835-1850`, `sw/source/core/draw/dcontact.cxx:422-424`):
+- A slot is treated as a copy only when the anchor text does not list that object but does list one with the same name and shape type; a shape the walk misses stays listed and editable. The walk descends into content controls, in-content metadata and metadata fields, whose portions are nested inside one outer portion (`sw/source/core/unocore/unoportenum.cxx:784-846`).
+- Every shape lookup (by index, dotted group path, or name) across edit, delete, group, ungroup, connect, align, and distribute resolves any copy slot to its real master shape.
+- Names repeated only across per-page copies of one shape are not ambiguous; distinct shapes sharing a name still report ambiguity with their master indices.
+- `shape_get_summary`, `shape_count`, and `page_get_objects` report each real shape once at its working master index and tag header/footer shapes with `"location": "header"` or `"footer"` (via `WriterHeaderFooterLookup` in `plugin/writer/match_location.py`); `page_get_objects` includes the shape on every page whose active page-style header or footer contains it.
+
 New shapes created by `shape_upsert` (and the nodes of `shape_create_diagram`, returned as `nodes[].name`; its `connections[]` entries carry only `index`), `shape_connect`, `shape_group`, `table_insert` (Draw/Impress), and `math_insert` always carry a page-unique `Name` (`Shape<n>` when omitted on Draw, Impress, and Calc; Writer's `SwFmDrawPage::add` already assigns one) and return it as `name`. Explicit duplicate `name` values on create or index-addressed rename are rejected (`INVALID_PARAM`). When `shape_upsert` (edit by `name`), `shape_delete`, `shape_connect`, `shape_group`, `shape_align`, or `shape_distribute` gets a Name that is not on the page or sheet, the error carries `details.available` (up to 40 shape Names on that page, group children included), `hint`, and `similar`.
 
 ### Text styling and box options
