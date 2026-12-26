@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 import difflib
+import itertools
 import logging
 import re
 from typing import Any
 
-from plugin.doc.text_helpers import TrackedDeletions, iter_elements
+from plugin.doc.text_helpers import ElementAnchor, TrackedDeletions, iter_elements
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
 from . import field_restore
@@ -185,7 +186,10 @@ def normalize_imported_nbsp(
     if deletions is None:
         deletions = TrackedDeletions(model)
     try:
-        after_bound = after_anchor.getStart() if after_anchor is not None else None
+        # An ElementAnchor's getStart() is in the imported content, not one character before it,
+        # and lies past a leading imported table. So it bounds the walk by element, not position.
+        first_index = after_anchor.index if isinstance(after_anchor, ElementAnchor) else 0
+        after_bound = None if after_anchor is None or isinstance(after_anchor, ElementAnchor) else after_anchor.getStart()
         end_bound = end.getStart() if end is not None else None
         if after_bound is not None and end_bound is not None:
             range_cur = text_obj.createTextCursorByRange(after_bound)
@@ -197,7 +201,7 @@ def normalize_imported_nbsp(
             enum = text_obj.createEnumeration()
         if enum is None:
             return
-        for el in iter_elements(enum):
+        for el in itertools.islice(iter_elements(enum), first_index, None):
             if el is None:
                 break
             if supports_service(el, "com.sun.star.text.TextTable"):

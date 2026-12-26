@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 import uno
-from com.sun.star.awt import Size
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -42,6 +42,7 @@ from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
+from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
@@ -4832,6 +4833,172 @@ def _anchor_picture(doc, text, name, anchor):
         pic.setPropertyValue("Width", 500)
         pic.setPropertyValue("Height", 500)
         text.insertTextContent(cursor, pic, False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
+    """A picture that is a drawing shape in the box's text survives new text."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    pic.Name = "DrawingPic"
+    pic.setSize(Size(500, 500))
+    pic.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), pic, False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
+
+
+def _shapes_in_places(doc, places):
+    """Add one rectangle per ``(name, place)``; *place* is "body", "header" or "footer"."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    style.setPropertyValue("FooterIsOn", True)
+    texts = {"body": doc.getText(), "header": style.getPropertyValue("HeaderText"), "footer": style.getPropertyValue("FooterText")}
+    for i, (name, place) in enumerate(places):
+        _anchored_rectangle(doc, texts[place], name, 3000 * i)
+
+
+def _anchored_rectangle(doc, text, name, x):
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.setSize(Size(2000, 1000))
+    rect.setPosition(Point(x, 0))
+    rect.Name = name
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getStart(), rect, False)
+
+
+def _cell_in_new_table(doc, text):
+    """Add a one-cell table at the end of *text* and return the cell."""
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+    return table.getCellByName("A1")
+
+
+def _header_with_nested_cell(doc):
+    """A header shape "One", a body shape "Body", and a cell of a table nested in a header table."""
+    _shapes_in_places(doc, [("One", "header"), ("Body", "body")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    return _cell_in_new_table(doc, _cell_in_new_table(doc, header))
+
+
+def _group_one_and_two(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    return GroupShapes().execute(tctx, indices=["One", "Two"])
+
+
+def _assert_group_refused(ctx, doc, first, second):
+    """Grouping shapes from two places is refused and leaves the document alone."""
+    _shapes_in_places(doc, [("One", first), ("Two", second)])
+    lookup = WriterHeaderFooterLookup(doc)
+    undo_before = undo_titles(doc)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "error", res
+    assert re.search(rf"One \(\d+\) is in the {first}, Two \(\d+\) is in the {second}", res["message"]), res
+    assert undo_titles(doc) == undo_before
+    page = doc.getDrawPage()
+    shapes = [page.getByIndex(i) for i in range(page.getCount())]
+    assert sorted((s.Name, lookup.location(s) or "body") for s in shapes) == [("One", first), ("Two", second)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_header_then_body_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "header", "body")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_body_then_header_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "body", "header")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_header_and_footer_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "header", "footer")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_one_header_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header"), ("Two", "header")])
+    res = _group_one_and_two(ctx, doc)
+    assert res["status"] == "ok", res
+    assert WriterHeaderFooterLookup(doc).location(doc.getDrawPage().getByIndex(0)) == "header"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = _group_one_and_two(ctx, doc)
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_body_and_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = GroupShapes().execute(ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test"), indices=["Body", "Two"])
+    assert res["status"] == "error", res
+    assert re.search(r"Body \(\d+\) is in the body, Two \(\d+\) is in the header", res["message"]), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_frame_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(6000, 3000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), frame, False)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, frame.getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_text_box_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    box = doc.createInstance("com.sun.star.drawing.CustomShape")
+    box.setSize(Size(6000, 3000))
+    box.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), box, False)
+    box.setPropertyValue("TextBox", True)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, box.getPropertyValue("TextBoxContent").getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_two_headers_uno(ctx, doc):
+    """A first-page header and the other pages' header are two places of the same kind."""
+    _shapes_in_places(doc, [("One", "header")])
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FirstIsShared", False)
+    _anchored_rectangle(doc, style.getPropertyValue("HeaderTextFirst"), "Two", 3000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "error", res
+    assert re.search(r"One \(\d+\), Two \(\d+\) are in different headers", res["message"]), res
 
 
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."

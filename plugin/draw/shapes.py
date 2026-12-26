@@ -45,12 +45,12 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
-from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
+from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
@@ -877,7 +877,9 @@ def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
     *has_struck* is True when a picture is left out of the names because its deletion is pending.
     """
     shapes, has_struck = region_shapes(doc, tb_frame.getText())
-    return [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape)], has_struck
+    # A picture is a Writer graphic object or, in some Word files, a drawing shape in the box's text.
+    pictures = [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape) or supports_service(shape, DRAW_GRAPHIC_SERVICE)]
+    return pictures, has_struck
 
 
 def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
@@ -2201,6 +2203,27 @@ class GroupShapes(_AnyDocumentShapeTool):
                 code="INVALID_PARAM",
                 parameter="indices",
             )
+        if is_writer(ctx.doc):
+            # A group takes one anchor, so members from other places would move there: a body shape
+            # would repeat on every page, or a header shape would leave all pages but one.
+            lookup = WriterHeaderFooterLookup(ctx.doc)
+            places = [lookup.region(shape) for shape in resolved_shapes]
+            # A place is None for the body. Two page styles each have their own header text.
+            texts = [place[1] if place else None for place in places]
+            if not all(uno_same(texts[0], other) for other in texts[1:]):
+                names = [f"{shape_name(shape)} ({addr})" for shape, addr in zip(resolved_shapes, addresses)]
+                kinds = [place[0] if place else "body" for place in places]
+                if len(set(kinds)) == 1:
+                    # Such as a first-page header and the header of the other pages.
+                    plural = {"header": "headers", "footer": "footers"}.get(kinds[0], "headers or footers")
+                    where = f"{', '.join(names)} are in different {plural}"
+                else:
+                    where = ", ".join(f"{name} is in the {kind}" for name, kind in zip(names, kinds))
+                return self._tool_error(
+                    f"Cannot group these shapes: {where}. They must all be in the body, or all in the same header or footer.",
+                    code="INVALID_PARAM",
+                    parameter="indices",
+                )
         for shape in resolved_shapes:
             shape_collection.add(shape)
         # Grouping, the group's Name and Writer's connector style changes are one undo step.

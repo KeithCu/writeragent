@@ -69,7 +69,7 @@ from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import flag_page_style_undo_cleared
-from plugin.writer.specialized.textframes import text_content_anchor
+from plugin.writer.specialized.textframes import align_paragraph, inline_alignment, text_content_anchor
 from plugin.writer.target_resolver import request_selection_range
 from .image_tools import (
     add_image_to_gallery,
@@ -1007,6 +1007,14 @@ class ImageSetProperties(ToolWriterImageBase):
             if requested and not visual_helpers.has_uno_property(graphic, prop):
                 return self._tool_error("Graphic does not support %s." % prop, code="UNSUPPORTED_DOC_TYPE")
 
+        alignment: tuple[Any, str] | None = None
+        if "HoriOrient" in resolved_orient:
+            checked = inline_alignment(graphic, anchor_type, resolved_orient["HoriOrient"])
+            if isinstance(checked, dict):
+                return checked
+            alignment = checked
+        message: dict[str, str] = {}
+
         new_size = None
         if width_mm is not None or height_mm is not None:
             current = graphic.getSize()
@@ -1041,7 +1049,10 @@ class ImageSetProperties(ToolWriterImageBase):
                     graphic.setPropertyValue("AnchorType", text_content_anchor(anchor_type))
                     updated.append("anchor_type")
 
-                if "HoriOrient" in resolved_orient:
+                if alignment is not None:
+                    message["message"] = align_paragraph(alignment)
+                    updated.append("paragraph_alignment")
+                elif "HoriOrient" in resolved_orient:
                     graphic.setPropertyValue("HoriOrient", resolved_orient["HoriOrient"])
                     updated.append("hori_orient")
 
@@ -1082,7 +1093,7 @@ class ImageSetProperties(ToolWriterImageBase):
         if mutation_err is not None:
             return mutation_err
 
-        return {"status": "ok", "image_name": image_name, "updated": updated}
+        return {"status": "ok", "image_name": image_name, "updated": updated, **message}
 
 
 # ------------------------------------------------------------------

@@ -355,7 +355,7 @@ Implications for integrators:
 
 2. **Web research:** Do web search on the **host** (Cursor web, etc.) and use WriterAgent MCP for document updates.
 
-3. **Do not assume** `tools/list` is the full WriterAgent surface. If you need direct `style_list`-style control from the host, that requires a **product change** (expose specialized tiers on MCP), not just a different client config.
+3. **Do not assume** `tools/list` is the full WriterAgent surface. If you need direct `style_list`-style control from the host, set `mcp.tool_exposure_mode` to `direct_flat` or `direct_discovery` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode)).
 
 ### Concurrency and parallel `tools/call`
 
@@ -397,18 +397,16 @@ There is **no** per-MCP-client or per-TCP-connection LLM profile. A Cursor sessi
 
 Until then, document for users: **point MCP at `http://localhost:<port>/mcp`, enable MCP in Settings, and configure the chat endpoint for WriterAgent—the inner sub-agent uses that stack.**
 
-### Could MCP expose specialized tools directly?
+### `delegate` or `direct_flat`: trade-offs
 
-Possible, but a deliberate fork:
+Both are available through `mcp.tool_exposure_mode` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode)):
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| **Status quo (delegate only)** | Small `tools/list`; stable host prompts; inner ReAct + step limits | Host must delegate; no step visibility over MCP; two-hop workflows |
-| **Expose `tier=specialized` on MCP** | True “pure MCP”; host calls `style_list` etc. | Huge schemas; token cost every turn; more misuse of UNO tools |
+| **`delegate`** (default) | Small `tools/list`; stable host prompts; inner ReAct + step limits | Host must delegate; no step visibility over MCP; two-hop workflows |
+| **`direct_flat`** | True “pure MCP”; host calls `style_list` etc. | Huge schemas; token cost every turn; more misuse of UNO tools |
 
-None of these are required for a working integration; they are release-level product choices.
-
-### Why not expose specialized tools on MCP (yet)?
+### Why `delegate` is the default
 
 WriterAgent’s primary integration path—sidebar chat and MCP via `delegate_to_subagent`—uses an **internal sub-agent** with a **domain-scoped** tool list and a single natural-language `task`. That isolated context improves success on hard UNO work (styles, pages, charts, etc.) compared with dumping the entire specialized registry onto the outer host.
 
@@ -416,19 +414,19 @@ An outer MCP model that **alternates** between unrelated tool groups in one long
 
 **In-place tool switching** without sub-agents would cause the same failure mode: **tool-set thrashing** without a clean sub-context.
 
-**Low priority for now:** MCP could be extended to expose additional tools on `tools/list` (specialized-tier tools or other surfaces). That could work for some hosts, especially if they **clear or compact context** so earlier tool-call history does not accumulate. It has not been a development focus because delegation matches the main use cases today.
-
 **Still required internally:** Even with a larger MCP surface, the internal agent stack remains necessary for features that are **not** orchestrated by an MCP client— notably the **background grammar checker** ([`writer/grammar-checker-plan.md`](writer/grammar-checker-plan.md)) and similar automatic pipelines we may add later. Those run on their own schedules inside LibreOffice; an outer model cannot replace them by calling MCP tools in a chat session.
 
-### Exposing specialized tools directly: `mcp.tool_exposure_mode` (experimental)
+### Exposing specialized tools directly: `mcp.tool_exposure_mode`
 
-An experimental config, `mcp.tool_exposure_mode` (default `delegate`), controls how the 178 specialized tools are surfaced over MCP. The default is unchanged; the two opt-in modes let clients reach the specialized tools **without** the delegate sub-agent (so no LLM backend is needed for tool access):
+The `mcp.tool_exposure_mode` setting (default `delegate`) controls how the 178 specialized tools are surfaced over MCP. The two opt-in modes let clients reach the specialized tools **without** the delegate sub-agent (so no LLM backend is needed for tool access):
 
 | Mode | `tools/list` | For |
 |------|--------------|-----|
-| `delegate` *(default)* | core + MCP helpers (Writer **18** / Calc **19** / Draw **26** / Impress **26** in delegate mode); specialized reached via the `delegate_*` gateway | unchanged behavior |
+| `delegate` *(default)* | core + MCP helpers (Writer **18** / Calc **19** / Draw **26** / Impress **26** in delegate mode); specialized reached via the `delegate_*` gateway | most clients, including small local models; delegated tasks need a chat endpoint configured in WriterAgent |
 | `direct_flat` | core **+ all MCP-reachable specialized** (doc-type filtered — Writer **146** (145 without vision), Calc **97** (96), Draw **85** (84), Impress **85** (84); `unlisted` tools, which include the sidebar-only flows, excluded) | clients with native tool-search (Claude API; OpenAI `defer_loading`) |
 | `direct_discovery` | core **+ a `tool_find` search tool** | any client (engine-agnostic) |
+
+> **Warning — `direct_flat` uses a lot of model context:** it exposes all MCP-reachable specialized tools at once, so every one of their schemas is in `tools/list`. It is best suited for clients with native tool-search or deferred tool loading, and is heavy for small local models. `delegate` remains the default.
 
 In both direct modes the specialized tools are invoked **by name** — which already works, since `tools/call` routes through the registry, not the advertised list.
 
@@ -1095,7 +1093,7 @@ current functionality.
 - **Stdio proxy:** [`scripts/mcp_bridge.py`](../scripts/mcp_bridge.py) for stdio MCP clients.
 - **JSON-RPC on `/mcp`:** streamable HTTP + JSON-RPC 2.0 ([Current HTTP MCP (2026)](#current-http-mcp-2026)).
 - **`document_url` on `tools/call`:** preferred targeting ([Document Targeting](#document-targeting-implemented)).
-- **`tool_find` + `mcp.tool_exposure_mode`:** `direct_flat` / `direct_discovery` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode-experimental)).
+- **`tool_find` + `mcp.tool_exposure_mode`:** `direct_flat` / `direct_discovery` ([Exposing specialized tools directly](#exposing-specialized-tools-directly-mcptool_exposure_mode)).
 - **`get_tree`:** core-tier outline tool.
 - **Search `context` on `search`.**
 - **`apply_style`:** core-tier style application (including search target).

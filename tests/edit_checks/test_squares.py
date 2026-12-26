@@ -34,7 +34,9 @@ from tests.edit_checks.run import (
 from tests.edit_checks.squares import (
     CONTENTS,
     NO_CONTENT,
+    RULES,
     SURROUNDINGS,
+    Rule,
     Square,
     SquareRecord,
     all_squares,
@@ -51,6 +53,16 @@ from tests.edit_checks.squares import (
     verdict_for_square,
 )
 from tests.edit_checks.test_recipes import _make_snap, _para
+
+# Live RULES currently has no known_bug entry; unit tests of that verdict inject this rule.
+_FRAME_KNOWN_BUG = Rule(
+    verdict="known_bug",
+    bug_id="TEST-DOCX-FRAME",
+    check="save",
+    save_format=".docx",
+    reason="injected known_bug for verdict tests",
+    match=lambda sq: sq.place == "text_frame",
+)
 
 
 def _covered_tuples(squares: list[Square], strength: int) -> set[tuple[tuple[int, ...], tuple[str, ...]]]:
@@ -125,15 +137,8 @@ def test_rules_table_not_possible_refused_and_known_bug() -> None:
     for place in ("header", "first_page_header", "footer", "footnote"):
         assert is_not_possible(Square(place, "heading", "replace", "plain"))
 
-    # Text frames carry a known_bug rule scoped to .docx save failures.
-    frame_rule = classify_square(Square("text_frame", "paragraph", "replace", "plain"))
-    assert (
-        frame_rule is not None
-        and frame_rule.verdict == "known_bug"
-        and frame_rule.bug_id
-        and frame_rule.check == "save"
-        and frame_rule.save_format == ".docx"
-    )
+    # Text-frame paragraph replace is expected to pass: save comparison keeps the converted frame text.
+    assert classify_square(Square("text_frame", "paragraph", "replace", "plain")) is None
 
     # Every not_possible square from ALLOWED_PLACES agrees with recipes.py.
     for place in PLACES:
@@ -145,32 +150,33 @@ def test_known_bug_verdict_requires_matching_check_and_save_format() -> None:
     """A known_bug square reports known_bug only on matching .docx save failures; landed/.odt/mixed failures fail."""
     sq = Square("text_frame", "paragraph", "replace", "plain")
 
-    # Matching .docx-only save failure -> known_bug.
-    verdict, _fails, bug_id, _reason = verdict_for_square(
-        sq,
-        [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.docx] shapes[0].text changed"}],
-    )
-    assert verdict == "known_bug" and bug_id == "LO-DOCX-FRAME"
+    with patch("tests.edit_checks.squares.RULES", RULES + (_FRAME_KNOWN_BUG,)):
+        # Matching .docx-only save failure -> known_bug.
+        verdict, _fails, bug_id, _reason = verdict_for_square(
+            sq,
+            [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.docx] shapes[0].text changed"}],
+        )
+        assert verdict == "known_bug" and bug_id == "TEST-DOCX-FRAME"
 
-    # A landed failure on a known_bug square must fail, not hide behind known_bug.
-    v_landed, _, _, _ = verdict_for_square(
-        sq, [{"check": "landed", "action": sq.id, "details": "edit landed in body, not frame"}]
-    )
-    assert v_landed == "failed"
+        # A landed failure on a known_bug square must fail, not hide behind known_bug.
+        v_landed, _, _, _ = verdict_for_square(
+            sq, [{"check": "landed", "action": sq.id, "details": "edit landed in body, not frame"}]
+        )
+        assert v_landed == "failed"
 
-    # An .odt save failure (or mixed .docx + .odt) must fail.
-    v_odt, _, _, _ = verdict_for_square(
-        sq, [{"check": "save", "action": sq.id, "details": "[.odt] frames missing"}]
-    )
-    assert v_odt == "failed"
-    v_mixed, _, _, _ = verdict_for_square(
-        sq, [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.odt] body diff"}]
-    )
-    assert v_mixed == "failed"
+        # An .odt save failure (or mixed .docx + .odt) must fail.
+        v_odt, _, _, _ = verdict_for_square(
+            sq, [{"check": "save", "action": sq.id, "details": "[.odt] frames missing"}]
+        )
+        assert v_odt == "failed"
+        v_mixed, _, _, _ = verdict_for_square(
+            sq, [{"check": "save", "action": sq.id, "details": "[.docx] frames missing\n[.odt] body diff"}]
+        )
+        assert v_mixed == "failed"
 
-    # Passing unexpectedly -> XPASS reported as failed.
-    v_xpass, xpass_fails, _, _ = verdict_for_square(sq, [])
-    assert v_xpass == "failed" and xpass_fails[0]["check"] == "xpass"
+        # Passing unexpectedly -> XPASS reported as failed.
+        v_xpass, xpass_fails, _, _ = verdict_for_square(sq, [])
+        assert v_xpass == "failed" and xpass_fails[0]["check"] == "xpass"
 
 
 def test_plan_covers_all_pairs_and_triples_excludes_not_possible_and_is_seeded() -> None:
@@ -315,7 +321,7 @@ def test_map_report_merges_two_files_newest_wins_and_prints_grid_and_replays(
                 [{"check": "save", "action": sq_bug.id, "details": "[.docx] frames missing"}],
                 2.0,
                 seed=0,
-                bug_id="LO-DOCX-FRAME",
+                bug_id="TEST-DOCX-FRAME",
                 timestamp=200.0,
             ),
             # A not_run entry from an interrupted night2 must not erase night1's passed result for sq_pass.
@@ -377,7 +383,7 @@ def test_square_session_reuses_doc_and_reruns_failure_fresh() -> None:
         snapshot=lambda _doc: {"v": 1},
         differences=lambda b, a, _allowed: [] if b == a else ["diff"],
         save_snapshots=lambda _ctx, _doc: {".odt": {"v": 1}, ".docx": {"v": 1}},
-        save_differences=lambda _h, _i, _f: [],
+        save_differences=lambda _h, _i, _f, _fmt="": [],
     )
 
     call_outcomes: list[list[Failure]] = [
@@ -396,6 +402,7 @@ def test_square_session_reuses_doc_and_reruns_failure_fresh() -> None:
     with (
         patch("tests.edit_checks.run.build_recipe", side_effect=fake_build),
         patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+        patch("tests.edit_checks.squares.RULES", RULES + (_FRAME_KNOWN_BUG,)),
     ):
         session = SquareSession(None, object(), app=fake_app)
         recs = [session.run_one(sq) for sq in (sq1, sq2, sq1, sq3, sq_bug)]
@@ -514,5 +521,34 @@ def test_table_landed_checks_cell_order() -> None:
         cells = [(name, {}, [_para(f"Cell{ch}{tag}")]) for name, ch in zip(("A1", "B1", "A2", "B2"), letters)]
         return {"table_name": "Table1", "cells": cells}
 
-    assert _landed(call, target, table("A", "B", "C", "D"))
-    assert not _landed(call, target, table("B", "A", "C", "D"))
+    def landed(*letters: str) -> bool:
+        return call.landed(_make_snap(body=[target]), _make_snap(body=[target, table(*letters)]))
+
+    assert landed("A", "B", "C", "D")
+    assert not landed("B", "A", "C", "D")
+
+
+def test_page_break_after_the_only_paragraph_of_an_empty_document_is_not_a_square() -> None:
+    assert is_not_possible(Square("body", "page_break", "after", "empty_doc"))
+    assert not is_not_possible(Square("body", "page_break", "before", "empty_doc"))
+    assert not is_not_possible(Square("body", "page_break", "after", "plain"))
+
+
+def test_table_square_allows_one_empty_paragraph_behind_a_last_table() -> None:
+    square = Square("body", "table", "after", "empty_doc")
+    call = edit_for(square).make({}, random.Random(0))
+    assert call is not None and call.allowed.added == 2
+    needle = call.args["old_content"]
+    cells = re.findall(r"<td>([^<]+)</td>", call.args["content"])
+
+    table = {"cells": [(f"c{i}", {}, [_para(text)]) for i, text in enumerate(cells)]}
+
+    def landed(before: list[dict[str, Any]], *after: dict[str, Any]) -> bool:
+        return call.landed(_make_snap(body=before), _make_snap(body=list(after)))
+
+    host = _para(needle)
+    assert landed([host], host, table)
+    assert landed([host], host, table, _para(""))
+    assert not landed([host], host, table, _para("Stray"))
+    # With a paragraph behind the target, no paragraph is added with the table.
+    assert not landed([host, _para("Next.")], host, table, _para(""), _para("Next."))

@@ -19,6 +19,7 @@ because ``html_insert`` imports it.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 from typing import Any, Collection, NamedTuple, Sequence
@@ -29,6 +30,7 @@ from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     char_value_compares_by_identity,
     enumerable_range,
+    ElementAnchor,
     imported_span,
     insert_start_anchor,
     insert_start_from_anchor,
@@ -152,7 +154,7 @@ def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
 
 
 def _elements_from(text_obj: Any, anchor: Any, end: Any) -> list[Any]:
-    """Top-level elements of *text_obj* from *anchor*'s paragraph (or text start) through *end*.
+    """Top-level elements of *text_obj* from *anchor*'s paragraph or element (or text start) through *end*.
 
     Without an anchor, ``text_obj.getStart()`` steps past leading tables
     (``SwXTextCursor::gotoStart``, ``sw/source/core/unocore/unoobj.cxx``) and a body cursor cannot
@@ -164,9 +166,11 @@ def _elements_from(text_obj: Any, anchor: Any, end: Any) -> list[Any]:
     for table-only content.
     """
     lead: list[Any] = []
-    if anchor is None:
+    if anchor is None or isinstance(anchor, ElementAnchor):
+        # An ElementAnchor is the same walk, begun at its element instead of the first one.
+        index = 0 if anchor is None else anchor.index
         first: Any = None
-        for el in iter_elements(text_obj.createEnumeration()):
+        for el in itertools.islice(iter_elements(text_obj.createEnumeration()), index, None):
             if supports_service(el, "com.sun.star.text.Paragraph"):
                 first = el
                 break
