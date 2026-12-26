@@ -825,6 +825,7 @@ class TableSetCell(ToolWriterTableBase):
                     if not recording:
                         _refuse_unrecorded_cell_ranges(ctx.doc, deletions, ranges, cell_name, name)
                     format_guard(ranges)
+                    # Last, so any refusal above leaves the undo stack, Redo, and fields alone.
                     refresh.before_write()
 
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An

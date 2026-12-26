@@ -4611,7 +4611,7 @@ def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, d
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, doc):
-    """Refused untracked table_set_cell leaves the undo stack, Redo, and fields untouched."""
+    """Refused untracked cell edits leave the undo stack, Redo, and fields untouched."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     tbl = insert_named_table(
         doc,
@@ -4629,31 +4629,99 @@ def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, do
     tbl.getCellByName("B5").setFormula("sum <B2:B4>")
     assert tbl.getCellByName("B5").getString() == "60"
 
+    # A2: another author's pending insertion.
     a2 = tbl.getCellByName("A2")
     with recording_as(doc, ctx, author="Alice"):
         cur = a2.createTextCursor()
         cur.gotoEnd(False)
         a2.insertString(cur, " note", False)
 
-    um = doc.getUndoManager()
-    um.clear()
-    tbl.getCellByName("A3").setString("Beta2")
-    um.undo()
-    assert (undo_titles(doc) or ()) == ()
-    assert um.isRedoPossible() is True
+    # A4: comment inside the word "Gamma".
+    a4 = tbl.getCellByName("A4")
+    c_cur = a4.createTextCursor()
+    c_cur.gotoStart(False)
+    c_cur.goRight(2, False)
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.Content = "review note"
+    a4.insertTextContent(c_cur, ann, False)
 
+    # A1: cell hosting a nested table.
+    a1 = tbl.getCellByName("A1")
+    insert_named_table(doc, "Inner", 1, 1, {"A1": "inner"}, at=a1.getEnd())
+
+    um = doc.getUndoManager()
     fields = doc.getTextFields()
     spy = _RefreshSpy()
     fields.addRefreshListener(spy)
-    try:
-        with _review_mode(doc, "off"):
-            res = TableSetCell().execute_safe(
-                tool_ctx, name="RefusedTotals", cell="A2", text="Alpha changed"
-            )
+
+    def _prime_redo() -> None:
+        um.clear()
+        tbl.getCellByName("A3").setString("Beta2")
+        um.undo()
+        assert (undo_titles(doc) or ()) == ()
+        assert um.isRedoPossible() is True
+
+    def _assert_refused(res: dict, code: str) -> None:
         assert res["status"] == "error", res
-        assert res["code"] == "MATCH_IN_PENDING_INSERTION", res
+        assert res["code"] == code, res
         assert (undo_titles(doc) or ()) == (), undo_titles(doc)
         assert um.isRedoPossible() is True
         assert spy.count == 0
+
+    try:
+        with _review_mode(doc, "off"):
+            # 1. table_set_cell over Alice's pending insertion.
+            _prime_redo()
+            _assert_refused(
+                TableSetCell().execute_safe(
+                    tool_ctx, name="RefusedTotals", cell="A2", text="Alpha changed"
+                ),
+                "MATCH_IN_PENDING_INSERTION",
+            )
+
+            # 2. table_set_cell and plain search over a comment inside changed words.
+            _prime_redo()
+            _assert_refused(
+                TableSetCell().execute_safe(
+                    tool_ctx, name="RefusedTotals", cell="A4", text="Delta"
+                ),
+                "OBJECT_IN_REPLACE_RANGE",
+            )
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Gamma", content="Delta"
+                ),
+                "OBJECT_IN_REPLACE_RANGE",
+            )
+
+            # 3. Plain search, HTML search, and selection edit in a cell hosting a nested table.
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Item", content="Heading"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
+            _prime_redo()
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="search", old_content="Item", content="<b>Heading</b>"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
+            _prime_redo()
+            vc = doc.getCurrentController().getViewCursor()
+            sel_cur = a1.createTextCursor()
+            sel_cur.gotoStart(False)
+            sel_cur.goRight(len("Item"), True)
+            vc.gotoRange(sel_cur.getStart(), False)
+            vc.gotoRange(sel_cur.getEnd(), True)
+            _assert_refused(
+                ApplyDocumentContent().execute_safe(
+                    tool_ctx, target="selection", content="<b>Heading</b>"
+                ),
+                "NESTED_TABLE_IN_CELL",
+            )
     finally:
         fields.removeRefreshListener(spy)

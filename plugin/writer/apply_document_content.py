@@ -61,6 +61,7 @@ from plugin.writer.table_redlines import (
     refuse_foreign_leading_tables,
 )
 from plugin.writer.table_grid import TableFormulaRefresh, is_table_cell
+from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
 from plugin.writer.paragraph_edges import fills_paragraphs, grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
@@ -768,6 +769,7 @@ def _edit_selection(
             before_cell_text = sel_text.getString() if in_cell and sel_text is not None else None
             with TableFormulaRefresh(ctx.doc) as refresh:
                 if in_cell:
+                    raise_if_range_hosts_nested_table(rng)
                     refresh.before_write()
                 rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
@@ -1113,6 +1115,9 @@ class ApplyDocumentContent(ToolBase):
         session. A single match enters the session here, always inside one outer undo step
         (which refuses when undo is unavailable); an outline URL goes through ``_outline_undo``
         instead. *has_table* verifies that a table import added a table inside the undo group.
+        *refresh* is the shared ``TableFormulaRefresh`` from ``all_matches``, entered without
+        exiting here so recalculation runs once after the value-cell resets that follow the loop;
+        when None, this match owns its own refresh.
         Returns the hyperlink reports; failures raise ToolExecutionError with the code the caller publishes.
         """
         # Anchor spans skip this because their text never equals one link's title;
@@ -1197,6 +1202,7 @@ class ApplyDocumentContent(ToolBase):
                     report.note_formatting(fmt)
                 else:
                     if in_cell:
+                        raise_if_range_hosts_nested_table(found)
                         cell_refresh.before_write()
                     # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
                     session.record_mutation(
