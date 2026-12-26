@@ -495,6 +495,7 @@ for mod_name in list(sys.modules):
             "XSidebarPanel", "XToolPanel", "XUIElement", "XUIElementFactory",
             "Size", "Point", "FontWeight",
             "NONE", "OBLIQUE", "ITALIC",
+            "PAGE_BEFORE", "PAGE_AFTER", "PAGE_BOTH",
             "EMPTY", "VALUE", "TEXT", "FORMULA", "ERROR",
             "CENTER", "LEFT", "RIGHT", "BLOCK", "STANDARD",
             "EmptyUndoStackException", "MalformedNumberFormatException", "NotNumericException",
