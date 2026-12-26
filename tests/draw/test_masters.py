@@ -209,26 +209,18 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
         def getShapeType(self) -> str:
             return self._type
 
-        def getPosition(self) -> tuple[int, int]:
-            return self.pos
-
-        def setPosition(self, p: tuple[int, int]) -> None:
-            self.pos = p
-
-        def getSize(self) -> tuple[int, int]:
-            return self.size
-
-        def setSize(self, s: tuple[int, int]) -> None:
-            self.size = s
-
         def getPropertyValue(self, name: str) -> object:
             if name == "IsPlaceholderDependent":
                 return self.dep
+            if name == "Transformation":
+                return (self.pos, self.size)
             raise RuntimeError(name)
 
         def setPropertyValue(self, name: str, val: object) -> None:
             if name == "IsPlaceholderDependent":
                 self.dep = bool(val)
+            elif name == "Transformation":
+                self.pos, self.size = val  # type: ignore[misc]
 
     class _LockingUM:
         def __init__(self) -> None:

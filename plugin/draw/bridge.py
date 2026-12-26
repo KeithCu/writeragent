@@ -432,6 +432,8 @@ class DrawBridge:
     def __init__(self, doc: Any, ctx: Any = None) -> None:
         self.doc = doc
         self._ctx: Any = ctx
+        # False when the last fallback move could not register its undo entry;
+        # MoveSlide (slide_move) turns that into a tool warning.
         self.last_move_undo_recorded: bool = True
         pages = _draw_page_container(doc)
         if pages is None:
@@ -1173,12 +1175,8 @@ class DrawBridge:
         moved: list[Any] = []
         try:
             for shape in shapes:
-                pos = uno_read(lambda: shape.getPosition(), None)
-                size = uno_read(lambda: shape.getSize(), None)
-                if pos is not None:
-                    shape.setPosition(pos)
-                if size is not None:
-                    shape.setSize(size)
+                shape.setPosition(shape.getPosition())
+                shape.setSize(shape.getSize())
                 src.remove(shape)
                 try:
                     dest.add(shape)

@@ -19,7 +19,12 @@ from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
-from tests.edit_checks.impress import _run_on_vcl_main, guard_page_comment_mutations, open_draw_doc
+from tests.edit_checks.impress import (
+    _run_on_vcl_main,
+    guard_draw_page_exchange,
+    guard_page_comment_mutations,
+    open_draw_doc,
+)
 
 
 def _exec(doc, ctx, name, args, doc_type="impress"):
@@ -358,7 +363,7 @@ def test_slide_move_fallback_carries_comments_footer_and_visible(ctx):
     """When native move is unavailable, fallback exchange carries comments, footer/date/number, and Visible."""
     from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
 
-    with open_draw_doc(ctx, "impress") as doc:
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "impress") as doc:
         pages = doc.getDrawPages()
         while pages.getCount() < 3:
             pages.insertNewByIndex(pages.getCount() - 1)
@@ -424,7 +429,7 @@ def test_slide_move_fallback_carries_comments_footer_and_visible(ctx):
 @native_test
 def test_draw_fallback_carries_comments_and_refuses_background(ctx):
     """Headless Draw uses fallback: comments move along, while a custom background refuses the move."""
-    with open_draw_doc(ctx, "draw") as doc:
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
         pages = doc.getDrawPages()
         pages.insertNewByIndex(0)
         p0 = pages.getByIndex(0)
@@ -868,7 +873,7 @@ def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
 @native_test
 def test_draw_slide_move_preserves_duplicated_shapes_table_rotation_comment_and_single_undo(ctx):
     """Moving a Draw page made by slide_duplicate keeps shapes (including lines/polygons/measure), table, one comment, and one undo step."""
-    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+    with guard_page_comment_mutations(ctx), guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
         pages = doc.getDrawPages()
         p0 = pages.getByIndex(0)
         p0.Name = "Source"

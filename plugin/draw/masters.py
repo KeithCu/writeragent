@@ -25,26 +25,6 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
 
-def _snapshot_shape_geometry(shape: Any) -> tuple[Any, Any, Any]:
-    """Capture ``(Transformation, Position, Size)`` for restoring a placeholder's placement."""
-    pos = uno_read(lambda: shape.getPosition(), None)
-    size = uno_read(lambda: shape.getSize(), None)
-    tf = uno_read(lambda: shape.getPropertyValue("Transformation"), None)
-    return tf, pos, size
-
-
-def _restore_shape_geometry(shape: Any, geom: tuple[Any, Any, Any]) -> None:
-    """Restore placement captured by :func:`_snapshot_shape_geometry`."""
-    tf, pos, size = geom
-    if tf is not None:
-        shape.setPropertyValue("Transformation", tf)
-        return
-    if pos is not None:
-        shape.setPosition(pos)
-    if size is not None:
-        shape.setSize(size)
-
-
 def assign_master_page(doc: Any, page: Any, master: Any) -> None:
     """Assign *master* to *page* and re-lay out master-dependent placeholders.
 
@@ -61,7 +41,7 @@ def assign_master_page(doc: Any, page: Any, master: Any) -> None:
     layout = uno_read(lambda: page.getPropertyValue("Layout"), None)
 
     before_shapes: list[Any] = []
-    hand_moved: list[tuple[Any, tuple[Any, Any, Any]]] = []
+    hand_moved: list[tuple[Any, Any]] = []
     has_dependent = False
 
     if layout is not None and layout != BLANK_LAYOUT_ID:
@@ -73,7 +53,7 @@ def assign_master_page(doc: Any, page: Any, master: Any) -> None:
                 continue
             dep = uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None)
             if dep is False:
-                hand_moved.append((shape, _snapshot_shape_geometry(shape)))
+                hand_moved.append((shape, shape.getPropertyValue("Transformation")))
             elif dep is True:
                 has_dependent = True
 
@@ -84,8 +64,8 @@ def assign_master_page(doc: Any, page: Any, master: Any) -> None:
     with UndoLock(doc):
         page.Layout = layout
         drop_added_shapes(page, before_shapes)
-        for shape, geom in hand_moved:
-            _restore_shape_geometry(shape, geom)
+        for shape, tf in hand_moved:
+            shape.setPropertyValue("Transformation", tf)
             shape.setPropertyValue("IsPlaceholderDependent", False)
 
 

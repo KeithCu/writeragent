@@ -36,6 +36,7 @@ from tests.edit_checks.impress import (
     TABLE_DELETE_COL,
     build_basic_draw,
     build_basic_impress,
+    guard_draw_page_exchange,
     guard_page_comment_mutations,
     impress_differences,
     impress_odp_save_snapshots,
@@ -332,7 +333,7 @@ def test_impress_planted_faults_uno(ctx: Any) -> None:
 @native_test(timeout=120)
 def test_draw_actions_uno(ctx: Any) -> None:
     """All Draw-supported edits pass every check (modulo DRAW_KNOWN_FAILURES) on a small Draw document."""
-    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+    with guard_page_comment_mutations(ctx), guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
         build_basic_draw(ctx, doc)
         base_open = impress_snapshot(doc)
         base_saved = DRAW_APP.save_snapshots(ctx, doc)
