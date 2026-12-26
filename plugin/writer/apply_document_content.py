@@ -473,7 +473,7 @@ def _search_match_lock(
     place, strikes a note whose number the new text drops, and refuses at write
     time one whose number it keeps but would strike. ``_edit_search`` and the
     dry_run preview share it, so the preview tags exactly the matches the edit
-    refuses, except write-time note refusals in ``replace_preserving_format``.
+    refuses, except write-time refusals (notes, other objects and dropped page breaks).
     """
     replacing = params.position == "replace"
     lock = edit_lock(

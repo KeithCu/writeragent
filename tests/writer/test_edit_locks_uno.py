@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import uno
 from com.sun.star.awt import Size
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
@@ -18,6 +19,7 @@ from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
 from plugin.writer import review_authors
+from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.edit_locks import raise_if_pending_changes_untracked
 from tests.writer.doc_builders import accept_all_changes, body_paragraphs, seed_styled_body
 
@@ -183,3 +185,89 @@ def test_recorded_replace_refuses_uncarried_inline_and_at_char_frames_uno(ctx: A
         assert frame_texts == ["Char frame", "Inline frame"], frame_texts
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+def _seed_broken_body(doc: Any, index: int, prop: str) -> None:
+    """Four paragraphs, with a direct page break or page style on the one at *index*."""
+    seed_styled_body(doc, [("Standard", w) for w in ("Acorn", "Amber", "Zoo", "end")])
+    value: Any = uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE") if prop == "BreakType" else "Landscape"
+    body_paragraphs(doc.getText())[index].setPropertyValue(prop, value)
+    doc.getUndoManager().clear()
+
+
+def _break_state(doc: Any) -> list[tuple[str, str, str]]:
+    return [
+        (p.getString(), p.getPropertyValue("BreakType").value, p.getPropertyValue("PageDescName") or "")
+        for p in body_paragraphs(doc.getText())
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replace_that_drops_a_page_break_is_refused_uno(ctx: Any, doc: Any) -> None:
+    tctx = pinned_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    cases = (
+        (1, "BreakType", "Acorn\nAmber", "Acorn"),
+        (1, "PageDescName", "Acorn\nAmber", "Acorn"),
+        # Removing the first matched paragraph gives the next one its direct break and page style.
+        (2, "BreakType", "Amber\nZoo", "Zoo"),
+        (1, "BreakType", "Acorn\nAmber", ""),
+    )
+    for index, prop, old, new in cases:
+        for content in (new, f"<p>{new}</p>") if new else (new,):
+            _seed_broken_body(doc, index, prop)
+            before = _break_state(doc)
+            res = tool.execute(tctx, target="search", old_content=old, content=content)
+            assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", (prop, old, content, res)
+            assert _break_state(doc) == before, (prop, old, content)
+            assert not doc.getUndoManager().isUndoPossible(), (prop, old, content)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replace_that_keeps_a_page_break_goes_through_uno(ctx: Any, doc: Any) -> None:
+    tctx = pinned_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    for old, new, texts in (
+        ("Amber\nZoo", "Zoo", ["Acorn", "Zoo", "end"]),
+        ("Amber", "Apricot", ["Acorn", "Apricot", "Zoo", "end"]),
+    ):
+        for content in (new, f"<p>{new}</p>"):
+            _seed_broken_body(doc, 1, "BreakType")
+            res = tool.execute(tctx, target="search", old_content=old, content=content)
+            assert res.get("status") == "ok", (old, content, res)
+            state = _break_state(doc)
+            assert [s for s, _brk, _page in state] == texts, (old, content, state)
+            assert state[1][1] == "PAGE_BEFORE", (old, content, state)
+
+    # The survivor takes the removed paragraph's break, which is the same as its own.
+    _seed_broken_body(doc, 1, "BreakType")
+    page_before: Any = uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE")
+    body_paragraphs(doc.getText())[2].setPropertyValue("BreakType", page_before)
+    res = tool.execute(tctx, target="search", old_content="Amber\nZoo", content="Zoo")
+    assert res.get("status") == "ok", res
+    assert _break_state(doc)[1][:2] == ("Zoo", "PAGE_BEFORE")
+
+    # A break on the kept paragraph survives when the deleted one is matched with the one before it.
+    _seed_broken_body(doc, 2, "BreakType")
+    res = tool.execute(tctx, target="search", old_content="Acorn\nAmber", content="Acorn")
+    assert res.get("status") == "ok", res
+    assert _break_state(doc)[1][:2] == ("Zoo", "PAGE_BEFORE")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replace_that_loses_a_break_over_a_style_break_is_refused_uno(ctx: Any, doc: Any) -> None:
+    tctx = pinned_writer_tool_context(doc, ctx)
+    page_before: Any = uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE")
+    doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1").setPropertyValue("BreakType", page_before)
+    _seed_broken_body(doc, 2, "BreakType")
+    # Amber's break comes from its style, which a join does not carry over to Zoo.
+    body_paragraphs(doc.getText())[1].setPropertyValue("ParaStyleName", "Heading 1")
+    doc.getUndoManager().clear()
+    before = _break_state(doc)
+    res = ApplyDocumentContent().execute(tctx, target="search", old_content="Amber\nZoo", content="Zoo")
+    assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", res
+    assert _break_state(doc) == before
+    assert not doc.getUndoManager().isUndoPossible()

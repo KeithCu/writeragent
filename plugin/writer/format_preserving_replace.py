@@ -44,12 +44,15 @@ from plugin.framework.uno_context import enum_has_more, supports_service
 from . import hyperlink_fixup, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import (
+    BREAK_CHECK_PROPS,
     ZERO_RANGE_TEXT_PORTIONS,
     classify_portion,
     note_label,
     note_labels_in,
     portion_only_at_char_frames,
+    raise_if_breaks_dropped,
 )
+from .host_para_props import direct_para_values
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
 from .record_changes import (
     comment_portions,
@@ -1161,6 +1164,8 @@ def _replace_untracked_multi_para(
 ) -> list[Any]:
     """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects.
 
+    A write that would lose a paragraph's direct break or page style is refused.
+
     When *deleted_notes* is a list, notes covered by a changed span or deleted paragraph are
     allowed: if any surviving paragraph covers a note, returns the note portions the caller must
     delete before re-planning (including notes in deleted paragraphs) without mutating; otherwise
@@ -1172,6 +1177,7 @@ def _replace_untracked_multi_para(
         for p in parsed_paras:
             if (label := _kept_object_label(p, allow_notes)) is not None:
                 raise _object_in_replace_error(label)
+        raise_if_breaks_dropped([p.para for p in parsed_paras[1:]])
         if deleted_notes is not None:
             deleted_notes.extend(_note_labels(_note_portions(parsed_paras)))
         text.createTextCursorByRange(target_range).setString("")
@@ -1188,6 +1194,16 @@ def _replace_untracked_multi_para(
     for idx in sorted(pairing.deletes):
         if (label := _kept_object_label(parsed_paras[idx], allow_notes)) is not None:
             raise _object_in_replace_error(label)
+    # The first paragraph's break always stays. When that paragraph is removed, the first surviving
+    # one takes its direct break and page style (sw_JoinText, sw/source/core/doc/docedt.cxx), so the
+    # survivor's own are lost unless they are the same.
+    kept = next(idx for idx in range(len(parsed_paras)) if idx not in pairing.deletes)
+    lost = pairing.deletes - {0}
+    if kept and direct_para_values(parsed_paras[kept].para, BREAK_CHECK_PROPS) != direct_para_values(
+        parsed_paras[0].para, BREAK_CHECK_PROPS
+    ):
+        lost.add(kept)
+    raise_if_breaks_dropped([parsed_paras[idx].para for idx in sorted(lost)])
     gone = _note_portions(parsed_paras[idx] for idx in sorted(pairing.deletes))
     if doomed:
         # The caller deletes the returned portions and re-plans with deleted_notes=None;

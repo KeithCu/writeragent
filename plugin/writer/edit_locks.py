@@ -308,6 +308,17 @@ def direct_page_break(elem: Any) -> tuple[str, str] | None:
     return None
 
 
+def raise_if_breaks_dropped(paragraphs: Sequence[Any]) -> None:
+    """Refuse a write that loses the direct break or page style of any of *paragraphs*."""
+    labels = [direct_break_label(*brk) for para in paragraphs if (brk := direct_page_break(para)) is not None]
+    if labels:
+        code = "OBJECT_IN_REPLACE_RANGE"
+        raise ToolExecutionError(
+            object_lock_message(", ".join(dict.fromkeys(labels)), code=code, dropped_break=True),
+            code=code,
+        )
+
+
 def _has_border_line(line: Any) -> bool:
     if line is None:
         return False
@@ -950,7 +961,16 @@ def object_lock_message(
     code: str,
     full_document: bool = False,
     has_footnote: bool = False,
+    dropped_break: bool = False,
 ) -> str:
+    """The refusal text for *subject*; *dropped_break* adds how to delete a paragraph without losing a break."""
+    break_advice = (
+        " If a paragraph you are deleting has the break, replace it together with the paragraph "
+        "after it; if the paragraph you are keeping has it, replace the deleted one together with "
+        "the paragraph before it. Send only the kept paragraph's text, as plain text."
+        if dropped_break
+        else ""
+    )
     tail = (
         ", or edit the note with footnote_edit or delete it with footnote_delete; "
         "a search replace that does not cover the note anchor also works."
@@ -962,17 +982,18 @@ def object_lock_message(
             f"The range from start_anchor through end_anchor contains {subject}; "
             "with Track Changes off, replacing the range would delete it. "
             f"Choose anchors that leave that object outside the range, use its dedicated tool{tail}"
+            f"{break_advice}"
         )
     if full_document:
         return (
             f"Cannot replace the document with target='full_document' because it contains {subject}, "
             "which full_document would delete or corrupt; nothing was changed. Edit the surrounding "
-            f"text with target='search', use the dedicated tool{tail}"
+            f"text with target='search', use the dedicated tool{tail}{break_advice}"
         )
     return (
         f"Cannot replace this range because it contains {subject}, which replacing would "
         "delete or corrupt; nothing was changed. Narrow the edit so it stays on one side "
-        f"of that object, use the dedicated tool{tail}"
+        f"of that object, use the dedicated tool{tail}{break_advice}"
     )
 
 
@@ -1115,7 +1136,13 @@ def range_replace_lock(
     return EditLock(
         code,
         subject,
-        object_lock_message(subject, code=code, full_document=full_document, has_footnote=has_footnote),
+        object_lock_message(
+            subject,
+            code=code,
+            full_document=full_document,
+            has_footnote=has_footnote,
+            dropped_break=any(obj.kind == "page_break" for obj in blocked),
+        ),
     )
 
 
