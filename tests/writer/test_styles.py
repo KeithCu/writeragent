@@ -470,7 +470,9 @@ def test_clone_paragraph_style_copies_parent_follow_and_direct():
     new_style = MagicMock()
     mock_ctx.doc._created["com.sun.star.style.ParagraphStyle"] = new_style
 
-    res = StyleClone().execute(mock_ctx, style="Src", new_style="Dst", family="ParagraphStyles")
+    # conftest's uno mock swallows uno.invoke, so forward calls straight to the fake style.
+    with patch("uno.invoke", side_effect=lambda target, method, args: getattr(target, method)(*args)):
+        res = StyleClone().execute(mock_ctx, style="Src", new_style="Dst", family="ParagraphStyles")
 
     assert res["status"] == "ok", res
     assert res["family"] == "ParagraphStyles"
@@ -479,7 +481,9 @@ def test_clone_paragraph_style_copies_parent_follow_and_direct():
     assert res["properties_copied"] == 1
     assert res["shapes_copied"] == 0
     new_style.setParentStyle.assert_called_once_with("Heading")
+    # FollowStyle is set singly, and the direct values arrive through setPropertyValues.
     set_names = [call.args[0] for call in new_style.setPropertyValue.call_args_list]
+    set_names += [n for call in new_style.setPropertyValues.call_args_list for n in call.args[0]]
     assert set_names.count("FollowStyle") == 1
     assert "CharWeight" in set_names
     # Read-only diff height is excluded, not copied and not reported as a failed set.

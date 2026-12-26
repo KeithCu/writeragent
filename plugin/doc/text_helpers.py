@@ -786,10 +786,12 @@ _TYPED_SEQUENCE_PROPS = {
 def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     """Write *props* onto *target* in one ``setPropertyValues`` call.
 
-    The call is one ``SwUnoCursorHelper::SetPropertyValues`` (``unoobj.cxx``) that
+    On a paragraph or cursor the call is one ``SwUnoCursorHelper::SetPropertyValues`` (``unoobj.cxx``) that
     applies the values in mapping order to one item set. So ``PageDescName`` before
     ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
-    and none of the batch is set.
+    and none of the batch is set. A style target goes through ``SwXStyle::SetPropertyValues_Impl``
+    (``unostyle.cxx``) instead: a style not yet inserted accepts any value, and a bad one raises
+    later, from ``insertByName``.
 
     Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
     for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``, and
