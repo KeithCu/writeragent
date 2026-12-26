@@ -39,7 +39,7 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
-from plugin.writer.shape_text_search import shape_text_boxes
+from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
@@ -832,6 +832,27 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> None:
+    """Apply the character properties in *char_props* to existing runs in *shape*.
+
+    Setting a character property on an ``SvxShape`` updates only paragraph attributes
+    (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
+    so runs with their own formatting (``<a:rPr>`` from ``.pptx``) keep it unless the
+    write is repeated over them. Colour writes also clear the theme link.
+    Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
+    """
+    # A Writer shape with TextBox=True keeps its text in an attached Writer TextFrame,
+    # where a cursor write acts as a normal Writer edit that changes runs and records
+    # a Format redline under the user's author while shape_upsert reports tracked=False.
+    # Skip those shapes so Writer text-box runs stay unchanged.
+    if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
+        return
+    cursor = shape.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    apply_character_properties(cursor, **char_props)
+
+
 def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
@@ -990,17 +1011,17 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     ):
 
         def _apply_text_properties() -> None:
-            char_res = apply_character_properties(
-                shape,
-                font_name=kwargs.get("font_name"),
-                font_size_pt=kwargs.get("font_size"),
-                bold=kwargs.get("bold"),
-                italic=kwargs.get("italic"),
-                color=kwargs.get("text_color"),
-            )
-            for prop_name, ok in char_res.items():
+            char_props = {
+                "font_name": kwargs.get("font_name"),
+                "font_size_pt": kwargs.get("font_size"),
+                "bold": kwargs.get("bold"),
+                "italic": kwargs.get("italic"),
+                "color": kwargs.get("text_color"),
+            }
+            for prop_name, ok in apply_character_properties(shape, **char_props).items():
                 if not ok:
                     failed_props.append(prop_name)
+            _apply_run_character_properties(shape, char_props)
 
         _try(failed_props, "text_properties", _apply_text_properties)
 
