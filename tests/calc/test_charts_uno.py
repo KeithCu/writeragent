@@ -476,3 +476,21 @@ def test_chart_list_works_in_print_preview_uno(ctx, doc):
             assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
         finally:
             TestingFactory.close_doc(loaded)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_cleared_chart_title_is_switched_off_uno(ctx, doc):
+    """An empty title or subtitle switches it off, so a reload cannot fill in a placeholder."""
+    doc.getSheets().getByIndex(0).getCellRangeByName("A1:B3").setDataArray((("k", "a"), ("x", 1.0), ("y", 2.0)))
+    _execute_calc_tool(doc, ctx, "chart_upsert", {"chart_type": "column", "name": "Ch", "data_range": "A1:B3"})
+    model = doc.getSheets().getByIndex(0).getCharts().getByName("Ch").getEmbeddedObject()
+
+    res = _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "", "subtitle": ""})
+    assert res["status"] == "ok", res
+    assert (model.HasMainTitle, model.HasSubTitle) == (False, False)
+
+    _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "T", "subtitle": "S"})
+    res = _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "", "subtitle": ""})
+    assert res["status"] == "ok", res
+    assert (model.HasMainTitle, model.HasSubTitle) == (False, False)
