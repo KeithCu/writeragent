@@ -518,15 +518,15 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
         ),
         # Per-step bug on step 2 (shape_delete) must NOT be hidden by step 1's known failure.
         SequenceRecord(
-            names=["shape_text_color", "shape_delete"],
+            names=["slide_move_earlier", "shape_delete"],
             failures=[
-                {"check": "landed", "action": "shape_text_color", "details": "theme color kept"},
+                {"check": "landed", "action": "slide_move_earlier", "details": "BoxB 1"},
                 {"check": "landed", "action": "shape_delete", "details": "shape still there"},
             ],
             seconds=0.5,
             skipped=[],
             app="impress",
-            lo_version=(26, 8),
+            lo_version=(26, 2),
         ),
         # Skipped sheet_delete must NOT hide a chain-level undo failure on write_value.
         SequenceRecord(
@@ -536,13 +536,14 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
             skipped=["sheet_delete"],
             app="calc",
         ),
-        # Repeated action in chain: chain-level save failure still sees shape_text_color between two shape_creates.
+        # Repeated action in chain: chain-level undo failure still sees slide_delete between two shape_creates.
         SequenceRecord(
-            names=["shape_create", "shape_text_color", "shape_create"],
-            failures=[{"check": "save", "action": "shape_create", "details": "theme color lost", "chain": True}],
+            names=["shape_create", "slide_delete", "shape_create"],
+            failures=[{"check": "undo", "action": "shape_create", "details": "BoxB 1", "chain": True}],
             seconds=0.5,
             skipped=[],
             app="impress",
+            lo_version=(26, 2),
         ),
         # Action that ran once and was skipped once still counts as having run for chain-level rollback.
         SequenceRecord(

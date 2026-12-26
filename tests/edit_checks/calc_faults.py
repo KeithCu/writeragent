@@ -288,8 +288,8 @@ PLANTED_FAULTS: tuple[PlantedFault[CalcSnap, Allowed], ...] = (
 )
 
 
-# Kept outside PLANTED_FAULTS while WA-THEME-COLORS is open: a PlantedFault runs after the real
-# tool, whose clean baseline fails until set_style clears CharComplexColor.
+# Not in PLANTED_FAULTS: a PlantedFault runs after the real tool, while these two run in place of
+# it, to show that the checks accept a colour write that clears the theme link and catch one that does not.
 def clean_calc_char_color_clears_theme(doc: Any, addr: str, rgb: int) -> None:
     """Set ``CharColor`` on *addr* in ``Sales`` and clear ``CharComplexColor`` inside one undo step."""
     sales = _sales(doc)

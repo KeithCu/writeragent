@@ -461,10 +461,7 @@ ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS
 
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
-IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
-    ("shape_text_color", "save"): "WA-THEME-COLORS",
-}
+IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 
 def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
@@ -492,9 +489,7 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
     return known
 
 
-DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
-}
+DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 # Precondition tool calls for Impress actions whose target needs a second master or prior design.
 IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
