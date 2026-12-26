@@ -238,6 +238,25 @@ def test_new_file_problems_ignores_temporary_saved_file_names(tmp_path: Path) ->
         assert first_problems and second_problems
         assert new_file_problems(first_problems, second_problems) == []
 
+    macro_types = _CONTENT_TYPES_DOCX.replace(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        "application/vnd.ms-word.document.macroEnabled.main+xml",
+    )
+    first_macro = _write_docx(
+        tmp_path, "first_macro.docx", "<w:p/>", extra_parts={"[Content_Types].xml": macro_types}
+    )
+    second_macro = _write_docx(
+        tmp_path, "second_macro.docx", "<w:p/>", extra_parts={"[Content_Types].xml": macro_types}
+    )
+    first_macro_problems = check_saved_file(first_macro)
+    second_macro_problems = check_saved_file(second_macro)
+    assert first_macro_problems and second_macro_problems
+    assert all(
+        str(first_macro) not in p and str(second_macro) not in p
+        for p in first_macro_problems + second_macro_problems
+    )
+    assert new_file_problems(first_macro_problems, second_macro_problems) == []
+
 
 def test_clr_scheme_mapping_remap_agrees_and_disagrees(tmp_path: Path) -> None:
     # Remap bg1 -> dark1 (#000000) and t1 -> light1 (#FFFFFF) via word/settings.xml.

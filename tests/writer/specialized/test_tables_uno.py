@@ -4929,7 +4929,7 @@ def test_table_insert_above_total_notes_range_excludes_new_row_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_insert_formula_notes_skip_widened_range_and_row_total_uno(ctx, doc):
-    """Insert notes follow the range end: a widened sum and a row total stay quiet; a total above the range is named."""
+    """Insert notes follow the range end: a widened sum, a row total, and a running total stay quiet; a total above the range is named."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     tbl = _items_total_table(doc, "InsertInside")
     res = ManageTableStructure().execute(
@@ -4969,6 +4969,29 @@ def test_table_insert_formula_notes_skip_widened_range_and_row_total_uno(ctx, do
     )
     assert res_row["status"] == "ok", res_row
     assert not (res_row.get("warnings") or []), res_row
+
+    doc.getText().setString("")
+    running = insert_named_table(
+        doc,
+        "Running",
+        5,
+        3,
+        {
+            "A2": "a", "B2": "10",
+            "A3": "b", "B3": "20",
+            "A4": "c", "B4": "30",
+            "A5": "d", "B5": "40",
+        },
+    )
+    running.getCellByName("C3").setFormula("sum <B2:B3>")
+    running.getCellByName("C4").setFormula("sum <B2:B4>")
+    running.getCellByName("C5").setFormula("sum <B2:B5>")
+    res_run = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="row", name="Running", index=5
+    )
+    assert res_run["status"] == "ok", res_run
+    assert running.getCellByName("C5").getFormula() == "sum <B2:B5>"
+    assert not (res_run.get("warnings") or []), res_run
 
 
 def _merge_cells(table, first: str, last: str) -> None:

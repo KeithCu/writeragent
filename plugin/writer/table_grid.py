@@ -8,7 +8,8 @@ Tables by name, cell names from ``getCellNames()``, direct-parent nesting, the c
 row or column band, ``TableFormulaRefresh`` / ``refresh_table_formulas`` for keeping
 Writer cell formulas current across cell edits and Undo/Redo (skipped when the document
 holds a Word ``TableFormula`` text field, or while Track Changes is recording), and
-repair of formula ranges that would lose an end on an untracked row or column delete. The table
+repair of formula ranges that would lose an end on an untracked row or column delete, and
+notes when an insert leaves a sum range short of the new band. The table
 tools (``specialized/tables.py``), ``apply_content`` (``apply_document_content.py``), and
 the protection guard (``table_protection.py``) share these.
 """
@@ -834,12 +835,22 @@ def _range_excludes_inserted_band(
         start, end = start_parts[1], end_parts[1]
         if start not in geom.by_name or end not in geom.by_name:
             continue
-        start_at, end_at = (
-            geom.by_name[cell][0] if axis == "row" else _box_mid(*geom.by_name[cell][1:]) for cell in (start, end)
-        )
-        # A range that runs across the axis, such as a row total when a row is added, is not extended by the new band.
-        if start != end and abs(start_at - end_at) <= (0 if axis == "row" else 1):
-            continue
+        start_row, start_left, start_right = geom.by_name[start]
+        end_row, end_left, end_right = geom.by_name[end]
+        # A range that runs across the axis, such as a row total when a row is
+        # added, is not extended by the new band. Column edges can sit a few
+        # units apart from row to row, so two cells share a column when the
+        # middle of either cell lies inside the other.
+        if start != end:
+            if axis == "row":
+                if start_row == end_row:
+                    continue
+            else:
+                start_mid, end_mid = _box_mid(start_left, start_right), _box_mid(end_left, end_right)
+                if start_left <= end_mid < start_right or end_left <= start_mid < end_right:
+                    continue
+        start_at = start_row if axis == "row" else _box_mid(start_left, start_right)
+        end_at = end_row if axis == "row" else _box_mid(end_left, end_right)
         if _next_cell_along_axis(start if start_at > end_at else end, axis, geom) in band:
             return True
     return False
@@ -850,7 +861,9 @@ def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str
 
     LibreOffice leaves a sum range unchanged when a row or column is inserted
     immediately after the range's last cell along that axis. The note lets the
-    model widen the range. One note lists the cells, capped.
+    model widen the range. One note lists the cells, capped. A same-table
+    formula that already sits on the last row of its range is a running total,
+    so a row inserted just after that range is the next item and is not noted.
     """
     band_names = band_cell_names(table, axis, inserted)
     if not band_names:
@@ -862,6 +875,11 @@ def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str
         if geom is None:
             geom = _table_geom(table)
         if _range_excludes_inserted_band(formula, table_name, edited_table, axis, band, geom):
+            # The formula's own row is the last row of the range, which is the
+            # row immediately above the new band. Widening that range would
+            # pull the new row into a running balance.
+            if axis == "row" and table_name == edited_table and geom.by_name[cell_name][0] == inserted - 1:
+                continue
             if table_name != edited_table:
                 cells.append("%s (%s, %s)" % (cell_name, table_name, formula))
             else:

@@ -340,7 +340,10 @@ def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
         try:
             _docx.Document(str(file_path))
         except Exception as exc:
-            problems.append(f"python-docx failed to open the file: {type(exc).__name__}: {exc}")
+            # python-docx puts the path in some errors (docx/api.py Document);
+            # the same package saved under two names must still compare equal.
+            detail = str(exc).replace(str(file_path), "the file")
+            problems.append(f"python-docx failed to open the file: {type(exc).__name__}: {detail}")
     elif ext == ".xlsx" and _openpyxl is not None:
         try:
             with warnings.catch_warnings():

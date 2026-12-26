@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for Writer table grid, column-band, and cell-name helpers."""
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -14,6 +14,7 @@ from plugin.writer.table_grid import (
     _column_band_cells,
     _range_excludes_inserted_band,
     band_cell_names,
+    band_insert_formula_notes,
     has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
@@ -385,3 +386,30 @@ def test_range_excludes_inserted_band_uses_axis_end(formula, axis, inserted, exp
     table = FakeTable(7, 6, name="T")
     band = set(band_cell_names(table, axis, inserted))
     assert _range_excludes_inserted_band(formula, "T", "T", axis, band, _table_geom(table)) is expected
+
+
+def test_range_excludes_inserted_band_ragged_column_total() -> None:
+    """A column total whose row edges sit a few units apart still counts as the same column."""
+    table = FakeTable(6, 4, name="T", seps_by_row={4: [2503, 5003, 7503]})
+    geom = _table_geom(table)
+    band = set(band_cell_names(table, "column", 2))
+    assert _range_excludes_inserted_band("sum <B2:B5>", "T", "T", "column", band, geom) is False
+    after_c = set(band_cell_names(table, "column", 3))
+    assert _range_excludes_inserted_band("sum <B2:C5>", "T", "T", "column", after_c, geom) is True
+
+
+def test_band_insert_formula_notes_skips_running_total() -> None:
+    """A running total already ends on its own row, so appending a row does not note it."""
+    running = FakeTable(6, 3, name="T")
+    with patch(
+        "plugin.writer.table_grid._iter_formulas_referring_to",
+        return_value=[("T", "C5", None, "sum <B2:B5>", False, None)],
+    ):
+        assert band_insert_formula_notes(None, running, "T", "row", 5) == []
+    below = FakeTable(6, 2, name="T")
+    with patch(
+        "plugin.writer.table_grid._iter_formulas_referring_to",
+        return_value=[("T", "B6", None, "sum <B2:B5>", False, None)],
+    ):
+        notes = band_insert_formula_notes(None, below, "T", "row", 5)
+    assert notes and "B6" in notes[0] and "B2:B5" in notes[0]
