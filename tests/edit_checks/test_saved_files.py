@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -224,6 +225,40 @@ def test_xlsx_openpyxl_check_and_new_file_problems(tmp_path: Path) -> None:
     assert new_file_problems(["old", "dup"], ["old", "dup", "dup", "new"]) == ["dup", "new"]
 
 
+def test_new_file_problems_ignores_temporary_saved_file_names(tmp_path: Path) -> None:
+    """The same broken package under two names is not reported as a new problem."""
+    payload = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+    for ext in (".xlsx", ".docx"):
+        first = tmp_path / f"first{ext}"
+        second = tmp_path / f"second{ext}"
+        for path in (first, second):
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("[Content_Types].xml", payload)
+        first_problems = check_saved_file(first)
+        second_problems = check_saved_file(second)
+        assert first_problems and second_problems
+        assert new_file_problems(first_problems, second_problems) == []
+
+    macro_types = _CONTENT_TYPES_DOCX.replace(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        "application/vnd.ms-word.document.macroEnabled.main+xml",
+    )
+    first_macro = _write_docx(
+        tmp_path, "first_macro.docx", "<w:p/>", extra_parts={"[Content_Types].xml": macro_types}
+    )
+    second_macro = _write_docx(
+        tmp_path, "second_macro.docx", "<w:p/>", extra_parts={"[Content_Types].xml": macro_types}
+    )
+    first_macro_problems = check_saved_file(first_macro)
+    second_macro_problems = check_saved_file(second_macro)
+    assert first_macro_problems and second_macro_problems
+    assert all(
+        str(first_macro) not in p and str(second_macro) not in p
+        for p in first_macro_problems + second_macro_problems
+    )
+    assert new_file_problems(first_macro_problems, second_macro_problems) == []
+
+
 def test_clr_scheme_mapping_remap_agrees_and_disagrees(tmp_path: Path) -> None:
     # Remap bg1 -> dark1 (#000000) and t1 -> light1 (#FFFFFF) via word/settings.xml.
     settings_xml = (
@@ -287,3 +322,32 @@ def test_stdlib_checks_still_run_without_optional_docx_and_openpyxl(tmp_path: Pa
     with patch.object(saved_files, "_docx", None), patch.object(saved_files, "_openpyxl", None):
         problems = check_saved_file(bad)
     assert len(problems) == 1 and "accent1" in problems[0] and "#CC3300" in problems[0], problems
+
+
+def test_library_check_runs_in_the_named_python_when_this_one_lacks_it(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.xlsx"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("readme.txt", "not a workbook")
+    with (
+        patch.object(saved_files, "_openpyxl", None),
+        patch.dict("os.environ", {saved_files.LIBRARY_PYTHON_ENV: sys.executable}),
+    ):
+        problems = check_saved_file(bad)
+    assert len(problems) == 1 and problems[0].startswith("openpyxl failed to open the file"), problems
+    assert str(bad) not in problems[0]
+
+
+def test_library_check_child_does_not_hand_off_again(tmp_path: Path) -> None:
+    """A named interpreter that lacks the library too must not start a further child."""
+    saved = tmp_path / "saved.xlsx"
+    with zipfile.ZipFile(saved, "w") as zf:
+        zf.writestr("readme.txt", "x")
+    with (
+        patch.object(saved_files, "_openpyxl", None),
+        patch.dict("os.environ", {saved_files.LIBRARY_PYTHON_ENV: sys.executable}),
+        patch.object(saved_files.subprocess, "run") as run,
+    ):
+        run.return_value.stdout = "[]"
+        assert check_saved_file(saved) == []
+    assert run.call_count == 1
+    assert saved_files.LIBRARY_PYTHON_ENV not in run.call_args.kwargs["env"]

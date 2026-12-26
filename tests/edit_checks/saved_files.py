@@ -14,9 +14,12 @@ relationships, duplicate WordprocessingML IDs, unparseable XML, and ``python-doc
 from __future__ import annotations
 
 import colorsys
+import json
 import os
 import posixpath
 import re
+import subprocess
+import sys
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
@@ -38,6 +41,9 @@ try:
     import openpyxl as _openpyxl
 except ImportError:
     _openpyxl = None
+
+# Names an interpreter that does have the two libraries, for a caller that does not.
+LIBRARY_PYTHON_ENV = "WRITERAGENT_EDIT_CHECKS_LIBRARY_PYTHON"
 
 _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -336,19 +342,46 @@ def _check_docx_parts(parsed: dict[str, ET.Element], problems: list[str]) -> Non
 
 
 def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
-    if ext == ".docx" and _docx is not None:
-        try:
-            _docx.Document(str(file_path))
-        except Exception as exc:
-            problems.append(f"python-docx failed to open {file_path.name}: {type(exc).__name__}: {exc}")
-    elif ext == ".xlsx" and _openpyxl is not None:
-        try:
+    """Add a problem when ``python-docx`` or ``openpyxl`` cannot open the saved file.
+
+    LibreOffice's own Python often has neither library; the check then runs in the
+    interpreter named by ``LIBRARY_PYTHON_ENV``.
+    """
+    if ext == ".docx":
+        library, name = _docx, "python-docx"
+    elif ext == ".xlsx":
+        library, name = _openpyxl, "openpyxl"
+    else:
+        return
+    if library is None:
+        python = os.environ.get(LIBRARY_PYTHON_ENV)
+        if python:
+            # -I: the saved file's folder and PYTHON* variables of soffice stay out of the import path.
+            # The child must not hand off again: if it lacks the library too, it would
+            # start itself without end.
+            env = {key: value for key, value in os.environ.items() if key != LIBRARY_PYTHON_ENV}
+            done = subprocess.run(
+                [python, "-I", __file__, str(file_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+                env=env,
+            )
+            problems.extend(json.loads(done.stdout))
+        return
+    try:
+        if ext == ".docx":
+            library.Document(str(file_path))
+        else:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                wb = _openpyxl.load_workbook(file_path)
-                wb.close()
-        except Exception as exc:
-            problems.append(f"openpyxl failed to open {file_path.name}: {type(exc).__name__}: {exc}")
+                library.load_workbook(file_path).close()
+    except Exception as exc:
+        # python-docx puts the path in some errors (docx/api.py Document);
+        # the same package saved under two names must still compare equal.
+        detail = str(exc).replace(str(file_path), "the file")
+        problems.append(f"{name} failed to open the file: {type(exc).__name__}: {detail}")
 
 
 def check_saved_file(path: str | os.PathLike[str]) -> list[str]:
@@ -389,3 +422,10 @@ def new_file_problems(before: Sequence[str], after: Sequence[str]) -> list[str]:
         else:
             out.append(item)
     return out
+
+
+if __name__ == "__main__":
+    # Run by _check_with_library in an interpreter that has the libraries.
+    found: list[str] = []
+    _check_with_library(Path(sys.argv[1]), Path(sys.argv[1]).suffix.lower(), found)
+    print(json.dumps(found))

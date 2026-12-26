@@ -139,9 +139,9 @@ def test_jsonl_roundtrip_and_skipped_not_run_formatting(tmp_path: Path) -> None:
     assert loaded[3].not_run is True
 
     assert format_record_line(loaded[0]).startswith("PASS  set a cell, insert a row")
-    skip_line = format_record_line(loaded[1])
-    assert skip_line.startswith("SKIP  delete the table, set a cell")
-    assert "skipped by rule: set a cell" in skip_line
+    partly_skipped_line = format_record_line(loaded[1])
+    assert partly_skipped_line.startswith("PASS  delete the table, set a cell")
+    assert "skipped by rule: set a cell" in partly_skipped_line
     fail_line = format_record_line(loaded[2])
     assert fail_line.startswith("FAIL  add a comment")
     assert "[undo] add a comment: expected 1 undo step, got 2" in fail_line
@@ -179,12 +179,12 @@ def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_l
 
 def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
     seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
-    jobs = [(seq, None) for seq in seqs]
+    jobs = [(seq, None, 2) for seq in seqs]
     buckets = [jobs]
     done = [SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=2)]
 
     # Dead worker: first unfinished sequence becomes a worker failure, rest are marked not_run.
-    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], seed=2, interrupted=False)
+    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], interrupted=False)
     assert len(reconciled) == 3
     assert reconciled[0].names == ["set a cell"] and not reconciled[0].failures
     assert reconciled[1].names == ["insert a row"]
@@ -207,7 +207,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
                 seed=2,
             )
         ]
-        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], seed=2, interrupted=False)
+        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], interrupted=False)
         assert len(after_stop) == 3
         assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
@@ -223,7 +223,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
             seed=2,
         )
     ]
-    after_crash = reconcile_worker_results(jobs, buckets, [build_failed], [-6], seed=2, interrupted=False)
+    after_crash = reconcile_worker_results(jobs, buckets, [build_failed], [-6], interrupted=False)
     assert after_crash[1].failures[0]["details"] == "worker exited -6 before completing sequence"
     assert after_crash[2].names == ["delete a row"] and after_crash[2].not_run is True
 
@@ -426,7 +426,7 @@ def test_group_failures_picks_shortest_replay_and_summary_cli(
 
     clean_summary = format_summary([
         SequenceRecord(names=["set a cell"], failures=[], seconds=0.4, skipped=[]),
-        SequenceRecord(names=["delete the table", "set a cell"], failures=[], seconds=0.4, skipped=["set a cell"]),
+        SequenceRecord(names=["delete the table"], failures=[], seconds=0.4, skipped=["delete the table"]),
     ])
     assert clean_summary == "No failures (2 sequence(s), 1 skipped by rule)."
 
@@ -638,7 +638,7 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
     plan_path = tmp_path / "plan.json"
     out_path = tmp_path / "out.jsonl"
     plan_path.write_text(
-        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None}], "seed": 0, "timeout": 30}),
+        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None, "seed": 0}], "timeout": 30}),
         encoding="utf-8",
     )
 
@@ -713,10 +713,9 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         json.dumps({
             "app": "writer",
             "jobs": [
-                {"names": ["replace a word"], "recipe": recipe_json},
-                {"names": ["add a comment"], "recipe": recipe_json},
+                {"names": ["replace a word"], "recipe": recipe_json, "seed": 3},
+                {"names": ["add a comment"], "recipe": recipe_json, "seed": 3},
             ],
-            "seed": 3,
             "timeout": 30,
         }),
         encoding="utf-8",
@@ -779,10 +778,9 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
         json.dumps({
             "app": "writer",
             "jobs": [
-                {"names": ["replace a word"], "recipe": recipe_a},
-                {"names": ["add a comment"], "recipe": recipe_b},
+                {"names": ["replace a word"], "recipe": recipe_a, "seed": 3},
+                {"names": ["add a comment"], "recipe": recipe_b, "seed": 3},
             ],
-            "seed": 3,
             "timeout": 30,
         }),
         encoding="utf-8",
@@ -1790,10 +1788,9 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
         json.dumps({
             "app": "calc",
             "jobs": [
-                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None},
-                {"names": ["write_value"], "recipe": None},
+                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None, "seed": 0},
+                {"names": ["write_value"], "recipe": None, "seed": 0},
             ],
-            "seed": 0,
             "timeout": 30,
         }),
         encoding="utf-8",
@@ -1855,3 +1852,95 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
     # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.
     assert check_kwargs[0] == (None, None)
     assert check_kwargs[1] == ({"base": True}, {".ods": {"base": True}})
+
+
+def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    f_second = tmp_path / "b.docx"
+    f_second.write_bytes(b"b")
+    calls: list[str] = []
+    restarts: list[int] = []
+    sessions: list[int] = []
+
+    class FakeSession:
+        def __init__(self) -> None:
+            sessions.append(1)
+
+        def open(self, _path: str) -> dict[str, Any]:
+            calls.append("open")
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            calls.append("snapshot")
+            return {"error": "", "disposed": False, "tags": [], "skip": False}
+
+        def run(self, names: list[str], _seed: int) -> dict[str, Any]:
+            calls.append(names[0])
+            if names[0] == "add a paragraph after":
+                return {"error": "DisposedException: gone", "disposed": True}
+            failures = []
+            if names[0] == "replace a word":
+                failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
+            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
+
+        def close(self) -> dict[str, Any]:
+            calls.append("close")
+            return {"error": "", "disposed": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc, f_second],
+        [["replace a word"], ["add a paragraph after"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
+
+    assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []] * 2
+    assert not any(r.not_run for r in recs)
+    assert len(restarts) == 2
+    # One session per LibreOffice, not one per file.
+    assert len(sessions) == 3
+    # The undone failure keeps the open copy; the new office after the crash needs new snapshots.
+    assert calls == [
+        "open", "snapshot", "replace a word", "add a paragraph after",
+        "open", "snapshot", "add a comment", "close",
+    ] * 2
+    assert "replay: python tests/edit_checks/run.py --files" in format_record_line(recs[1])
+
+
+def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path) -> None:
+    f_doc = tmp_path / "a.docx"
+    f_doc.write_bytes(b"a")
+    restarts: list[int] = []
+
+    class FakeSession:
+        def open(self, _path: str) -> dict[str, Any]:
+            return {"error": "", "disposed": False, "reason": ""}
+
+        def snapshot(self, _tag: str | None) -> dict[str, Any]:
+            return {"error": "DisposedException: gone", "disposed": True, "tags": [], "skip": False}
+
+    def fake_restart() -> Any:
+        restarts.append(1)
+        return MagicMock()
+
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc],
+        [["replace a word"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
+
+    assert [r.not_run for r in recs] == [False, True]
+    assert recs[0].failures[0]["check"] == "worker"
+    assert len(restarts) == 1

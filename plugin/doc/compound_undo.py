@@ -294,7 +294,12 @@ def release_document_undo_actions(doc: Any) -> None:
         reg.release_actions(unregister=False)
 
 
-def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> None:
+def add_undo_action(
+    um: Any,
+    title: str,
+    on_undo: Callable[[], Any] = _noop,
+    on_redo: Callable[[], Any] = _noop,
+) -> None:
     """Add one undo entry for an edit LibreOffice does not record itself. Nothing is added
     while *um* is locked (UndoManagerHelper_Impl::impl_addUndoAction,
     framework/source/fwe/helper/undomanagerhelper.cxx).

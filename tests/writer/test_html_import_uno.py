@@ -12,16 +12,16 @@ import tempfile
 import zipfile
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks, set_para_props
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import host_para_props
+from plugin.writer.page import PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -29,7 +29,9 @@ from plugin.tests.testing_utils import (
     native_writer_tool_context,
     with_native_doc,
     without_edit_review,
+    writer_services_tool_context,
 )
+from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
 from tests.writer.corpus_fixture import write_word_legal_headings
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -54,7 +56,7 @@ from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
-from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE, PAGE_BOTH
 from com.sun.star.style.ParagraphAdjust import (
     BLOCK as PARA_ADJUST_BLOCK,
     CENTER as PARA_ADJUST_CENTER,
@@ -5931,7 +5933,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     st = fam.getByName(style_name)
     st.setParentStyle("Standard")
     st.setPropertyValue("FollowStyle", style_name)
-    host_para_props.set_para_props(st, {"ParaTabStops": (_tab_stop(3000),)})
+    set_para_props(st, {"ParaTabStops": (_tab_stop(3000),)})
     st.setPropertyValue("ParaWidows", 4)
     st.setPropertyValue("ParaOrphans", 3)
     st.setPropertyValue("ParaKeepTogether", True)
@@ -5964,7 +5966,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     # 2. Direct target props on Alpha are cleared on mapped Charlie (both same-style and style-changed).
     seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Charlie.")])
     p0 = body_paragraphs(text)[0]
-    host_para_props.set_para_props(p0, {"ParaTabStops": (_tab_stop(2000),)})
+    set_para_props(p0, {"ParaTabStops": (_tab_stop(2000),)})
     p0.setPropertyValue("ParaWidows", 4)
     p0.setPropertyValue("ParaOrphans", 3)
     p0.setPropertyValue("ParaIsHyphenation", True)
@@ -6019,7 +6021,7 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
         paras = body_paragraphs(text)
         if p0_left is not None:
             paras[0].setPropertyValue("ParaLeftMargin", p0_left)
-        host_para_props.set_para_props(paras[1], {"ParaTabStops": (ts,)})
+        set_para_props(paras[1], {"ParaTabStops": (ts,)})
         paras[1].setPropertyValue("ParaWidows", 4)
         paras[1].setPropertyValue("ParaLeftMargin", 1500)
         sel = text.createTextCursorByRange(paras[0].getStart())
@@ -6136,7 +6138,7 @@ def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
         for p in paras:
             for prop in ("ParaTabStops", "ParaAdjust", "ParaTopMargin", "ParaWidows"):
                 p.setPropertyToDefault(prop)
-        host_para_props.set_para_props(paras[0], {"ParaTabStops": (ts,)})
+        set_para_props(paras[0], {"ParaTabStops": (ts,)})
         paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_BLOCK)
         paras[0].setPropertyValue("ParaTopMargin", 500)
         paras[0].setPropertyValue("ParaWidows", 4)
@@ -6311,7 +6313,7 @@ def _seed_end_para_props(para: Any) -> None:
     ts.Alignment = TAB_ALIGN_LEFT
     ts.FillChar = " "
     ts.DecimalChar = "."
-    host_para_props.set_para_props(para, {"ParaTabStops": (ts,)})
+    set_para_props(para, {"ParaTabStops": (ts,)})
     para.setPropertyValue("ParaWidows", 4)
     para.setPropertyValue("ParaLeftMargin", 1500)
     para.setPropertyValue("ParaKeepTogether", True)
@@ -7191,6 +7193,583 @@ def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
         assert p_cur.getPropertyValue("CharWeight") == 150.0
         assert p_cur.getPropertyValue("CharHeight") == 20.0
         assert int(p_cur.getPropertyValue("CharColor")) == 0xFF0000
+
+
+def _assert_inline_block_layout(para: Any, expected_break: Any, *, label: object) -> None:
+    """Assert margins, indent, line height, 4-sided border, and page break on *para*."""
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 2000) <= 5, (
+        label, para.getPropertyValue("ParaLeftMargin")
+    )
+    assert abs(int(para.getPropertyValue("ParaTopMargin")) - 1000) <= 5, (
+        label, para.getPropertyValue("ParaTopMargin")
+    )
+    assert abs(int(para.getPropertyValue("ParaFirstLineIndent")) - 1000) <= 5, (
+        label, para.getPropertyValue("ParaFirstLineIndent")
+    )
+    ls = para.getPropertyValue("ParaLineSpacing")
+    assert (int(ls.Mode), int(ls.Height)) == (0, 200), (label, ls.Mode, ls.Height)
+    for side in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+        border = para.getPropertyValue(side)
+        assert int(border.OuterLineWidth) > 0, (label, side, border.OuterLineWidth)
+    assert para.getPropertyValue("BreakType") == expected_break, (
+        label, para.getPropertyValue("BreakType"), expected_break
+    )
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
+    """First added or replaced <p style=...> keeps margins, indent, line height, border, and page breaks."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+    default_adjust = int(
+        doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard").getPropertyValue("ParaAdjust")
+    )
+
+    def _seed_three(kind: str) -> None:
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        second = body_paragraphs(text)[1]
+        if kind == "spaced":
+            second.setPropertyValue("ParaBottomMargin", 500)
+        elif kind == "centered":
+            second.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+        elif kind == "list":
+            second.setPropertyValue("NumberingStyleName", "List 1")
+        elif kind == "bold":
+            cur = text.createTextCursorByRange(second)
+            cur.setPropertyValue("CharWeight", 150.0)
+        undo_mgr.clear()
+
+    def _assert_second_formatting(para: Any, kind: str, label: object) -> None:
+        if kind == "spaced":
+            assert abs(int(para.getPropertyValue("ParaBottomMargin")) - 500) <= 5, (
+                label, para.getPropertyValue("ParaBottomMargin")
+            )
+        elif kind == "centered":
+            assert int(para.getPropertyValue("ParaAdjust")) == 3, (label, para.getPropertyValue("ParaAdjust"))
+        elif kind == "list":
+            assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == "List 1", label
+        elif kind == "bold":
+            cur = text.createTextCursorByRange(para)
+            assert float(cur.getPropertyValue("CharWeight")) == 150.0, label
+        else:
+            assert int(para.getPropertyValue("ParaBottomMargin")) == 0, label
+            assert int(para.getPropertyValue("ParaAdjust")) == default_adjust, label
+            assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == "", label
+
+    break_specs = (
+        ("page-break-before:always", PAGE_BEFORE),
+        ("page-break-after:always", PAGE_AFTER),
+        ("break-before:page", PAGE_BEFORE),
+        ("break-after:page", PAGE_AFTER),
+    )
+
+    for kind in ("plain", "spaced", "centered", "list", "bold"):
+        for position in ("after", "replace"):
+            for break_css, expected_break in break_specs:
+                label = (kind, position, break_css)
+                _seed_three(kind)
+                content = (
+                    '<p style="margin-left:2cm; margin-top:1cm; text-indent:1cm; line-height:200%; '
+                    f'border:1pt solid #000000; {break_css}">New</p>'
+                )
+                res = tool.execute(
+                    tctx,
+                    target="search",
+                    old_content="second",
+                    position=position,
+                    content=content,
+                )
+                assert res.get("status") == "ok", (label, res)
+                paras = body_paragraphs(text)
+                if position == "after":
+                    assert [p.getString() for p in paras] == ["first", "second", "New", "third"], label
+                    _assert_second_formatting(paras[1], kind, label)
+                    new_para = paras[2]
+                    if kind == "list":
+                        assert numbering_style_name(new_para.getPropertyValue("NumberingStyleName")) == "", label
+                    third = paras[3]
+                else:
+                    assert [p.getString() for p in paras] == ["first", "New", "third"], label
+                    new_para = paras[1]
+                    if kind == "list":
+                        assert numbering_style_name(new_para.getPropertyValue("NumberingStyleName")) == "List 1", label
+                    elif kind == "centered":
+                        assert int(new_para.getPropertyValue("ParaAdjust")) == 3, label
+                    elif kind == "spaced":
+                        assert abs(int(new_para.getPropertyValue("ParaBottomMargin")) - 500) <= 5, label
+                    third = paras[2]
+
+                _assert_inline_block_layout(new_para, expected_break, label=label)
+                assert paras[0].getPropertyValue("BreakType") == BREAK_NONE, label
+                assert third.getPropertyValue("BreakType") == BREAK_NONE, label
+                assert int(paras[0].getPropertyValue("ParaLeftMargin")) == 0, label
+                assert int(third.getPropertyValue("ParaLeftMargin")) == 0, label
+
+                undo_mgr.undo()
+                undone = body_paragraphs(text)
+                assert [p.getString() for p in undone] == ["first", "second", "third"], label
+                _assert_second_formatting(undone[1], kind, (label, "undo"))
+
+    # Inline margin-left:0 (equal to Standard's default) overrides an old 5 mm ParaLeftMargin,
+    # both as the sole replaced block and as the second of two replaced blocks.
+    for old_content, content in (
+        ("second", '<p style="margin-left:0">New</p>'),
+        ("first\nsecond", '<p>first</p><p style="margin-left:0">New</p>'),
+    ):
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        body_paragraphs(text)[1].setPropertyValue("ParaLeftMargin", 500)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content=old_content, position="replace", content=content)
+        assert res.get("status") == "ok", (old_content, res)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["first", "New", "third"], old_content
+        assert int(paras[1].getPropertyValue("ParaLeftMargin")) == 0, old_content
+        undo_mgr.undo()
+        undone = body_paragraphs(text)
+        assert [p.getString() for p in undone] == ["first", "second", "third"], old_content
+        assert abs(int(undone[1].getPropertyValue("ParaLeftMargin")) - 500) <= 5, old_content
+
+    # Unsupported CSS length units (em, %) are ignored by LibreOffice, so the replaced
+    # paragraph keeps its old direct margin and first-line indent.
+    for css in ("margin-left:2em", "text-indent:10%"):
+        for old_content, content in (
+            ("second", f'<p style="{css}">New</p>'),
+            ("first\nsecond", f'<p>first</p><p style="{css}">New</p>'),
+        ):
+            label = (css, old_content)
+            seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+            second = body_paragraphs(text)[1]
+            second.setPropertyValue("ParaLeftMargin", 900)
+            second.setPropertyValue("ParaFirstLineIndent", 600)
+            undo_mgr.clear()
+            res = tool.execute(tctx, target="search", old_content=old_content, position="replace", content=content)
+            assert res.get("status") == "ok", (label, res)
+            paras = body_paragraphs(text)
+            assert [p.getString() for p in paras] == ["first", "New", "third"], label
+            assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 900) <= 5, (
+                label, paras[1].getPropertyValue("ParaLeftMargin")
+            )
+            assert abs(int(paras[1].getPropertyValue("ParaFirstLineIndent")) - 600) <= 5, (
+                label, paras[1].getPropertyValue("ParaFirstLineIndent")
+            )
+
+    # Trailing !important on an inline page break still triggers the leading-block guard.
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    body_paragraphs(text)[1].setPropertyValue("ParaBottomMargin", 500)
+    undo_mgr.clear()
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="after",
+        content='<h2 style="page-break-after:always !important">New</h2>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["first", "second", "New", "third"]
+    assert paras[2].getPropertyValue("BreakType") == PAGE_AFTER, paras[2].getPropertyValue("BreakType")
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_first_heading_and_data_lo_style_layout_uno(ctx: Any, doc: Any) -> None:
+    """First <h2> and <p data-lo-style='Heading2'> keep page breaks, margins, and line height on every target."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    targets = (
+        ("before", {"target": "search", "old_content": "second", "position": "before"}, ["first", "New chapter", "second", "third"], 1),
+        ("after", {"target": "search", "old_content": "second", "position": "after"}, ["first", "second", "New chapter", "third"], 2),
+        ("end", {"target": "end"}, ["first", "second", "third", "New chapter"], 3),
+        ("beginning", {"target": "beginning"}, ["New chapter", "first", "second", "third"], 0),
+        ("full_document", {"target": "full_document"}, ["New chapter"], 0),
+    )
+    variants = (
+        ("h2_legacy", '<h2 style="margin-left:2cm; margin-top:1cm; line-height:200%; page-break-before:always">New chapter</h2>', PAGE_BEFORE),
+        ("h2_modern", '<h2 style="margin-left:2cm; margin-top:1cm; line-height:200%; break-before:page">New chapter</h2>', PAGE_BEFORE),
+        ("lo_style_legacy", '<p data-lo-style="Heading2" style="margin-left:2cm; margin-top:1cm; line-height:200%; page-break-before:always">New chapter</p>', PAGE_BEFORE),
+        ("lo_style_modern", '<p data-lo-style="Heading2" style="margin-left:2cm; margin-top:1cm; line-height:200%; break-after:page">New chapter</p>', PAGE_AFTER),
+    )
+
+    for variant, content, expected_break in variants:
+        for place, kwargs, expected_texts, heading_idx in targets:
+            label = (variant, place)
+            seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+            # Format every neighbor so both plain and formatted neighbor paths are exercised.
+            body_paragraphs(text)[1].setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+            undo_mgr.clear()
+
+            res = tool.execute(tctx, content=content, **kwargs)
+            assert res.get("status") == "ok", (label, res)
+            paras = body_paragraphs(text)
+            assert [p.getString() for p in paras] == expected_texts, label
+            heading = paras[heading_idx]
+            assert heading.getPropertyValue("ParaStyleName") == "Heading 2", label
+            assert heading.getPropertyValue("BreakType") == expected_break, (
+                label, heading.getPropertyValue("BreakType")
+            )
+            assert abs(int(heading.getPropertyValue("ParaLeftMargin")) - 2000) <= 5, (
+                label, heading.getPropertyValue("ParaLeftMargin")
+            )
+            assert abs(int(heading.getPropertyValue("ParaTopMargin")) - 1000) <= 5, (
+                label, heading.getPropertyValue("ParaTopMargin")
+            )
+            ls = heading.getPropertyValue("ParaLineSpacing")
+            assert (int(ls.Mode), int(ls.Height)) == (0, 200), (label, ls.Mode, ls.Height)
+            if place != "full_document":
+                second_para = next(p for p in paras if p.getString() == "second")
+                assert int(second_para.getPropertyValue("ParaAdjust")) == 3, label
+
+            undo_mgr.undo()
+            undone = body_paragraphs(text)
+            assert [p.getString() for p in undone] == ["first", "second", "third"], label
+            assert int(undone[1].getPropertyValue("ParaAdjust")) == 3, (label, "undo")
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_first_list_after_formatted_paragraph_keeps_layout_and_undo_uno(ctx: Any, doc: Any) -> None:
+    """Content opening with a list after a formatted paragraph keeps numbering, break, margins, and single Undo."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    second = body_paragraphs(text)[1]
+    second.setPropertyValue("ParaAdjust", PARA_ADJUST_CENTER)
+    second.setPropertyValue("ParaBottomMargin", 500)
+    undo_mgr.clear()
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="after",
+        content='<ul><li style="margin-left:2cm; break-before:page">Item 1</li><li>Item 2</li></ul>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["first", "second", "Item 1", "Item 2", "third"]
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 3
+    assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 500) <= 5
+    assert numbering_style_name(paras[1].getPropertyValue("NumberingStyleName")) == ""
+
+    num1 = numbering_style_name(paras[2].getPropertyValue("NumberingStyleName"))
+    num2 = numbering_style_name(paras[3].getPropertyValue("NumberingStyleName"))
+    assert num1 and num1 == num2, (num1, num2)
+    assert paras[2].getPropertyValue("ListId") == paras[3].getPropertyValue("ListId")
+    assert paras[2].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert abs(int(paras[2].getPropertyValue("ParaLeftMargin")) - 2000) <= 5
+
+    undo_mgr.undo()
+    undone = body_paragraphs(text)
+    assert [p.getString() for p in undone] == ["first", "second", "third"]
+    assert int(undone[1].getPropertyValue("ParaAdjust")) == 3
+    assert abs(int(undone[1].getPropertyValue("ParaBottomMargin")) - 500) <= 5
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_first_block_inline_break_over_existing_break_uno(ctx: Any, doc: Any) -> None:
+    """A replace keeps the old page break, an insert writes the content's own, and neither writes PAGE_BOTH."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    replace = {"target": "search", "old_content": "second", "position": "replace"}
+    before = {"target": "search", "old_content": "second", "position": "before"}
+    # For each row: the paragraph that gets the old break, how to write, and the new paragraph's break.
+    for seeded, old_break, kwargs, css, expected_break in (
+        (1, PAGE_BEFORE, replace, "break-after:page", PAGE_BEFORE),
+        (1, PAGE_AFTER, replace, "page-break-before:always", PAGE_AFTER),
+        (1, PAGE_BOTH, replace, "page-break-after:always", PAGE_BOTH),
+        (1, PAGE_BEFORE, replace, "page-break-before:auto", PAGE_BEFORE),
+        (1, PAGE_BEFORE, before, "page-break-after:always", PAGE_AFTER),
+        (0, PAGE_BEFORE, {"target": "beginning"}, "page-break-after:always", PAGE_AFTER),
+    ):
+        label = (old_break.value, kwargs["target"], kwargs.get("position"), css)
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        body_paragraphs(text)[seeded].setPropertyValue("BreakType", old_break)
+        undo_mgr.clear()
+
+        res = tool.execute(tctx, content=f'<p style="{css}">New</p>', **kwargs)
+        assert res.get("status") == "ok", (label, res)
+        new_para = next(p for p in body_paragraphs(text) if p.getString() == "New")
+        assert new_para.getPropertyValue("BreakType") == expected_break, (
+            label, new_para.getPropertyValue("BreakType"), expected_break
+        )
+
+        undo_mgr.undo()
+        undone = body_paragraphs(text)
+        assert [p.getString() for p in undone] == ["first", "second", "third"], (label, "undo")
+        assert undone[seeded].getPropertyValue("BreakType") == old_break, (
+            label, "undo", undone[seeded].getPropertyValue("BreakType")
+        )
+
+
+_HEADING_LOOK_PROPS = ("CharFontName", "CharHeight", "CharWeight", "CharPosture", "NumberingStyleName")
+_ALL_HEADINGS = "".join(f"<h{n}>H{n}</h{n}>" for n in range(1, 7)) + "<p>Text</p>"
+
+
+def _heading_looks(doc: Any, levels: Sequence[int] = range(1, 7)) -> list[tuple[Any, ...]]:
+    """The look of the heading styles of *levels*. Reading creates a style, so read one before an edit only if the document has it."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    return [
+        tuple(styles.getByName(f"Heading {n}").getPropertyValue(p) for p in _HEADING_LOOK_PROPS)
+        for n in levels
+    ]
+
+
+@native_test(timeout=180)
+def test_new_headings_keep_writer_heading_styles_uno(ctx: Any) -> None:
+    with TestingFactory.native_doc(ctx, reuse=False) as other:
+        expected = _heading_looks(other)
+    assert [look[-1] for look in expected] == ["Outline"] * 6
+
+    for target in ("end", "beginning", "full_document", "before", "after", "header"):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            doc.getText().setString("Anchor")
+            if target == "header":
+                page_style = doc.getText().createTextCursor().getPropertyValue("PageStyleName")
+                res = PageSetHeaderFooterText().execute(
+                    writer_services_tool_context(doc, ctx), style=page_style, region="header", content=_ALL_HEADINGS
+                )
+            else:
+                args = (
+                    {"target": "search", "old_content": "Anchor", "position": target}
+                    if target in ("before", "after")
+                    else {"target": target}
+                )
+                res = ApplyDocumentContent().execute(
+                    native_writer_tool_context(doc, ctx), content=_ALL_HEADINGS, **args
+                )
+            assert res.get("status") == "ok", (target, res)
+            assert _heading_looks(doc) == expected, target
+            if target == "end":
+                enable_chapter_numbering(doc, levels=2)
+                labels = {p.getString(): p.getPropertyValue("ListLabelString") for p in body_paragraphs(doc.getText())}
+                assert (labels["H1"], labels["H2"]) == ("1", "1.1"), labels
+
+
+@native_test(timeout=120)
+def test_undo_of_new_headings_leaves_writer_heading_styles_uno(ctx: Any) -> None:
+    with TestingFactory.native_doc(ctx, reuse=False) as other:
+        expected = _heading_looks(other)
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="end", content=_ALL_HEADINGS)
+        assert res.get("status") == "ok", res
+        doc.getUndoManager().undo()
+        assert body_texts(doc.getText()) == [""]
+        assert _heading_looks(doc) == expected
+
+
+@native_test(timeout=120)
+def test_new_heading_keeps_word_files_own_heading_style_uno(ctx: Any) -> None:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_legal_headings.docx"
+        write_word_legal_headings(path)
+        with TestingFactory.native_doc(ctx, reuse=False) as other:
+            heading_5 = _heading_looks(other)[4]
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            own = _heading_looks(doc, (1, 2))
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(doc, ctx), target="end", content="<h1>New</h1><h2>Sub</h2><h5>Deep</h5>"
+            )
+            assert res.get("status") == "ok", res
+            assert _heading_looks(doc)[:2] == own
+            # A level the file lacks gets LibreOffice's own look.
+            assert _heading_looks(doc)[4] == heading_5
+
+
+def _seed_sized(doc: Any, text: str, style: str, size: float) -> None:
+    """One paragraph in *style* with a font and size set directly on its text."""
+    seed_styled_body(doc, [(style, text)])
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValues(("CharFontName", "CharHeight"), ("Liberation Mono", size))
+
+
+def _run_sizes(para: Any) -> list[tuple[str, float]]:
+    return [(r.getString(), r.getPropertyValue("CharHeight")) for r in iter_elements(para.createEnumeration())]
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_new_heading_takes_its_style_size_not_the_neighbors_uno(ctx: Any, doc: Any) -> None:
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+
+    def apply(content: str, **args: Any) -> dict[str, Any]:
+        _seed_sized(doc, "Dear Sir", "Standard", 12.0)
+        res = tool.execute(tctx, content=content, **(args or {"target": "end"}))
+        assert res.get("status") == "ok", (content, res)
+        return {p.getString(): p for p in body_paragraphs(doc.getText())}
+
+    for args in (
+        {"target": "end"},
+        {"target": "beginning"},
+        {"target": "search", "old_content": "Dear Sir", "position": "before"},
+        {"target": "search", "old_content": "Dear Sir", "position": "after"},
+    ):
+        paras = apply('<h2>Head</h2><p style="font-size:9pt">Small</p><p>Body</p>', **args)
+        size = styles.getByName("Heading 2").getPropertyValue("CharHeight")
+        assert size != 12.0
+        assert _run_sizes(paras["Head"]) == [("Head", size)], args
+        # The font is still taken over, and body text keeps the size.
+        assert paras["Head"].getPropertyValue("CharFontName") == "Liberation Mono", args
+        assert paras["Body"].getPropertyValue("CharHeight") == 12.0, args
+
+    size = styles.getByName("Heading 2").getPropertyValue("CharHeight")
+    for content, expected in (
+        ('<h2 style="font-size:12pt">Head</h2>', [("Head", 12.0)]),
+        ('<h2 style="font-size:20pt">Head</h2>', [("Head", 20.0)]),
+        ('<h2><span style="font-size:12pt">Head</span></h2>', [("Head", 12.0)]),
+        ('<h2><span style="font-size:20pt">Head</span></h2>', [("Head", 20.0)]),
+        ('<h2 data-lo-para="font-size:12pt">Head</h2>', [("Head", 12.0)]),
+        ('<h2><span style="font-size:20pt">He</span>ad</h2>', [("He", 20.0), ("ad", size)]),
+        ('<h2 style="font-size:12pt"><span style="font-size:20pt">He</span>ad</h2>', [("He", 20.0), ("ad", 12.0)]),
+        ('<h2 style="font:12pt Arial">Head</h2>', [("Head", 12.0)]),
+        ('<h2 style="font-size:1.5em">Head</h2>', [("Head", size)]),
+    ):
+        paras = apply(content)
+        assert _run_sizes(paras["Head"]) == expected, content
+
+    # Text before the first block makes a paragraph of its own, which keeps the size.
+    _seed_sized(doc, "Dear Sir", "Standard", 20.0)
+    res = tool.execute(tctx, target="end", content="Intro line<h2>Head</h2><p>Body</p>")
+    assert res.get("status") == "ok", res
+    paras = {p.getString(): p for p in body_paragraphs(doc.getText())}
+    assert _run_sizes(paras["Intro line"]) == [("Intro line", 20.0)], _run_sizes(paras["Intro line"])
+
+    # Replacing only the start of a paragraph merges the first block into it: no new heading there.
+    _seed_sized(doc, "Dear Sir and Madam", "Standard", 20.0)
+    res = tool.execute(tctx, target="search", old_content="Dear Sir", content="<h2>Head</h2><p>Body</p>")
+    assert res.get("status") == "ok", res
+    head = body_paragraphs(doc.getText())[0]
+    assert head.getPropertyValue("ParaStyleName") == "Standard"
+    assert _run_sizes(head) == [("Head", 20.0)], _run_sizes(head)
+
+    # A new heading inside a partial replace of several paragraphs keeps its style's size too.
+    seed_styled_body(doc, [("Standard", "Dear Sir and Madam"), ("Standard", "Second one")])
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharHeight", 20.0)
+    res = tool.execute(
+        tctx, target="search", old_content="Sir and Madam\nSecond", content="<p>x</p><h2>Head</h2><p>y</p>"
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [_run_sizes(p) for p in paras] == [[("Dear x", 20.0)], [("Head", size)], [("y one", 20.0)]]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replaced_heading_keeps_its_own_size_uno(ctx: Any, doc: Any) -> None:
+    _seed_sized(doc, "Old title", "Heading 2", 20.0)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx), target="search", old_content="Old title", content="<h2>New title</h2>"
+    )
+    assert res.get("status") == "ok", res
+    assert _run_sizes(body_paragraphs(doc.getText())[0]) == [("New title", 20.0)]
+
+    # As many new headings as were replaced keep the size; a later one takes its style's size.
+    size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 2").getPropertyValue("CharHeight")
+    for content, expected in (
+        (
+            "<h2>New title</h2><p>Body2</p><h2>Second new</h2><h2>Third, added</h2>",
+            {"New title": 12.0, "Second new": 12.0, "Third, added": size},
+        ),
+        # More and fewer paragraphs between the headings than the old text had.
+        ("<h2>New title</h2><p>Body a</p><p>Body b</p><h2>Second new</h2>", {"New title": 12.0, "Second new": 12.0}),
+        ("<h2>New title</h2><h2>Second new</h2>", {"New title": 12.0, "Second new": 12.0}),
+    ):
+        seed_styled_body(
+            doc,
+            [("Heading 2", "Old title"), ("Standard", "Body"), ("Heading 2", "Second title"), ("Standard", "Tail")],
+        )
+        cur = doc.getText().createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("CharHeight", 12.0)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Old title\nBody\nSecond title",
+            content=content,
+        )
+        assert res.get("status") == "ok", (content, res)
+        sizes = {p.getString(): p.getPropertyValue("CharHeight") for p in body_paragraphs(doc.getText())}
+        assert {title: sizes[title] for title in expected} == expected, (content, sizes)
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_replace_keeps_box_when_css_draws_no_border_uno(ctx: Any, doc: Any) -> None:
+    """Border or padding CSS that LibreOffice cannot apply alone keeps the replaced paragraph's box."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    sides = ("Left", "Right", "Top", "Bottom")
+
+    for css in ("border-color:red", "padding:3mm"):
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        second = body_paragraphs(text)[1]
+        line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+        line.OuterLineWidth = line.LineWidth = 50
+        for side in sides:
+            second.setPropertyValue(f"{side}Border", line)
+            second.setPropertyValue(f"{side}BorderDistance", 200)
+
+        res = tool.execute(
+            tctx, target="search", old_content="second", position="replace", content=f'<p style="{css}">New</p>'
+        )
+        assert res.get("status") == "ok", (css, res)
+        new_para = body_paragraphs(text)[1]
+        assert new_para.getString() == "New", css
+        for side in sides:
+            width = new_para.getPropertyValue(f"{side}Border").OuterLineWidth
+            distance = new_para.getPropertyValue(f"{side}BorderDistance")
+            assert width > 0, (css, side, width)
+            assert abs(distance - 200) <= 5, (css, side, distance)
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_keeps_old_margin_over_inline_value_uno(ctx: Any, doc: Any) -> None:
+    """With Track Changes on, a first block keeps the old left margin over an inline one, which the import can drop.
+
+    A top or bottom margin is written after the import, so a named one arrives.
+    """
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    body_paragraphs(text)[1].setPropertyValues(("ParaBottomMargin", "ParaLeftMargin"), (500, 500))
+    doc.setPropertyValue("RecordChanges", True)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="replace",
+        content='<p style="margin-left:1cm; margin-bottom:0">New</p>',
+    )
+    assert res.get("status") == "ok", res
+    new_para = next(p for p in body_paragraphs(text) if p.getString() == "New")
+    margin = new_para.getPropertyValue("ParaLeftMargin")
+    assert abs(margin - 500) <= 5, margin
+    assert new_para.getPropertyValue("ParaBottomMargin") == 0
 
 
 def _temp_picture(name: str = "chart.png") -> str:

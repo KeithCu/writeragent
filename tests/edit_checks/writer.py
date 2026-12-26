@@ -24,7 +24,7 @@ from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.edit_locks import HORI_FULL, PARA_ADJUST_LEFT, PARA_ADJUST_START, TD_PARA_STYLE
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName, Failure
+from tests.edit_checks.core import Action, App, AppTarget, Call, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.edit_checks.writer_actions import (
@@ -2009,11 +2009,6 @@ FRESH_HEADING_STYLES: tuple[str, ...] = (
     "Heading 6",
 )
 FRESH_HEADING_PROPS: tuple[str, ...] = ("CharFontName", "CharHeight", "NumberingStyleName")
-# Known-failure table while WA-WRITER-HEADING-LOOK is open; classify_known_failures reports XPASS once fixed.
-FRESH_HEADING_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("add heading in fresh blank doc", "neighbours"): "WA-WRITER-HEADING-LOOK",
-    ("add heading in fresh word file", "neighbours"): "WA-WRITER-HEADING-LOOK",
-}
 
 
 def heading_style_looks(doc: Any) -> dict[str, dict[str, Any]]:
