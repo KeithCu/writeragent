@@ -242,7 +242,10 @@ def _clamp_writer_connector_node_dist(conn: Any, start_shape: Any, end_shape: An
     properties carry raw pool twips (``include/svx/unoshprp.hxx:393``). When
     ``2 * dist`` exceeds the gap (such as ``diagram_node_boxes`` ``gap=800``),
     ``SdrEdgeObj::ImpCalcEdgeTrack`` routes over the top of both shapes, which
-    also produces a degenerate zero-height arch in ``.docx`` export.
+    also produces a degenerate zero-height arch in ``.docx`` export. The clamp
+    runs on every re-sync, for any attached connector including ones the user
+    drew, and only lowers the value, because a later move can narrow the gap
+    below twice the distance.
     """
     s_fr = start_shape.getPropertyValue("FrameRect")
     e_fr = end_shape.getPropertyValue("FrameRect")
@@ -261,7 +264,7 @@ def _clamp_writer_connector_node_dist(conn: Any, start_shape: Any, end_shape: An
                 conn.setPropertyValue(prop, limit_twips)
 
 
-def _sync_writer_connector(doc: Any, conn: Any, *, page_idx: int | None = None, flush: bool = True) -> None:
+def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
     """Sync a Writer ``ConnectorShape``'s logic rect and frame-format position to its routed track.
 
     ``SdrEdgeObj::ImpRecalcEdgeTrack`` (``svx/source/svdraw/svdoedge.cxx:574``)
@@ -280,14 +283,18 @@ def _sync_writer_connector(doc: Any, conn: Any, *, page_idx: int | None = None, 
     if flush:
         _flush_writer_layout(doc)
 
-    is_at_page = conn.getPropertyValue("AnchorType") == AT_PAGE
-    if is_at_page:
-        cur_page = int(conn.getPropertyValue("AnchorPageNo"))
-        target_idx = (cur_page - 1) if cur_page >= 1 else (page_idx or 0)
-        _try_writer_at_page_shape_finalize(conn, target_idx, _ORIGIN_RELATION["page"])
-
     start_shape = conn.getPropertyValue("StartShape")
     end_shape = conn.getPropertyValue("EndShape")
+
+    is_at_page = conn.getPropertyValue("AnchorType") == AT_PAGE
+    if is_at_page:
+        page_no = (
+            int(start_shape.getPropertyValue("AnchorPageNo"))
+            if start_shape is not None and start_shape.getPropertyValue("AnchorType") == AT_PAGE
+            else int(conn.getPropertyValue("AnchorPageNo"))
+        )
+        _try_writer_at_page_shape_finalize(conn, max(1, page_no) - 1, _ORIGIN_RELATION["page"])
+
     if start_shape is not None and end_shape is not None:
         _clamp_writer_connector_node_dist(conn, start_shape, end_shape)
 
@@ -318,14 +325,14 @@ def _sync_writer_connector(doc: Any, conn: Any, *, page_idx: int | None = None, 
     conn.getPropertyValue("BoundRect")
 
 
-def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, flush: bool = True) -> None:
+def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any]) -> None:
     """Re-sync any Writer connectors on *page* attached to one of *moved_shapes*."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
         return
     connectors: list[Any] = []
     for idx in range(int(page.getCount())):
         candidate = page.getByIndex(idx)
-        if uno_read(lambda c=candidate: str(c.getShapeType()), "") != _CONNECTOR_SHAPE_TYPE:
+        if candidate.getShapeType() != _CONNECTOR_SHAPE_TYPE:
             continue
         start = candidate.getPropertyValue("StartShape")
         end = candidate.getPropertyValue("EndShape")
@@ -336,8 +343,7 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
             connectors.append(candidate)
     if not connectors:
         return
-    if flush:
-        _flush_writer_layout(doc)
+    _flush_writer_layout(doc)
     for conn in connectors:
         _sync_writer_connector(doc, conn, flush=False)
 
@@ -1603,8 +1609,10 @@ class ConnectShapes(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
-            return _execute_connect_shapes(ctx, **kwargs)
+        if is_writer(ctx.doc):
+            with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
+                return _execute_connect_shapes(ctx, **kwargs)
+        return _execute_connect_shapes(ctx, **kwargs)
 
 
 def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -1626,15 +1634,13 @@ def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         return format_error_payload(e)
 
     try:
-        if writer:
-            _try_writer_at_page_shape_finalize(shape, actual_idx, _ORIGIN_RELATION["page"])
         shape.setPropertyValue("StartShape", start_shape)
         shape.setPropertyValue("EndShape", end_shape)
 
         failed_props = _apply_shape_properties(shape, kwargs)
         conn_name = ensure_shape_name(page, shape)
         if writer and ctx.doc.hasControllersLocked() is not True:
-            _sync_writer_connector(ctx.doc, shape, page_idx=actual_idx)
+            _sync_writer_connector(ctx.doc, shape)
             _try_writer_invalidate_and_pump(ctx.doc)
 
     except Exception as exc:
@@ -1848,10 +1854,9 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             parameter="indices",
         )
     new_boxes = layout_fn([_shape_box(s) for s in shapes], layout_arg)
-    with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
-        for shape, box in zip(shapes, new_boxes):
-            _apply_box(shape, box)
-        _resync_writer_connectors_for(ctx.doc, page, shapes)
+    for shape, box in zip(shapes, new_boxes):
+        _apply_box(shape, box)
+    _resync_writer_connectors_for(ctx.doc, page, shapes)
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
         res["warnings"] = [_OUTSIDE_PAGE_WARNING]
@@ -2039,10 +2044,10 @@ class CreateDiagram(_AnyDocumentShapeTool):
             # SdrEdgeObj::ImpRecalcEdgeTrack returns early while SdrModel::isLocked()
             # (svx/source/svdraw/svdoedge.cxx:583), and SdrModel::setLock(false) ->
             # Reformat() -> Notify() only marks edge tracks dirty (svdoedge.cxx:1694).
-            # In Writer we flush layout and sync each connector's logic rect and
-            # frame-format position inside the same compound undo; elsewhere a
-            # BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411) refreshes
-            # StartPosition/EndPosition without changing Draw/Impress/Calc behavior.
+            # In Writer the layout is flushed and each connector's logic rect and
+            # frame-format position are synced inside the same compound undo; in the
+            # other apps a BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411)
+            # refreshes StartPosition/EndPosition.
             writer = is_writer(ctx.doc)
             conn_entries = tracked[len(created):]
             if writer:
@@ -2050,7 +2055,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                     _flush_writer_layout(ctx.doc)
                     for conn_shape, conn_name in conn_entries:
                         live_conn = _live_shape(page, conn_shape, conn_name)
-                        _sync_writer_connector(ctx.doc, live_conn, page_idx=actual_idx, flush=False)
+                        _sync_writer_connector(ctx.doc, live_conn, flush=False)
                 # Invalidate once after unlock so Writer paints the whole diagram in one pass.
                 _try_writer_invalidate_and_pump(ctx.doc)
             else:
@@ -2275,6 +2280,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         # One page walk for the batch; a per-item walk makes the batch quadratic.
         taken_names = set(page_shape_names(page))
 
+        failed_result: dict[str, Any] | None = None
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
             with ControllerLock(ctx.doc):
                 for idx_item, item in enumerate(kwargs["shapes"]):
@@ -2297,7 +2303,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                             notes.append("earlier edits remain")
                         if notes:
                             msg += f" ({'; '.join(notes)})"
-                        return make_tool_error(msg, code=res["code"], **details)
+                        failed_result = make_tool_error(msg, code=res["code"], **details)
+                        break
 
                     idx_val = res["index"]
                     if res.get("action") == "create":
@@ -2321,13 +2328,17 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         warnings.append(res["warning"])
 
             writer = is_writer(ctx.doc)
-            if writer and (created_shapes or edited_shapes):
-                _flush_writer_layout(ctx.doc)
+            if writer:
+                if created_shapes and failed_result is None:
+                    _flush_writer_layout(ctx.doc)
+                    # Invalidate once after unlock so Writer paints the whole batch in one pass.
+                    _try_writer_invalidate_and_pump(ctx.doc)
                 if edited_shapes:
                     live_edited = [_live_shape(page, s_obj, name) for s_obj, name in edited_shapes]
-                    _resync_writer_connectors_for(ctx.doc, page, live_edited, flush=False)
-                # Invalidate once after unlock so Writer paints the whole batch in one pass.
-                _try_writer_invalidate_and_pump(ctx.doc)
+                    _resync_writer_connectors_for(ctx.doc, page, live_edited)
+
+            if failed_result is not None:
+                return failed_result
 
         # Read each object's own ZOrder; a Name->slot map (_top_level_slots) can point at the wrong shape after renames.
         for entry, shape_obj in tracked_entries:

@@ -13,6 +13,8 @@ from unittest.mock import patch
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
@@ -1372,8 +1374,14 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     prep = prepare_tool_call(connect, tctx, "shape_connect", {"start": 0, "end": 1, "line_end": "arrow"})
     assert prep.error is None, prep.error
     assert not prep.ignored, prep.ignored
+    titles_before = undo_titles(doc)
+    assert titles_before is not None
     res_conn = connect.execute(tctx, **prep.kwargs)
     assert res_conn.get("status") == "ok", f"connect shapes: {res_conn!r}"
+    titles_after = undo_titles(doc)
+    assert titles_after is not None
+    new_titles = titles_after[: len(titles_after) - len(titles_before)]
+    assert "WriterAgent: Shape" not in new_titles, new_titles
 
     conn_shape = settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"
@@ -3356,6 +3364,21 @@ def _assert_horizontal_connector_touches(rects, conn_name, left_name, right_name
     assert abs((cy + ch) - exp_bottom) <= tol, f"{label}: {conn_name} bottom={cy + ch} != expected {exp_bottom} ({rects})"
 
 
+def _assert_vertical_connector_touches(rects, conn_name, top_name, bottom_name, *, label, tol=50):
+    cx, cy, cw, ch = rects[conn_name]
+    tx, ty, tw, th = rects[top_name]
+    bx, by, bw, _bh = rects[bottom_name]
+    top_bottom = ty + th
+    top_mid_x = tx + tw // 2
+    bot_mid_x = bx + bw // 2
+    exp_left = min(top_mid_x, bot_mid_x)
+    exp_right = max(top_mid_x, bot_mid_x)
+    assert abs(cy - top_bottom) <= tol, f"{label}: {conn_name} top={cy} != {top_name} bottom={top_bottom} ({rects})"
+    assert abs((cy + ch) - by) <= tol, f"{label}: {conn_name} bottom={cy + ch} != {bottom_name} top={by} ({rects})"
+    assert abs(cx - exp_left) <= tol, f"{label}: {conn_name} left={cx} != expected {exp_left} ({rects})"
+    assert abs((cx + cw) - exp_right) <= tol, f"{label}: {conn_name} right={cx + cw} != expected {exp_right} ({rects})"
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_connector_geometry_and_roundtrip_uno(ctx, doc):
@@ -3492,3 +3515,102 @@ def test_writer_move_connected_shape_updates_docx_uno(ctx, doc):
         TestingFactory.close_doc(reloaded2)
         if os.path.exists(path2):
             os.unlink(path2)
+
+    # Partial failure in shape_upsert_many: earlier edit remains and its connector still updates in .docx.
+    batch_res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "edit", "name": "B", "x": 6500, "y": 8000},
+            {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+        ],
+    )
+    assert batch_res["status"] == "error", batch_res
+    reloaded3, path3 = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects3 = _writer_frame_rects_by_name(reloaded3)
+        _assert_horizontal_connector_touches(rects3, c1["name"], "A", "B", label="DOCX after partial shape_upsert_many")
+        _assert_horizontal_connector_touches(rects3, c2["name"], "B", "C", label="DOCX after partial shape_upsert_many")
+    finally:
+        TestingFactory.close_doc(reloaded3)
+        if os.path.exists(path3):
+            os.unlink(path3)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
+    from plugin.draw.shapes import ConnectShapes, CreateDiagram
+
+    # Add a second page so user-anchored page-2 shapes can be tested in the same document.
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Page 1", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    text.insertString(cur, "Page 2", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    connect = ConnectShapes()
+
+    # Stacked pair: vertical exit is right live and after .odt (LibreOffice's .docx export turns vertical exits sideways).
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackTop", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1000, y=5500, width=3000, height=1500)["status"] == "ok"
+    stack_conn = connect.execute(tctx, start="StackTop", end="StackBot", line_end="arrow")
+    assert stack_conn["status"] == "ok", stack_conn
+
+    # Vertical-flow diagram: live and .odt touch both shapes.
+    vdiag = CreateDiagram().execute(
+        tctx,
+        layout="vertical_flow",
+        nodes=[
+            {"id": "v1", "text": "V1"},
+            {"id": "v2", "text": "V2"},
+            {"id": "v3", "text": "V3"},
+        ],
+        connections=[
+            {"from": "v1", "to": "v2", "line_end": "arrow"},
+            {"from": "v2", "to": "v3", "line_end": "arrow"},
+        ],
+    )
+    assert vdiag["status"] == "ok", vdiag
+    v_nodes = [n["name"] for n in vdiag["nodes"]]
+    dp = doc.getDrawPage()
+    v_conns = [str(dp.getByIndex(c["index"]).getName()) for c in vdiag["connections"]]
+
+    # Page-2 shapes: connector inherits AnchorPageNo == 2 from its start shape.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Left", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Right", x=7000, y=1500, width=3000, height=1500)["status"] == "ok"
+    by_name = {str(dp.getByIndex(i).getName()): dp.getByIndex(i) for i in range(dp.getCount())}
+    by_name["P2Left"].setPropertyValue("AnchorPageNo", 2)
+    by_name["P2Right"].setPropertyValue("AnchorPageNo", 2)
+    p2_conn = connect.execute(tctx, start="P2Left", end="P2Right", line_end="arrow")
+    assert p2_conn["status"] == "ok", p2_conn
+    p2_conn_shape = dp.getByIndex(p2_conn["index"])
+    assert p2_conn_shape.getPropertyValue("AnchorPageNo") == 2
+
+    def _check_live_and_odt(target_doc, tag):
+        rects = _writer_frame_rects_by_name(target_doc)
+        _assert_vertical_connector_touches(rects, stack_conn["name"], "StackTop", "StackBot", label=f"{tag} stacked")
+        _assert_vertical_connector_touches(rects, v_conns[0], v_nodes[0], v_nodes[1], label=f"{tag} vflow v1->v2")
+        _assert_vertical_connector_touches(rects, v_conns[1], v_nodes[1], v_nodes[2], label=f"{tag} vflow v2->v3")
+        _assert_horizontal_connector_touches(rects, p2_conn["name"], "P2Left", "P2Right", label=f"{tag} page2")
+
+    _check_live_and_odt(doc, "LIVE")
+
+    odt_doc, odt_path = _roundtrip_writer(ctx, doc, ".odt", "writer8")
+    try:
+        _check_live_and_odt(odt_doc, "ODT")
+    finally:
+        TestingFactory.close_doc(odt_doc)
+        if os.path.exists(odt_path):
+            os.unlink(odt_path)
+
+    docx_doc, docx_path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        rects_docx = _writer_frame_rects_by_name(docx_doc)
+        _assert_horizontal_connector_touches(rects_docx, p2_conn["name"], "P2Left", "P2Right", label="DOCX page2")
+    finally:
+        TestingFactory.close_doc(docx_doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
