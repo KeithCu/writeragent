@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Literal, Na
 
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, add_undo_action, unlocked_undo_manager
 from plugin.framework.color import parse_color_to_uno_int
-from plugin.doc.visual_helpers import color_param
+from plugin.doc.visual_helpers import color_param, flush_writer_layout
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -195,6 +195,35 @@ def _chart_document_from_host(host: Any) -> Any | None:
             raise
 
     return None
+
+
+# Tolerance in 1/100 mm, above the gap of 1 seen between chart and frame size in Word files; a larger
+# difference is left alone.
+_CHART_SIZE_ROUNDING = 10
+
+
+def _start_writer_chart(doc: Any, chart_obj: Any) -> None:
+    """Start a Writer chart's model so that reading it does not break Undo.
+
+    A chart from a Word file can be 0.01 mm off the size of its frame. Once the chart is
+    running, every save and Undo then sets the frame size again, which adds a "Change style"
+    step that Undo cannot get past. Giving the frame the chart's size stops that. Starting and
+    sizing the chart can add the same step through a later layout of its frame, so both happen
+    off the undo stack, followed by that layout, and a read leaves the modified flag as it was.
+    """
+    modified = doc.isModified()
+    with UndoLock(doc):
+        if _chart_document_from_host(chart_obj) is not None:
+            area = chart_obj.ExtendedControlOverEmbeddedObject.getVisualAreaSize(1)  # 1 = embed.Aspects.MSOLE_CONTENT
+            size = chart_obj.Size
+            if 0 < max(abs(area.Width - size.Width), abs(area.Height - size.Height)) <= _CHART_SIZE_ROUNDING:
+                chart_obj.Size = area
+            # Lay the whole document out now, while undo is locked. Left to idle time, the layout
+            # resizes the started chart with undo recording on (SwOleClient::ViewChanged,
+            # sw/source/uibase/uiview/swcli.cxx).
+            flush_writer_layout(doc)
+    if not modified:
+        doc.setModified(False)
 
 
 def _strip_chart_schema_for_doc_type(properties: dict[str, Any], doc_type: str | None) -> None:
@@ -1023,6 +1052,7 @@ class WriterEmbeds:
         if objects.hasByName(name):
             obj = objects.getByName(name)
             if _is_chart_host(obj, is_embed=True):
+                _start_writer_chart(self.doc, obj)
                 return ChartRef(obj, objects, "writer_embed", None)
         page_obj = self.doc.getDrawPage()
         for shape, parent, shape_type in _iter_page_shapes(page_obj, self.doc):
@@ -1054,6 +1084,7 @@ class WriterEmbeds:
                 try:
                     obj = objects.getByName(name)
                     if _is_chart_host(obj, is_embed=True):
+                        _start_writer_chart(self.doc, obj)
                         result.append(_chart_summary(obj, name))
                         seen_names.add(name)
                 except Exception as exc:

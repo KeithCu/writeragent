@@ -2944,7 +2944,7 @@ def test_resync_writer_connectors_for_only_syncs_attached_connectors():
 
     with (
         patch("plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b),
-        patch("plugin.draw.shapes._flush_writer_layout") as mock_flush,
+        patch("plugin.draw.shapes.flush_writer_layout") as mock_flush,
         patch("plugin.draw.shapes._sync_writer_connector") as mock_sync,
     ):
         _resync_writer_connectors_for(doc, page, [moved])
