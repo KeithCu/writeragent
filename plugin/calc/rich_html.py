@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.text_helpers import DeletionState, iter_elements, iter_xtext_paragraphs
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import (
@@ -31,7 +32,7 @@ from plugin.framework.scratch_writer import (
 )
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import FORMULA, PreserveCalcView
+from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, PreserveCalcView
 from plugin.calc.manipulator import check_editable
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
@@ -51,6 +52,20 @@ log = logging.getLogger(__name__)
 _GUARD_TEXT = "x"
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
 _idle_writers: list[Any] = []
+
+# The character properties that make up a cell's look. Writer and Calc keep separate
+# Western, Asian and complex-script font, size, posture and weight. Sorted, because
+# XMultiPropertySet::setPropertyValues takes the names in ascending order.
+_LOOK_PROPS = tuple(
+    sorted(
+        ["CharColor"]
+        + [
+            name + script
+            for name in ("CharFontName", "CharHeight", "CharPosture", "CharWeight")
+            for script in ("", "Asian", "Complex")
+        ]
+    )
+)
 
 
 def _take_hidden_writer(uno_ctx: Any) -> Any:
@@ -80,6 +95,55 @@ def _take_hidden_writer(uno_ctx: Any) -> Any:
         raise ToolExecutionError("Could not create temporary Writer document")
     doc.getText().setString(_GUARD_TEXT)
     return doc
+
+
+def _apply_cell_look(temp_doc: Any, look: dict[str, Any]) -> None:
+    """Give the imported text the cell's look wherever the HTML does not style it.
+
+    Without this the paste carries the hidden Writer's look, which replaces the cell's.
+    The HTML styles a property when its value is direct (<b>, <span style>) or differs
+    from the Standard paragraph style: <strong>, <em>, <code>, headings and link color come
+    from named styles, which getPropertyStates does not report as direct.
+    """
+    standard = temp_doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
+    defaults = [(name, standard.getPropertyValue(name)) for name in _LOOK_PROPS]
+    paragraphs = iter_xtext_paragraphs(temp_doc.getText(), DeletionState())
+    # The guard paragraph outlives this paste, so it must not take the cell's look.
+    next(paragraphs, None)
+    for para, _state in paragraphs:
+        for portion in list(iter_elements(para.createEnumeration())):
+            states = portion.getPropertyStates(_LOOK_PROPS)
+            for (name, default), state in zip(defaults, states):
+                if state.value != "DIRECT_VALUE" and portion.getPropertyValue(name) == default:
+                    portion.setPropertyValue(name, look[name])
+
+
+def _restore_cell_look(cell: Any, look: dict[str, Any]) -> None:
+    """Put the cell's look back after the paste, keeping what the HTML styled.
+
+    Pasting rich text resets the cell to the default look and leaves the styling in the
+    text runs, so the next write to the cell would start from the default. Calc's RTF
+    import also drops a link's character attributes, so a link gets the look here. It
+    still shows in the link color, which Calc picks itself for a URL field
+    (ScEditUtil::GetCellFieldValue).
+    """
+    # A number has no text runs: the paste put its styling on the cell itself.
+    if cell.getType() not in (TEXT, EMPTY):
+        return
+    runs = []
+    for para, _state in iter_xtext_paragraphs(cell.getText(), DeletionState()):
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                # All in one call: a field does not read back the attributes it holds, so
+                # setting one property at a time undoes the ones set before.
+                portion.setPropertyValues(_LOOK_PROPS, tuple(look[name] for name in _LOOK_PROPS))
+            else:
+                runs.append((portion, tuple(portion.getPropertyValue(name) for name in _LOOK_PROPS)))
+    # Setting the cell's attributes also makes Calc recalculate the row height.
+    for name, value in look.items():
+        cell.setPropertyValue(name, value)
+    for portion, values in runs:
+        portion.setPropertyValues(_LOOK_PROPS, values)
 
 
 def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
@@ -124,6 +188,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
     # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
     check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
+    look = {name: cell.getPropertyValue(name) for name in _LOOK_PROPS}
 
     content = normalize_character_references(html)
     prepared = html_import.ensure_html_linebreaks(content)
@@ -141,6 +206,8 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
         step = "insert HTML into hidden Writer"
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
+        step = "apply cell look"
+        _apply_cell_look(temp_doc, look)
 
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text
@@ -172,6 +239,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 step = "insert transferable"
                 # The Calc view (ScTabViewObj) is an XTransferableSupplier.
                 c_ctrl.insertTransferable(transferable)
+                step = "restore cell look"
+                # Only the anchor cell: the paste does not report where else a table went.
+                _restore_cell_look(cell, look)
     except ToolExecutionError:
         raise
     except Exception as e:
