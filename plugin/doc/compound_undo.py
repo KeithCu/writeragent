@@ -20,7 +20,8 @@ import logging
 import threading
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
+import uno
 import unohelper
 from com.sun.star.document import XUndoAction
 
@@ -36,7 +37,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_runtime_uid
+from plugin.framework.uno_context import get_runtime_uid, uno_any
 from plugin.framework.uno_listeners import BaseCloseListener
 
 if TYPE_CHECKING:
@@ -352,47 +353,72 @@ def unlocked_undo_manager(doc: Any) -> Any | None:
     return None if (um is None or is_undo_locked(um)) else um
 
 
-def _write_properties(target: Any, pairs: tuple[tuple[str, Any], ...]) -> None:
-    for name, value in pairs:
+# Names that are read and written through XShape methods, not as properties.
+_SHAPE_ACCESSORS = {"Position": ("getPosition", "setPosition"), "Size": ("getSize", "setSize")}
+
+
+def read_object_value(target: Any, name: str) -> Any:
+    """Read property *name*, or ``Position`` / ``Size`` of a shape; ``MISSING_PROP`` if it cannot be read."""
+    accessors = _SHAPE_ACCESSORS.get(name)
+    read = getattr(target, accessors[0]) if accessors else partial(target.getPropertyValue, name)
+    return uno_read(read, MISSING_PROP)
+
+
+def write_object_value(target: Any, name: str, value: Any) -> None:
+    """Write back a value that :func:`read_object_value` returned."""
+    accessors = _SHAPE_ACCESSORS.get(name)
+    if accessors:
+        getattr(target, accessors[1])(value)
+    elif isinstance(value, tuple):
+        # PyUNO passes a tuple as []any, which a []string or []short property refuses,
+        # so the property's own type is named.
+        type_name = target.getPropertySetInfo().getPropertyByName(name).Type.typeName
+        uno.invoke(target, "setPropertyValue", cast("Any", (name, uno_any(type_name, value))))
+    else:
         target.setPropertyValue(name, value)
+
+
+def _write_values(values: tuple[tuple[Any, str, Any], ...], after_write: Callable[[], Any]) -> None:
+    for target, name, value in values:
+        # An object the user has deleted by hand must not stop the others from being restored.
+        best_effort(partial(write_object_value, target, name, value), "undo: could not restore %s" % name)
+    after_write()
 
 
 def edit_with_property_undo(
     doc: Any,
     title: str,
-    target: Any,
-    names: Sequence[str],
+    targets: Sequence[tuple[Any, Sequence[str]]],
     edit: Callable[[], Any],
+    *,
+    after_write: Callable[[], Any] = _noop,
 ) -> Any:
-    """Run *edit* and add one undo entry restoring any changed *names* on *target*.
+    """Run *edit* and add one undo entry restoring what changed on *targets*.
 
-    Snapshots *names* before and after *edit* so undo and redo only write properties
-    whose value actually changed. Adds nothing when *edit* raises, no property changed,
-    or *doc* has no unlocked undo manager.
+    *targets* pairs each object with the names to watch: property names, or
+    ``Position`` and ``Size`` for a shape. Undo and Redo write only the values that
+    changed, in the order given, to those same objects, then call *after_write*. Adds
+    nothing when *edit* raises, nothing changed, or *doc* has no unlocked undo manager.
     """
     um = unlocked_undo_manager(doc)
     if um is None:
         return edit()
-    before = {name: uno_read(partial(target.getPropertyValue, name), MISSING_PROP) for name in names}
+    keys = [(target, name) for target, names in targets for name in names]
+    before = [read_object_value(target, name) for target, name in keys]
     result = edit()
-    undo_pairs: list[tuple[str, Any]] = []
-    redo_pairs: list[tuple[str, Any]] = []
-    for name in names:
-        old = before[name]
+    undo_values: list[tuple[Any, str, Any]] = []
+    redo_values: list[tuple[Any, str, Any]] = []
+    for (target, name), old in zip(keys, before):
         if old is MISSING_PROP:
             continue
-        new = uno_read(partial(target.getPropertyValue, name), MISSING_PROP)
+        new = read_object_value(target, name)
         if new is MISSING_PROP or new == old:
             continue
-        undo_pairs.append((name, old))
-        redo_pairs.append((name, new))
-    if undo_pairs:
-        add_undo_action(
-            um,
-            title,
-            partial(_write_properties, target, tuple(undo_pairs)),
-            partial(_write_properties, target, tuple(redo_pairs)),
-        )
+        undo_values.append((target, name, old))
+        redo_values.append((target, name, new))
+    if undo_values:
+        undo = partial(_write_values, tuple(undo_values), after_write)
+        add_undo_action(um, title, undo, partial(_write_values, tuple(redo_values), after_write))
     return result
 
 

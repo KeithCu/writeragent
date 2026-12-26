@@ -2547,7 +2547,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_upsert", action=action, index=index, name=name, page=page, shape_type=shape_type, x=x, y=y, width=width, height=height, points=points, closed=closed, origin=origin, z=z, flip_h=flip_h, flip_v=flip_v, text=text, fill_color=fill_color, fill_style=fill_style, gradient=gradient, gradient_angle=gradient_angle, transparency=transparency, line_color=line_color, line_width=line_width, line_style=line_style, line_transparency=line_transparency, line_start=line_start, line_end=line_end, text_color=text_color, font_size=font_size, font_name=font_name, bold=bold, italic=italic, h_align=h_align, v_align=v_align, wrap_text=wrap_text, corner_radius=corner_radius, rotation_angle=rotation_angle, rotation_origin=rotation_origin))
 
     def upsert_many(self, shapes: list[dict[str, Any]], *, page: int | None = None) -> _Item:
-        """Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. In Writer one Ctrl+Z removes the whole batch. If an item fails, the shapes this call created are removed; edits before it stay.
+        """Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. One Ctrl+Z undoes the whole batch. If an item fails, the shapes this call created are removed; edits before it stay.
 
         Args:
             shapes (required): List of shape_upsert argument objects (without page).

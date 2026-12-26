@@ -1030,10 +1030,11 @@ def _table(table: Any, state: _SnapshotState) -> dict[str, Any]:
             bval = cell.getPropertyValue(bname)
             cprops[bname] = _border_line(bval) if bval is not None else None
         cprops["ctype"] = cell.getType().value
+        # Read even without cell content: edit checks follow the references in formulas.
+        cprops["formula"] = cell.getFormula()
         content = ""
         if state.cell_content:
             cprops["NumberFormat"] = _get(cell, "NumberFormat")
-            cprops["formula"] = cell.getFormula()
             cprops["value"] = _plain(cell.getValue())
             content = cell.getString()
         cells.append((name, content, cprops, _elements(cell, state)))
