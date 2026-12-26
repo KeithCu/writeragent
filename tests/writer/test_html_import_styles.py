@@ -1719,6 +1719,22 @@ def test_extract_block_lo_styles_records_inline_para_props() -> None:
     assert props_of("page-break-after: always !important") == frozenset({"BreakType"})
     assert props_of("break-before:page!important") == frozenset({"BreakType"})
 
+    # LibreOffice draws no border line without both a style and a width, and gives a side with
+    # no line no spacing, so these declarations alone leave the replaced paragraph's box alone.
+    for ignored in (
+        "padding:3mm", "padding-left:3mm", "border-color:red", "border-width:2pt",
+        "border-style:dashed", "border-left-width:2pt",
+    ):
+        assert props_of(ignored) == frozenset(), ignored
+    all_borders = frozenset(
+        f"{side}{kind}" for side in ("Left", "Right", "Top", "Bottom") for kind in ("Border", "BorderDistance")
+    )
+    assert props_of("border:none") == all_borders
+    assert props_of("border-width:2pt; border-style:solid") == all_borders
+    assert props_of("border:1pt solid #000; padding:3mm") == all_borders
+    left = frozenset({"LeftBorder", "LeftBorderDistance"})
+    assert props_of("border-left-width:2pt; border-style:solid") == left
+    assert props_of("border-left:1pt solid #000; padding:3mm") == left
 
 @pytest.mark.parametrize(
     "css,expected",

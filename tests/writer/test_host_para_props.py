@@ -8,14 +8,16 @@ from plugin.doc import text_helpers
 from plugin.writer import host_para_props, record_changes
 
 
-def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
+def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=False):
+    model = MagicMock()
+    model.getPropertyValue.return_value = recording  # RecordChanges
     # conftest's uno mock swallows uno.invoke, so forward calls straight to the fake paragraph.
     with (
         patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
         patch.object(text_helpers.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
     ):
         host_para_props.restore_host_para_props(
-            MagicMock(),
+            model,
             paras,
             hosts,
             content,
@@ -363,6 +365,25 @@ def test_restore_host_para_props_clears_stamped_values():
     assert i0.direct["ParaLeftMargin"] == 2000
     assert i0.direct["ParaTopMargin"] == 1000
     assert i0.direct["ParaBottomMargin"] == 499
+
+    # While Track Changes records, the first block's inline left margin does not count, so the old
+    # one comes back over the stamp; its bottom margin and a later block's inline value still win.
+    r0 = _FakePara("Standard", {"ParaLeftMargin": 247, "ParaBottomMargin": 0})
+    r1 = _FakePara("Standard", {"ParaLeftMargin": 1000})
+    _run_restore(
+        [r0, r1],
+        (
+            host_para_props.HostPara("Standard", {"ParaLeftMargin": 500, "ParaBottomMargin": 500}),
+            host_para_props.HostPara("Standard", {"ParaLeftMargin": 500}),
+        ),
+        '<p style="margin-left:1cm; margin-bottom:0">A</p><p style="margin-left:1cm">B</p>',
+        stamped={"ParaLeftMargin": 247, "ParaBottomMargin": 0},
+        first_host_kept=True,
+        recording=True,
+    )
+    assert r0.direct["ParaLeftMargin"] == 500
+    assert r0.direct["ParaBottomMargin"] == 0
+    assert r1.direct["ParaLeftMargin"] == 1000
 
     # 2f. Inline page-break CSS never drops a replaced paragraph's existing page style or direct break,
     # and ignored break-after:avoid does not drop a replaced paragraph's direct keep-with-next.

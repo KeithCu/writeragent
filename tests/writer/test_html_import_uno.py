@@ -7471,43 +7471,41 @@ def test_first_list_after_formatted_paragraph_keeps_layout_and_undo_uno(ctx: Any
 
 @native_test(timeout=120)
 @with_native_doc("writer", reuse=False)
-def test_first_block_inline_break_combines_with_existing_break_uno(ctx: Any, doc: Any) -> None:
-    """Replacing a paragraph with a break keeps both opposite breaks (PAGE_BOTH) and resists auto."""
+def test_first_block_inline_break_over_existing_break_uno(ctx: Any, doc: Any) -> None:
+    """A replace keeps the old page break, an insert writes the content's own, and neither writes PAGE_BOTH."""
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
     undo_mgr = doc.getUndoManager()
 
-    for old_break, css, expected_break in (
-        (PAGE_BEFORE, "break-after:page", PAGE_BOTH),
-        (PAGE_AFTER, "page-break-before:always", PAGE_BOTH),
-        (PAGE_BOTH, "page-break-after:always", PAGE_BOTH),
-        (PAGE_BEFORE, "page-break-before:auto", PAGE_BEFORE),
+    replace = {"target": "search", "old_content": "second", "position": "replace"}
+    before = {"target": "search", "old_content": "second", "position": "before"}
+    # For each row: the paragraph that gets the old break, how to write, and the new paragraph's break.
+    for seeded, old_break, kwargs, css, expected_break in (
+        (1, PAGE_BEFORE, replace, "break-after:page", PAGE_BEFORE),
+        (1, PAGE_AFTER, replace, "page-break-before:always", PAGE_AFTER),
+        (1, PAGE_BOTH, replace, "page-break-after:always", PAGE_BOTH),
+        (1, PAGE_BEFORE, replace, "page-break-before:auto", PAGE_BEFORE),
+        (1, PAGE_BEFORE, before, "page-break-after:always", PAGE_AFTER),
+        (0, PAGE_BEFORE, {"target": "beginning"}, "page-break-after:always", PAGE_AFTER),
     ):
-        label = (old_break.value, css)
+        label = (old_break.value, kwargs["target"], kwargs.get("position"), css)
         seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
-        body_paragraphs(text)[1].setPropertyValue("BreakType", old_break)
+        body_paragraphs(text)[seeded].setPropertyValue("BreakType", old_break)
         undo_mgr.clear()
 
-        res = tool.execute(
-            tctx,
-            target="search",
-            old_content="second",
-            position="replace",
-            content=f'<p style="{css}">New</p>',
-        )
+        res = tool.execute(tctx, content=f'<p style="{css}">New</p>', **kwargs)
         assert res.get("status") == "ok", (label, res)
-        paras = body_paragraphs(text)
-        assert [p.getString() for p in paras] == ["first", "New", "third"], label
-        assert paras[1].getPropertyValue("BreakType") == expected_break, (
-            label, paras[1].getPropertyValue("BreakType"), expected_break
+        new_para = next(p for p in body_paragraphs(text) if p.getString() == "New")
+        assert new_para.getPropertyValue("BreakType") == expected_break, (
+            label, new_para.getPropertyValue("BreakType"), expected_break
         )
 
         undo_mgr.undo()
         undone = body_paragraphs(text)
         assert [p.getString() for p in undone] == ["first", "second", "third"], (label, "undo")
-        assert undone[1].getPropertyValue("BreakType") == old_break, (
-            label, "undo", undone[1].getPropertyValue("BreakType")
+        assert undone[seeded].getPropertyValue("BreakType") == old_break, (
+            label, "undo", undone[seeded].getPropertyValue("BreakType")
         )
 
 
@@ -7698,3 +7696,63 @@ def test_replaced_heading_keeps_its_own_size_uno(ctx: Any, doc: Any) -> None:
     size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 2").getPropertyValue("CharHeight")
     sizes = {p.getString(): p.getPropertyValue("CharHeight") for p in body_paragraphs(doc.getText())}
     assert [sizes[t] for t in ("New title", "Second new", "Third, added")] == [12.0, 12.0, size], sizes
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_replace_keeps_box_when_css_draws_no_border_uno(ctx: Any, doc: Any) -> None:
+    """Border or padding CSS that LibreOffice cannot apply alone keeps the replaced paragraph's box."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    sides = ("Left", "Right", "Top", "Bottom")
+
+    for css in ("border-color:red", "padding:3mm"):
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        second = body_paragraphs(text)[1]
+        line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+        line.OuterLineWidth = line.LineWidth = 50
+        for side in sides:
+            second.setPropertyValue(f"{side}Border", line)
+            second.setPropertyValue(f"{side}BorderDistance", 200)
+
+        res = tool.execute(
+            tctx, target="search", old_content="second", position="replace", content=f'<p style="{css}">New</p>'
+        )
+        assert res.get("status") == "ok", (css, res)
+        new_para = body_paragraphs(text)[1]
+        assert new_para.getString() == "New", css
+        for side in sides:
+            width = new_para.getPropertyValue(f"{side}Border").OuterLineWidth
+            distance = new_para.getPropertyValue(f"{side}BorderDistance")
+            assert width > 0, (css, side, width)
+            assert abs(distance - 200) <= 5, (css, side, distance)
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_keeps_old_margin_over_inline_value_uno(ctx: Any, doc: Any) -> None:
+    """With Track Changes on, a first block keeps the old left margin over an inline one, which the import can drop.
+
+    A top or bottom margin is written after the import, so a named one arrives.
+    """
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    body_paragraphs(text)[1].setPropertyValues(("ParaBottomMargin", "ParaLeftMargin"), (500, 500))
+    doc.setPropertyValue("RecordChanges", True)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="replace",
+        content='<p style="margin-left:1cm; margin-bottom:0">New</p>',
+    )
+    assert res.get("status") == "ok", res
+    new_para = next(p for p in body_paragraphs(text) if p.getString() == "New")
+    margin = new_para.getPropertyValue("ParaLeftMargin")
+    assert abs(margin - 500) <= 5, margin
+    assert new_para.getPropertyValue("ParaBottomMargin") == 0

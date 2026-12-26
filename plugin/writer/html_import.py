@@ -38,7 +38,6 @@ import re
 import uuid
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, final
 
-from com.sun.star.style.BreakType import PAGE_BOTH
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
@@ -1422,6 +1421,7 @@ def _drop_leading_block_guard(
     marker: str,
     *,
     keep_list: bool = False,
+    keep_old_break: bool = False,
 ) -> None:
     """Delete the sacrificial leading paragraph added by ``_inject_leading_block_guard``.
 
@@ -1429,13 +1429,17 @@ def _drop_leading_block_guard(
     block's node and paragraph attributes, but ``sw_JoinText``
     (``sw/source/core/doc/docedt.cxx:385-410``) resets ``RES_BREAK`` and ``RES_PAGEDESC`` on
     the kept node and copies the guard's instead. Any direct break or page style the first
-    block imported is therefore saved first and written back afterward so both an existing
-    break on the target paragraph (when the first block asked for none) and a break asked for
-    by the first block survive; differing page breaks on the guard and the first block
-    combine into ``PAGE_BOTH`` (so neither an existing break nor a requested break on the
-    other side is lost). When *keep_list* is True (for example replacing a list item
-    with ``<p>`` under ``keep_layout``), direct list numbering that landed on the guard is
-    restored onto the first block if that block has no numbering of its own.
+    block imported is therefore saved first and written back afterward so a break asked for
+    by the first block survives, and an existing break on the target paragraph stays when the
+    first block asked for none. A paragraph holds only one page break that LibreOffice saves
+    (ODT export drops ``PAGE_BOTH``, ``XMLFmtBreakBeforePropHdl::exportXML`` and
+    ``XMLFmtBreakAfterPropHdl::exportXML`` in ``xmloff/source/style/breakhdl.cxx``), so when
+    the two ask for different page breaks, the content's break is written unless
+    *keep_old_break* is True (a whole-paragraph replace).
+
+    When *keep_list* is True (for example replacing a list item with ``<p>`` under
+    ``keep_layout``), direct list numbering that landed on the guard is restored onto the
+    first block if that block has no numbering of its own.
     """
     first = insert_start_from_anchor(text_obj, start_anchor, cursor)
     guard = text_obj.createTextCursorByRange(first.getStart())
@@ -1467,10 +1471,10 @@ def _drop_leading_block_guard(
         guard.gotoRange(brk.getEnd(), True)
     guard.setString("")
     bt = first_break.get("BreakType")
-    if bt is not None:
+    if keep_old_break and bt is not None:
         old_bt = guard.getPropertyValue("BreakType").value
         if {bt.value, old_bt} <= {"PAGE_BEFORE", "PAGE_AFTER", "PAGE_BOTH"} and bt.value != old_bt:
-            first_break["BreakType"] = PAGE_BOTH
+            del first_break["BreakType"]
     if first_break:
         set_para_props(guard, first_break)
     if guard_num.get("NumberingStyleName"):
@@ -1488,6 +1492,7 @@ def import_at_unstyled_target(
     guard_leading_block: bool = False,
     guard_first_block: bool = False,
     keep_list: bool = False,
+    keep_old_break: bool = False,
 ) -> tuple[str | None, dict[str, Any], Any | None]:
     """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
 
@@ -1497,7 +1502,8 @@ def import_at_unstyled_target(
     the first block's paragraph attributes. *guard_first_block* enables the guard for a non-list
     first block with inline paragraph CSS. *keep_list* means the cursor sits in a list the
     content should stay in: leading lists skip the guard, while a guarded non-list first block
-    takes back the guard's direct list numbering.
+    takes back the guard's direct list numbering. *keep_old_break* keeps the target's page break
+    when the first block asks for a different one.
 
     Returns ``(stamp_source, stamped, imported_end)``: what ``clear_stamped_style_attrs`` still has to
     clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
@@ -1534,6 +1540,7 @@ def import_at_unstyled_target(
             imported_end or cursor,
             guard_marker,
             keep_list=keep_list,
+            keep_old_break=keep_old_break,
         )
     if unstyled is not None:
         _restore_unstyled_target(
@@ -1633,6 +1640,7 @@ def insert_mixed_or_plain_html(
         guard_leading_block=guard_leading_block,
         guard_first_block=guard_first_block,
         keep_list=keep_list,
+        keep_old_break=bool(host_styles),
     )
 
     tables_after = table_count(model) if tables_before is not None else None
