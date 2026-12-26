@@ -279,6 +279,27 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
+def snapshot_page_header_footer_texts(doc: Any) -> dict[tuple[str, str], str]:
+    """Return ``{(page_style_name, region): non_empty_text}`` for enabled non-mirrored headers/footers."""
+    families = doc.getStyleFamilies()
+    if not families.hasByName("PageStyles"):
+        return {}
+    page_styles = families.getByName("PageStyles")
+    snap: dict[tuple[str, str], str] = {}
+    for style_name in page_styles.getElementNames():
+        style = page_styles.getByName(style_name)
+        for region, (is_on_prop, text_prop) in REGION_PROPS.items():
+            if not _region_is_on(style, is_on_prop) or region_mirrors_shared(style, region):
+                continue
+            text_obj = uno_read(lambda s=style, p=text_prop: s.getPropertyValue(p), None)
+            if text_obj is None:
+                continue
+            raw = uno_read(text_obj.getString, "")
+            if isinstance(raw, str) and raw.strip():
+                snap[(str(style_name), region)] = raw.strip()
+    return snap
+
+
 def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) -> str | None:
     """Error text if ``header_is_on=false`` / ``footer_is_on=false`` would wipe content.
 

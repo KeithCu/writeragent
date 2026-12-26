@@ -1598,3 +1598,29 @@ def test_refresh_toc_entry_refuses_insertion_and_format_change_uno(ctx, doc):
         assert find_first(doc, "Heading A").getPropertyValue("CharWeight") == 100.0
     finally:
         toc.IsProtected = True
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_index_create_empty_reports_how_to_fill_uno(ctx, doc):
+    """Empty alphabetical/figures/tables/objects indexes report that they are empty and how to fill them."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.getText().setString("Plain body paragraph.")
+
+    res_alpha = IndexesCreate().execute(tctx, kind="alphabetical", target="end", create_from_outline=True)
+    assert res_alpha["status"] == "ok", res_alpha
+    assert res_alpha.get("empty") is True, res_alpha
+    assert "empty" in res_alpha["message"].lower()
+    assert "index marks" in res_alpha["message"].lower()
+
+    res_fig = IndexesCreate().execute(tctx, kind="illustration", target="beginning", create_from_outline=True)
+    assert res_fig["status"] == "ok", res_fig
+    assert res_fig.get("empty") is True, res_fig
+    assert "captions" in res_fig["message"].lower()
+
+    # After adding an alphabetical mark, a new alphabetical index is populated (not empty).
+    mark_res = IndexesAddMark().execute(tctx, text="Plain", kind="alphabetical", target="search", old_content="Plain")
+    assert mark_res["status"] == "ok", mark_res
+    res_full = IndexesCreate().execute(tctx, kind="alphabetical", target="search", old_content="body", create_from_outline=True)
+    assert res_full["status"] == "ok", res_full
+    assert "empty" not in res_full, res_full

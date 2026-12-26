@@ -1194,3 +1194,15 @@ def test_form_edit_control_text_field_sets_text(text, stored):
     assert res["status"] == "ok", res
     assert model.Text == stored
     assert res["text"] == stored
+
+
+def test_form_create_missing_control_key_names_key_and_allowed_values():
+    from plugin.writer.specialized.forms import CONTROL_TYPE_MAP
+
+    ctx = _mock_form_ctx()
+    res = FormCreate().execute(ctx, fields=[{"name": "agree", "label": "Agree"}])
+    assert res["status"] == "error"
+    assert "Unknown control type ''" not in res["message"]
+    assert "'control'" in res["message"]
+    for allowed in CONTROL_TYPE_MAP:
+        assert allowed in res["message"]

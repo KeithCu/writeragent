@@ -517,3 +517,59 @@ def test_style_update_parent_is_one_undo_step_uno(ctx, doc):
 
     um.redo()
     assert style.getParentStyle() == "Text body"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_undo_warning_and_lost_header_uno(ctx, doc):
+    """style_import leaves no no-op Insert file undo step, warns Undo won't revert, and reports lost headers."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = os.path.join(tmp, "tpl.odt")
+        src = desktop.loadComponentFromURL(
+            "private:factory/swriter", "_blank", 0, (create_property_value("Hidden", True),)
+        )
+        try:
+            src.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1").setPropertyValue("CharColor", 0x112233)
+            src.storeToURL(uno.systemPathToFileUrl(tpl_path), ())
+        finally:
+            TestingFactory.close_doc(src)
+
+        um = doc.getUndoManager()
+        um.enterUndoContext("Prior edit")
+        doc.getText().setString("Body text")
+        um.leaveUndoContext()
+        before_undo = undo_titles(doc)
+
+        res_para = StyleImport().execute(
+            tool_ctx,
+            path=tpl_path,
+            overwrite=True,
+            load_paragraph_styles=True,
+            load_page_styles=False,
+            load_frame_styles=False,
+            load_numbering_styles=False,
+        )
+        assert res_para["status"] == "ok", res_para
+        assert "Undo" in res_para["warning"], res_para
+        assert undo_titles(doc) == before_undo
+
+        std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        std.setPropertyValue("HeaderIsOn", True)
+        std.getPropertyValue("HeaderText").setString("Company Letterhead Header")
+
+        res_page = StyleImport().execute(
+            tool_ctx,
+            path=tpl_path,
+            overwrite=True,
+            load_paragraph_styles=False,
+            load_page_styles=True,
+            load_frame_styles=False,
+            load_numbering_styles=False,
+        )
+        assert res_page["status"] == "ok", res_page
+        assert "Undo" in res_page["warning"], res_page
+        assert "Standard" in res_page["warning"], res_page
+        assert "Company Letterhead Header" in res_page["warning"], res_page
+        assert doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderIsOn") is False

@@ -32,7 +32,7 @@ import uno
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
 from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
@@ -49,7 +49,12 @@ from plugin.framework.errors import (
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.uno_context import create_property_value, get_toolkit
 from plugin.writer.recorded_edit import flag_style_unreviewed
-from .page import copy_page_style, flag_page_style_undo_cleared, get_page_style_properties
+from .page import (
+    copy_page_style,
+    flag_page_style_undo_cleared,
+    get_page_style_properties,
+    snapshot_page_header_footer_texts,
+)
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
 from .style_copy import copy_direct_style_properties
 from .style_values import (
@@ -1013,10 +1018,48 @@ class StyleImport(ToolWriterStyleBase):
             create_property_value("LoadNumberingStyles", load_num),
         )
 
+        undo_before = undo_titles(ctx.doc) if load_page else None
+        hf_before = snapshot_page_header_footer_texts(ctx.doc) if (load_page and overwrite) else {}
+
         # XStyleLoader is implemented by the style families, not the document
         # (sw/source/core/unocore/unostyle.cxx:SwXStyleFamilies::loadStylesFromURL).
-        ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
+        # SwReader::Read (sw/source/filter/basflt/shellio.cxx:146-163) disables undo while
+        # importing styles and wraps the no-op in StartUndo/EndUndo(INSDOKUMENT) ("Insert file")
+        # unless DoesUndo() is already false. Locking undo suppresses that useless step while
+        # keeping prior undo history intact; when load_page is True, SwReader::Read calls
+        # DelAllUndoObj() instead, so we let it run unlocked.
+        if load_page:
+            ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
+        else:
+            with UndoLock(ctx.doc):
+                ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
 
-        result = {"status": "ok", "file_path": file_path, "overwrite": overwrite}
+        warnings: list[str] = []
+        if load_page and bool(undo_before) and undo_titles(ctx.doc) == ():
+            warnings.append(
+                _("Undo does not revert imported styles, and importing page styles cleared earlier undo history.")
+            )
+        else:
+            warnings.append(_("Undo does not revert imported styles."))
+
+        if hf_before:
+            hf_after = snapshot_page_header_footer_texts(ctx.doc)
+            lost: list[str] = []
+            for (style_name, region), old_text in hf_before.items():
+                if hf_after.get((style_name, region), "") != old_text:
+                    compact = " ".join(old_text.split())
+                    preview = compact[:57] + "..." if len(compact) > 60 else compact
+                    lost.append(f'{style_name} ({region}: "{preview}")')
+            if lost:
+                warnings.append(
+                    _("Overwriting page styles removed header/footer content: %s.") % "; ".join(lost)
+                )
+
+        result: dict[str, Any] = {
+            "status": "ok",
+            "file_path": file_path,
+            "overwrite": overwrite,
+            "warning": " ".join(warnings),
+        }
         flag_style_unreviewed(result, ctx.doc)
         return result

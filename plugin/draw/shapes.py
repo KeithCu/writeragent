@@ -31,6 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
+from plugin.doc.text_helpers import iter_elements
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
@@ -38,7 +39,7 @@ from plugin.framework.errors import ToolExecutionError, WriterAgentException, av
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
-from plugin.writer.shape_text_search import shape_text_boxes
+from plugin.writer.shape_text_search import shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
@@ -825,7 +826,56 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
-def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
+def _text_box_graphics(doc: Any, tb_frame: Any) -> list[str]:
+    """Names of Writer graphic objects anchored inside *tb_frame*'s text box."""
+    objs = uno_read(doc.getGraphicObjects, None)
+    if objs is None:
+        return []
+    tb_text = uno_read(lambda: tb_frame.getText(), None)
+    names: list[str] = []
+    for name in uno_read(objs.getElementNames, ()) or ():
+        g = uno_read(lambda n=name: objs.getByName(n), None)
+        if g is None:
+            continue
+        anchor = uno_read(g.getAnchor, None)
+        if anchor is None:
+            continue
+        anchor_text = uno_read(anchor.getText, None)
+        if (tb_text is not None and anchor_text is not None and uno_same(anchor_text, tb_text)) or uno_same(anchor, tb_frame):
+            names.append(str(name))
+    return names
+
+
+def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
+    """Replace text runs inside *tb_frame* without touching Frame/graphic portions or paragraph anchors."""
+    tb_text = tb_frame.getText()
+    text_runs: list[Any] = []
+    for para in iter_elements(tb_text.createEnumeration()):
+        if not uno_read(lambda p=para: bool(p.supportsService("com.sun.star.text.Paragraph")), False):
+            continue
+        for portion in iter_elements(para.createEnumeration()):
+            if uno_read(lambda r=portion: r.getPropertyValue("TextPortionType"), None) == "Text":
+                text_runs.append(portion)
+    if text_runs:
+        # Prefer the first non-empty text run so a caption paragraph keeps its place relative
+        # to picture-only paragraphs, and clear the remaining text runs.
+        target_run = next((r for r in text_runs if (uno_read(r.getString, "") or "").strip()), text_runs[0])
+        target_run.setString(text)
+        for run in text_runs:
+            if run is not target_run:
+                run.setString("")
+    elif text:
+        cur = tb_text.createTextCursor()
+        cur.gotoEnd(False)
+        cur.setString(text)
+
+
+def _apply_shape_properties(
+    shape: Any,
+    kwargs: dict[str, Any],
+    *,
+    preserve_tb_frame: Any = None,
+) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
 
@@ -840,7 +890,10 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
             else:
                 apply_autofit = "font_size" not in kwargs
             _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
-            set_shape_string(shape, text_str)
+            if preserve_tb_frame is not None:
+                _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
+            else:
+                set_shape_string(shape, text_str)
 
         _try(failed_props, "text", _apply_text)
 
@@ -1506,6 +1559,22 @@ def _execute_upsert_shape(
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
 
+        if (
+            (has_pos or has_size or kwargs.get("rotation_angle") is not None)
+            and shape.getShapeType() == "FrameShape"
+            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
+        ):
+            # SwXFrame::getPosition throws "position cannot be determined with this method"
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); Writer text frames are resized
+            # and positioned through frame_set_properties rather than draw-shape geometry.
+            frame_label = old_name or str(shape_idx)
+            return make_tool_error(
+                f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
+                "Use frame_set_properties (textframes toolset) instead.",
+                code="TEXT_FRAME_OBJECT",
+                frame_name=old_name or None,
+            )
+
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
         turned = shape_geometry(shape) if cur_pos is not None else None
         if turned is not None and "rotation_angle" not in turned:
@@ -1555,7 +1624,23 @@ def _execute_upsert_shape(
         elif has_pos:
             shape.setPosition(Point(box_x, box_y))
 
-        failed_props = _apply_shape_properties(shape, kwargs)
+        writer = is_writer(ctx.doc)
+        tb_frame = (
+            text_box_frame(shape)
+            if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
+            else None
+        )
+        tb_graphics_before = _text_box_graphics(ctx.doc, tb_frame) if tb_frame is not None else []
+        failed_props = _apply_shape_properties(
+            shape,
+            kwargs,
+            preserve_tb_frame=tb_frame if tb_graphics_before else None,
+        )
+        removed_tb_graphics = (
+            [n for n in tb_graphics_before if n not in set(_text_box_graphics(ctx.doc, tb_frame))]
+            if tb_frame is not None and tb_graphics_before
+            else []
+        )
         # Keep old_name in taken_names: another shape on a Word-origin page may
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
@@ -1575,7 +1660,6 @@ def _execute_upsert_shape(
             new_slot = _apply_z(shape, kwargs["z"])
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
-        writer = is_writer(ctx.doc)
         if writer and (has_pos or has_size or "points" in kwargs or kwargs.get("rotation_angle") is not None):
             _resync_writer_connectors_for(ctx.doc, page, [shape])
 
@@ -1585,6 +1669,10 @@ def _execute_upsert_shape(
             result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+        if removed_tb_graphics:
+            result["warnings"] = result.get("warnings", []) + [
+                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_graphics)
+            ]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 

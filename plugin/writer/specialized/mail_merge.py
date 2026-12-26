@@ -31,7 +31,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterMailMergeBase, enum_param, target_params
 from ..target_resolver import insert_at_target
 from plugin.doc.text_helpers import iter_elements
-from plugin.framework.errors import reraise_if_disposed
+from plugin.framework.errors import make_tool_error, reraise_if_disposed
 from plugin.framework.uno_context import get_service_manager, resolve_uno_context
 from plugin.framework.url_utils import normalize_file_url, path_to_file_url
 
@@ -279,6 +279,72 @@ class RegisterDataSource(ToolWriterMailMergeBase):
         }
 
 
+def _verify_merge_column(
+    ctx: Any,
+    data_source_name: str,
+    table_name: str,
+    column_name: str,
+    command_type: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Check *column_name* against a registered source's table/query when readable.
+
+    Returns ``(error_payload, warning_text)``: an error listing available columns (or tables)
+    when the source is readable and does not contain the target, or a warning when the
+    source is unregistered or unreadable so the caller can still insert the field.
+    """
+    if not data_source_name or not table_name or command_type not in ("table", "query"):
+        return None, None
+
+    try:
+        db_ctx = _create_global_service(ctx, "com.sun.star.sdb.DatabaseContext")
+        if not db_ctx.hasByName(data_source_name):
+            return None, (
+                f"Data source '{data_source_name}' is not registered; "
+                f"inserted field without verifying column '{column_name}'."
+            )
+        ds = db_ctx.getByName(data_source_name)
+        conn = ds.getConnection("", "")
+        try:
+            container = conn.getTables() if command_type == "table" else conn.getQueries()
+            if not container.hasByName(table_name):
+                available_tables = list(container.getElementNames())
+                kind_label = "Table" if command_type == "table" else "Query"
+                return (
+                    make_tool_error(
+                        f"{kind_label} '{table_name}' was not found in data source '{data_source_name}'. "
+                        f"Available: {', '.join(available_tables) or '(none)'}.",
+                        code="UNKNOWN_TABLE",
+                        available_tables=available_tables,
+                    ),
+                    None,
+                )
+            columns = list(container.getByName(table_name).getColumns().getElementNames())
+        finally:
+            try:
+                conn.close()
+            except Exception as close_exc:
+                reraise_if_disposed(close_exc)
+                log.debug("mail merge: closing data-source connection failed", exc_info=True)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return None, (
+            f"Could not read data source '{data_source_name}' ({exc}); "
+            f"inserted field without verifying column '{column_name}'."
+        )
+
+    if column_name not in columns:
+        return (
+            make_tool_error(
+                f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
+                f"Available columns: {', '.join(columns) or '(none)'}.",
+                code="UNKNOWN_COLUMN",
+                available_columns=columns,
+            ),
+            None,
+        )
+    return None, None
+
+
 class InsertField(ToolWriterMailMergeBase):
     """Insert a database mail merge field at the specified document location."""
 
@@ -325,6 +391,12 @@ class InsertField(ToolWriterMailMergeBase):
         if not column_name:
             return self._tool_error("column_name is required.")
 
+        col_err, col_warning = _verify_merge_column(
+            ctx, data_source_name, table_name, column_name, command_type_str
+        )
+        if col_err is not None:
+            return col_err
+
         doc = ctx.doc
 
         cmd_type_val = _COMMAND_TYPES[command_type_str]
@@ -346,6 +418,13 @@ class InsertField(ToolWriterMailMergeBase):
 
         field = doc.createInstance("com.sun.star.text.textfield.Database")
         field.attachTextFieldMaster(master)
+        # SwXTextField::attach (sw/source/core/unocore/unofield.cxx:1737) calls
+        # SwDBField::InitContent(sPar1); leaving sPar1 empty renders the field invisible
+        # until a merge runs, whereas LibreOffice's dialog sets "<Column>". Both Content
+        # and CurrentPresentation map to FIELD_PROP_PAR1 (unomap.cxx:1117-1118).
+        placeholder = f"<{column_name}>"
+        field.setPropertyValue("Content", placeholder)
+        field.setPropertyValue("CurrentPresentation", placeholder)
 
         def insert(cursor: Any) -> None:
             insert_recorded_content(doc, cursor.getText(), cursor, field)
@@ -369,6 +448,8 @@ class InsertField(ToolWriterMailMergeBase):
                 "command_type": command_type_str,
             },
         }
+        if col_warning:
+            result["warning"] = col_warning
         if recorded:
             flag_tracked(result)
         return result

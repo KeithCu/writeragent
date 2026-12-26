@@ -41,7 +41,7 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
-from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
+from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -3710,3 +3710,56 @@ def test_writer_batch_sync_error_preserves_item_failure_details_uno(ctx, doc):
     assert res["status"] == "error", res
     assert res["details"]["item"] == 1, res
     assert res["details"]["applied_edits"] == ["B"], res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_pictures_uno(ctx, doc):
+    """Editing text on a Writer text box keeps pictures anchored inside the box."""
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(6000, 4000))
+    shape.Name = "CaptionBox"
+    doc.getDrawPage().add(shape)
+    shape.setPropertyValue("TextBox", True)
+    tb_text = shape.getPropertyValue("TextBoxContent").getText()
+    tb_text.setString("Old caption")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        img_path = os.path.join(tmp, "dot.png")
+        with open(img_path, "wb") as f:
+            f.write(png_bytes(4, 4, (20, 80, 200)))
+        img_url = uno.systemPathToFileUrl(img_path)
+        cur = tb_text.createTextCursor()
+        cur.gotoStart(False)
+        for pic_name, anchor in (("PicInline", AS_CHARACTER), ("PicPara", AT_PARAGRAPH)):
+            pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+            pic.setName(pic_name)
+            pic.setPropertyValue("GraphicURL", img_url)
+            pic.setPropertyValue("AnchorType", anchor)
+            pic.setPropertyValue("Width", 500)
+            pic.setPropertyValue("Height", 500)
+            tb_text.insertTextContent(cur, pic, False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="CaptionBox", text="New words")
+    assert res["status"] == "ok", res
+    assert shape.getString() == "New words"
+    objs = doc.getGraphicObjects()
+    assert objs.hasByName("PicInline")
+    assert objs.hasByName("PicPara")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ctx, doc):
+    """shape_upsert on a Writer TextFrame returns an error pointing to frame_set_properties."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("Frame1")
+    frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 3000, 2000))
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="Frame1", width=5000)
+    assert res["status"] == "error", res
+    assert res["code"] == "TEXT_FRAME_OBJECT"
+    assert "frame_set_properties" in res["message"]

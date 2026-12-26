@@ -88,6 +88,35 @@ _INDEX_SERVICE_TO_KIND = {
 }
 _INDEX_KIND_TO_SERVICE = {kind: service for service, kind in _INDEX_SERVICE_TO_KIND.items()}
 
+_EMPTY_INDEX_HINTS: dict[str, str] = {
+    "toc": "headings (outline styles such as Heading 1-10)",
+    "alphabetical": "alphabetical index marks (index_add_mark with kind='alphabetical')",
+    "user": "user index marks (index_add_mark with kind='user')",
+    "illustration": "figure/illustration captions (Illustration category)",
+    "table": "table captions (Table category)",
+    "object": "captions on embedded/OLE objects (or OLE objects)",
+    "bibliography": "bibliography cites (index_add_mark with kind='bibliography')",
+}
+
+
+def _index_has_no_entries(index: Any) -> bool:
+    """True when an inserted document index holds at most its title and no entries."""
+    anchor = uno_read(index.getAnchor, None)
+    if anchor is None:
+        return False
+    full = uno_read(anchor.getString, None)
+    if not isinstance(full, str):
+        return False
+    hdr = uno_read(lambda: index.getPropertyValue("HeaderSection"), None)
+    hdr_text = ""
+    if hdr is not None:
+        hdr_anchor = uno_read(hdr.getAnchor, None)
+        raw_hdr = uno_read(hdr_anchor.getString, None) if hdr_anchor is not None else None
+        if isinstance(raw_hdr, str):
+            hdr_text = raw_hdr
+    body = full[len(hdr_text):] if hdr_text and full.startswith(hdr_text) else full
+    return not body.strip()
+
 # Fallback only. SwXDocumentIndex is shared by alphabetical *and* bibliography.
 _INDEX_IMPL_TO_KIND = {
     "SwXContentIndex": "toc",
@@ -1419,11 +1448,23 @@ class IndexesCreate(ToolWriterIndexBase):
         if error is not None:
             return error
 
+        empty = _index_has_no_entries(index)
+        if empty:
+            how_to_fill = _EMPTY_INDEX_HINTS[index_kind]
+            message = (
+                f"Created '{index_kind}' index, but it is currently empty (only the title was inserted). "
+                f"Add {how_to_fill} and run index_update_all to populate it."
+            )
+        else:
+            message = f"Created '{index_kind}' index successfully"
+
         res: dict[str, Any] = {
             "status": "ok",
-            "message": f"Created '{index_kind}' index successfully",
+            "message": message,
             "title": title,
         }
+        if empty:
+            res["empty"] = True
         if replaced_pending:
             warning = _(
                 "The index itself is not a tracked change: rejecting changes does not remove it. "
