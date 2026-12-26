@@ -75,23 +75,29 @@ def _paragraphs_in_blocks(blocks: Sequence[dict[str, Any]]) -> list[dict[str, An
 
 
 def _story_paragraphs(view: WriterSnap, body_blocks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Paragraphs of *body_blocks*, then of every note, header, and footer."""
+    """Paragraphs of *body_blocks*, then of every note, header, footer, and text frame."""
     out = _paragraphs_in_blocks(body_blocks)
     for _kind, _lbl, els in view["parts"]["notes"]:
         out.extend(_paragraphs_in_blocks(els))
+    frames = list(view["parts"]["frames"])
     for region_part in ("header", "footer"):
         for els in view["parts"][region_part]["regions"].values():
             out.extend(_paragraphs_in_blocks(els))
+        # A frame anchored in a header or footer is stored with that region's objects.
+        for objs in view["parts"][region_part]["objects"].values():
+            frames.extend(obj for kind, obj in objs if kind == "frame")
+    for _anchor, _props, els in frames:
+        out.extend(_paragraphs_in_blocks(els))
     return out
 
 
 def _paragraphs_outside_body_text(view: WriterSnap) -> list[dict[str, Any]]:
-    """Paragraphs in body table cells, notes, headers, and footers (every one but top-level body paragraphs)."""
+    """Paragraphs in body table cells, notes, headers, footers, and frames (all but top-level body paragraphs)."""
     return _story_paragraphs(view, [block for block in view["body"] if "cells" in block])
 
 
 def all_searchable_texts(view: WriterSnap) -> list[str]:
-    """Collect every searchable paragraph text across body, nested tables, notes, headers, and footers."""
+    """Collect every searchable paragraph text across body, nested tables, notes, headers, footers, and frames."""
     return [para["text"] for para in _story_paragraphs(view, view["body"])]
 
 
@@ -576,7 +582,7 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
     protected = [*_comment_anchors(view), *_bookmark_texts(view)]
     non_body_texts = [para["text"] for para in _paragraphs_outside_body_text(view)]
 
-    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers.
+    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers/frames.
     word_blocks: dict[str, set[int]] = {}
     disqualified: set[str] = set()
     for idx, block in enumerate(view["body"]):

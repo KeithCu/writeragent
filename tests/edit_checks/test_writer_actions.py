@@ -119,7 +119,7 @@ def test_actions_registry_names_and_areas_are_unique() -> None:
 def test_targetless_actions_return_none() -> None:
     empty_doc = _snap(
         [],
-        footer={"on": {"Standard": False}, "regions": {}},
+        footer={"on": {"Standard": False}, "regions": {}, "objects": {}},
     )
     rng = random.Random(0)
     for name in (
@@ -732,9 +732,17 @@ def test_themed_style_update_compares_runs_and_other_styles() -> None:
     assert not call.landed(doc, renumbered)
 
 
-def test_themed_style_update_skips_styles_used_in_table_cells() -> None:
-    cell = ("A1", [_para("Cell heading", style="Heading 1")])
-    doc = _themed_heading_doc(_table("Table1", 1, 1, [cell]))
+@pytest.mark.parametrize("place", ["table_cell", "text_frame", "header_frame"])
+def test_themed_style_update_skips_styles_used_outside_body_paragraphs(place: str) -> None:
+    styled = _para("Elsewhere heading", style="Heading 1")
+    frame = ("AT_PARAGRAPH", {}, [styled])
+    doc = _themed_heading_doc()
+    if place == "table_cell":
+        doc = _themed_heading_doc(_table("Table1", 1, 1, [("A1", [styled])]))
+    elif place == "text_frame":
+        doc["parts"]["frames"] = [frame]
+    else:
+        doc["parts"]["header"]["objects"] = {"Standard/HeaderText": (("frame", frame),)}
     assert ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0)) is None
 
 
@@ -761,6 +769,13 @@ def test_replace_all_matches_counts_only_clean_repeated_body_words() -> None:
         ]
     )
     assert ACTIONS_BY_NAME["replace all matches"].make(with_table, random.Random(0)) is None
+
+    # So is a word that also appears in a text frame.
+    with_frame = _snap(
+        [_para("First widget alpha."), _para("Second widget bravo.")],
+        frames=[("AT_PARAGRAPH", {}, [_para("widget label")])],
+    )
+    assert ACTIONS_BY_NAME["replace all matches"].make(with_frame, random.Random(0)) is None
 
 
 def test_delete_paragraph_allows_formatted_prev_and_skips_lists() -> None:

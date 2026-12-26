@@ -476,22 +476,34 @@ def test_two_paragraphs_landed_checks_order(action: str) -> None:
     assert not around(second, first)
 
 
-@pytest.mark.parametrize("content", ["bullet_list", "numbered_list"])
-def test_list_landed_checks_kind_order_and_level(content: str) -> None:
+@pytest.mark.parametrize(
+    ("content", "labels", "wrong_labels", "levels", "wrong_levels"),
+    [
+        ("bullet_list", ("", ""), ("1.", "2."), (0, 0), (0, 1)),
+        ("numbered_list", ("1.", "2."), ("", ""), (0, 0), (0, 1)),
+        ("nested_list", ("1.", "a."), ("", ""), (0, 1), (0, 0)),
+    ],
+)
+def test_list_landed_checks_kind_order_and_level(
+    content: str,
+    labels: tuple[str, str],
+    wrong_labels: tuple[str, str],
+    levels: tuple[int, int],
+    wrong_levels: tuple[int, int],
+) -> None:
     call, tag = _body_call(content, "after")
     target = _para(target_text_for("body"))
 
-    def items(labels: tuple[str, str], levels: tuple[int, int] = (0, 0)) -> list[dict[str, Any]]:
+    def items(item_labels: tuple[str, str], item_levels: tuple[int, int]) -> list[dict[str, Any]]:
         return [
             _para(f"{name}{tag}", numbering="List 1", level=level, list_label=label)
-            for name, level, label in zip(("ItemOne", "ItemTwo"), levels, labels)
+            for name, level, label in zip(("ItemOne", "ItemTwo"), item_levels, item_labels)
         ]
 
-    right, wrong = (("", ""), ("1.", "2.")) if content == "bullet_list" else (("1.", "2."), ("", ""))
-    assert _landed(call, target, *items(right))
-    assert not _landed(call, target, *items(wrong))
-    assert not _landed(call, target, *reversed(items(right)))
-    assert not _landed(call, target, *items(right, (0, 1)))
+    assert _landed(call, target, *items(labels, levels))
+    assert not _landed(call, target, *items(wrong_labels, levels))
+    assert not _landed(call, target, *reversed(items(labels, levels)))
+    assert not _landed(call, target, *items(labels, wrong_levels))
 
 
 def test_table_landed_checks_cell_order() -> None:

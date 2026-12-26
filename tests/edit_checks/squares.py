@@ -1002,7 +1002,8 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 hit2 = [p for p in paras if i2 in p["text"] and (p.get("NumberingStyleName") or p.get("ListLabelString"))]
                 if not (hit1 and hit2):
                     return False
-                # A numbered item's label holds a digit or letter; LibreOffice reports an empty label for these bullets.
+                # A numbered item's label holds a digit or letter; a bullet label holds neither
+                # (LibreOffice reports an empty one for these bullets).
                 numbered = content != "bullet_list"
                 for hit in (hit1[0], hit2[0]):
                     if any(ch.isalnum() for ch in hit.get("ListLabelString", "")) != numbered:
