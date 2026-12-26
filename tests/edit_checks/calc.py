@@ -2009,19 +2009,27 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         # XMLComplexColorExport::doExport (xmloff/source/text/XMLComplexColorExport.cxx:38-40)
         # omits <loext:char-complex-color> when ThemeColorType::Unknown, so .ods reload re-inherits
         # the Default cell style's CharColorTheme even when an explicit RGB CharColor saved cleanly.
+        def _normalize_ods_char_theme(ol1: dict[str, Any], sl1: dict[str, Any]) -> None:
+            if (
+                ol1.get("CharColorTheme") == -1
+                and sl1.get("CharColorTheme") == THEME_DARK1
+                and sl1.get("CharColor") == ol1.get("CharColor")
+            ):
+                sl1["CharColorTheme"] = -1
+
         for s_name, s1 in open_1.get("by_sheet", {}).items():
-            saved_cells = saved_1.get("by_sheet", {}).get(s_name, {}).get("cells", {})
+            saved_sheet = saved_1.get("by_sheet", {}).get(s_name, {})
+            saved_cells = saved_sheet.get("cells", {})
             for addr, c1 in s1.get("cells", {}).items():
                 sc1 = saved_cells.get(addr)
-                if sc1 is None:
-                    continue
-                ol1, sl1 = c1.get("look", {}), sc1.get("look", {})
-                if (
-                    ol1.get("CharColorTheme") == -1
-                    and sl1.get("CharColorTheme") == THEME_DARK1
-                    and sl1.get("CharColor") == ol1.get("CharColor")
-                ):
-                    sl1["CharColorTheme"] = -1
+                if sc1 is not None:
+                    _normalize_ods_char_theme(c1.get("look", {}), sc1.get("look", {}))
+            saved_cond = saved_sheet.get("conditional", {})
+            for addr, open_rules in s1.get("conditional", {}).items():
+                saved_rules = saved_cond.get(addr, [])
+                for orule, srule in zip(open_rules, saved_rules):
+                    if "style_look" in orule and "style_look" in srule:
+                        _normalize_ods_char_theme(orule["style_look"], srule["style_look"])
     _save_walk(open_0, open_1, saved_0, saved_1, "", diffs)
     for prob in new_file_problems(initial_saved.get("file_problems", ()), final_saved.get("file_problems", ())):
         diffs.append(f"saved_file: {prob}")

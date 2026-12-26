@@ -90,16 +90,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
     ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
-    ("set_size_color", "landed"): ("edit did not land for args=",),
-    ("set_style_multi", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "save"): ("[.xlsx] by_sheet.Sales.cells.B1.look.CharColor:",),
-    ("set_themed_fill_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_fill_color", "save"): ("[.xlsx] by_sheet.Sales.cells.C1.look.CellBackColor:",),
-    ("set_themed_range_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_range_color", "save"): tuple(
-        f"[.xlsx] by_sheet.Sales.cells.{addr}.look.CharColor:" for addr in ("C3", "D3", "C4", "D4")
-    ),
     ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
     ("cf_remove_all", "undo"): ("undo list is empty after edit",),
