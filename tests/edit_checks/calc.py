@@ -2017,8 +2017,10 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         # XMLComplexColorExport::doExport (xmloff/source/text/XMLComplexColorExport.cxx:38-40)
         # omits <loext:char-complex-color> when ThemeColorType::Unknown, so .ods reload re-inherits
         # the Default cell style's CharColorTheme even when an explicit RGB CharColor saved cleanly.
+        # Applies to both cell looks and conditional-format style looks.
         for s_name, s1 in open_1.get("by_sheet", {}).items():
-            saved_cells = saved_1.get("by_sheet", {}).get(s_name, {}).get("cells", {})
+            saved_sheet = saved_1.get("by_sheet", {}).get(s_name, {})
+            saved_cells = saved_sheet.get("cells", {})
             for addr, c1 in s1.get("cells", {}).items():
                 sc1 = saved_cells.get(addr)
                 if sc1 is None:
@@ -2030,6 +2032,27 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
                     and sl1.get("CharColor") == ol1.get("CharColor")
                 ):
                     sl1["CharColorTheme"] = -1
+            saved_cf = saved_sheet.get("conditional", {})
+            for addr, o_rules in s1.get("conditional", {}).items():
+                s_rules = saved_cf.get(addr)
+                if not isinstance(s_rules, list) or len(s_rules) != len(o_rules):
+                    continue
+                updated_rules: list[dict[str, Any]] | None = None
+                for idx, (o_rule, s_rule) in enumerate(zip(o_rules, s_rules)):
+                    ol1 = o_rule.get("style_look")
+                    sl1 = s_rule.get("style_look")
+                    if (
+                        isinstance(ol1, dict)
+                        and isinstance(sl1, dict)
+                        and ol1.get("CharColorTheme") == -1
+                        and sl1.get("CharColorTheme") == THEME_DARK1
+                        and sl1.get("CharColor") == ol1.get("CharColor")
+                    ):
+                        if updated_rules is None:
+                            updated_rules = list(s_rules)
+                        updated_rules[idx] = {**s_rule, "style_look": {**sl1, "CharColorTheme": -1}}
+                if updated_rules is not None:
+                    saved_cf[addr] = updated_rules
     _save_walk(open_0, open_1, saved_0, saved_1, "", diffs)
     for prob in new_file_problems(initial_saved.get("file_problems", ()), final_saved.get("file_problems", ())):
         diffs.append(f"saved_file: {prob}")
