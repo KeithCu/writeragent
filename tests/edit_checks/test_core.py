@@ -638,3 +638,26 @@ def test_check_edits_keeps_the_other_calls_when_one_edit_is_taken_out() -> None:
     assert drawn == [full[0], full[2], full[3]]
     # The same action draws differently the second time it comes up.
     assert full[0] != full[3]
+
+
+def test_check_edits_takes_no_saved_base_for_an_expected_refusal() -> None:
+    saves: list[None] = []
+    fake = _make_fake_app()
+
+    def save_snapshots(ctx: Any, doc: Any) -> dict[str, list[str]]:
+        saves.append(None)
+        return fake.save_snapshots(ctx, doc)
+
+    app = replace(fake, save_snapshots=save_snapshots)
+    refused = Action(
+        name="bad_call",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
+    )
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "NOT_FOUND", "message": "missing"},
+    ):
+        assert check_edits(None, _FakeDoc(["a"]), app, [refused]) == []
+    assert saves == []

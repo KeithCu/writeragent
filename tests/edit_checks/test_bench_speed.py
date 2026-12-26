@@ -82,8 +82,6 @@ def test_format_report_marks_unmeasured_edit_as_na() -> None:
             "styles_only_s": 0.1,
             "body_rest_s": snap - 0.1,
             "phys_styles_s": 0.05,
-            "fast_snap_s": snap / 2.0,
-            "fast_phys_snap_s": snap / 2.5,
             "parity_ok": True,
             "snap_digest": "abcd",
             "fodt": {"export_s": 0.04, "parse_s": 0.01, "total_s": 0.05},

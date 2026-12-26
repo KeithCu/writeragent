@@ -13,13 +13,9 @@ and save/reopen timings of each speed-up idea on small (``basic_document``), med
 2. Inside LibreOffice (exact same code via ``com.sun.star.loader.Python`` ``XJob`` + ``AsyncCallback``).
 3. From the file (``storeToURL`` as ``.fodt`` + ``xml.etree.ElementTree`` parse/canonicalize).
 4. Styles filtering (``IsPhysical``-only styles vs all built-in styles).
-5. Fewer UNO calls (batched/deduplicated ``fast_writer_snapshot`` with verified parity).
 
 This file is loaded twice when running the in-process trial: by the external driver and as a
 Python UNO component inside ``soffice`` (matching ``tests/writer/redlined_contract_bench.py``).
-``fast_writer_snapshot`` is a temporary measurement prototype and should be deleted once Job 2
-in ``docs/tests/edit-check-speed.md`` brings ``writer_snapshot`` down to its time.
-
 Run standalone (using ``LO_PYTHON`` or ``.venv/bin/python`` when ``uno`` is available)::
 
     .venv/bin/python -m tests.edit_checks.bench_speed
@@ -407,8 +403,8 @@ def measure_fodt_snapshot(doc: Any) -> dict[str, float | int | str]:
             os.unlink(path)
 
 
-def _physical_styles_snapshot(fams: Any) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Snapshot only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``) and return ``(styles, page_style_objs)``."""
+def _physical_styles_snapshot(fams: Any) -> dict[str, dict[str, Any]]:
+    """Snapshot only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``)."""
     from tests.writer.roundtrip import (  # in-function: pythonloader activates before checkout purge
         _CHAR_STYLE_PROPS,
         _FRAME_STYLE_PROPS,
@@ -442,10 +438,8 @@ def _physical_styles_snapshot(fams: Any) -> tuple[dict[str, dict[str, Any]], dic
 
     page_fam = fams.getByName("PageStyles")
     page_out: dict[str, Any] = {}
-    page_style_objs: dict[str, Any] = {}
     for name in sorted(page_fam.getElementNames()):
         st = page_fam.getByName(name)
-        page_style_objs[name] = st
         page_out[name] = _page_style_snapshot(st) if st.getPropertyValue("IsPhysical") else None
     out["PageStyles"] = page_out
 
@@ -464,530 +458,19 @@ def _physical_styles_snapshot(fams: Any) -> tuple[dict[str, dict[str, Any]], dic
                 levels.append({p: _plain(raw[p]) for p in _NUM_LEVEL_PROPS if p in raw})
         num_out[name] = tuple(levels)
     out["NumberingStyles"] = num_out
-    return out, page_style_objs
+    return out
 
 
 def measure_physical_styles(doc: Any) -> dict[str, Any]:
     """Time reading only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``) before full materialization."""
     t0 = time.perf_counter()
-    styles, _page_objs = _physical_styles_snapshot(doc.getStyleFamilies())
+    styles = _physical_styles_snapshot(doc.getStyleFamilies())
     elapsed = time.perf_counter() - t0
     counts = {
         fam_name: (sum(1 for v in fam_map.values() if v is not None), len(fam_map))
         for fam_name, fam_map in styles.items()
     }
     return {"physical_styles_s": round(elapsed, 4), "counts": counts}
-
-
-def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dict[str, Any]:
-    """Batched and deduplicated ``writer_snapshot`` prototype for Idea 5 (lossless parity when ``physical_styles_only=False``)."""
-    from plugin.framework.uno_context import enum_has_more, uno_same  # in-function: pythonloader activates before checkout purge
-    from tests.edit_checks.writer import (  # in-function: pythonloader activates before checkout purge
-        EMPTY_ANCHORS,
-        AnchorBlocks,
-        DocObjectSplit,
-        _FOOTER_TEXT_PROPS,
-        _HEADER_TEXT_PROPS,
-        _collect_table_names,
-        _prop_or_none,
-        dedup_hf_shapes,
-        normalise_raw_snapshot,
-    )
-    from tests.writer.doc_builders import body_elements  # in-function: pythonloader activates before checkout purge
-    from tests.writer.roundtrip import (  # in-function: pythonloader activates before checkout purge
-        _CELL_BORDERS,
-        _CHAR,
-        _CHART_CLSID,
-        _EMBEDDED_PROPS,
-        _FRAME_PROPS,
-        _GRAPHIC_PROPS,
-        _PARA_BATCH,
-        _PARA_PLAIN,
-        _PARA_STATEFUL,
-        _ROW_PROPS,
-        _RUBY_PROPS,
-        _SECTION_PROPS,
-        _SHAPE_PROPS,
-        _TABLE,
-        _TABLE_PROPS,
-        _batch_tolerant,
-        _border_line,
-        _chart_snapshot,
-        _contents,
-        _document_properties,
-        _field_key_props,
-        _field_services,
-        _get,
-        _graphic_identity,
-        _norm_orient_positions,
-        _note_settings,
-        _page_style_snapshot,
-        _plain,
-        _styles_snapshot,
-        _table_border,
-        _text_columns,
-        comment_fields_by_name,
-        comment_tuple,
-        is_range_anchor,
-        rank_shape_zorders,
-        visible,
-    )
-
-    _PARA_WITH_SECTION = _PARA_BATCH + ("TextSection",)
-    _VIS_CELL_PROPS = ("BackColor", "VertOrient")
-    _PLAIN_COUNT = len(_PARA_PLAIN)
-    _STATEFUL_END = _PLAIN_COUNT + len(_PARA_STATEFUL)
-
-    frame_coll = doc.getTextFrames()
-    gfx_coll = doc.getGraphicObjects()
-    emb_coll = doc.getEmbeddedObjects()
-    draw_page = doc.getDrawPage()
-
-    lists: dict[str, int] = {}
-    fams = doc.getStyleFamilies()
-    named_lists = frozenset(fams.getByName("NumberingStyles").getElementNames())
-
-    def _fast_para(para: Any) -> dict[str, Any]:
-        runs: list[tuple[Any, ...]] = []
-        open_ruby: list[Any] | None = None
-        portions = para.createEnumeration()
-        while enum_has_more(portions):
-            portion = portions.nextElement()
-            kind = portion.getPropertyValue("TextPortionType")
-            if kind == "SoftPageBreak":
-                continue
-            if kind == "Ruby":
-                if open_ruby is None:
-                    vals = [v for v, _d in _batch_tolerant(portion, _RUBY_PROPS)]
-                    open_ruby = ["Ruby", *vals, ""]
-                else:
-                    runs.append(tuple(open_ruby))
-                    open_ruby = None
-            elif kind == "Frame":
-                runs.extend(("object", *obj) for obj in _contents(portion))
-            elif kind == "Footnote":
-                note = portion.getPropertyValue("Footnote")
-                runs.append(("Footnote", note.getAnchor().getString(), note.getText().getString()))
-            elif kind == "TextField":
-                field = portion.getPropertyValue("TextField")
-                runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
-            elif kind == "Annotation":
-                field = portion.getPropertyValue("TextField")
-                runs.append(
-                    (
-                        "Annotation",
-                        _get(field, "Author"),
-                        _get(field, "Content"),
-                        bool(_get(field, "ParentName")),
-                        bool(_get(field, "Resolved")),
-                    )
-                )
-            elif kind != "Text":
-                runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
-            else:
-                # Single getString() call instead of calling twice per text run.
-                text = portion.getString()
-                if text:
-                    if open_ruby is not None:
-                        open_ruby[-1] += text
-                    look = tuple(_plain(v) for v in portion.getPropertyValues(_CHAR))
-                    if runs and runs[-1][:2] == ("text", look):
-                        runs[-1] = ("text", look, runs[-1][2] + text)
-                    else:
-                        runs.append(("text", look, text))
-
-        pvals = para.getPropertyValues(_PARA_WITH_SECTION)
-        out: dict[str, Any] = {"text": para.getString()}
-        for name, raw_val in zip(_PARA_PLAIN, pvals[:_PLAIN_COUNT]):
-            val = _plain(raw_val)
-            if name == "NumberingStyleName" and val and val != "Outline" and val not in named_lists:
-                val = "<auto>"
-            out[name] = val
-        for name, raw_val in zip(_PARA_STATEFUL, pvals[_PLAIN_COUNT:_STATEFUL_END]):
-            out[name] = _plain(raw_val)
-
-        list_id = _plain(pvals[_STATEFUL_END])
-        sec_raw = pvals[_STATEFUL_END + 1]
-        out["section"] = sec_raw.getName() if sec_raw is not None else None
-        out["list"] = lists.setdefault(list_id, len(lists)) if list_id else None
-        out["runs"] = runs
-        out["anchored"] = _contents(para)
-        return out
-
-    def _fast_table(table: Any) -> dict[str, Any]:
-        cell_names = tuple(table.getCellNames())
-        cells: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
-        for name in cell_names:
-            cell = table.getCellByName(name)
-            # writer_snapshot reads BackColor, VertOrient, borders, and the cell type;
-            # skip cell.getString(), getFormula(), getValue(), and NumberFormat.
-            cprops: dict[str, Any] = {p: _get(cell, p) for p in _VIS_CELL_PROPS}
-            cprops["ctype"] = cell.getType().value
-            for bname in _CELL_BORDERS:
-                bval = cell.getPropertyValue(bname)
-                cprops[bname] = _border_line(bval) if bval is not None else None
-            cells.append((name, "", cprops, _fast_elements(cell)))
-        seps_raw = table.getPropertyValue("TableColumnSeparators") or ()
-        rows = table.getRows()
-        row_count = rows.getCount()
-        row_props: list[dict[str, Any]] = []
-        for i in range(row_count):
-            row = rows.getByIndex(i)
-            row_props.append({p: _get(row, p) for p in _ROW_PROPS})
-        return {
-            "table": table.getName(),
-            "rows": row_count,
-            "cols": table.getColumns().getCount(),
-            "cell_names": cell_names,
-            **{p: _get(table, p) for p in _TABLE_PROPS},
-            "row_props": row_props,
-            "TableColumnSeparators": tuple((s.Position, s.IsVisible) for s in seps_raw),
-            "TableBorder2": _table_border(table),
-            "cells": cells,
-        }
-
-    def _fast_elements(text_obj: Any, *, keep_handles: list[Any] | None = None) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for item in body_elements(text_obj):
-            if keep_handles is not None:
-                keep_handles.append(item)
-            if item.supportsService(_TABLE):
-                out.append(_fast_table(item))
-            else:
-                out.append(_fast_para(item))
-        return out
-
-    def _fast_shape_entry(shp: Any, shp_type: str) -> dict[str, Any]:
-        shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
-        if shp_type == "FrameShape":
-            return {
-                "type": shp_type,
-                "AnchorType": _get(shp, "AnchorType"),
-                "text": shp_text,
-                "ZOrder": _get(shp, "ZOrder"),
-            }
-        size = shp.getSize()
-        # One getProperties() call instead of 32 hasPropertyByName() round trips.
-        known = {prop.Name for prop in shp.getPropertySetInfo().getProperties()}
-        present = tuple(p for p in _SHAPE_PROPS if p in known)
-        sprops: dict[str, Any] = {p: None for p in _SHAPE_PROPS}
-        if present:
-            for p, v in zip(present, shp.getPropertyValues(present)):
-                sprops[p] = _plain(v)
-        return {
-            "type": shp_type,
-            "text": shp_text,
-            "size": (size.Width, size.Height),
-            "position": _plain(shp.getPosition()),
-            **sprops,
-        }
-
-    body_handles: list[Any] = []
-    body = _fast_elements(doc.getText(), keep_handles=body_handles)
-
-    notes: list[tuple[str, str, list[dict[str, Any]]]] = []
-    for kind, coll in (("Footnotes", doc.getFootnotes()), ("Endnotes", doc.getEndnotes())):
-        for idx in range(coll.getCount()):
-            note = coll.getByIndex(idx)
-            notes.append((kind, note.getLabel(), _fast_elements(note.getText())))
-
-    bookmarks: dict[str, tuple[bool, str]] = {}
-    bm_anchors: dict[str, Any] = {}
-    bm_coll = doc.getBookmarks()
-    for name in bm_coll.getElementNames():
-        anchor = bm_coll.getByName(name).getAnchor()
-        bm_anchors[name] = anchor
-        bookmarks[name] = (is_range_anchor(anchor), anchor.getString())
-
-    sections: dict[str, dict[str, Any]] = {}
-    sec_coll = doc.getTextSections()
-    for name in sec_coll.getElementNames():
-        sec = sec_coll.getByName(name)
-        svals = sec.getPropertyValues(_SECTION_PROPS)
-        sec_entry = {p: _plain(v) for p, v in zip(_SECTION_PROPS, svals)}
-        sec_entry["TextColumns"] = _text_columns(sec)
-        sections[name] = sec_entry
-
-    frames: list[tuple[str, Any, dict[str, Any], list[dict[str, Any]]]] = []
-    frame_objs: dict[str, Any] = {}
-    for name in sorted(frame_coll.getElementNames()):
-        frame = frame_coll.getByName(name)
-        frame_objs[name] = frame
-        fprops = _norm_orient_positions({p: _get(frame, p) for p in _FRAME_PROPS})
-        frames.append((name, _get(frame, "AnchorType"), fprops, _fast_elements(frame.getText())))
-
-    graphics: list[tuple[str, Any, int, int, dict[str, Any]]] = []
-    gfx_objs: dict[str, Any] = {}
-    for name in sorted(gfx_coll.getElementNames()):
-        g = gfx_coll.getByName(name)
-        gfx_objs[name] = g
-        size = g.getSize()
-        gprops = _norm_orient_positions({p: _get(g, p) for p in _GRAPHIC_PROPS})
-        gprops["graphic"] = _graphic_identity(g)
-        graphics.append((name, _get(g, "AnchorType"), size.Width, size.Height, gprops))
-
-    embedded: list[tuple[str, Any, Any, tuple[int, int], dict[str, Any], dict[str, Any] | None]] = []
-    emb_objs: dict[str, Any] = {}
-    for name in sorted(emb_coll.getElementNames()):
-        e = emb_coll.getByName(name)
-        emb_objs[name] = e
-        size = e.getSize()
-        clsid = _get(e, "CLSID")
-        eprops = _norm_orient_positions({p: _get(e, p) for p in _EMBEDDED_PROPS})
-        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == _CHART_CLSID else None
-        embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), eprops, chart))
-
-    idx_coll = doc.getDocumentIndexes()
-    indexes = tuple(
-        (idx_coll.getByIndex(i).getName(), idx_coll.getByIndex(i).getServiceName()) for i in range(idx_coll.getCount())
-    )
-
-    fields: list[tuple[tuple[str, ...], str, tuple[tuple[str, Any], ...]]] = []
-    ann_fields: list[Any] = []
-    fenum = doc.getTextFields().createEnumeration()
-    while enum_has_more(fenum):
-        fld = fenum.nextElement()
-        services = _field_services(fld)
-        if "Annotation" in services:
-            ann_fields.append(fld)
-        else:
-            fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
-    ann_by_name = comment_fields_by_name(ann_fields)
-    comment_pairs = [(comment_tuple(fld, ann_by_name), fld) for fld in ann_fields]
-    comment_pairs.sort(key=lambda pair: repr(pair[0]))
-    comments = [pair[0] for pair in comment_pairs]
-
-    # Styles (once!) — reuse PageStyles for both styles snapshot and used page_styles.
-    if physical_styles_only:
-        styles_all, page_style_objs = _physical_styles_snapshot(fams)
-    else:
-        styles_all = _styles_snapshot(doc)
-        page_fam = fams.getByName("PageStyles")
-        page_style_objs = {sname: page_fam.getByName(sname) for sname in styles_all["PageStyles"]}
-
-    # Used page styles & header/footer regions (reusing styles_all["PageStyles"] instead of re-reading!).
-    cur = doc.getText().createTextCursor()
-    first_page_style = _get(cur, "PageStyleName")
-    page_styles: dict[str, dict[str, Any]] = {}
-    page_regions: dict[str, Any] = {}
-    hf_texts: list[tuple[str, str, Any]] = []
-    queue: list[str] = []
-    if isinstance(first_page_style, str) and first_page_style:
-        queue.append(first_page_style)
-    for item in body:
-        pdesc = item.get("PageDescName")
-        if isinstance(pdesc, str) and pdesc:
-            queue.append(pdesc)
-    seen_ps: set[str] = set()
-    while queue:
-        sname = queue.pop(0)
-        if sname in seen_ps or sname not in page_style_objs:
-            continue
-        seen_ps.add(sname)
-        st = page_style_objs[sname]
-        ps_snap = styles_all["PageStyles"].get(sname)
-        if ps_snap is None:
-            ps_snap = _page_style_snapshot(st)
-        page_styles[sname] = ps_snap
-        follow = ps_snap.get("FollowStyle")
-        if isinstance(follow, str) and follow and follow not in seen_ps:
-            queue.append(follow)
-        for part_name, on_prop, props in (
-            ("header", "HeaderIsOn", _HEADER_TEXT_PROPS),
-            ("footer", "FooterIsOn", _FOOTER_TEXT_PROPS),
-        ):
-            if ps_snap.get(on_prop) is not True:
-                continue
-            for prop in props:
-                region = _prop_or_none(st, prop)
-                if region is not None:
-                    rkey = f"{sname}/{prop}"
-                    page_regions[rkey] = _fast_elements(region)
-                    hf_texts.append((part_name, rkey, region))
-
-    # Region heights directly from already-read page_styles (0 extra UNO calls!).
-    region_heights: dict[str, tuple[int, int]] = {
-        sname: (
-            int(ps.get("HeaderHeight") or 0) if ps.get("HeaderIsOn") is True else 0,
-            int(ps.get("FooterHeight") or 0) if ps.get("FooterIsOn") is True else 0,
-        )
-        for sname, ps in page_styles.items()
-    }
-
-    # Single-pass object splitting (reusing hf_texts, frame/gfx/emb handles, and DrawPage without duplicate shape_entry).
-    table_regions: dict[str, tuple[str, str]] = {}
-    for region_key, raw_reg_els in page_regions.items():
-        part_name = "header" if "/Header" in region_key else "footer"
-        _collect_table_names(raw_reg_els, table_regions, (part_name, region_key))
-
-    def locate(anchor: Any, seen_frames: set[str] | None = None) -> tuple[str, str] | None:
-        if anchor is None:
-            return None
-        atxt = anchor.getText()
-        if atxt is None:
-            return None
-        impl = atxt.getImplementationName()
-        if impl == "SwXHeadFootText":
-            for part_name, region_key, region_text in hf_texts:
-                if uno_same(atxt, region_text):
-                    return part_name, region_key
-            return None
-        if impl == "SwXCell":
-            tbl = atxt.createTextCursorByRange(anchor.getStart()).getPropertyValue("TextTable")
-            return table_regions.get(tbl.getName()) if tbl is not None else None
-        if impl == "SwXTextFrame":
-            frm = atxt.createTextCursorByRange(anchor.getStart()).getPropertyValue("TextFrame")
-            if frm is not None:
-                fname = frm.getName()
-                visited = set() if seen_frames is None else seen_frames
-                if fname not in visited:
-                    visited.add(fname)
-                    return locate(frm.getAnchor(), visited)
-        return None
-
-    body_shapes_list: list[dict[str, Any]] = []
-    body_frame_names: set[str] = set()
-    hf_named_shapes: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    hf_unnamed_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for idx in range(draw_page.getCount()):
-        shp = draw_page.getByIndex(idx)
-        if shp is None:
-            continue
-        name = shp.getName()
-        shp_type = shp.getShapeType()
-        loc = locate(shp.getAnchor())
-        if loc is None:
-            if shp_type == "FrameShape":
-                if name in body_frame_names:
-                    continue
-                body_frame_names.add(name)
-            body_shapes_list.append(_fast_shape_entry(shp, shp_type))
-            continue
-        if shp_type == "FrameShape":
-            continue
-        entry = _fast_shape_entry(shp, shp_type)
-        if name:
-            key = (*loc, shp_type, name)
-            prev = hf_named_shapes.get(key)
-            if (
-                prev is None
-                or (not prev["text"] and entry["text"])
-                or (not prev.get("RotateAngle") and entry.get("RotateAngle"))
-            ):
-                hf_named_shapes[key] = entry
-        else:
-            hf_unnamed_shapes.setdefault(loc, []).append(entry)
-
-    hf_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    all_locs = set(hf_unnamed_shapes) | {(p, r) for p, r, _st, _nm in hf_named_shapes}
-    for loc in all_locs:
-        named_for_loc = [entry for (p, r, _st, _nm), entry in hf_named_shapes.items() if (p, r) == loc]
-        unnamed_for_loc = dedup_hf_shapes(hf_unnamed_shapes.get(loc, ()))
-        hf_shapes[loc] = list(rank_shape_zorders([*named_for_loc, *unnamed_for_loc]))
-
-    doc_objects = DocObjectSplit(
-        frame_locs={name: loc for name, obj in frame_objs.items() if (loc := locate(obj.getAnchor())) is not None},
-        graphic_locs={name: loc for name, obj in gfx_objs.items() if (loc := locate(obj.getAnchor())) is not None},
-        embedded_locs={name: loc for name, obj in emb_objs.items() if (loc := locate(obj.getAnchor())) is not None},
-        body_shapes=rank_shape_zorders(body_shapes_list),
-        hf_shapes=hf_shapes,
-    )
-
-    # Anchor blocks reusing body_handles (0 extra body_elements / supportsService / getTextFields calls!).
-    if not bookmarks and not comments:
-        anchor_blocks = EMPTY_ANCHORS
-    else:
-        body_table_blocks: dict[str, int] = {}
-        para_items: list[tuple[int, Any]] = []
-        for idx, (item, handle) in enumerate(zip(body, body_handles)):
-            if "table" in item:
-                _collect_table_names([item], body_table_blocks, idx)
-            else:
-                para_items.append((idx, handle))
-        body_text = doc.getText()
-        block_count = len(body_handles)
-
-        def point_block(point: Any, *, is_start: bool) -> int | None:
-            pt_text = point.getText()
-            if pt_text is None:
-                return None
-            if pt_text.getImplementationName() == "SwXCell":
-                tbl = pt_text.createTextCursorByRange(point.getStart()).getPropertyValue("TextTable")
-                return body_table_blocks.get(tbl.getName()) if tbl is not None else None
-            if not uno_same(pt_text, body_text):
-                return None
-            if not para_items:
-                return (0 if is_start else block_count - 1) if block_count > 0 else None
-            if is_start:
-                lo, hi = 0, len(para_items)
-                while lo < hi:
-                    mid = (lo + hi) // 2
-                    if body_text.compareRegionStarts(point, para_items[mid][1].getEnd()) >= 0:
-                        hi = mid
-                    else:
-                        lo = mid + 1
-                if lo == len(para_items):
-                    return min(para_items[-1][0] + 1, block_count - 1)
-                if body_text.compareRegionStarts(point, para_items[lo][1].getStart()) > 0:
-                    return (para_items[lo - 1][0] + 1) if lo > 0 else 0
-                return para_items[lo][0]
-            lo, hi = -1, len(para_items) - 1
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if body_text.compareRegionStarts(para_items[mid][1].getStart(), point) >= 0:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            if lo == -1:
-                return max(para_items[0][0] - 1, 0)
-            if body_text.compareRegionStarts(para_items[lo][1].getEnd(), point) > 0:
-                return (para_items[lo + 1][0] - 1) if lo + 1 < len(para_items) else block_count - 1
-            return para_items[lo][0]
-
-        def anchor_span(anchor: Any) -> tuple[int, int] | None:
-            lo = point_block(anchor.getStart(), is_start=True)
-            hi = point_block(anchor.getEnd(), is_start=False)
-            if lo is not None and hi is not None:
-                return (min(lo, hi), max(lo, hi))
-            if lo is not None:
-                return (lo, lo)
-            if hi is not None:
-                return (hi, hi)
-            return None
-
-        anchor_blocks = AnchorBlocks(
-            bookmarks={name: anchor_span(anc) for name, anc in bm_anchors.items()},
-            comments=[anchor_span(fld.getAnchor()) for _tup, fld in comment_pairs],
-        )
-
-    raw = {
-        "direct_pairs": False,
-        "body": body,
-        "notes": notes,
-        "note_settings": _note_settings(doc),
-        "bookmarks": bookmarks,
-        "sections": sections,
-        "frames": frames,
-        "graphics": graphics,
-        "embedded": embedded,
-        "shapes": (),
-        "indexes": indexes,
-        "fields": sorted(fields, key=repr),
-        "comments": comments,
-        "first_page_style": first_page_style,
-        "page_styles": page_styles,
-        "page_regions": page_regions,
-        "styles": styles_all,
-        "document": _document_properties(doc),
-        "redlines": doc.getRedlines().getCount(),
-    }
-    return normalise_raw_snapshot(
-        raw,
-        visible(raw),
-        doc_objects,
-        anchor_blocks=anchor_blocks,
-        region_heights=region_heights,
-    )
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -1022,50 +505,33 @@ def _measure_doc_suite(
     # 1. Measure physical-only styles FIRST before full writer_snapshot materializes all built-ins.
     phys = measure_physical_styles(doc)
 
-    # 2. Measure fast_writer_snapshot(physical_styles_only=True) while built-ins are still unmaterialized.
-    t0 = time.perf_counter()
-    _ = fast_writer_snapshot(doc, physical_styles_only=True)
-    fast_phys_s = time.perf_counter() - t0
-
-    # 3. Measure flat ODF export + XML parse/canonicalize.
+    # 2. Measure flat ODF export + XML parse/canonicalize.
     fodt = measure_fodt_snapshot(doc)
 
-    # 4. Measure baseline writer_snapshot(doc) (also warms/materializes built-in styles as today).
+    # 3. Measure baseline writer_snapshot(doc) (also warms/materializes built-in styles as today).
     t0 = time.perf_counter()
     orig_snap = writer_snapshot(doc)
     cold_orig_snap_s = time.perf_counter() - t0
     orig_snap_s = cold_orig_snap_s
 
-    # 5. Measure _styles_snapshot(doc) alone for breakdown.
+    # 4. Measure _styles_snapshot(doc) alone for breakdown.
     t0 = time.perf_counter()
     _ = _styles_snapshot(doc)
     styles_only_s = time.perf_counter() - t0
 
-    # 6. Measure fast_writer_snapshot(physical_styles_only=False) and verify parity with orig_snap.
-    t0 = time.perf_counter()
-    fast_snap = fast_writer_snapshot(doc, physical_styles_only=False)
-    fast_snap_s = time.perf_counter() - t0
-    parity_ok = fast_snap == orig_snap
-
-    # In-process, take three warm alternating orig/fast pairs so one-time style materialization
-    # does not inflate the baseline against the batched snapshot. Leave URP single-sample to keep
-    # Big runs within a few minutes.
+    # In-process, take three warm snapshots so one-time style materialization does not inflate the
+    # time, and check that they agree. Leave URP single-sample to keep Big runs within a few minutes.
+    parity_ok = True
     if mode == "inproc":
-        warm_orig: list[float] = []
-        warm_fast: list[float] = []
+        warm: list[float] = []
         for _idx in range(3):
             t_o = time.perf_counter()
             o_snap = writer_snapshot(doc)
-            warm_orig.append(time.perf_counter() - t_o)
-            t_f = time.perf_counter()
-            f_snap = fast_writer_snapshot(doc, physical_styles_only=False)
-            warm_fast.append(time.perf_counter() - t_f)
-            if o_snap != orig_snap or f_snap != orig_snap:
-                parity_ok = False
-        orig_snap_s = statistics.median(warm_orig)
-        fast_snap_s = statistics.median(warm_fast)
+            warm.append(time.perf_counter() - t_o)
+            parity_ok = parity_ok and o_snap == orig_snap
+        orig_snap_s = statistics.median(warm)
 
-    # 7. Measure save + reopen + snapshot (.odt and .docx), separating I/O from snapshot.
+    # 5. Measure save + reopen + snapshot (.odt and .docx), separating I/O from snapshot.
     t0 = time.perf_counter()
     with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
         t_odt_load = time.perf_counter()
@@ -1089,7 +555,7 @@ def _measure_doc_suite(
     docx_io_s = (t_docx_load - t1) + (t_docx_close - t_docx_after)
     docx_snap_s = t_docx_snap - t_docx_load
 
-    # 8. Measure one real edit through check_edits (reusing base_open & base_saved, matching run.py).
+    # 6. Measure one real edit through check_edits (reusing base_open & base_saved, matching run.py).
     # Skip repeating 4 full URP snapshots on Big (projected from measured components); always run in-proc.
     one_edit_failures: list[str] = []
     if run_full_edit:
@@ -1123,8 +589,6 @@ def _measure_doc_suite(
         "body_rest_s": round(max(0.0, orig_snap_s - styles_only_s), 4),
         "phys_styles_s": phys["physical_styles_s"],
         "phys_counts": phys["counts"],
-        "fast_snap_s": round(fast_snap_s, 4),
-        "fast_phys_snap_s": round(fast_phys_s, 4),
         "parity_ok": parity_ok,
         "snap_digest": _snap_digest(orig_snap),
         "fodt": fodt,
@@ -1135,7 +599,6 @@ def _measure_doc_suite(
         "docx_snap_s": round(docx_snap_s, 4),
         "docx_fodt_s": docx_fodt["total_s"],
         "save_both_orig_s": round(odt_io_s + odt_snap_s + docx_io_s + docx_snap_s, 4),
-        "save_both_fast_s": round(odt_io_s + fast_snap_s + docx_io_s + fast_snap_s, 4),
         "save_both_fodt_s": round(
             odt_io_s + float(odt_fodt["total_s"]) + docx_io_s + float(docx_fodt["total_s"]), 4
         ),
@@ -1286,8 +749,8 @@ def run_benchmarks(
                     urp_results.append(res)
                     print(
                         f"[urp] {doc_name}: snap={res['orig_snap_s']}s styles={res['styles_only_s']}s "
-                        f"phys={res['phys_styles_s']}s fast={res['fast_snap_s']}s "
-                        f"fast_phys={res['fast_phys_snap_s']}s fodt={res['fodt']['total_s']}s "
+                        f"phys={res['phys_styles_s']}s "
+                        f"fodt={res['fodt']['total_s']}s "
                         f"save_both={res['save_both_orig_s']}s parity={res['parity_ok']}",
                         flush=True,
                     )
@@ -1300,8 +763,8 @@ def run_benchmarks(
             for res in inproc_results:
                 print(
                     f"[inproc] {res['doc']}: snap={res['orig_snap_s']}s styles={res['styles_only_s']}s "
-                    f"phys={res['phys_styles_s']}s fast={res['fast_snap_s']}s "
-                    f"fast_phys={res['fast_phys_snap_s']}s fodt={res['fodt']['total_s']}s "
+                    f"phys={res['phys_styles_s']}s "
+                    f"fodt={res['fodt']['total_s']}s "
                     f"save_both={res['save_both_orig_s']}s edit={res['one_edit_s']}s "
                     f"parity={res['parity_ok']}",
                     flush=True,
@@ -1355,11 +818,7 @@ def format_report(data: dict[str, Any]) -> str:
     row("Idea 2 FODT save+reopen+read (both)", lambda u, _i: f"{u['save_both_fodt_s']:.3f}s")
     row("Idea 3 URP: physical styles only", lambda u, _i: f"{u['phys_styles_s']:.3f}s")
     row("Idea 3 In-proc: physical styles only", lambda _u, i: f"{i['phys_styles_s']:.3f}s")
-    row("Idea 5 URP: batched 1 snapshot", lambda u, _i: f"{u['fast_snap_s']:.3f}s")
-    row("Idea 5+3 URP: batched+phys snapshot", lambda u, _i: f"{u['fast_phys_snap_s']:.3f}s")
-    row("Idea 5 In-proc: batched 1 snapshot", lambda _u, i: f"{i['fast_snap_s']:.3f}s")
-    row("Idea 5+3 In-proc: batched+phys snap", lambda _u, i: f"{i['fast_phys_snap_s']:.3f}s")
-    row("Parity (URP==InProc & Fast==Orig)", lambda u, i: str(u["parity_ok"] and i["parity_ok"] and u["snap_digest"] == i["snap_digest"]))
+    row("Parity (URP==InProc, repeats agree)", lambda u, i: str(u["parity_ok"] and i["parity_ok"] and u["snap_digest"] == i["snap_digest"]))
     def _edit_fail_str(rec: dict[str, Any]) -> str:
         return str(len(rec["one_edit_failures"])) if rec["one_edit_measured"] else "n/a"
 

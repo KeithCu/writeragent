@@ -16,11 +16,10 @@ from typing import Any
 
 import uno
 from com.sun.star.awt import Point, Size
-from com.sun.star.beans import UnknownPropertyException
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import enum_has_more, uno_same
+from plugin.framework.uno_context import uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.edit_locks import HORI_FULL, PARA_ADJUST_LEFT, PARA_ADJUST_START, TD_PARA_STYLE
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
@@ -40,7 +39,6 @@ from tests.edit_checks.writer_actions import (
 )
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
-    body_elements,
     body_paragraphs,
     insert_named_table,
     reloaded_as,
@@ -51,11 +49,10 @@ from tests.writer.doc_builders import (
 from tests.writer.roundtrip import (
     ACCENT1_RGB,
     THEME_ACCENT1,
-    comment_fields_by_name,
-    comment_tuple,
+    SnapshotParts,
     differences as roundtrip_differences,
+    header_footer_texts,
     rank_shape_zorders,
-    shape_entry,
     snapshot,
     visible,
     visible_elements,
@@ -115,8 +112,6 @@ _FOOTER_PAGE_PROPS = frozenset({
     "FooterIsShared",
 })
 _HEADER_FOOTER_PAGE_PROPS = _HEADER_PAGE_PROPS | _FOOTER_PAGE_PROPS | frozenset({"FirstIsShared"})
-_HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
-_FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
 _DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
 # STR_POOLCHR_BULLET_LEVEL ("Bullets", sw/inc/strings.hrc:44) is emitted by .docx export for bullet lists.
 _DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
@@ -341,13 +336,6 @@ def _collect_table_names(elements: Sequence[dict[str, Any]], out: dict[str, Any]
                 _collect_table_names(cell_els, out, value)
 
 
-def _prop_or_none(obj: Any, name: str) -> Any:
-    try:
-        return obj.getPropertyValue(name)
-    except UnknownPropertyException:
-        return None
-
-
 def dedup_hf_shapes(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse per-page unnamed header/footer shape copies ignoring raw ``ZOrder``."""
     unique: list[dict[str, Any]] = []
@@ -360,26 +348,19 @@ def dedup_hf_shapes(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
+def _split_doc_objects(doc: Any, raw: dict[str, Any], parts: SnapshotParts) -> DocObjectSplit:
     """Classify frames, graphics, embedded objects, and draw shapes by their anchor part (header/footer vs body)."""
     styles = doc.getStyleFamilies().getByName("PageStyles")
-    # Check HeaderText/FooterText before First/Left so shared headers map to a single canonical region key.
-    hf_texts: list[tuple[str, str, Any]] = []
-    for idx in range(styles.getCount()):
-        style = styles.getByIndex(idx)
-        sname = style.getName()
-        if sname not in raw["page_styles"] and not style.isInUse():
+    regions = dict(parts.regions)
+    # A style can be in use without being one the snapshot followed from the body.
+    for sname, page_props in raw["styles"]["PageStyles"].items():
+        if sname in raw["page_styles"]:
             continue
-        for part_name, on_prop, props in (
-            ("header", "HeaderIsOn", _HEADER_TEXT_PROPS),
-            ("footer", "FooterIsOn", _FOOTER_TEXT_PROPS),
-        ):
-            if _prop_or_none(style, on_prop) is not True:
-                continue
-            for prop in props:
-                region = _prop_or_none(style, prop)
-                if region is not None:
-                    hf_texts.append((part_name, f"{sname}/{prop}", region))
+        style = styles.getByName(sname)
+        if style.isInUse():
+            regions.update(header_footer_texts(style, sname, page_props))
+    # HeaderText/FooterText come before First/Left, so shared headers map to one region key.
+    hf_texts = [("header" if "/Header" in key else "footer", key, region) for key, region in regions.items()]
 
     table_regions: dict[str, tuple[str, str]] = {}
     for region_key, raw_reg_els in raw["page_regions"].items():
@@ -418,32 +399,20 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
             if (loc := locate(coll.getByName(item[0]).getAnchor())) is not None
         }
 
-    page = doc.getDrawPage()
     body_shapes_list: list[dict[str, Any]] = []
-    body_frame_names: set[str] = set()
     hf_named_shapes: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     hf_unnamed_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
-    for idx in range(page.getCount()):
-        shp = page.getByIndex(idx)
-        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
-        if shp is None:
-            continue
-        name = shp.getName()
-        shp_type = shp.getShapeType()
+    for shp, name, entry in parts.shapes:
+        shp_type = entry["type"]
         loc = locate(shp.getAnchor())
         if loc is None:
-            if shp_type == "FrameShape":
-                if name in body_frame_names:
-                    continue
-                body_frame_names.add(name)
-            body_shapes_list.append(shape_entry(shp))
+            body_shapes_list.append(entry)
             continue
         # frame_locs, graphic_locs, and embedded_locs already record header/footer frames, pictures,
         # and embedded objects by name; DrawPage only lists FrameShape copies once a page renders that header.
         if shp_type == "FrameShape":
             continue
-        entry = shape_entry(shp)
         if name:
             # LibreOffice lists header/footer draw shapes once per page; SwDrawVirtObj copies
             # return empty text and 0 RotateAngle while the master shape carries the real values.
@@ -474,7 +443,7 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
     )
 
 
-def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
+def _collect_anchor_blocks(doc: Any, raw: dict[str, Any], parts: SnapshotParts) -> AnchorBlocks:
     """Map each bookmark and each sorted comment to the inclusive body-block index span it overlaps."""
     if not raw["bookmarks"] and not raw["comments"]:
         return EMPTY_ANCHORS
@@ -485,10 +454,9 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
             _collect_table_names([item], body_table_blocks, idx)
 
     body_text = doc.getText()
-    body_els = body_elements(body_text)
-    block_count = len(body_els)
+    block_count = len(parts.body)
     para_items = [
-        (idx, el) for idx, el in enumerate(body_els) if not el.supportsService("com.sun.star.text.TextTable")
+        (idx, el) for idx, (item, el) in enumerate(zip(raw["body"], parts.body, strict=True)) if "table" not in item
     ]
 
     def point_block(point: Any, *, is_start: bool) -> int | None:
@@ -547,37 +515,21 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
         name: anchor_span(bm_coll.getByName(name).getAnchor()) for name in raw["bookmarks"]
     }
 
-    comment_entries: list[tuple[tuple[Any, Any, Any, bool, str, bool], tuple[int, int] | None]] = []
-    if raw["comments"]:
-        ann_fields: list[Any] = []
-        fenum = doc.getTextFields().createEnumeration()
-        while enum_has_more(fenum):
-            fld = fenum.nextElement()
-            if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-                ann_fields.append(fld)
-        ann_by_name = comment_fields_by_name(ann_fields)
-        for fld in ann_fields:
-            comment_entries.append((comment_tuple(fld, ann_by_name), anchor_span(fld.getAnchor())))
-        comment_entries.sort(key=lambda pair: repr(pair[0]))
-
     return AnchorBlocks(
         bookmarks=bm_spans,
-        comments=[span for _entry, span in comment_entries],
+        comments=[anchor_span(fld.getAnchor()) for _comment, fld in parts.comments],
     )
 
 
-def _collect_region_heights(doc: Any, raw: dict[str, Any]) -> dict[str, tuple[int, int]]:
+def _collect_region_heights(raw: dict[str, Any]) -> dict[str, tuple[int, int]]:
     """Record ``(HeaderHeight, FooterHeight)`` for enabled headers/footers on each snapped page style."""
-    styles = doc.getStyleFamilies().getByName("PageStyles")
-    heights: dict[str, tuple[int, int]] = {}
-    for sname, ps in raw["page_styles"].items():
-        if not styles.hasByName(sname):
-            continue
-        style = styles.getByName(sname)
-        h_ht = int(_prop_or_none(style, "HeaderHeight") or 0) if ps["HeaderIsOn"] is True else 0
-        f_ht = int(_prop_or_none(style, "FooterHeight") or 0) if ps["FooterIsOn"] is True else 0
-        heights[sname] = (h_ht, f_ht)
-    return heights
+    return {
+        sname: (
+            int(ps["HeaderHeight"] or 0) if ps["HeaderIsOn"] is True else 0,
+            int(ps["FooterHeight"] or 0) if ps["FooterIsOn"] is True else 0,
+        )
+        for sname, ps in raw["page_styles"].items()
+    }
 
 
 def _starts_empty(item: Mapping[str, Any]) -> bool:
@@ -799,13 +751,15 @@ def normalise_raw_snapshot(
 
 def writer_snapshot(doc: Any) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
-    raw = snapshot(doc, styles=True)
+    parts = SnapshotParts()
+    # ``visible`` drops each cell's plain content, so it is not read.
+    raw = snapshot(doc, styles=True, cell_content=False, parts=parts)
     return normalise_raw_snapshot(
         raw,
         visible(raw),
-        _split_doc_objects(doc, raw),
-        anchor_blocks=_collect_anchor_blocks(doc, raw),
-        region_heights=_collect_region_heights(doc, raw),
+        _split_doc_objects(doc, raw, parts),
+        anchor_blocks=_collect_anchor_blocks(doc, raw, parts),
+        region_heights=_collect_region_heights(raw),
     )
 
 
