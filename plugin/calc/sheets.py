@@ -44,6 +44,7 @@ from plugin.calc.calc_utils import (
 )
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
+from plugin.draw.tree import restore_shape_names, shape_names
 
 log = logging.getLogger(__name__)
 
@@ -647,6 +648,16 @@ def _format_report_items(items: list[str]) -> str:
     return shown
 
 
+def _renamed_charts(old_names: tuple[str, ...], sheet: Any) -> dict[str, dict[str, str]]:
+    """``renamed_charts`` for a tool result: chart names on *sheet* that differ from *old_names*, in order.
+
+    LibreOffice names the charts of a moved or copied sheet ``Object N``, and ``setName`` on a
+    chart has no effect, so the caller is told the new names instead.
+    """
+    renamed = {old: new for old, new in zip(old_names, sheet.getCharts().getElementNames()) if old != new}
+    return {"renamed_charts": renamed} if renamed else {}
+
+
 class SheetCopy(ToolCalcSheetBase):
     """Copy a sheet to a new tab."""
 
@@ -679,16 +690,21 @@ class SheetCopy(ToolCalcSheetBase):
 
         # ScTableSheetsObj::copyByName (sc/source/ui/unoobj/docuno.cxx:4277) calls MoveTable
         # and RenameTable separately, pushing two undo actions unless grouped.
+        source_sheet = sheets.getByName(source)
+        names = shape_names(source_sheet.getDrawPage())
+        charts = source_sheet.getCharts().getElementNames()
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
             sheets.copyByName(source, new_name, position)
-            unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), sheets.getByName(new_name))
+            copy = sheets.getByName(new_name)
+            unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), copy)
+            restore_shape_names(copy.getDrawPage(), names)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         msg = f"Sheet '{source}' copied to '{new_name}'."
         if unfixed:
             msg += f" Could not adjust shifted references in: {_format_report_items(unfixed)}."
         if unchecked:
             msg += f" Could not check formula thresholds in: {_format_report_items(unchecked)} (UNO does not expose them)."
-        return make_tool_ok(message=msg)
+        return make_tool_ok(message=msg, **_renamed_charts(charts, copy))
 
 
 class SheetMove(ToolCalcSheetBase):
@@ -719,9 +735,16 @@ class SheetMove(ToolCalcSheetBase):
         if position < 0 or position >= count:
             return self._tool_error(f"Position {position} is out of range (0..{count - 1}).", code="INVALID_PARAM")
 
-        sheets.moveByName(sheet_name, position)
+        sheet = sheets.getByName(sheet_name)
+        names = shape_names(sheet.getDrawPage())
+        charts = sheet.getCharts().getElementNames()
+        # The move and each shape rename record their own entry, so group them into one step.
+        with UndoStepOrRollback(doc, _("WriterAgent: Move sheet")):
+            sheets.moveByName(sheet_name, position)
+            moved = sheets.getByName(sheet_name)
+            restore_shape_names(moved.getDrawPage(), names)
         log.info("Sheet '%s' moved to position %d.", sheet_name, position)
-        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.")
+        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.", **_renamed_charts(charts, moved))
 
 
 class SheetHide(ToolCalcSheetBase):

@@ -193,9 +193,12 @@ def test_duplicate_slide_ok():
         bridge.duplicate_slide_with_undo.return_value = None
         bridge.get_pages.return_value.getCount.return_value = 2
         bridge.get_active_page_index.return_value = 1
-        out = DuplicateSlide().execute(ctx, page=0, activate=True)
+        bridge.resolve_page.return_value = (MagicMock(), 0)
+        with patch("plugin.draw.pages.shape_names", return_value=["Box1"]), patch("plugin.draw.pages.restore_shape_names") as restore:
+            out = DuplicateSlide().execute(ctx, page=0, activate=True)
     assert out["status"] == "ok"
     bridge.duplicate_slide.assert_called_once_with(0, switch=True)
+    restore.assert_called_once_with(bridge.duplicate_slide.return_value, ["Box1"])
     assert out["active_page_index"] == 1
 
 
@@ -223,8 +226,12 @@ def test_duplicate_slide_native_path_skips_api_duplicate():
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
         bridge.duplicate_slide_with_undo.return_value = copy_page
-        out = DuplicateSlide().execute(ctx, page=1, activate=True)
+        bridge.resolve_page.return_value = (MagicMock(), 1)
+        with patch("plugin.draw.pages.shape_names", return_value=["Box1"]), patch("plugin.draw.pages.restore_shape_names") as restore:
+            out = DuplicateSlide().execute(ctx, page=1, activate=True)
     assert out["status"] == "ok"
+    restore.assert_called_once_with(bridge.get_pages.return_value.getByIndex.return_value, ["Box1"])
+    bridge.get_pages.return_value.getByIndex.assert_called_with(2)
     assert out["active_page_index"] == 2
     bridge.duplicate_slide.assert_not_called()
     bridge.set_current_page_index.assert_called_once_with(2)
@@ -901,6 +908,7 @@ def test_schema_defaults_match_omitted_behavior():
         bridge = bridge_cls.return_value
         bridge.duplicate_slide_with_undo.return_value = None
         bridge.get_active_page_index.return_value = 0
+        bridge.resolve_page.return_value = (MagicMock(), 0)
         ctx = MagicMock()
         ctx.doc = MagicMock()
         omitted_dup = dup_tool.execute(ctx, **omitted_dup_prep.kwargs)

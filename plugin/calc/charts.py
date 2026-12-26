@@ -197,6 +197,31 @@ def _chart_document_from_host(host: Any) -> Any | None:
     return None
 
 
+# Largest gap, in 1/100 mm, that LibreOffice's own rounding leaves between the two chart sizes.
+_CHART_SIZE_ROUNDING = 10
+
+
+def _start_writer_chart(doc: Any, chart_obj: Any) -> None:
+    """Start a Writer chart's model so that reading it does not break Undo.
+
+    A chart from a Word file can be 0.01 mm off the size of its frame. Once the chart is
+    running, every save and Undo then sets the frame size again, which adds a "Change style"
+    step that Undo cannot get past. Giving the frame the chart's size first, off the undo
+    stack and without marking the document modified, stops that.
+    """
+    if _chart_document_from_host(chart_obj) is None:
+        return
+    area = chart_obj.ExtendedControlOverEmbeddedObject.getVisualAreaSize(1)  # 1 = embed.Aspects.MSOLE_CONTENT
+    size = chart_obj.Size
+    if not 0 < max(abs(area.Width - size.Width), abs(area.Height - size.Height)) <= _CHART_SIZE_ROUNDING:
+        return
+    modified = doc.isModified()
+    with UndoLock(doc):
+        chart_obj.Size = area
+    if not modified:
+        doc.setModified(False)
+
+
 def _strip_chart_schema_for_doc_type(properties: dict[str, Any], doc_type: str | None) -> None:
     """Drop fields that are invalid for *doc_type* (in-place)."""
     if doc_type == "calc":
@@ -1015,6 +1040,7 @@ class WriterEmbeds:
         if objects.hasByName(name):
             obj = objects.getByName(name)
             if _is_chart_host(obj, is_embed=True):
+                _start_writer_chart(self.doc, obj)
                 return ChartRef(obj, objects, "writer_embed", None)
         page_obj = self.doc.getDrawPage()
         for shape, parent, shape_type in _iter_page_shapes(page_obj, self.doc):
@@ -1046,6 +1072,7 @@ class WriterEmbeds:
                 try:
                     obj = objects.getByName(name)
                     if _is_chart_host(obj, is_embed=True):
+                        _start_writer_chart(self.doc, obj)
                         result.append(_chart_summary(obj, name))
                         seen_names.add(name)
                 except Exception as exc:

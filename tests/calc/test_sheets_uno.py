@@ -149,6 +149,45 @@ def test_delete_sheet_referenced_by_internal_sheet_requires_confirm_uno(ctx, doc
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_sheet_move_and_copy_report_chart_names_and_keep_shape_names_uno(ctx, doc):
+    """LibreOffice renames the charts of a moved or copied sheet, and a shape whose name another sheet also uses."""
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    sheet = sheets.getByName("Sheet1")
+    sheet.getCellRangeByName("A1:B3").setDataArray((("k", "v"), ("a", 1), ("b", 2)))
+    address = sheet.getCellRangeByName("A1:B3").getRangeAddress()
+    for name in ("Ch", "Ch2"):
+        sheet.getCharts().addNewByName(name, Rectangle(1000, 1000, 5000, 3000), (address,), True, True)
+    for page_sheet in (sheet, sheets.getByName("Other")):
+        shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page_sheet.getDrawPage().add(shape)
+        shape.Name = "Box3"
+
+    def shape_names_of(name):
+        page = sheets.getByName(name).getDrawPage()
+        return [page.getByIndex(i).Name for i in range(page.getCount())]
+
+    def chart_names_of(name):
+        return list(sheets.getByName(name).getCharts().getElementNames())
+
+    before = shape_names_of("Sheet1")
+    um = doc.getUndoManager()
+    um.clear()
+    moved = _execute_calc_tool(doc, ctx, "sheet_move", {"sheet": "Sheet1", "position": 1})
+    assert moved.get("status") == "ok", moved
+    moved_names = chart_names_of("Sheet1")
+    assert moved["renamed_charts"] == dict(zip(["Ch", "Ch2"], moved_names)), moved
+    assert shape_names_of("Sheet1") == before
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    copied = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Sheet1", "new_name": "Copy"})
+    assert copied.get("status") == "ok", copied
+    assert copied["renamed_charts"] == dict(zip(moved_names, chart_names_of("Copy"))), copied
+    assert shape_names_of("Copy") == before
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_sheet_copy_is_one_undo_step_uno(ctx, doc):
     """sheet_copy groups Copy Sheet and Rename Sheet into one undo step."""
     sheets = doc.getSheets()

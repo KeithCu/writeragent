@@ -8,6 +8,7 @@
 #
 # Unit tests for chart CLSID / Writer embed helpers (no UNO required).
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 
@@ -17,6 +18,7 @@ from plugin.framework.doc_type import DocumentType
 from plugin.framework.errors import ToolExecutionError
 
 from plugin.calc.charts import (
+    _start_writer_chart,
     CHART_CLSID,
     CHART_CLSID_DRAW_OLE,
     DrawPage,
@@ -36,6 +38,27 @@ from plugin.calc.charts import (
 )
 from plugin.tests.testing_utils import DisposedException
 from tests.calc.tool_lookup import calc_tool
+
+
+@pytest.mark.parametrize(
+    ("area", "modified", "resized"),
+    [((12219, 7365), False, True), ((12219, 7365), True, True), ((12220, 7366), False, False), ((9000, 7366), False, False)],
+)
+def test_start_writer_chart_sizes_frame_only_for_rounding_gap(area, modified, resized):
+    """A frame 0.01 mm off its chart takes the chart's size, and a read leaves the modified flag as it was."""
+    doc = MagicMock()
+    doc.isModified.return_value = modified
+    chart = MagicMock()
+    old_size = MagicMock(Width=12220, Height=7366)
+    chart.Size = old_size
+    new_size = MagicMock(Width=area[0], Height=area[1])
+    chart.ExtendedControlOverEmbeddedObject.getVisualAreaSize.return_value = new_size
+    _start_writer_chart(doc, chart)
+    assert chart.Size is (new_size if resized else old_size)
+    if resized and not modified:
+        doc.setModified.assert_called_once_with(False)
+    else:
+        doc.setModified.assert_not_called()
 
 
 def test_normalize_clsid_value_bytes():
@@ -698,10 +721,17 @@ def test_runtime_writer_shape_clsid_listed_and_deleted():
     assert is_chart_clsid(shape_bytes.CLSID) is True
 
 
+def _embed_chart_mock():
+    """A Writer chart embed whose frame already has the chart's own size."""
+    embed = MagicMock()
+    embed.CLSID = CHART_CLSID
+    embed.Size = embed.ExtendedControlOverEmbeddedObject.getVisualAreaSize.return_value = SimpleNamespace(Width=12000, Height=8000)
+    return embed
+
+
 def test_writer_duplicate_name_embed_and_draw_page_deduped():
     # When an embed and a draw-page shape share a name, list emits it once
-    embed_obj = MagicMock()
-    embed_obj.CLSID = CHART_CLSID
+    embed_obj = _embed_chart_mock()
     shape_obj = _OleShape("Chart_0", clsid=CHART_CLSID)
 
     embeds = MagicMock()
@@ -729,8 +759,7 @@ def test_writer_duplicate_name_embed_and_draw_page_deduped():
 
 
 def test_delete_writer_embed_does_not_call_remove_on_collection():
-    embed_obj = MagicMock()
-    embed_obj.CLSID = CHART_CLSID
+    embed_obj = _embed_chart_mock()
 
     embeds1 = MagicMock()
     embeds1.hasByName.side_effect = lambda n: n == "Chart_0"
@@ -1205,8 +1234,7 @@ def test_draw_page_unnamed_and_named_charts_list_and_lookup():
 
 def test_writer_list_retains_embed_and_unnamed_draw_shape():
     doc = MagicMock()
-    embed = MagicMock()
-    embed.CLSID = CHART_CLSID
+    embed = _embed_chart_mock()
     doc.getEmbeddedObjects.return_value.getElementNames.return_value = ["Chart_0"]
     doc.getEmbeddedObjects.return_value.getByName.return_value = embed
 

@@ -20,7 +20,7 @@ from functools import partial
 import logging
 from typing import Any, Literal
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.framework.doc_type import is_impress
 from plugin.draw.bridge import (
     DrawBridge,
@@ -35,7 +35,7 @@ from plugin.draw.layouts import apply_slide_layout, layout_id, layout_name, unkn
 from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
-from plugin.draw.tree import is_group, iter_shape_addresses
+from plugin.draw.tree import is_group, iter_shape_addresses, restore_shape_names, shape_names
 from plugin.framework.errors import append_warnings, is_disposal, uno_read
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
@@ -455,16 +455,20 @@ class DuplicateSlide(_SlideMutationTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page_idx = kwargs["page"]
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
-        bridge.resolve_page(page_idx)  # range check only
+        source, _idx = bridge.resolve_page(page_idx)
+        names = shape_names(source)
         switch_view = kwargs["activate"]
-        if bridge.duplicate_slide_with_undo(page_idx) is not None:
-            if switch_view:
-                bridge.set_current_page_index(page_idx + 1)
-        else:
-            # XDrawPageDuplicator.duplicate does not record the page creation itself, so
-            # lock undo to avoid leaving stray annotation-rename steps behind.
-            with UndoLock(ctx.doc):
-                bridge.duplicate_slide(page_idx, switch=switch_view)
+        # One group, so the shape renames below undo together with the new slide.
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Duplicate slide")):
+            if bridge.duplicate_slide_with_undo(page_idx) is not None:
+                restore_shape_names(bridge.get_pages().getByIndex(page_idx + 1), names)
+                if switch_view:
+                    bridge.set_current_page_index(page_idx + 1)
+            else:
+                # XDrawPageDuplicator.duplicate does not record the page creation itself, so
+                # lock undo to avoid leaving stray rename steps behind.
+                with UndoLock(ctx.doc):
+                    restore_shape_names(bridge.duplicate_slide(page_idx, switch=switch_view), names)
         # The copy sits right after the source, so with switch the active index is page_idx + 1; without it, read the controller.
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
         return {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
