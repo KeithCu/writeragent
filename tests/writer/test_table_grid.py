@@ -16,6 +16,7 @@ from plugin.writer.table_grid import (
     has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
+    _table_geom,
     rewrite_formula_for_band_delete,
     wide_box,
     writer_named_cells,
@@ -209,7 +210,7 @@ def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
 
 def _rewrite(table, formula, host, edited, axis, idx):
     band = set(band_cell_names(table, axis, idx))
-    return rewrite_formula_for_band_delete(formula, host, edited, axis, band, table)
+    return rewrite_formula_for_band_delete(formula, host, edited, axis, band, _table_geom(table))
 
 
 @pytest.mark.parametrize(
@@ -233,7 +234,7 @@ def _rewrite(table, formula, host, edited, axis, idx):
     ],
 )
 def test_rewrite_formula_for_band_delete(formula, host, edited, axis, idx, expected, broken) -> None:
-    """A lost range end shrinks to the nearest remaining cell in current names; a lone deleted cell stays broken."""
+    """A lost range end shrinks to the nearest remaining cell inside the range edges; a lone deleted cell stays broken."""
     rows, cols = (7, 4) if "B6" in formula or "D3" in formula else (5, 4)
     table = FakeTable(rows, cols, name=edited)
     new_formula, is_broken = _rewrite(table, formula, host, edited, axis, idx)
@@ -278,3 +279,88 @@ def test_rewrite_formula_row_delete_uses_horizontal_neighbour() -> None:
     assert (price, price_broken) == ("sum <C2:B3>", False)
     amount, amount_broken = _rewrite(table, "sum <D2:D4>", "T", "T", "row", 3)
     assert (amount, amount_broken) == ("sum <D2:C3>", False)
+
+
+def test_rewrite_skips_full_width_merge_and_keeps_block_merge() -> None:
+    """A full-width subheading is skipped; a merge that stays inside a block range is kept."""
+    heading = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={0: [2500, 5000, 7500], 1: [2500, 5000, 7500], 2: [], 3: [2500, 5000, 7500], 4: [2500, 5000, 7500]},
+    )
+    last, last_broken = _rewrite(heading, "sum <D2:D4>", "T", "T", "row", 3)
+    assert (last, last_broken) == ("sum <D2:D2>", False)
+    first, first_broken = _rewrite(heading, "sum <D2:D4>", "T", "T", "row", 1)
+    assert (first, first_broken) == ("sum <D4:D4>", False)
+
+    block = FakeTable(
+        5,
+        5,
+        cell_names=[
+            "A1", "B1", "C1", "D1", "E1",
+            "A2", "B2", "C2", "D2", "E2",
+            "A3", "B3", "E3",
+            "A4", "B4", "C4", "D4", "E4",
+            "A5", "B5", "C5", "D5", "E5",
+        ],
+        seps_by_row={
+            0: [2000, 4000, 6000, 8000],
+            1: [2000, 4000, 6000, 8000],
+            2: [2000, 8000],
+            3: [2000, 4000, 6000, 8000],
+            4: [2000, 4000, 6000, 8000],
+        },
+    )
+    kept, kept_broken = _rewrite(block, "sum <B2:D4>", "T", "T", "row", 3)
+    assert (kept, kept_broken) == ("sum <B2:B3>", False)
+
+
+def test_rewrite_warns_when_neighbour_reaches_outside_the_range() -> None:
+    """A merged neighbour that LibreOffice would count, or a column neighbour outside the range, stays broken."""
+    price = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3", "B3", "C3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={0: [2500, 5000, 7500], 1: [2500, 5000, 7500], 2: [2500, 5000], 3: [2500, 5000, 7500], 4: [2500, 5000, 7500]},
+    )
+    formula, broken = _rewrite(price, "sum <C2:C4>", "T", "T", "row", 3)
+    assert (formula, broken) == ("sum <C2:C4>", True)
+
+    cols = FakeTable(
+        4,
+        5,
+        cell_names=[
+            "A1", "B1", "C1", "D1", "E1",
+            "A2", "B2", "C2", "D2", "E2",
+            "A3", "B3", "C3", "D3", "E3",
+            "A4", "B4", "C4",
+        ],
+        seps_by_row={0: [2000, 4000, 6000, 8000], 1: [2000, 4000, 6000, 8000], 2: [2000, 4000, 6000, 8000], 3: [6000, 8000]},
+    )
+    col_formula, col_broken = _rewrite(cols, "sum <B2:B4>", "T", "T", "column", 3)
+    assert (col_formula, col_broken) == ("sum <B2:B4>", True)
+
+
+def test_rewrite_walks_past_vertical_merge_cover_in_deleted_row() -> None:
+    """Deleting the start of an empty vertical merge still finds the next remaining cell."""
+    table = FakeTable(
+        6,
+        2,
+        cell_names=["A1", "B1", "A2", "B2", "A3", "A4", "B4", "A5", "B5", "A6", "B6"],
+        seps_by_row={0: [5000], 1: [5000], 2: [5000], 3: [5000], 4: [5000], 5: [5000]},
+    )
+    formula, broken = _rewrite(table, "sum <B2:B5>", "T", "T", "row", 1)
+    assert (formula, broken) == ("sum <B4:B5>", False)

@@ -1029,11 +1029,9 @@ class ManageTableStructure(ToolWriterTableBase):
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
-                    formula_state = None
-                    if not uno_read(lambda: is_recording_changes(ctx.doc), False):
-                        formula_state = prepare_formulas_for_band_delete(
-                            ctx.doc, table, name, axis_arg, band_names
-                        )
+                    formula_state = prepare_formulas_for_band_delete(
+                        ctx.doc, table, name, axis_arg, band_names
+                    )
                     edit_table_band(band, action, idx, axis_arg)
                     # removeByIndex ignores the outcome of SwDoc::DeleteRow/DeleteCol, and a
                     # protected cell merged from above is not in the band's names but may still block.
