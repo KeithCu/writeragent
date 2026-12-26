@@ -11,29 +11,30 @@ write clears it. ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
 direct break or page style on paragraph 2 or later. The direct paragraph
-property tables and the ``setPropertyValues`` / shared-item reset helpers here
-are also used by the StarWriter import engine in ``html_import``. This module
-does not import ``html_import``. LibrePy ships it because ``html_import`` and
+property tables and the shared-item reset helper here are also used by the
+StarWriter import engine in ``html_import``. This module does not import
+``html_import``. LibrePy ships it because ``html_import`` and
 ``html_block_replace`` import it.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence, cast
-
-import uno
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from plugin.doc.compound_undo import ControllerLock
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    UNIT_PARA_PROPERTIES,
+    direct_para_values,
     enumerable_range,
     iter_elements,
     reset_properties_to_default,
+    set_para_props,
     set_paragraph_background,
     visible_portions,
 )
 from plugin.framework.errors import ToolExecutionError
-from plugin.framework.uno_context import supports_service, uno_any
+from plugin.framework.uno_context import supports_service
 from . import html_import_styles, record_changes
 from .edit_locks import BLOCKING_BREAK_TYPES, BREAK_CHECK_PROPS, direct_break_label, object_lock_message
 from .math.math_mml_export import is_display_formula_paragraph
@@ -151,49 +152,10 @@ _SHARED_ITEM_GROUPS = (
 )
 
 
-# An indent measured in characters, as East Asian Word files have, reads as None under its plain name,
-# which cannot be written back. The unit name carries the number with its unit.
-_UNIT_PROPERTIES = {
-    "ParaLeftMargin": "ParaLeftMarginUnit",
-    "ParaRightMargin": "ParaRightMarginUnit",
-    "ParaFirstLineIndent": "ParaFirstLineIndentUnit",
-}
-
-
 def supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
     """The *names* that *para* has; some hyphenation and typography names exist only on newer LibreOffice."""
     info = para.getPropertySetInfo()
     return tuple(n for n in names if info.hasPropertyByName(n))
-
-
-_TYPED_SEQUENCE_PROPS = {
-    "ParaTabStops": "[]com.sun.star.style.TabStop",
-    "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
-    "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
-}
-
-
-def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
-    """Write *props* onto *target* in one ``setPropertyValues`` call.
-
-    The call is one ``SwUnoCursorHelper::SetPropertyValues`` (``unoobj.cxx``) that
-    applies the values in mapping order to one item set. So ``PageDescName`` before
-    ``PageNumberOffset`` behaves like two writes in that order. A rejected value raises
-    and none of the batch is set.
-
-    Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
-    for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``, and
-    ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``) are wrapped with
-    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the nested
-    ``uno.Any`` typed before LibreOffice 26.8.
-    """
-    if not props:
-        return
-    values = tuple(
-        uno_any(_TYPED_SEQUENCE_PROPS[n], v) if n in _TYPED_SEQUENCE_PROPS else v
-        for n, v in props.items()
-    )
-    uno.invoke(target, "setPropertyValues", cast("Any", (tuple(props), values)))
 
 
 def reset_para_props_preserving_siblings(
@@ -236,25 +198,6 @@ def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
     only act on hosts with saved properties.
     """
     return any(host is not None and host.props for host in hosts)
-
-
-def direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
-    """Direct values of *names* on *para*; a solid fill is stored once under ``ParaBackColor``.
-
-    Every name must exist on *para*: ``getPropertyStates`` rejects the whole batch otherwise.
-    """
-    names = tuple(names)
-    direct = tuple(n for n, st in zip(names, para.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
-    kept = dict(zip(direct, para.getPropertyValues(direct))) if direct else {}
-    # A direct solid fill lives in XATTR_FILL* (see set_paragraph_background) and is stored once
-    # under ParaBackColor; a style-inherited fill is not captured.
-    if "ParaBackColor" in kept and para.getPropertyValue("FillStyle").value == "SOLID":
-        kept["ParaBackColor"] = para.getPropertyValue("FillColor")
-    for name, unit_name in _UNIT_PROPERTIES.items():
-        if name in kept and kept[name] is None:
-            del kept[name]
-            kept[unit_name] = para.getPropertyValue(unit_name)
-    return kept
 
 
 def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | None, ...]:
@@ -311,8 +254,9 @@ def restore_host_para_props(
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
-    A name set by that block's ``data-lo-para``, inline ``style="..."``, or own alignment wins.
-    A centered formula-only paragraph keeps its ``ParaAdjust``, like a ``data-lo-para`` name. A direct value already on the new
+    A name set by that block's ``data-lo-para``, non-break inline ``style="..."``, or own
+    alignment wins. A centered formula-only paragraph keeps its ``ParaAdjust``, like a
+    ``data-lo-para`` name. A direct value already on the new
     paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
     the paragraph style's value. *stamped* holds the import target's direct
     ``ABSORB_PARA_PROPERTIES`` attributes, which reach every imported paragraph via
@@ -358,13 +302,17 @@ def restore_host_para_props(
                 else set()
             )
             if rec is not None and rec.inline_para_props:
-                explicit_uno |= rec.inline_para_props
+                # Keep break/page-style names out of explicit_uno so a replaced paragraph's
+                # existing page break or page style is never dropped by inline CSS (such as
+                # page-break-after: avoid or a break on a landscape section); an inline break
+                # still stays wherever the old paragraph had none or differs from the old one.
+                explicit_uno |= rec.inline_para_props - frozenset(BREAK_CHECK_PROPS)
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.
             if "ParaAdjust" in stamped and is_display_formula_paragraph(para, visible_portions(para)):
                 explicit_uno.add("ParaAdjust")
-            explicit_uno |= {_UNIT_PROPERTIES[name] for name in explicit_uno & _UNIT_PROPERTIES.keys()}
+            explicit_uno |= {UNIT_PARA_PROPERTIES[name] for name in explicit_uno & UNIT_PARA_PROPERTIES.keys()}
             check_names = tuple(dict.fromkeys((*target_props, *stamped)))
             current = direct_para_values(para, check_names)
             to_reset = [

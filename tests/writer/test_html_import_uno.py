@@ -13,11 +13,10 @@ from typing import Any
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks, set_para_props
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer import host_para_props
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -5926,7 +5925,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     st = fam.getByName(style_name)
     st.setParentStyle("Standard")
     st.setPropertyValue("FollowStyle", style_name)
-    host_para_props.set_para_props(st, {"ParaTabStops": (_tab_stop(3000),)})
+    set_para_props(st, {"ParaTabStops": (_tab_stop(3000),)})
     st.setPropertyValue("ParaWidows", 4)
     st.setPropertyValue("ParaOrphans", 3)
     st.setPropertyValue("ParaKeepTogether", True)
@@ -5959,7 +5958,7 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
     # 2. Direct target props on Alpha are cleared on mapped Charlie (both same-style and style-changed).
     seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Charlie.")])
     p0 = body_paragraphs(text)[0]
-    host_para_props.set_para_props(p0, {"ParaTabStops": (_tab_stop(2000),)})
+    set_para_props(p0, {"ParaTabStops": (_tab_stop(2000),)})
     p0.setPropertyValue("ParaWidows", 4)
     p0.setPropertyValue("ParaOrphans", 3)
     p0.setPropertyValue("ParaIsHyphenation", True)
@@ -6014,7 +6013,7 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
         paras = body_paragraphs(text)
         if p0_left is not None:
             paras[0].setPropertyValue("ParaLeftMargin", p0_left)
-        host_para_props.set_para_props(paras[1], {"ParaTabStops": (ts,)})
+        set_para_props(paras[1], {"ParaTabStops": (ts,)})
         paras[1].setPropertyValue("ParaWidows", 4)
         paras[1].setPropertyValue("ParaLeftMargin", 1500)
         sel = text.createTextCursorByRange(paras[0].getStart())
@@ -6131,7 +6130,7 @@ def test_unmapped_paragraphs_take_style_values_on_whole_and_partial_writes_uno(
         for p in paras:
             for prop in ("ParaTabStops", "ParaAdjust", "ParaTopMargin", "ParaWidows"):
                 p.setPropertyToDefault(prop)
-        host_para_props.set_para_props(paras[0], {"ParaTabStops": (ts,)})
+        set_para_props(paras[0], {"ParaTabStops": (ts,)})
         paras[0].setPropertyValue("ParaAdjust", PARA_ADJUST_BLOCK)
         paras[0].setPropertyValue("ParaTopMargin", 500)
         paras[0].setPropertyValue("ParaWidows", 4)
@@ -6306,7 +6305,7 @@ def _seed_end_para_props(para: Any) -> None:
     ts.Alignment = TAB_ALIGN_LEFT
     ts.FillChar = " "
     ts.DecimalChar = "."
-    host_para_props.set_para_props(para, {"ParaTabStops": (ts,)})
+    set_para_props(para, {"ParaTabStops": (ts,)})
     para.setPropertyValue("ParaWidows", 4)
     para.setPropertyValue("ParaLeftMargin", 1500)
     para.setPropertyValue("ParaKeepTogether", True)
@@ -7305,6 +7304,25 @@ def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
                 undone = body_paragraphs(text)
                 assert [p.getString() for p in undone] == ["first", "second", "third"], label
                 _assert_second_formatting(undone[1], kind, (label, "undo"))
+
+    # Inline margin-left:0 (equal to Standard's default) overrides an old 5 mm ParaLeftMargin,
+    # both as the sole replaced block and as the second of two replaced blocks.
+    for old_content, content in (
+        ("second", '<p style="margin-left:0">New</p>'),
+        ("first\nsecond", '<p>first</p><p style="margin-left:0">New</p>'),
+    ):
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        body_paragraphs(text)[1].setPropertyValue("ParaLeftMargin", 500)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content=old_content, position="replace", content=content)
+        assert res.get("status") == "ok", (old_content, res)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["first", "New", "third"], old_content
+        assert int(paras[1].getPropertyValue("ParaLeftMargin")) == 0, old_content
+        undo_mgr.undo()
+        undone = body_paragraphs(text)
+        assert [p.getString() for p in undone] == ["first", "second", "third"], old_content
+        assert abs(int(undone[1].getPropertyValue("ParaLeftMargin")) - 500) <= 5, old_content
 
 
 @native_test(timeout=180)

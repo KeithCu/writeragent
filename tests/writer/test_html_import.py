@@ -1645,42 +1645,53 @@ def test_prep_import_html_inline_matches_block_stage_off() -> None:
 
 
 @pytest.mark.parametrize(
-    ("body", "allow_list", "expected"),
+    ("body", "keep_list", "expected"),
     [
-        ("<ul><li>One</li><li>Two</li></ul>", True, True),
-        ('<ol start="2"><li>Two</li></ol>', True, True),
-        ("<div><!-- note --><ul><li>One</li></ul></div>", True, True),
-        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", True, True),
-        ("<li>One</li><li>Two</li>", True, True),
-        ('<a name="x"></a><ol><li>One</li></ol>', True, True),
-        ("<UL><LI>Upper</LI></UL>", True, True),
-        ("<menu><li>One</li></menu>", True, True),
-        ("<ul><li>One</li></ul>", False, False),
-        ("<ol><li>One</li></ol>", False, False),
-        ("<ul></ul>", True, False),
-        ("<dir><li>One</li></dir>", True, False),
-        ("<p>Intro</p><ul><li>One</li></ul>", True, False),
-        ("<strong>Hi</strong><ol><li>One</li></ol>", True, False),
-        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", True, False),
-        ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", True, False),
-        ('<table style="margin-left:2cm"><tr><td>A</td></tr></table>', True, False),
-        ('<hr style="margin-top:1cm">', True, False),
-        ("<u>Underlined</u>", True, False),
-        ('<p style="margin-left:2cm">Indented</p>', True, True),
+        ("<ul><li>One</li><li>Two</li></ul>", False, True),
+        ('<ol start="2"><li>Two</li></ol>', False, True),
+        ("<div><!-- note --><ul><li>One</li></ul></div>", False, True),
+        ("<blockquote><ol><li>One</li><li>Two</li></ol></blockquote>", False, True),
+        ("<li>One</li><li>Two</li>", False, True),
+        ('<a name="x"></a><ol><li>One</li></ol>', False, True),
+        ("<UL><LI>Upper</LI></UL>", False, True),
+        ("<menu><li>One</li></menu>", False, True),
+        ("<ul><li></li></ul>", False, True),
+        ("<ul><li>One</li></ul>", True, False),
+        ("<ol><li>One</li></ol>", True, False),
+        ("<ul></ul>", False, False),
+        ("<dir><li>One</li></dir>", False, False),
+        ("<p>Intro</p><ul><li>One</li></ul>", False, False),
+        ("<strong>Hi</strong><ol><li>One</li></ol>", False, False),
+        ("<!-- a -->text<!-- b --><ul><li>One</li></ul>", False, False),
+        ("<table><tr><td><ul><li>Cell</li></ul></td></tr></table>", False, False),
+        ('<table><tr><td>A</td></tr></table><p style="margin-left:2cm">After</p>', False, False),
+        ('<table style="margin-left:2cm"><tr><td>A</td></tr></table>', False, False),
+        ('<hr><p style="margin-left:2cm">After</p>', False, False),
+        ('<hr style="margin-top:1cm">', False, False),
+        ("<u>Underlined</u>", False, False),
         ('<p style="margin-left:2cm">Indented</p>', False, True),
-        ('<h2 style="page-break-before:always">Head</h2>', True, True),
-        ('<h2 style="break-before:page">Head</h2>', True, True),
-        ('<div><p style="border:1pt solid #000">Box</p></div>', True, True),
-        ('<div style="margin-left:2cm"><p>Wrapped</p></div>', True, True),
-        ('<p style="margin-left:2cm"></p>', True, False),
-        ('<p style="font-weight:bold">Char only</p>', True, False),
-        ('<p>Plain</p><p style="margin-left:2cm">Second</p>', True, False),
+        ('<p style="margin-left:2cm">Indented</p>', True, True),
+        ('<p></p><p style="margin-left:2cm">Real</p>', False, True),
+        ('<p title="a>b" style="margin-left:2cm">gt in attr</p>', False, True),
+        ('<p style = "margin-left:2cm">spaced eq</p>', False, True),
+        ('<h2 style="page-break-before:always">Head</h2>', False, True),
+        ('<h2 style="break-before:page">Head</h2>', False, True),
+        ('<div><p style="border:1pt solid #000">Box</p></div>', False, True),
+        ('<p style="margin-left:2cm"></p>', False, False),
+        ('<p style="text-align:center">Centered</p>', False, False),
+        ('<p style="break-after:avoid">Ignored</p>', False, False),
+        ('<p style="font-weight:bold">Char only</p>', False, False),
+        ('<p>Plain</p><p style="margin-left:2cm">Second</p>', False, False),
     ],
 )
-def test_inject_leading_block_guard(body: str, allow_list: bool, expected: bool) -> None:
+def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) -> None:
+    extracted = html_import_styles.extract_block_lo_styles(body)
+    guard_first = bool(extracted.records and extracted.records[0].filled and extracted.records[0].inline_para_props)
     wrapped = _HTML_SHELL.format(body=body)
     marker = "[[WA-BLOCK:deadbeef]]"
-    res = html_import._inject_leading_block_guard(wrapped, marker, allow_list=allow_list)
+    res = html_import._inject_leading_block_guard(
+        wrapped, marker, guard_first_block=guard_first, keep_list=keep_list
+    )
     if expected:
         assert res is not None
         assert f"<body><p>{marker}</p>\n{body}" in res

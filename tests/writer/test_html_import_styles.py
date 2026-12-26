@@ -1695,3 +1695,13 @@ def test_extract_block_lo_styles_records_inline_para_props() -> None:
     assert recs[2].inline_para_props == frozenset()
     # Inline CSS alone does not mark a block as needing data-lo-* style application.
     assert [r.has_attrs() for r in recs] == [False, False, False]
+
+    # Alignment stays owned by BlockRecord.align; modern break-* counts only for value "page";
+    # legacy page-break-after distinguishes avoid (keep-with-next) from always (break).
+    props_of = html_import_styles.inline_style_para_props
+    assert props_of("text-align: center") == frozenset()
+    assert props_of("break-before: page") == frozenset({"BreakType"})
+    assert props_of("break-after: page") == frozenset({"BreakType"})
+    assert props_of("break-before: avoid; break-after: avoid") == frozenset()
+    assert props_of("page-break-after: avoid") == frozenset({"ParaKeepTogether"})
+    assert props_of("page-break-after: always") == frozenset({"BreakType"})

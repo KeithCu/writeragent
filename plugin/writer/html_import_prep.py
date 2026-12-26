@@ -141,7 +141,7 @@ def strip_export_heading_numbers(html: str) -> str:
 
 
 _OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
-_STYLE_ATTR_RE = re.compile(r"""(\sstyle=)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_STYLE_ATTR_RE = re.compile(r"""(\sstyle\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
 _MODERN_PAGE_BREAK_RE = re.compile(r"(?<![-\w])break-(before|after)\s*:\s*page(?![-\w])", re.IGNORECASE)
 
 
@@ -149,10 +149,12 @@ def normalize_css_page_breaks(html: str) -> str:
     """Rewrite modern CSS ``break-before: page`` / ``break-after: page`` inside tag ``style`` attributes.
 
     LibreOffice's CSS1 parser (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx:3080-3137``)
-    only recognises ``page-break-before`` and ``page-break-after`` with ``always``, ignoring the
-    CSS Fragmentation spelling ``break-before: page`` / ``break-after: page``.
+    lists ``page-break-before`` and ``page-break-after`` (with ``aPageBreakTable`` values
+    ``auto``/``always``/``avoid``/``left``/``right``, ``svxcss1.cxx:223-230``), not the CSS
+    Fragmentation property names ``break-before`` and ``break-after``.
     """
-    if "break-" not in html.lower() or "style" not in html.lower():
+    low = html.lower()
+    if "break-" not in low or "style" not in low:
         return html
 
     def _rewrite_style(m: re.Match[str]) -> str:

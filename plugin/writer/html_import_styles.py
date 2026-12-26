@@ -21,8 +21,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Sequence, final
 
 from plugin.doc.text_helpers import (
     clear_direct_numbering,
+    direct_para_values,
     iter_elements,
     normalize_linebreaks,
+    paragraph_at,
+    set_para_props,
     set_paragraph_background,
 )
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
@@ -250,7 +253,8 @@ class BlockRecord:
     filled: bool = False
     # A tag that names no paragraph style of its own, as <h1> or <pre> does.
     plain: bool = False
-    # UNO paragraph property names explicitly declared by the block's own inline style="...".
+    # UNO paragraph property names declared in inline style="..." on this block (unioned from
+    # shared wrappers in merge_from and copied to continuation <pre> lines).
     inline_para_props: frozenset[str] = frozenset()
 
     def has_list_attrs(self) -> bool:
@@ -355,7 +359,6 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "margin-right": ("ParaRightMargin",),
     "text-indent": ("ParaFirstLineIndent",),
     "line-height": ("ParaLineSpacing",),
-    "text-align": ("ParaAdjust",),
     "border": _ALL_BORDER_PROPS,
     "border-width": _ALL_BORDER_PROPS,
     "border-style": _ALL_BORDER_PROPS,
@@ -376,9 +379,6 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "background": ("ParaBackColor",),
     "background-color": ("ParaBackColor",),
     "page-break-before": ("BreakType", "PageDescName"),
-    "break-before": ("BreakType", "PageDescName"),
-    "page-break-after": ("BreakType", "ParaKeepTogether"),
-    "break-after": ("BreakType", "ParaKeepTogether"),
     "page-break-inside": ("ParaSplit",),
     "widows": ("ParaWidows",),
     "orphans": ("ParaOrphans",),
@@ -387,15 +387,35 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
 
 
 def inline_style_para_props(css: str) -> frozenset[str]:
-    """Return UNO paragraph property names declared in an inline ``style`` attribute."""
+    """Return UNO paragraph property names declared in an inline ``style`` attribute.
+
+    ``text-align`` is excluded because ``BlockRecord.align`` already owns alignment.
+    ``break-before`` and ``break-after`` count only for value ``page`` (the only value
+    rewritten to LibreOffice's legacy ``page-break-*`` names), and ``page-break-after``
+    follows ``SwCSS1Parser::SetFormatBreak`` (``sw/source/filter/html/htmlcss1.cxx:151-168``).
+    """
     if not css:
         return frozenset()
     found: set[str] = set()
     for part in css.split(";"):
         prop, sep, val = part.partition(":")
-        if not sep or not val.strip():
+        val_low = val.strip().lower()
+        if not sep or not val_low:
             continue
-        names = _INLINE_CSS_PARA_PROPS.get(prop.strip().lower())
+        prop_low = prop.strip().lower()
+        if prop_low in ("break-before", "break-after"):
+            if val_low == "page":
+                found.add("BreakType")
+            continue
+        if prop_low == "page-break-after":
+            if val_low == "avoid":
+                found.add("ParaKeepTogether")
+            elif val_low == "auto":
+                found.update(("BreakType", "ParaKeepTogether", "PageDescName"))
+            elif val_low in ("always", "left", "right"):
+                found.add("BreakType")
+            continue
+        names = _INLINE_CSS_PARA_PROPS.get(prop_low)
         if names:
             found.update(names)
     return frozenset(found)
@@ -1269,17 +1289,15 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
-    Short-circuits when *track_lists* is False and none of ``data-lo-style``,
-    ``data-lo-para``, ``data-lo-list*``, or ``align`` is present in the markup."""
-    if not html or (
-        not track_lists
-        and "data-lo-style" not in html
-        and "data-lo-para" not in html
-        and "data-lo-list" not in html
-        and "align" not in html.lower()
-        and "style" not in html.lower()
-    ):
+    Short-circuits when *track_lists* is False and none of ``data-lo-para``,
+    ``data-lo-list*``, ``align``, or ``style`` (which also covers ``data-lo-style``)
+    is present in the markup."""
+    if not html:
         return ExtractedBlockStyles(html, [], [])
+    if not track_lists and "data-lo-para" not in html and "data-lo-list" not in html:
+        low = html.lower()
+        if "align" not in low and "style" not in low:
+            return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(escape_prose_angle_brackets(html))
     ex.close()
@@ -1602,34 +1620,6 @@ def _same_style_run(
     return count, last
 
 
-def _capture_inline_para_props(text_obj: Any, pos: Any, prop_names: frozenset[str]) -> tuple[Any, dict[str, Any]]:
-    """Capture direct values of *prop_names* on the paragraph at *pos* before a style change."""
-    para_cur = text_obj.createTextCursorByRange(pos)
-    para_cur.gotoEndOfParagraph(True)
-    para_obj = next(iter_elements(para_cur.createEnumeration()), None)
-    if para_obj is None:
-        return None, {}
-    names = tuple(sorted(prop_names))
-    direct = tuple(n for n, st in zip(names, para_obj.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
-    kept = {n: v for n, v in zip(direct, para_obj.getPropertyValues(direct)) if v is not None} if direct else {}
-    if (
-        "ParaBackColor" in prop_names
-        and para_obj.getPropertyState("FillColor").value == "DIRECT_VALUE"
-        and para_obj.getPropertyValue("FillStyle").value == "SOLID"
-    ):
-        kept["ParaBackColor"] = para_obj.getPropertyValue("FillColor")
-    return para_obj, kept
-
-
-def _restore_inline_para_props(para_obj: Any, kept: dict[str, Any]) -> None:
-    """Restore direct inline paragraph properties captured before a style change."""
-    bg = kept.pop("ParaBackColor", None)
-    if kept:
-        para_obj.setPropertyValues(tuple(kept), tuple(kept.values()))
-    if bg is not None:
-        set_paragraph_background(para_obj, bg)
-
-
 def _restyle_run(
     model: Any,
     text_obj: Any,
@@ -1818,18 +1808,21 @@ def apply_block_lo_styles(
                             text_obj, first, records, idx, end, resolved, resolve, CAPTURE_PARA_LIMIT,
                         )
                         restyled_until = idx + count
-                        inline_para_obj: Any = None
-                        kept_inline: dict[str, Any] = {}
-                        if rec.inline_para_props:
-                            inline_para_obj, kept_inline = _capture_inline_para_props(
-                                text_obj, first, rec.inline_para_props
-                            )
+                        inline_para_obj = paragraph_at(text_obj, first) if rec.inline_para_props else None
+                        kept_inline = (
+                            direct_para_values(inline_para_obj, tuple(sorted(rec.inline_para_props)))
+                            if inline_para_obj is not None
+                            else {}
+                        )
                         _restyle_run(
                             model, text_obj, first, last, count, resolved, style_cache,
                             functools.partial(apply_paragraph_style_preserving_direct_char, inherited_names=inherited_names),
                         )
                         if kept_inline:
-                            _restore_inline_para_props(inline_para_obj, kept_inline)
+                            bg = kept_inline.pop("ParaBackColor", None)
+                            set_para_props(inline_para_obj, kept_inline)
+                            if bg is not None:
+                                set_paragraph_background(inline_para_obj, bg)
                     except Exception as exc:
                         reraise_if_disposed(exc)
                         log.debug("data-lo-style: failed to apply %r", style, exc_info=True)

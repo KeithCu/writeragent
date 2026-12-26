@@ -550,6 +550,9 @@ def test_normalize_css_page_breaks():
     assert normalize_css_page_breaks("<p style='BREAK-BEFORE : PAGE'>C</p>") == (
         "<p style='page-break-before: always'>C</p>"
     )
+    assert normalize_css_page_breaks('<p style = "break-before:page">S</p>') == (
+        '<p style = "page-break-before: always">S</p>'
+    )
     # Prose text, legacy syntax, and non-page values stay untouched.
     prose = "<p>Use break-before: page and break-after: page in CSS.</p>"
     assert normalize_css_page_breaks(prose) == prose
