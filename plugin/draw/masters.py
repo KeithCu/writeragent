@@ -15,12 +15,51 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from plugin.doc.compound_undo import UndoLock
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideMastersBase
-from plugin.draw.bridge import DrawBridge
-from plugin.framework.errors import available_miss_details, is_disposal
+from plugin.draw.bridge import DrawBridge, write_layout_keeping
+from plugin.draw.layouts import BLANK_LAYOUT_ID
+from plugin.framework.errors import available_miss_details, is_disposal, uno_read
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
+
+
+def assign_master_page(doc: Any, page: Any, master: Any) -> None:
+    """Assign *master* to *page* and re-lay out master-dependent placeholders.
+
+    ``SdDrawPage::setMasterPage`` (``sd/source/ui/unoidl/unopage.cxx:2370-2405``) updates
+    the master reference without calling ``SetAutoLayout``, leaving placeholders at the old
+    master's rectangles until the document is saved and reopened. Writing
+    ``page.Layout = layout`` invokes ``SdPage::SetAutoLayout(layout, true)``
+    (``sd/source/core/sdpage.cxx:1701``), which moves presentation shapes, can adopt and
+    resize user pictures, tables, media, or charts when a placeholder is missing
+    (``findAutoLayoutShapesImpl``, ``sd/source/core/sdpage.cxx:1543-1640``), and recreates
+    deleted placeholders. Keep every non-dependent shape (hand-moved placeholders as well
+    as pictures, tables, charts, and other user shapes) at its placement and drop recreated
+    placeholders without recording a stray delete step on the undo stack.
+    """
+    layout = uno_read(lambda: page.getPropertyValue("Layout"), None)
+
+    keep: list[Any] = []
+    has_dependent = False
+
+    if layout is not None and layout != BLANK_LAYOUT_ID:
+        count = uno_read(lambda: int(page.getCount()), 0)
+        for i in range(count):
+            shape = page.getByIndex(i)
+            dep = uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None)
+            if dep is True:
+                has_dependent = True
+            else:
+                keep.append(shape)
+
+    page.MasterPage = master
+
+    if not has_dependent:
+        return
+    with UndoLock(doc):
+        write_layout_keeping(page, layout, keep)
 
 
 def iter_masters(doc: Any) -> list[tuple[int, Any, str]]:
@@ -124,5 +163,5 @@ class SetSlideMaster(ToolDrawSlideMastersBase):
                 **available_miss_details(master_name, available),
             )
 
-        page.MasterPage = target
+        assign_master_page(ctx.doc, page, target)
         return {"status": "ok", "page": actual_idx, "master": target.Name}

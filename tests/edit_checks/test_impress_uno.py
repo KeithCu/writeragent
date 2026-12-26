@@ -37,6 +37,7 @@ from tests.edit_checks.impress import (
     TABLE_DELETE_COL,
     build_basic_draw,
     build_basic_impress,
+    guard_draw_page_exchange,
     guard_page_comment_mutations,
     impress_differences,
     impress_odp_save_snapshots,
@@ -340,7 +341,7 @@ def test_impress_planted_faults_uno(ctx: Any) -> None:
 @native_test(timeout=120)
 def test_draw_actions_uno(ctx: Any) -> None:
     """All Draw-supported edits pass every check (modulo DRAW_KNOWN_FAILURES) on a small Draw document."""
-    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+    with guard_page_comment_mutations(ctx), guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
         build_basic_draw(ctx, doc)
         base_open = impress_snapshot(doc)
         base_saved = DRAW_APP.save_snapshots(ctx, doc)
@@ -782,20 +783,38 @@ def test_impress_allowances_save_jitter_and_action_guards_uno(ctx: Any) -> None:
         assert key in kf_262 and key not in kf_268
 
     # Master allowances: assign, design, and edit_hf permit only their intended fields, and page=0 inherits slide 0's master.
-    m_snap = _pure_snap([_pure_slide("One", master=0, shapes=[_pure_shape("RectangleShape", "B", text="Keep")]), _pure_slide("Two", master=1)])
+    m_snap = _pure_snap([
+        _pure_slide(
+            "One",
+            master=0,
+            shapes=[
+                _pure_shape("TitleTextShape", "", placeholder=("TitleTextShape", False), text="Heading", page_index=0),
+                _pure_shape("RectangleShape", "B", text="Keep", page_index=1),
+            ],
+        ),
+        _pure_slide("Two", master=1),
+    ])
     m_snap["masters"] = [
         {"name": "Default", "used_by": [0], "shapes": [{"type": "FooterShape", "name": "", "visible": True}]},
         {"name": "Beehive", "used_by": [1], "shapes": []},
     ]
     assigned = copy.deepcopy(m_snap)
     assigned["slides"][0]["master"] = 1
+    assigned["slides"][0]["shapes"][0]["pos"] = (1500, 5500)
+    assigned["slides"][0]["shapes"][0]["size"] = (25000, 3500)
     assigned["masters"][0]["used_by"] = []
     assigned["masters"][1]["used_by"] = [0, 1]
     assign_rule = ImpressAllowed(slide_index=0, slide_fields=frozenset({"master"}), master_op="assign")
     assert impress_differences(m_snap, assigned, assign_rule) == []
     assigned_bad = copy.deepcopy(assigned)
-    assigned_bad["slides"][0]["shapes"][0]["text"][0]["text"] = "Lost"
+    assigned_bad["slides"][0]["shapes"][1]["text"][0]["text"] = "Lost"
     assert impress_differences(m_snap, assigned_bad, assign_rule) != []
+    assigned_bad_rect_pos = copy.deepcopy(assigned)
+    assigned_bad_rect_pos["slides"][0]["shapes"][1]["pos"] = (9999, 9999)
+    assert impress_differences(m_snap, assigned_bad_rect_pos, assign_rule) != []
+    assigned_bad_ph_text = copy.deepcopy(assigned)
+    assigned_bad_ph_text["slides"][0]["shapes"][0]["text"][0]["text"] = "Changed"
+    assert impress_differences(m_snap, assigned_bad_ph_text, assign_rule) != []
 
     designed = copy.deepcopy(assigned)
     designed["masters"].append({"name": "Vivid", "used_by": [0, 1], "shapes": []})
