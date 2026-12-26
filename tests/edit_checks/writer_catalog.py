@@ -2,11 +2,23 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Combined Writer edit-action catalog: first-job actions plus text, tables, and styles."""
+"""Combined Writer edit-action catalog: first-job actions, text, tables, styles, and document parts."""
 
 from __future__ import annotations
 
+from tests.edit_checks.comments import COMMENT_ACTIONS
+from tests.edit_checks.comments import FIXTURE_KEYS as COMMENT_FIXTURES
+from tests.edit_checks.comments import LEFT_OUT as COMMENT_LEFT_OUT
 from tests.edit_checks.core import Action
+from tests.edit_checks.notes import FIXTURE_KEYS as NOTE_FIXTURES
+from tests.edit_checks.notes import LEFT_OUT as NOTE_LEFT_OUT
+from tests.edit_checks.notes import NOTE_ACTIONS
+from tests.edit_checks.pages import FIXTURE_KEYS as PAGE_FIXTURES
+from tests.edit_checks.pages import LEFT_OUT as PAGE_LEFT_OUT
+from tests.edit_checks.pages import PAGE_ACTIONS
+from tests.edit_checks.sections import FIXTURE_KEYS as SECTION_FIXTURES
+from tests.edit_checks.sections import LEFT_OUT as SECTION_LEFT_OUT
+from tests.edit_checks.sections import SECTION_ACTIONS
 from tests.edit_checks.styles import LEFT_OUT as STYLE_LEFT_OUT
 from tests.edit_checks.styles import STYLE_ACTIONS
 from tests.edit_checks.tables import LEFT_OUT as TABLE_LEFT_OUT
@@ -17,14 +29,32 @@ from tests.edit_checks.writer_actions import ACTIONS as FIRST_ACTIONS
 from tests.edit_checks.writer_actions import KNOWN_FAILURES
 from tests.edit_checks.writer_types import Allowed, WriterSnap
 
-ACTIONS: list[Action[WriterSnap, Allowed]] = [*FIRST_ACTIONS, *TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS]
+# Page, note, section and comment actions. Their own native test runs one of these per tool.
+PART_ACTIONS: list[Action[WriterSnap, Allowed]] = [*PAGE_ACTIONS, *NOTE_ACTIONS, *SECTION_ACTIONS, *COMMENT_ACTIONS]
+ACTIONS: list[Action[WriterSnap, Allowed]] = [
+    *FIRST_ACTIONS,
+    *TEXT_ACTIONS,
+    *TABLE_ACTIONS,
+    *STYLE_ACTIONS,
+    *PART_ACTIONS,
+]
 
-LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
+LEFT_OUT: dict[str, str] = {
+    **TEXT_LEFT_OUT,
+    **TABLE_LEFT_OUT,
+    **STYLE_LEFT_OUT,
+    **PAGE_LEFT_OUT,
+    **NOTE_LEFT_OUT,
+    **SECTION_LEFT_OUT,
+    **COMMENT_LEFT_OUT,
+}
+# Actions that need more than ``basic_document``, mapped to the fixture writer.py builds for them.
+FIXTURE_KEYS: dict[str, str] = {**PAGE_FIXTURES, **NOTE_FIXTURES, **SECTION_FIXTURES, **COMMENT_FIXTURES}
 
 # About half of the first-job actions skip the save check in CI; one action per kind of
 # saved content keeps it. Themed first-job actions keep the save check. Remaining-job
 # names below also skip save.
-# RUNNER_ONLY is built from the text, table, and style lists only, so first-job names
+# RUNNER_ONLY is built from the text, table, style and part lists only, so first-job names
 # in CI_SAVE_SKIP stay in CI.
 CI_SAVE_SKIP: frozenset[str] = frozenset(
     {
@@ -60,7 +90,7 @@ CI_FRESH_DOC: frozenset[str] = frozenset(
 )
 RUNNER_ONLY: frozenset[str] = frozenset(
     action.name
-    for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS)
+    for action in (*TEXT_ACTIONS, *TABLE_ACTIONS, *STYLE_ACTIONS, *PART_ACTIONS)
     if action.name not in CI_SAVE_SKIP
 )
 CI_ACTIONS: list[Action[WriterSnap, Allowed]] = [action for action in ACTIONS if action.name not in RUNNER_ONLY]
@@ -75,7 +105,9 @@ __all__ = [
     "CI_ACTIONS",
     "CI_FRESH_DOC",
     "CI_SAVE_SKIP",
+    "FIXTURE_KEYS",
     "KNOWN_FAILURES",
     "LEFT_OUT",
+    "PART_ACTIONS",
     "RUNNER_ONLY",
 ]

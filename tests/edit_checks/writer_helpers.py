@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import html
 import random
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -715,3 +716,29 @@ def style_users(view: WriterSnap, style: str, *, family: str = "ParagraphStyles"
         if family == "ParagraphStyles" and block.get("ParaStyleName") in children:
             out.append(idx)
     return out
+
+
+# --- Shared checks for document parts (pages, notes, sections, comments) ----
+
+
+def same_except(before: Mapping[Any, Any], after: Mapping[Any, Any], keys: frozenset[Any] | set[Any]) -> bool:
+    """True when the two mappings are equal once *keys* are dropped from both."""
+    return {k: v for k, v in before.items() if k not in keys} == {k: v for k, v in after.items() if k not in keys}
+
+
+def list_delta(before: Sequence[Any], after: Sequence[Any]) -> tuple[list[Any], list[Any]]:
+    """Return ``(removed, added)`` entries, comparing by ``repr`` so unhashable records work."""
+    left = list(after)
+    removed: list[Any] = []
+    for item in before:
+        keys = [repr(entry) for entry in left]
+        if repr(item) in keys:
+            left.pop(keys.index(repr(item)))
+        else:
+            removed.append(item)
+    return removed, left
+
+
+def lines_html(content: str) -> str:
+    """One ``<p>`` per line of *content*."""
+    return "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in content.split("\n"))

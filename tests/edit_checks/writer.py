@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import atexit
+import hashlib
 import os
 import random
 import re
@@ -21,8 +22,9 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue, UnknownPropertyException
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
+from plugin.doc.text_helpers import iter_annotations
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
@@ -31,14 +33,18 @@ from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.core import Action, App, AppTarget, Call, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
-from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, KNOWN_FAILURES
+from tests.edit_checks.writer_catalog import ACTIONS, ACTIONS_BY_NAME, FIXTURE_KEYS, KNOWN_FAILURES
 from tests.edit_checks.writer_helpers import all_searchable_texts, comparable_block
 from tests.edit_checks.writer_types import Allowed, HeaderTableKind, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
+    add_comment,
     body_elements,
     body_paragraphs,
     insert_named_table,
+    insert_section,
+    insert_toc,
+    insert_watermark_shape,
     reloaded_as,
     reloaded_as_docx,
     seed_styled_body,
@@ -811,6 +817,8 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     )
     snap["parts"]["char_styles"] = _collect_char_styles(doc)
     snap["parts"]["formulas"] = _collect_formulas(doc)
+    snap["parts"]["index_marks"] = _collect_index_marks(doc)
+    snap["parts"]["section_names"] = _collect_section_names(doc)
     _record_conditional_style_rules(doc, snap)
     return snap
 
@@ -853,6 +861,36 @@ def _collect_formulas(doc: Any) -> tuple[str, ...]:
         if inner.supportsService("com.sun.star.formula.FormulaProperties"):
             found.append(str(inner.Formula))
     return tuple(sorted(found))
+
+
+def _collect_index_marks(doc: Any) -> tuple[tuple[str, str], ...]:
+    """Record every body index mark as (paragraph text, mark entry text).
+
+    A mark has no visible text, so ``visible`` drops it and only this part shows one added or lost.
+    """
+    found: list[tuple[str, str]] = []
+    for element in body_elements(doc.getText()):
+        if not element.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        portions = element.createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") != "DocumentIndexMark":
+                continue
+            # A spanning mark yields a start and an end portion; a point mark yields one that is collapsed.
+            if portion.getPropertyValue("IsStart") or portion.getPropertyValue("IsCollapsed"):
+                mark = portion.getPropertyValue("DocumentIndexMark")
+                found.append((element.getString(), mark.getMarkEntry()))
+    return tuple(found)
+
+
+def _collect_section_names(doc: Any) -> dict[str, bool]:
+    """Map each section name to whether it has a password, which the section property snapshot leaves out."""
+    sections = doc.getTextSections()
+    return {
+        name: bool(sections.getByName(name).getPropertyValue("ProtectionKey"))
+        for name in sections.getElementNames()
+    }
 
 
 def _record_conditional_style_rules(doc: Any, snap: WriterSnap) -> None:
@@ -1006,6 +1044,7 @@ def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
     view["select_empty"] = lambda: _select_empty_paragraph(doc)
     view["style_import_path"] = lambda: _ensure_style_import_source(ctx)
     view["logo_url"] = uno.systemPathToFileUrl(logo_32_path())
+    view["read"] = lambda tool, args=None: TestingFactory.execute_tool(doc, ctx, tool, args or {}, doc_type="writer")
     return view
 
 
@@ -2035,6 +2074,54 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
 # --- Basic Writer document fixture ------------------------------------------
 
 
+def _append_paragraph(text: Any, content: str) -> None:
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), content, False)
+
+
+def _add_document_parts(doc: Any) -> None:
+    """Append an endnote, a comment with a reply, a section, and a contents list to the body."""
+    text = doc.getText()
+    _append_paragraph(text, "Appendix clause covers warranty terms.")
+    endnote = doc.createInstance("com.sun.star.text.Endnote")
+    text.insertTextContent(_find_phrase(doc, "warranty").getEnd(), endnote, False)
+    endnote.getText().setString("Warranty lasts two years.")
+
+    _append_paragraph(text, "Reviewer thread sits on this sentence.")
+    add_comment(doc, _find_phrase(doc, "thread sits"), "Bob", "Please confirm wording")
+    parent = next(field for field in iter_annotations(doc) if field.getPropertyValue("Author") == "Bob")
+    # A range comment gets no Name of its own here, and the reply links to its parent by Name.
+    parent.setPropertyValue("Name", "BobNote")
+    reply = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    reply.setPropertyValue("Name", "CarolReply")
+    reply.setPropertyValue("ParentName", "BobNote")
+    reply.setPropertyValue("Author", "Carol")
+    reply.setPropertyValue("Content", "Wording confirmed")
+    anchor = parent.getAnchor()
+    text.insertTextContent(text.createTextCursorByRange(anchor.getStart()), reply, False)
+
+    _append_paragraph(text, "Section clause one applies to suppliers.")
+    _append_paragraph(text, "Section clause two applies to buyers.")
+    # The paragraph after the section has to exist before the section wraps the two clauses.
+    _append_paragraph(text, "Contents follow.")
+    first, last = body_paragraphs(text)[-3:-1]
+    insert_section(doc, "CharterSection", first, last)
+
+    _append_paragraph(text, "")
+    toc = insert_toc(doc, text.getEnd(), title="Contents")
+    _append_paragraph(text, "End of charter.")
+    toc.update()
+    # LibreOffice numbers a row's generated ``__RefHeading`` link afresh on every rebuild of a
+    # reused document, which would differ from the opening snapshot the native tests share.
+    toc.setPropertyValue("IsProtected", False)
+    for row in body_paragraphs(text):
+        if row.getPropertyValue("ParaStyleName").startswith("Contents "):
+            cursor = text.createTextCursorByRange(row.getStart())
+            cursor.gotoRange(row.getEnd(), True)
+            cursor.setPropertyToDefault("HyperLinkURL")
+    toc.setPropertyValue("IsProtected", True)
+
+
 def basic_document(doc: Any) -> None:
     """Populate *doc* from BASIC_RECIPE, add the extra tables and objects remaining actions need, then apply Accent 1 theme colors."""
     build_recipe(doc, BASIC_RECIPE)
@@ -2081,6 +2168,8 @@ def basic_document(doc: Any) -> None:
     _find_phrase(doc, "milestones heading").setPropertyValue(
         "HyperLinkURL", "#Milestones and Schedules|outline"
     )
+
+    _add_document_parts(doc)
 
     # Accent 1 theme color on Heading 1 style and on one body word ("studio").
     heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
@@ -2166,7 +2255,121 @@ def plain_table_document(doc: Any) -> None:
     doc.getUndoManager().clear()
 
 
+_UNSHARED_REGIONS = (
+    ("HeaderTextFirst", "Header opening banner"),
+    ("HeaderTextLeft", "Header verso banner"),
+    ("FooterTextFirst", "Footer opening notice"),
+    ("FooterTextLeft", "Footer verso notice"),
+)
+SECTION_PASSWORD = "Sesame12"
+WATERMARK_TEXT = "DRAFTCOPY"
+STALE_HEADING = "Later Heading"
+MCP_BOOKMARK_NAME = "_mcp_stale01"
+
+
+def _standard_page_style(doc: Any) -> Any:
+    return doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+
+
+def unshared_regions_document(doc: Any) -> None:
+    """``basic_document`` with separate first-page and left-page headers and footers, each with its own text."""
+    basic_document(doc)
+    style = _standard_page_style(doc)
+    for prop in ("FirstIsShared", "HeaderIsShared", "FooterIsShared"):
+        style.setPropertyValue(prop, False)
+    for prop, content in _UNSHARED_REGIONS:
+        style.getPropertyValue(prop).setString(content)
+    doc.getUndoManager().clear()
+
+
+def footer_off_document(doc: Any) -> None:
+    """``basic_document`` with the footer switched off."""
+    basic_document(doc)
+    _standard_page_style(doc).setPropertyValue("FooterIsOn", False)
+    doc.getUndoManager().clear()
+
+
+def footer_empty_document(doc: Any) -> None:
+    """``basic_document`` with an empty footer that is still switched on."""
+    basic_document(doc)
+    _standard_page_style(doc).getPropertyValue("FooterText").setString("")
+    doc.getUndoManager().clear()
+
+
+def watermark_document(doc: Any) -> None:
+    """``basic_document`` with a text watermark in the header."""
+    basic_document(doc)
+    header = _standard_page_style(doc).getPropertyValue("HeaderText")
+    shape = insert_watermark_shape(doc, header.getStart(), WATERMARK_TEXT)
+    # Only a character-anchored shape is a "Frame" text portion, which is where LibreOffice looks for
+    # the watermark to replace (sw/source/core/edit/edfcol.cxx lcl_getWatermark).
+    shape.setPropertyValue("AnchorType", AT_CHARACTER)
+    doc.getUndoManager().clear()
+
+
+def stale_toc_document(doc: Any) -> None:
+    """``basic_document`` with a heading added after the contents list was built."""
+    basic_document(doc)
+    _append_paragraph(doc.getText(), STALE_HEADING)
+    body_paragraphs(doc.getText())[-1].setPropertyValue("ParaStyleName", "Heading 1")
+    doc.getUndoManager().clear()
+
+
+def outline_link_toc_document(doc: Any) -> None:
+    """``basic_document`` with the first contents row linking to its heading by outline name."""
+    basic_document(doc)
+    toc = doc.getDocumentIndexes().getByIndex(0)
+    toc.setPropertyValue("IsProtected", False)
+    title = "Quarterly Project Charter"
+    row = next(p for p in body_paragraphs(doc.getText()) if p.getString().startswith(f"{title}\t"))
+    cursor = doc.getText().createTextCursorByRange(row.getStart())
+    cursor.gotoRange(row.getEnd(), True)
+    cursor.setPropertyValue("HyperLinkURL", f"#{title}|outline")
+    toc.setPropertyValue("IsProtected", True)
+    doc.getUndoManager().clear()
+
+
+def password_section_document(doc: Any) -> None:
+    """``basic_document`` with ``CharterSection`` protected by a password."""
+    basic_document(doc)
+    section = doc.getTextSections().getByName("CharterSection")
+    # SvPasswordHelper::GetHashPassword (svl/source/misc/PasswordHelper.cxx) is SHA-1 of the UTF-16LE text.
+    key = hashlib.sha1(SECTION_PASSWORD.encode("utf-16-le"), usedforsecurity=False).digest()
+    section.setPropertyValues(("IsProtected", "ProtectionKey"), (True, uno.ByteSequence(key)))
+    doc.getUndoManager().clear()
+
+
+def workflow_comment_document(doc: Any) -> None:
+    """``basic_document`` with an ``MCP-WORKFLOW`` dashboard comment at the start."""
+    basic_document(doc)
+    add_comment(doc, doc.getText().getStart(), "MCP-WORKFLOW", "status: drafting")
+    doc.getUndoManager().clear()
+
+
+def mcp_bookmark_document(doc: Any) -> None:
+    """``basic_document`` with a stale ``_mcp_`` bookmark."""
+    basic_document(doc)
+    found = _find_phrase(doc, "Closing summary")
+    bookmark = doc.createInstance("com.sun.star.text.Bookmark")
+    bookmark.Name = MCP_BOOKMARK_NAME
+    found.getText().insertTextContent(found, bookmark, True)
+    doc.getUndoManager().clear()
+
+
+_FIXTURE_BUILDERS: dict[str, Any] = {
+    "unshared_regions": unshared_regions_document,
+    "footer_off": footer_off_document,
+    "footer_empty": footer_empty_document,
+    "watermark": watermark_document,
+    "stale_toc": stale_toc_document,
+    "outline_link_toc": outline_link_toc_document,
+    "password_section": password_section_document,
+    "workflow_comment": workflow_comment_document,
+    "mcp_bookmark": mcp_bookmark_document,
+}
+
 _FIXTURE_BY_ACTION: dict[str, Any] = {
+    **{name: _FIXTURE_BUILDERS[key] for name, key in FIXTURE_KEYS.items()},
     "replace the full document starting with a paragraph": small_plain_document,
     "replace the full document starting with a table": small_table_document,
     "replace the full document starting with a section": small_section_document,
@@ -2437,7 +2640,23 @@ def sample_writer_snapshot() -> WriterSnap:
         para("Inline logo sits here."),
         para(""),
         para("See milestones heading link."),
+        para("Appendix clause covers warranty\x00fn\x00 terms."),
+        para("Reviewer thread sits on this sentence."),
+        para("Section clause one applies to suppliers."),
+        para("Section clause two applies to buyers."),
+        para("Contents follow."),
+        para("Contents", "Contents Heading"),
+        para("Quarterly Project Charter\t1", "Contents 1"),
+        para("Milestones and Schedules\t1", "Contents 2"),
+        para("End of charter."),
     ]
+    section_of = {
+        "Section clause one applies to suppliers.": "CharterSection",
+        "Section clause two applies to buyers.": "CharterSection",
+        "Contents": "<index>",
+        "Quarterly Project Charter\t1": "<index>",
+        "Milestones and Schedules\t1": "<index>",
+    }
     for block in body:
         if block.get("table_name") == "CalcTable":
             block["cells"] = [
@@ -2462,9 +2681,31 @@ def sample_writer_snapshot() -> WriterSnap:
     content_html = "".join(f"<p>{b['text']}</p>" for b in body if "cells" not in b)
     # Guard and unit tests call Action.make() on this snapshot without LibreOffice, so
     # remaining-action helpers succeed without moving a real view cursor.
-    return {
+    def page_styles() -> dict[str, dict[str, Any]]:
+        return {"Standard": {"LeftMargin": 2000, "TextColumns": {"count": 1}}}
+
+    def read(tool: str) -> dict[str, Any]:
+        """The ``field_list`` and ``comment_list`` results for this snapshot."""
+        if tool == "field_list":
+            return {"status": "ok", "fields": [{"id": 1}]}
+        listed: list[dict[str, Any]] = []
+        for index, (author, content, parent, resolved, _marked, _is_range) in enumerate(snap["parts"]["comments"]):
+            parent_name = next((c["name"] for c in listed if parent and (c["author"], c["content"]) == parent[:2]), "")
+            listed.append(
+                {
+                    "name": f"Comment{index}",
+                    "parent_name": parent_name,
+                    "author": author,
+                    "content": content,
+                    "resolved": resolved,
+                }
+            )
+        return {"status": "ok", "comments": listed}
+
+    bob = ("Bob", "Please confirm wording", None, False, "thread sits", True)
+    snap: WriterSnap = {
         "body": body,
-        "body_sections": (None,) * len(body),
+        "body_sections": tuple(section_of.get(block.get("text", "")) for block in body),
         "body_starts_empty": False,
         "body_ends_empty": False,
         "header_table_kinds": {},
@@ -2476,6 +2717,7 @@ def sample_writer_snapshot() -> WriterSnap:
         "select_empty": lambda: True,
         "style_import_path": lambda: "/tmp/agent-style-import.odt",
         "logo_url": "file:///tmp/logo-32.png",
+        "read": read,
         "parts": {
             "header": {
                 "on": {"Standard": True},
@@ -2489,17 +2731,26 @@ def sample_writer_snapshot() -> WriterSnap:
                 "regions": {"Standard/FooterText": [para("Charter Footer Notice — Page ", "Footer")]},
                 "objects": {},
             },
-            "page": {"first": ("Standard", None), "styles": {"Standard": {"LeftMargin": 2000}}},
-            "notes": [("Footnotes", "1", [para("Net thirty days from receipt.", "Footnote")])],
+            "page": {"first": ("Standard", None), "styles": page_styles()},
+            "notes": [
+                ("Footnotes", "1", [para("Net thirty days from receipt.", "Footnote")]),
+                ("Endnotes", "i", [para("Warranty lasts two years.", "Endnote")]),
+            ],
             "note_settings": {"footnote": {}, "endnote": {}},
-            "comments": [("Alice", "Verify duration", None, False, "survives termination", True)],
+            "comments": [
+                ("Alice", "Verify duration", None, False, "survives termination", True),
+                bob,
+                ("Carol", "Wording confirmed", bob[:3], False, "", True),
+            ],
             "bookmarks": {"MarkerAnchor": (True, "marker anchor")},
-            "sections": [],
+            "sections": [{"IsVisible": True, "IsProtected": False, "TextColumns": {"count": 1}}],
+            "section_names": {"CharterSection": False},
+            "index_marks": (),
             "frames": [("AT_PARAGRAPH", {}, [para("Frame caption sits here.", "Standard")])],
             "graphics": [("CharterLogo", "AT_PARAGRAPH"), ("InlineLogo", "AS_CHARACTER")],
             "embedded": [],
             "shapes": (),
-            "indexes": 0,
+            "indexes": 1,
             "styles": {
                 "ParagraphStyles": {
                     "Standard": {},
@@ -2513,7 +2764,7 @@ def sample_writer_snapshot() -> WriterSnap:
                     "Text body": {"parent": "Standard"},
                 },
                 "CharacterStyles": {"Emphasis": {"CharWeight": 150.0}},
-                "PageStyles": {"Standard": {}},
+                "PageStyles": {"Standard": {}, "Landscape": {}, "First Page": {}},
                 "FrameStyles": {},
                 "NumberingStyles": {},
             },
@@ -2523,6 +2774,7 @@ def sample_writer_snapshot() -> WriterSnap:
             "formulas": (),
         },
     }
+    return snap
 
 
 def _sync_sample_body_flags(snap: WriterSnap) -> WriterSnap:
@@ -2552,18 +2804,57 @@ def sample_writer_snapshot_for(action_name: str) -> WriterSnap:
         snap["parts"]["sections"] = [("LeadSec",)]
         return _sync_sample_body_flags(snap)
     if action_name == "insert text at the beginning into an empty paragraph":
-        empty = dict(snap["body"][-2])
+        empty = dict(next(block for block in snap["body"] if block.get("text") == ""))
         empty["text"] = ""
         empty["runs"] = []
         snap["body"] = [empty, snap["body"][1]]
         return _sync_sample_body_flags(snap)
     if action_name == "insert text at the end into an empty paragraph":
-        empty = dict(snap["body"][-2])
+        empty = dict(next(block for block in snap["body"] if block.get("text") == ""))
         empty["text"] = ""
         empty["runs"] = []
         snap["body"] = [snap["body"][1], empty]
         return _sync_sample_body_flags(snap)
+    fixture = FIXTURE_KEYS.get(action_name)
+    if fixture is not None:
+        _shape_sample_for_fixture(snap, fixture)
     return snap
+
+
+def _shape_sample_for_fixture(snap: WriterSnap, fixture: str) -> None:
+    """Give the sample snapshot what the ``*_document`` builder of the same name adds."""
+    parts = snap["parts"]
+
+    def para_like(text: str, source: dict[str, Any], style: str) -> dict[str, Any]:
+        return {**source, "text": text, "ParaStyleName": style, "runs": [("text", (), text)]}
+
+    if fixture == "unshared_regions":
+        for kind, prop in (("header", "Header"), ("footer", "Footer")):
+            regions = parts[kind]["regions"]
+            source = regions[f"Standard/{prop}Text"][0]
+            for suffix in ("First", "Left"):
+                regions[f"Standard/{prop}Text{suffix}"] = [para_like(f"{suffix} page {kind}", source, prop)]
+    elif fixture == "footer_off":
+        parts["footer"]["on"]["Standard"] = False
+        parts["footer"]["regions"] = {}
+    elif fixture == "footer_empty":
+        parts["footer"]["regions"] = {}
+    elif fixture == "watermark":
+        parts["header"]["objects"] = {"Standard/HeaderText": (("shape", {"text": WATERMARK_TEXT}),)}
+    elif fixture in ("stale_toc", "outline_link_toc"):
+        if fixture == "stale_toc":
+            snap["body"].append(para_like(STALE_HEADING, snap["body"][0], "Heading 1"))
+            snap["body_sections"] = (*snap["body_sections"], None)
+        else:
+            row = next(block for block in snap["body"] if block.get("text", "").startswith("Quarterly Project Charter\t"))
+            row["runs"] = [("text", (("HyperLinkURL", "#Quarterly Project Charter|outline"),), row["text"])]
+    elif fixture == "password_section":
+        parts["section_names"] = {"CharterSection": True}
+    elif fixture == "workflow_comment":
+        parts["comments"].append(("MCP-WORKFLOW", "status: draft", None, False, "", False))
+    else:
+        assert fixture == "mcp_bookmark", fixture
+        parts["bookmarks"]["_mcp_stale01"] = (False, "")
 
 
 def _clear_protected_parts(snap: WriterSnap) -> None:

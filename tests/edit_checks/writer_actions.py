@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from tests.edit_checks.core import Action, Call, CheckName
@@ -58,6 +58,58 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("import page styles", "undo"): "style_import of page styles leaves an empty undo list",
     ("import frame styles", "undo"): "undo of frame-style import drops HyperLinkURL from the milestones heading",
     ("import list styles", "undo"): "undo of list-style import drops HyperLinkURL from the milestones heading",
+    ("set the page size", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("set the page margins", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("switch a footer off", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("switch a footer on", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("stop sharing a header or footer", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("set the header or footer height", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("set the page background", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("set the page numbering", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("set the page columns", "undo"): "a page style write leaves an empty undo list (LibreOffice DelAllUndoObj, i64460)",
+    ("add a watermark", "undo"): "page_set_watermark leaves an empty undo list",
+    ("change the watermark", "undo"): "page_set_watermark leaves an empty undo list",
+    ("remove the watermark", "undo"): "page_set_watermark leaves an empty undo list",
+    ("clean up heading bookmarks", "undo"): "bookmark_cleanup records no undo step",
+    ("delete a comment thread by name", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks",
+    ("delete comments by author", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks",
+    ("set the page size", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
+    ("set the page margins", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
+    ("set the page columns", "save"): ".docx save after page_set_columns changes how a body table reads back",
+    ("add a watermark", "save"): ".docx save does not keep the new watermark shape",
+    ("remove the watermark", "save"): ".docx save after removing the watermark changes the stacking order of another shape",
+    ("insert a page break with a page style", "save"): ".docx save loses the section entry for the new page style break",
+    ("stop sharing a header or footer", "save"): ".docx save reads back a header that stopped being shared differently from the open document",
+    ("add a footnote with its own label", "save"): ".docx save puts the label '*' and a tab into the footnote's text",
+    ("add an endnote with its own label", "save"): ".docx save puts the label '*' and a tab into the endnote's text",
+    ("give a footnote a label", "save"): ".docx save changes the body paragraph holding a relabelled footnote",
+    ("give an endnote a label", "save"): ".docx save changes the body paragraph holding a relabelled endnote",
+    ("insert a field at a position", "save"): ".docx save after field_insert changes how a body table reads back",
+    ("insert a field in place of text", "save"): ".docx save after field_insert changes how a body table reads back",
+    ("create a toc index", "save"): ".docx save drops the link character style from a row of the second contents list",
+    ("create a alphabetical index", "save"): ".docx save does not keep the new index",
+    ("create a illustration index", "save"): ".docx save does not keep the new index",
+    ("create a table index", "save"): ".docx save does not keep the new index",
+    ("create a object index", "save"): ".docx save does not keep the new index",
+    ("create a user index", "save"): ".docx save does not keep the new index",
+    ("create a bibliography index", "save"): ".docx save does not keep the new index",
+    ("create an index in place of text", "save"): ".docx save does not keep the new index",
+    ("add a bibliography index mark", "save"): ".docx save writes the citation's text where the bibliography mark stands",
+    ("delete a contents row", "save"): ".docx save after deleting a contents row moves a link character style to another row",
+    ("change a contents row's link", "save"): ".docx save after changing a contents row's link drops the heading's _toc bookmark",
+    ("rename a bookmark", "save"): ".docx save replaces the spaces in a bookmark name with underscores",
+    ("create a section over a selection", "save"): ".docx save does not keep the new section",
+    ("set section margins", "save"): ".docx save does not keep section margins",
+    ("hide a section", "save"): ".docx save does not keep a hidden section",
+    ("hide a section on a condition", "save"): ".docx save does not keep a section's hide condition",
+    ("rename a section", "save"): ".docx save does not keep the new section name",
+    ("remove a section password", "save"): ".docx save does not keep the removal of a section password",
+    ("set a section password", "save"): ".docx save after section_set_password adds an empty paragraph to an endnote",
+    ("protect a section", "save"): ".docx save after section_set_protection adds an empty paragraph to an endnote",
+    ("reply to a comment", "save"): ".docx save loses which comment a new reply answers",
+    ("resolve a comment with a closing reply", "save"): ".docx save loses which comment the closing reply answers",
+    ("delete a comment thread by name", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply",
+    ("delete comments by author", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply",
     ("rewrite one paragraph", "landed"): (
         "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
     ),
@@ -1033,6 +1085,16 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
 
 # --- Header and footer actions ----------------------------------------------
 
+# ``page_replace_header_footer_text`` region names and the page style property each one edits.
+REGION_TEXT_PROPS: dict[str, str] = {
+    "header": "HeaderText",
+    "footer": "FooterText",
+    "header_first": "HeaderTextFirst",
+    "footer_first": "FooterTextFirst",
+    "header_left": "HeaderTextLeft",
+    "footer_left": "FooterTextLeft",
+}
+
 
 def _header_table_blocks_replace(
     view: WriterSnap,
@@ -1140,49 +1202,56 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
     )
 
 
-def _make_change_word_in_footer(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
-    style = view["first_page_style"] or "Standard"
-    footer = view["parts"]["footer"]
-    if not footer["on"].get(style):
-        return None
-    region_key = f"{style}/FooterText"
-    els = footer["regions"].get(region_key, [])
-    region_plain_texts = [MARKER_RE.sub("", e["text"]) for e in els if "cells" not in e]
-    candidates: list[tuple[int, str]] = []
-    for p_idx, block in enumerate(els):
-        if "cells" in block:
-            continue
-        # Skip both fixed TextField spans and dynamic \x00field:...\x00 / \x00fn\x00 marker spans.
-        blocked = [*field_spans(block["runs"])[0], *marker_spans(block["text"])]
-        for match in WORD_RE.finditer(block["text"]):
-            word = match.group(0)
-            if ranges_overlap(match.start(), match.end(), blocked):
-                continue
-            if sum(t.count(word) for t in region_plain_texts) != 1:
-                continue
-            candidates.append((p_idx, word))
-    if not candidates:
-        return None
-    p_idx, word = rng.choice(candidates)
-    replacement = f"{word}Ftr{rng.randrange(100, 999)}"
+def make_change_region_word(region: str) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
+    """Build the maker for a ``page_replace_header_footer_text`` edit of one word in *region*."""
+    kind = region.split("_")[0]
+    prop = REGION_TEXT_PROPS[region]
 
-    def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        b_els = before["parts"]["footer"]["regions"].get(region_key, [])
-        a_els = after["parts"]["footer"]["regions"].get(region_key, [])
-        if len(a_els) != len(b_els) or "cells" in a_els[p_idx]:
-            return False
-        if not para_matches_word_replace(b_els[p_idx], a_els[p_idx], word, replacement):
-            return False
-        for i, (b_el, a_el) in enumerate(zip(b_els, a_els)):
-            if i != p_idx and comparable_block(b_el) != comparable_block(a_el):
+    def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
+        style = view["first_page_style"] or "Standard"
+        part = view["parts"][kind]
+        if not part["on"].get(style):
+            return None
+        region_key = f"{style}/{prop}"
+        els = part["regions"].get(region_key, [])
+        region_plain_texts = [MARKER_RE.sub("", e["text"]) for e in els if "cells" not in e]
+        candidates: list[tuple[int, str]] = []
+        for p_idx, block in enumerate(els):
+            if "cells" in block:
+                continue
+            # Skip both fixed TextField spans and dynamic \x00field:...\x00 / \x00fn\x00 marker spans.
+            blocked = [*field_spans(block["runs"])[0], *marker_spans(block["text"])]
+            for match in WORD_RE.finditer(block["text"]):
+                word = match.group(0)
+                if ranges_overlap(match.start(), match.end(), blocked):
+                    continue
+                if sum(t.count(word) for t in region_plain_texts) != 1:
+                    continue
+                candidates.append((p_idx, word))
+        if not candidates:
+            return None
+        p_idx, word = rng.choice(candidates)
+        replacement = f"{word}{kind.title()}{rng.randrange(100, 999)}"
+
+        def landed(before: WriterSnap, after: WriterSnap) -> bool:
+            b_els = before["parts"][kind]["regions"].get(region_key, [])
+            a_els = after["parts"][kind]["regions"].get(region_key, [])
+            if len(a_els) != len(b_els) or "cells" in a_els[p_idx]:
                 return False
-        return True
+            if not para_matches_word_replace(b_els[p_idx], a_els[p_idx], word, replacement):
+                return False
+            for i, (b_el, a_el) in enumerate(zip(b_els, a_els)):
+                if i != p_idx and comparable_block(b_el) != comparable_block(a_el):
+                    return False
+            return True
 
-    return Call(
-        args={"style": style, "region": "footer", "old_content": word, "content": replacement},
-        allowed=Allowed(parts=frozenset({"footer"})),
-        landed=landed,
-    )
+        return Call(
+            args={"style": style, "region": region, "old_content": word, "content": replacement},
+            allowed=Allowed(parts=frozenset({kind})),
+            landed=landed,
+        )
+
+    return make
 
 
 # --- Notes and more actions -------------------------------------------------
@@ -1302,7 +1371,7 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [
     # Header and footer
     Action("set the header text", "page_set_header_footer_text", "header_footer", make_set_header_text),
     Action("put a table in the header", "page_set_header_footer_text", "header_footer", _make_put_table_in_header),
-    Action("change one word in the footer", "page_replace_header_footer_text", "header_footer", _make_change_word_in_footer),
+    Action("change one word in the footer", "page_replace_header_footer_text", "header_footer", make_change_region_word("footer")),
     # Notes and more
     Action("add a footnote", "footnote_insert", "notes", _make_add_footnote),
     Action("add a comment", "comment_add", "notes", make_add_comment),
