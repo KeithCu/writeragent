@@ -4204,7 +4204,7 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
 
     # Stacked pair: one shape straight above the other.
     assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackTop", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
-    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1000, y=5500, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1005, y=5500, width=3000, height=1500)["status"] == "ok"
     stack_conn = connect.execute(tctx, start="StackTop", end="StackBot", line_end="arrow")
     assert stack_conn["status"] == "ok", stack_conn
 
@@ -4267,9 +4267,7 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_connector_turned_upright_by_a_move_uno(ctx, doc):
-    """A move that leaves a connector straight up and down makes it a LINE, and Undo restores the kind."""
-    from plugin.draw.shapes import ConnectShapes
-
+    """A move that leaves a standard connector straight up and down makes it a LINE, and Undo restores the kind."""
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     upsert = UpsertShape()
     assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
@@ -4278,9 +4276,14 @@ def test_writer_connector_turned_upright_by_a_move_uno(ctx, doc):
     assert res["status"] == "ok", res
     conn = doc.getDrawPage().getByIndex(res["index"])
     assert conn.getPropertyValue("EdgeKind").value == "STANDARD"
+    curve_res = ConnectShapes().execute(tctx, start="A", end="B")
+    assert curve_res["status"] == "ok", curve_res
+    curve = doc.getDrawPage().getByIndex(curve_res["index"])
+    curve.setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "CURVE"))
 
     assert upsert.execute(tctx, action="edit", name="B", x=1000, y=5500)["status"] == "ok"
     assert conn.getPropertyValue("EdgeKind").value == "LINE"
+    assert curve.getPropertyValue("EdgeKind").value == "CURVE"
     _assert_docx_rect_matches_live(ctx, doc, res["name"])
 
     um = doc.getUndoManager()

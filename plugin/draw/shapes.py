@@ -325,8 +325,8 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: 
     auto-route. For ``AT_PAGE`` connectors, ``HoriOrientRelation`` and
     ``VertOrientRelation`` are set to ``PAGE_FRAME`` (7) with positions
     ``FrameRect - AnchorPosition`` (from the paper corner) so live display,
-    ``.odt`` and ``.docx`` agree. With *clamp* False the connector's node
-    spacing is left alone.
+    ``.odt`` and ``.docx`` agree. With *restyle* False (Undo and Redo) the
+    connector's node spacing and ``EdgeKind`` are left alone.
     """
     if flush:
         _flush_writer_layout(doc)
@@ -348,8 +348,12 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: 
 
     # Force ImpRecalcEdgeTrack before reading the routed track and FrameRect.
     conn.getPropertyValue("BoundRect")
-    line = _drawing_enum("ConnectorType", "LINE")
-    if restyle and conn.getPropertyValue("EdgeKind") != line and _runs_upright(conn):
+    # ShapeExport::WriteConnectorShape (oox/source/export/shapes.cxx) turns an upright standard
+    # connector by 90 or 270 degrees, and DocxSdrExport::writeDMLDrawing does not turn the extent
+    # or position to match, so it reopens from .docx lying level. An upright standard route has no
+    # bends, so LINE looks the same; CURVE and LINES routes can differ and keep their kind.
+    if restyle and conn.getPropertyValue("EdgeKind") == _drawing_enum("ConnectorType", "STANDARD") and _runs_upright(conn):
+        line = _drawing_enum("ConnectorType", "LINE")
         edit_with_property_undo(
             doc,
             _("Edit shape"),
