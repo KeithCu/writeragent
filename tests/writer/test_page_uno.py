@@ -13,7 +13,9 @@ does not require refuse-on-set. The remaining tests pin
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import unittest.mock
 
 import uno
@@ -21,7 +23,7 @@ import uno
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.framework.i18n import _ as tr
-from plugin.framework.uno_context import enum_has_more, uno_same
+from plugin.framework.uno_context import create_property_value, enum_has_more, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     logo_32_path,
@@ -31,7 +33,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
-from tests.writer.doc_builders import accept_all_changes, list_redlines, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -1945,3 +1947,167 @@ def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
     assert undo_titles(doc) == ()
     assert res_fail.get("warning") == expected_warning, res_fail
     assert not styles.hasByName("UndoCloneFail")
+
+
+def _build_around_table(doc, *, paragraph_behind):
+    """Paragraph "Target", a 1x1 table and, when *paragraph_behind*, a paragraph "z".
+
+    Without *paragraph_behind* the text ends with the table.
+    """
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "Target", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    table.getCellByName("A1").setString("cell")
+    if paragraph_behind:
+        text.insertString(text.getEnd(), "z", False)
+    else:
+        list(iter_elements(text.createEnumeration()))[-1].dispose()
+
+
+def _table_page(doc):
+    view = doc.getCurrentController().getViewCursor()
+    view.gotoRange(doc.getTextTables().getByIndex(0).getCellByName("A1").getStart(), False)
+    return view.getPage()
+
+
+def _assert_only_table_starts_page_two(doc):
+    paragraphs = [el for el in iter_elements(doc.getText().createEnumeration()) if el.supportsService("com.sun.star.text.Paragraph")]
+    assert all(p.getPropertyValue("BreakType") == NONE for p in paragraphs)
+    assert _table_page(doc) == 2
+
+
+def _check_break_after_text_before_table(ctx, doc, *, paragraph_behind):
+    from plugin.writer.page import PageInsertBreak
+
+    _build_around_table(doc, paragraph_behind=paragraph_behind)
+    um = doc.getUndoManager()
+    um.clear()
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    assert "table" in res["message"]
+    _assert_only_table_starts_page_two(doc)
+
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        url = uno.systemPathToFileUrl(os.path.join(tmpdir, "break.docx"))
+        doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+        reopened = desktop.loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
+        try:
+            _assert_only_table_starts_page_two(reopened)
+        finally:
+            TestingFactory.close_doc(reopened)
+
+    um.undo()
+    assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == NONE
+    assert _table_page(doc) == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_before_table_uno(ctx, doc):
+    _check_break_after_text_before_table(ctx, doc, paragraph_behind=True)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_before_last_table_uno(ctx, doc):
+    _check_break_after_text_before_table(ctx, doc, paragraph_behind=False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_styles_the_following_table_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    copy_page_style(doc, _style_name(doc), "AnnexTable")
+    _build_around_table(doc, paragraph_behind=True)
+
+    res = PageInsertBreak().execute(
+        writer_services_tool_context(doc, ctx),
+        after_text="Target",
+        page_style="AnnexTable",
+        restart_page_number=3,
+        occurrence=0,
+    )
+    assert res["status"] == "ok", res
+    table = doc.getTextTables().getByIndex(0)
+    assert table.getPropertyValue("PageDescName") == "AnnexTable"
+    assert int(table.getPropertyValue("PageNumberOffset")) == 3
+    behind = _para_with_text(doc, "z")
+    assert behind is not None
+    assert not behind.getPropertyValue("PageDescName")
+
+
+def _strike_first_table(ctx, doc):
+    """Delete the only table as a tracked change and return it."""
+    from plugin.writer.specialized.tables import TableDelete
+
+    table = doc.getTextTables().getByIndex(0)
+    with recording_as(doc, ctx):
+        res = TableDelete().execute(writer_services_tool_context(doc, ctx), name=table.getName())
+    assert res["status"] == "ok", res
+    return table
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_skips_a_struck_table_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    _build_around_table(doc, paragraph_behind=True)
+    struck = _strike_first_table(ctx, doc)
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    assert struck.getPropertyValue("BreakType") == NONE
+    assert _para_with_text(doc, "z").getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_breaks_the_live_table_behind_a_struck_one_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    _build_around_table(doc, paragraph_behind=True)
+    live = doc.createInstance("com.sun.star.text.TextTable")
+    live.initialize(1, 1)
+    text = doc.getText()
+    text.insertTextContent(_para_with_text(doc, "z").getAnchor().getStart(), live, False)
+    _strike_first_table(ctx, doc)
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    accept_all_changes(doc, ctx)
+
+    assert doc.getTextTables().getCount() == 1
+    assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == PAGE_BEFORE
+    assert _para_with_text(doc, "z").getPropertyValue("BreakType") == NONE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_after_text_ignores_a_table_further_on_uno(ctx, doc):
+    from plugin.writer.page import PageInsertBreak
+
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    text.insertString(cursor, "Target", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    text.insertString(cursor, "z", False)
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    text.insertString(text.getEnd(), "end", False)
+
+    res = PageInsertBreak().execute(writer_services_tool_context(doc, ctx), after_text="Target", occurrence=0)
+    assert res["status"] == "ok", res
+    para = _para_with_text(doc, "z")
+    assert para is not None
+    assert para.getPropertyValue("BreakType") == PAGE_BEFORE
+    assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == NONE
