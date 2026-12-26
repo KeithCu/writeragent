@@ -514,6 +514,9 @@ def _set_axis_title(diagram: Any, axis: str, value: Any, warnings: list[str]) ->
         return
 
     def _set_axis() -> None:
+        # An empty string needs no flag off: an axis title with empty text already reads as off
+        # (WrappedAxisTitleExistenceProperty::getPropertyValue,
+        # chart2/source/controller/chartapiwrapper/WrappedAxisAndGridExistenceProperties.cxx).
         setattr(diagram, f"Has{axis}AxisTitle", True)
         getter = getattr(diagram, f"get{axis}AxisTitle")
         written = _axis_title_shape_string(getter(), value)
@@ -545,8 +548,13 @@ def _apply_chart_styling(chart_doc: Any, **kwargs: Any) -> list[str]:
     # 3. Titles
     def _apply_chart_title(prop: str, getter: str, text: str, label: str) -> None:
         def _set() -> None:
-            setattr(chart_doc, prop, True)
-            getattr(chart_doc, getter)().String = text
+            # An empty title or subtitle is switched off, because its flag only asks whether a title
+            # object exists. Loading a file switches the main title on, which creates it with the text
+            # "main-title" (WrappedHasMainTitleProperty::setPropertyValue,
+            # chart2/source/controller/chartapiwrapper/ChartDocumentWrapper.cxx).
+            setattr(chart_doc, prop, bool(text))
+            if text:
+                getattr(chart_doc, getter)().String = text
             log.debug("Set chart %s: '%s'", label, text)
         _chart_step(warnings, label, _set)
 
@@ -1569,12 +1577,18 @@ def _edit_chart_with_undo(doc: Any, is_calc: bool, ref: ChartRef, chart_name: st
     # The same test as _apply_chart_data_arrays; Calc refuses headers and rows.
     save_data = bool(kwargs.get("headers") and kwargs.get("rows"))
     read = partial(_read_chart_state, ref, chart_doc, save_data=save_data)
-    # A new data_range is recorded by Calc itself, so both go in one group.
+    write = partial(_write_chart_state, doc, chart_name, kwargs.get("sheet"), kwargs.get("page"))
+
+    def record_before() -> None:
+        add_undo_action(um, title, on_undo=partial(write, read()))
+
+    # Calc records a new data_range itself and re-derives the series when that step is undone or
+    # redone. A group undoes its entries last to first and redoes them first to last, so one entry
+    # before the edit and one after it make our write run last in both directions
+    # (ScUndoChartData::Undo and ScUndoChartData::Redo, sc/source/ui/undo/undodat.cxx).
     with WriterCompoundUndo(doc, title):
-        before = read()
-        result = _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
-        write = partial(_write_chart_state, doc, chart_name, kwargs.get("sheet"), kwargs.get("page"))
-        add_undo_action(um, title, partial(write, before), partial(write, read()))
+        result = _edit_chart(doc, is_calc, ref, chart_name, before_change=record_before, **kwargs)
+        add_undo_action(um, title, on_redo=partial(write, read()))
     return result
 
 
@@ -1583,8 +1597,10 @@ def _edit_chart(
     is_calc: bool,
     ref: ChartRef,
     chart_name: str,
+    before_change: Callable[[], None] = lambda: None,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    """Edit the chart; *before_change* runs once the request is accepted, before the first write."""
     chart_obj = ref.host
 
     chart_doc = _chart_document_from_host(chart_obj)
@@ -1595,17 +1611,16 @@ def _edit_chart(
     if kwargs.get("position"):
         warnings.append("Chart placement is unchanged on edit.")
 
+    # Resolved first, so a refused data_range leaves no undo step behind. Calc only;
+    # upsert_chart refuses data_range elsewhere.
+    data_range = kwargs.get("data_range")
+    addr = None if data_range is None else _resolve_chart_data_range(CalcBridge(doc), data_range, ref.parent.getName())
+    before_change()
+
     if is_calc:
         # A Calc sheet chart is always ScChartObj (XTableChart: setRanges,
         # setHasColumnHeaders, setHasRowHeaders; sc/inc/chartuno.hxx).
-        data_range = kwargs.get("data_range")
-        if data_range is not None:
-            bridge = CalcBridge(doc)
-            addr = _resolve_chart_data_range(
-                bridge,
-                data_range,
-                ref.parent.getName(),
-            )
+        if addr is not None:
             try:
                 chart_obj.setRanges((addr,))
             except Exception as e:
