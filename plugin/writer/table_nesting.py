@@ -146,9 +146,9 @@ def ensure_beginning_paragraph(doc: Any, section: Any | None = None) -> bool:
     section, so inserting at ``gotoStart`` lands after the table or inside the section.
     ``SwXText::insertTextContentBefore`` (``sw/source/core/unocore/unotext.cxx``) opens an empty
     paragraph before *section*, or before a leading table (before its outermost leading
-    ``TextSection``, so a leading protected section is never entered). Any ``PageDescName``,
-    ``PageNumberOffset`` and ``BreakType`` move from the old first element onto that paragraph
-    (matching ``SplitNode`` when pressing Enter before it, so it is not pushed to a later page).
+    ``TextSection``, so a leading protected section is never entered). A ``PageDescName`` (with its
+    ``PageNumberOffset``) or ``BreakType`` set directly on the old first element moves onto that
+    paragraph (matching ``SplitNode`` when pressing Enter before it, so it is not pushed to a later page).
     Nothing is added while recording: ``AppendTextNode`` on the body start node is unrecorded and
     Reject All would leave an extra empty paragraph behind. Call inside an undo step so rollback
     and Ctrl+Z remove the paragraph and restore the page properties.
@@ -163,7 +163,13 @@ def ensure_beginning_paragraph(doc: Any, section: Any | None = None) -> bool:
     page_number = uno_read(lambda: first.getPropertyValue("PageNumberOffset"), None)
     break_type = uno_read(lambda: first.getPropertyValue("BreakType"), BREAK_NONE)
     anchor: Any = section
-    if is_text_table(first):
+    if not is_text_table(first):
+        # A break or page style from the paragraph style belongs to that paragraph and stays there.
+        if first.getPropertyState("PageDescName").value != "DIRECT_VALUE":
+            page_style = None
+        if first.getPropertyState("BreakType").value != "DIRECT_VALUE":
+            break_type = BREAK_NONE
+    else:
         anchor = first
         sec = uno_read(lambda: first.getPropertyValue("TextSection"), None)
         while sec is not None:

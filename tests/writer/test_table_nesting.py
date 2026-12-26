@@ -241,6 +241,7 @@ def test_ensure_beginning_paragraph_inserts_before_leading_table_or_enclosing_se
     para = _Paragraph("Contents")
     para.getPropertyValue = lambda k: state[k]  # type: ignore[attr-defined]
     para.setPropertyValue = lambda k, v: state.__setitem__(k, v)  # type: ignore[attr-defined]
+    para.getPropertyState = lambda _k: SimpleNamespace(value="DIRECT_VALUE")  # type: ignore[attr-defined]
     assert ensure_beginning_paragraph(_make_doc([para]), outer_sec) is True
     assert inserted == [(para_marker, outer_sec)]
     assert para_sets == [("PageDescName", "First Page")]

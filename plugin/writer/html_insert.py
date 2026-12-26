@@ -515,8 +515,8 @@ def insert_content_at_position(
     caret was mid-paragraph. When recording, an insert at a caret in an empty paragraph
     or at ``'beginning'`` when the first paragraph is empty opens a fresh paragraph after
     the empty one so Reject restores its style and direct formatting; when not recording,
-    ``'beginning'`` opens an empty paragraph before any leading table (moving its page style,
-    page number and page break onto that paragraph) and block content (or any content placed into
+    ``'beginning'`` and ``'end'`` first get an empty paragraph where the body edge needs one
+    (``open_edge_paragraph``), and block content (or any content placed into
     that paragraph) replaces the empty paragraph instead of leaving an empty trailing line. When the selection is non-collapsed and *content* is inline
     (no block markup, no real newline), it replaces the selection in place, keeping the
     host paragraph and its style with Track Changes on or off. Pass *selection* to act

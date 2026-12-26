@@ -5,6 +5,7 @@ import os
 import tempfile
 
 import uno
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
@@ -255,3 +256,25 @@ def test_failed_insert_after_trailing_index_removes_the_paragraph_uno(ctx, doc):
 
     assert res is not None and res["status"] == "error", res
     assert _body_outline(doc) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_before_protected_section_leaves_style_page_break_uno(ctx, doc):
+    """A page break from the first paragraph's style stays on that paragraph."""
+    heading = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading.setPropertyValue("BreakType", PAGE_BEFORE)
+    reset_body(doc, ctx, "Chapter", "Body.")
+    next(iter_elements(doc.getText().createEnumeration())).setPropertyValue("ParaStyleName", "Heading 1")
+    _wrap_protected(doc, 0)
+
+    added = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"content": "<p>Before</p>", "target": "beginning"}, doc_type="writer"
+    )
+
+    assert added["status"] == "ok", added
+    breaks = [
+        (para.getString(), para.getPropertyValue("BreakType"))
+        for para in iter_elements(doc.getText().createEnumeration())
+    ]
+    assert breaks[:2] == [("Before", BREAK_NONE), ("Chapter", PAGE_BEFORE)], breaks
