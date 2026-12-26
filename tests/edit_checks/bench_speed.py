@@ -17,6 +17,8 @@ and save/reopen timings of each speed-up idea on small (``basic_document``), med
 
 This file is loaded twice when running the in-process trial: by the external driver and as a
 Python UNO component inside ``soffice`` (matching ``tests/writer/redlined_contract_bench.py``).
+``fast_writer_snapshot`` is a temporary measurement prototype and should be deleted once Job 2
+in ``docs/tests/edit-check-speed.md`` brings ``writer_snapshot`` down to its time.
 
 Run standalone (using ``LO_PYTHON`` or ``.venv/bin/python`` when ``uno`` is available)::
 
@@ -26,11 +28,13 @@ Run standalone (using ``LO_PYTHON`` or ``.venv/bin/python`` when ``uno`` is avai
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import logging
 import os
 import shutil
+import statistics
 import sys
 import tempfile
 import threading
@@ -143,13 +147,6 @@ class BenchSpec(NamedTuple):
     bookmarks: int
     comments: int
     footnotes: int
-
-    @property
-    def total_paragraphs(self) -> int:
-        # Row 0 of every 5th table merges across columns, reducing its cells by (table_cols - 1).
-        merged_tables = (self.tables + 4) // 5
-        cell_paras = self.tables * self.table_rows * self.table_cols - merged_tables * (self.table_cols - 1)
-        return self.body_paragraphs + cell_paras
 
 
 MEDIUM_SPEC = BenchSpec(
@@ -325,7 +322,7 @@ _NOISE_ATTRS = frozenset(
 _SKIP_SECTIONS = frozenset({f"{_NS_OFFICE}settings", f"{_NS_OFFICE}scripts", f"{_NS_OFFICE}font-face-decls"})
 
 
-def _fodt_canonical_digest(path: str) -> tuple[str, int]:
+def fodt_canonical_digest(path: str) -> tuple[str, int]:
     """Parse flat ODF *path*, resolve automatic styles, strip known noise, and return ``(sha256, elem_count)``."""
     tree = ET.parse(path)
     root = tree.getroot()
@@ -394,7 +391,7 @@ def measure_fodt_snapshot(doc: Any) -> dict[str, float | int | str]:
         t0 = time.perf_counter()
         doc.storeToURL(url, (create_property_value("FilterName", "OpenDocument Text Flat XML"),))
         t1 = time.perf_counter()
-        digest, elem_count = _fodt_canonical_digest(path)
+        digest, elem_count = fodt_canonical_digest(path)
         t2 = time.perf_counter()
         size_kb = os.path.getsize(path) / 1024.0
         return {
@@ -410,8 +407,8 @@ def measure_fodt_snapshot(doc: Any) -> dict[str, float | int | str]:
             os.unlink(path)
 
 
-def measure_physical_styles(doc: Any) -> dict[str, Any]:
-    """Time reading only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``) before full materialization."""
+def _physical_styles_snapshot(fams: Any) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Snapshot only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``) and return ``(styles, page_style_objs)``."""
     from tests.writer.roundtrip import (  # in-function: pythonloader activates before checkout purge
         _CHAR_STYLE_PROPS,
         _FRAME_STYLE_PROPS,
@@ -421,27 +418,20 @@ def measure_physical_styles(doc: Any) -> dict[str, Any]:
         _plain,
     )
 
-    t0 = time.perf_counter()
-    fams = doc.getStyleFamilies()
-    counts: dict[str, tuple[int, int]] = {}
     out: dict[str, dict[str, Any]] = {}
-
     for fam_name, props in (
         ("ParagraphStyles", _PARA_STYLE_PROPS),
         ("CharacterStyles", _CHAR_STYLE_PROPS),
         ("FrameStyles", _FRAME_STYLE_PROPS),
     ):
         fam = fams.getByName(fam_name)
-        names = sorted(fam.getElementNames())
         fam_out: dict[str, Any] = {}
-        phys_count = 0
-        for name in names:
+        for name in sorted(fam.getElementNames()):
             st = fam.getByName(name)
             # SwXStyle::GetStyleProperty<FN_UNO_IS_PHYSICAL> reports False for CharacterStyles/Standard even after edits.
             if not st.getPropertyValue("IsPhysical") and not (fam_name == "CharacterStyles" and name == "Standard"):
                 fam_out[name] = None
                 continue
-            phys_count += 1
             vals = st.getPropertyValues(props)
             entry = {p: _plain(v) for p, v in zip(props, vals)}
             if isinstance(entry.get("ParaTabStops"), tuple):
@@ -449,32 +439,23 @@ def measure_physical_styles(doc: Any) -> dict[str, Any]:
             entry["parent"] = st.getParentStyle()
             fam_out[name] = entry
         out[fam_name] = fam_out
-        counts[fam_name] = (phys_count, len(names))
 
     page_fam = fams.getByName("PageStyles")
-    page_names = sorted(page_fam.getElementNames())
     page_out: dict[str, Any] = {}
-    page_phys = 0
-    for name in page_names:
+    page_style_objs: dict[str, Any] = {}
+    for name in sorted(page_fam.getElementNames()):
         st = page_fam.getByName(name)
-        if not st.getPropertyValue("IsPhysical"):
-            page_out[name] = None
-            continue
-        page_phys += 1
-        page_out[name] = _page_style_snapshot(st)
+        page_style_objs[name] = st
+        page_out[name] = _page_style_snapshot(st) if st.getPropertyValue("IsPhysical") else None
     out["PageStyles"] = page_out
-    counts["PageStyles"] = (page_phys, len(page_names))
 
     num_fam = fams.getByName("NumberingStyles")
-    num_names = sorted(num_fam.getElementNames())
     num_out: dict[str, Any] = {}
-    num_phys = 0
-    for name in num_names:
+    for name in sorted(num_fam.getElementNames()):
         st = num_fam.getByName(name)
         if not st.getPropertyValue("IsPhysical"):
             num_out[name] = None
             continue
-        num_phys += 1
         rules = st.getPropertyValue("NumberingRules")
         levels: list[dict[str, Any]] = []
         if rules is not None:
@@ -483,9 +464,18 @@ def measure_physical_styles(doc: Any) -> dict[str, Any]:
                 levels.append({p: _plain(raw[p]) for p in _NUM_LEVEL_PROPS if p in raw})
         num_out[name] = tuple(levels)
     out["NumberingStyles"] = num_out
-    counts["NumberingStyles"] = (num_phys, len(num_names))
+    return out, page_style_objs
 
+
+def measure_physical_styles(doc: Any) -> dict[str, Any]:
+    """Time reading only ``IsPhysical`` styles (plus ``CharacterStyles/Standard``) before full materialization."""
+    t0 = time.perf_counter()
+    styles, _page_objs = _physical_styles_snapshot(doc.getStyleFamilies())
     elapsed = time.perf_counter() - t0
+    counts = {
+        fam_name: (sum(1 for v in fam_map.values() if v is not None), len(fam_map))
+        for fam_name, fam_map in styles.items()
+    }
     return {"physical_styles_s": round(elapsed, 4), "counts": counts}
 
 
@@ -507,17 +497,13 @@ def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dic
     from tests.writer.roundtrip import (  # in-function: pythonloader activates before checkout purge
         _CELL_BORDERS,
         _CHAR,
-        _CHAR_STYLE_PROPS,
         _CHART_CLSID,
         _EMBEDDED_PROPS,
         _FRAME_PROPS,
-        _FRAME_STYLE_PROPS,
         _GRAPHIC_PROPS,
-        _NUM_LEVEL_PROPS,
         _PARA_BATCH,
         _PARA_PLAIN,
         _PARA_STATEFUL,
-        _PARA_STYLE_PROPS,
         _ROW_PROPS,
         _RUBY_PROPS,
         _SECTION_PROPS,
@@ -556,9 +542,6 @@ def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dic
     gfx_coll = doc.getGraphicObjects()
     emb_coll = doc.getEmbeddedObjects()
     draw_page = doc.getDrawPage()
-    has_any_objects = bool(
-        frame_coll.getCount() or gfx_coll.getCount() or emb_coll.getCount() or draw_page.getCount()
-    )
 
     lists: dict[str, int] = {}
     fams = doc.getStyleFamilies()
@@ -628,7 +611,7 @@ def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dic
         out["section"] = sec_raw.getName() if sec_raw is not None else None
         out["list"] = lists.setdefault(list_id, len(lists)) if list_id else None
         out["runs"] = runs
-        out["anchored"] = _contents(para) if has_any_objects else []
+        out["anchored"] = _contents(para)
         return out
 
     def _fast_table(table: Any) -> dict[str, Any]:
@@ -775,54 +758,7 @@ def fast_writer_snapshot(doc: Any, *, physical_styles_only: bool = False) -> dic
 
     # Styles (once!) — reuse PageStyles for both styles snapshot and used page_styles.
     if physical_styles_only:
-        styles_all: dict[str, Any] = {
-            "ParagraphStyles": {},
-            "CharacterStyles": {},
-            "FrameStyles": {},
-            "PageStyles": {},
-            "NumberingStyles": {},
-        }
-        # Only snapshot physical styles (same logic as measure_physical_styles).
-        for fam_name, props in (
-            ("ParagraphStyles", _PARA_STYLE_PROPS),
-            ("CharacterStyles", _CHAR_STYLE_PROPS),
-            ("FrameStyles", _FRAME_STYLE_PROPS),
-        ):
-            fam = fams.getByName(fam_name)
-            for sname in sorted(fam.getElementNames()):
-                st = fam.getByName(sname)
-                if not st.getPropertyValue("IsPhysical") and not (
-                    fam_name == "CharacterStyles" and sname == "Standard"
-                ):
-                    styles_all[fam_name][sname] = None
-                    continue
-                vals = st.getPropertyValues(props)
-                entry = {p: _plain(v) for p, v in zip(props, vals)}
-                if isinstance(entry.get("ParaTabStops"), tuple):
-                    entry["ParaTabStops"] = tuple(t for t in entry["ParaTabStops"] if t[1] != "DEFAULT")
-                entry["parent"] = st.getParentStyle()
-                styles_all[fam_name][sname] = entry
-        page_fam = fams.getByName("PageStyles")
-        page_style_objs: dict[str, Any] = {}
-        for sname in sorted(page_fam.getElementNames()):
-            st = page_fam.getByName(sname)
-            page_style_objs[sname] = st
-            styles_all["PageStyles"][sname] = (
-                _page_style_snapshot(st) if st.getPropertyValue("IsPhysical") else None
-            )
-        num_fam = fams.getByName("NumberingStyles")
-        for sname in sorted(num_fam.getElementNames()):
-            st = num_fam.getByName(sname)
-            if not st.getPropertyValue("IsPhysical"):
-                styles_all["NumberingStyles"][sname] = None
-                continue
-            rules = st.getPropertyValue("NumberingRules")
-            levels: list[dict[str, Any]] = []
-            if rules is not None:
-                for lvl in range(rules.getCount()):
-                    raw_lvl = {pv.Name: pv.Value for pv in rules.getByIndex(lvl)}
-                    levels.append({p: _plain(raw_lvl[p]) for p in _NUM_LEVEL_PROPS if p in raw_lvl})
-            styles_all["NumberingStyles"][sname] = tuple(levels)
+        styles_all, page_style_objs = _physical_styles_snapshot(fams)
     else:
         styles_all = _styles_snapshot(doc)
         page_fam = fams.getByName("PageStyles")
@@ -1058,8 +994,8 @@ def _to_jsonable(value: Any) -> Any:
         return {str(k): _to_jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_to_jsonable(v) for v in value]
-    if hasattr(value, "__dataclass_fields__"):
-        return {k: _to_jsonable(getattr(value, k)) for k in value.__dataclass_fields__}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _to_jsonable(getattr(value, f.name)) for f in dataclasses.fields(value)}
     return value
 
 
@@ -1096,18 +1032,37 @@ def _measure_doc_suite(
     # 4. Measure baseline writer_snapshot(doc) (also warms/materializes built-in styles as today).
     t0 = time.perf_counter()
     orig_snap = writer_snapshot(doc)
-    orig_snap_s = time.perf_counter() - t0
+    cold_orig_snap_s = time.perf_counter() - t0
+    orig_snap_s = cold_orig_snap_s
 
     # 5. Measure _styles_snapshot(doc) alone for breakdown.
     t0 = time.perf_counter()
     _ = _styles_snapshot(doc)
     styles_only_s = time.perf_counter() - t0
 
-    # 6. Measure fast_writer_snapshot(physical_styles_only=False) and verify 100% parity with orig_snap.
+    # 6. Measure fast_writer_snapshot(physical_styles_only=False) and verify parity with orig_snap.
     t0 = time.perf_counter()
     fast_snap = fast_writer_snapshot(doc, physical_styles_only=False)
     fast_snap_s = time.perf_counter() - t0
     parity_ok = fast_snap == orig_snap
+
+    # In-process, take three warm alternating orig/fast pairs so one-time style materialization
+    # does not inflate the baseline against the batched snapshot. Leave URP single-sample to keep
+    # Big runs within a few minutes.
+    if mode == "inproc":
+        warm_orig: list[float] = []
+        warm_fast: list[float] = []
+        for _idx in range(3):
+            t_o = time.perf_counter()
+            o_snap = writer_snapshot(doc)
+            warm_orig.append(time.perf_counter() - t_o)
+            t_f = time.perf_counter()
+            f_snap = fast_writer_snapshot(doc, physical_styles_only=False)
+            warm_fast.append(time.perf_counter() - t_f)
+            if o_snap != orig_snap or f_snap != orig_snap:
+                parity_ok = False
+        orig_snap_s = statistics.median(warm_orig)
+        fast_snap_s = statistics.median(warm_fast)
 
     # 7. Measure save + reopen + snapshot (.odt and .docx), separating I/O from snapshot.
     t0 = time.perf_counter()
@@ -1162,6 +1117,7 @@ def _measure_doc_suite(
         "paragraphs": int(doc.getPropertyValue("ParagraphCount")),
         "tables": int(doc.getTextTables().getCount()),
         "orig_snap_s": round(orig_snap_s, 4),
+        "cold_orig_snap_s": round(cold_orig_snap_s, 4),
         "styles_only_s": round(styles_only_s, 4),
         "body_rest_s": round(max(0.0, orig_snap_s - styles_only_s), 4),
         "phys_styles_s": phys["physical_styles_s"],
@@ -1221,21 +1177,21 @@ def _use_checkout_in_soffice(ctx: Any) -> None:
 
     import plugin.framework.config as config_mod  # in-function: after purging installed OXT modules
     from plugin import app  # in-function: after purging installed OXT modules
+    from plugin.framework.queue_executor import install_from_environ  # in-function: after purge
     from plugin.framework.uno_context import set_fallback_ctx  # in-function: after purge
     from plugin.main import bind  # in-function: after purge
+    from tests.edit_checks.run import disable_review_mode  # in-function: after purge
 
     set_fallback_ctx(ctx)
     config_mod.init_config(ctx)
-    orig_get_config = config_mod.get_config
-
-    def _get_config(key: str) -> Any:
-        if key == "doc.agent_edit_review_mode":
-            return "off"
-        return orig_get_config(key)
-
-    setattr(config_mod, "get_config", _get_config)
+    disable_review_mode()
     if not app.is_bound():
         bind()
+    # On a bare soffice, Python starts on the URP bridge thread (pythonInit,
+    # pyuno/source/loader/pyuno_loader.cxx:198), and PyUNO allocates a new thread state on every
+    # upcall (PyThreadAttach, pyuno/source/module/pyuno_runtime.cxx:966-989), so each notify()
+    # runs on a fresh _DummyThread and must designate the VCL thread before bootstrap/tools.
+    install_from_environ(designated=threading.current_thread())
     app.bootstrap(ctx=ctx)
 
 
@@ -1400,16 +1356,35 @@ def format_report(data: dict[str, Any]) -> str:
     row("Idea 5 In-proc: batched 1 snapshot", lambda _u, i: f"{i['fast_snap_s']:.3f}s")
     row("Idea 5+3 In-proc: batched+phys snap", lambda _u, i: f"{i['fast_phys_snap_s']:.3f}s")
     row("Parity (URP==InProc & Fast==Orig)", lambda u, i: str(u["parity_ok"] and i["parity_ok"] and u["snap_digest"] == i["snap_digest"]))
-    row("1-edit failures (URP / InProc)", lambda u, i: f"{len(u['one_edit_failures'])}/{len(i['one_edit_failures'])}")
+    def _edit_fail_str(rec: dict[str, Any]) -> str:
+        return str(len(rec["one_edit_failures"])) if rec["one_edit_measured"] else "n/a"
+
+    row("1-edit failures (URP / InProc)", lambda u, i: f"{_edit_fail_str(u)}/{_edit_fail_str(i)}")
     return "\n".join(lines)
+
+
+_VALID_DOCS: tuple[DocSize, ...] = ("small", "medium", "big")
+_VALID_MODES: tuple[str, ...] = ("urp", "inproc")
+
+
+def _benchmark_exit_code(data: dict[str, Any]) -> int:
+    for bucket in (data["urp"], data["inproc"]):
+        for rec in bucket:
+            if not rec["parity_ok"] or rec["one_edit_failures"]:
+                return 1
+    urp_by = {r["doc"]: r for r in data["urp"]}
+    inp_by = {r["doc"]: r for r in data["inproc"]}
+    for name in urp_by.keys() & inp_by.keys():
+        if urp_by[name]["snap_digest"] != inp_by[name]["snap_digest"]:
+            return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     """Launch an isolated headless ``soffice`` and print benchmark results."""
-    import plugin.framework.config as config_mod  # in-function: CLI-only weight, keeps pythonloader activation light
-    import plugin.testing_runner as tr  # in-function: CLI-only weight
+    import plugin.testing_runner as tr  # in-function: CLI-only weight, keeps pythonloader activation light
     from plugin.tests.testing_utils import TestingFactory  # in-function: CLI-only weight
-    from tests.edit_checks.run import _start_worker_soffice  # in-function: CLI-only weight
+    from tests.edit_checks.run import _start_worker_soffice, disable_review_mode  # in-function: CLI-only weight
 
     parser = argparse.ArgumentParser(description="Measure edit-check speed ideas on small, medium, and big Writer docs.")
     parser.add_argument(
@@ -1423,28 +1398,42 @@ def main(argv: list[str] | None = None) -> int:
         help="Comma-separated execution modes (urp,inproc).",
     )
     args = parser.parse_args(argv)
-    docs: list[DocSize] = [d.strip() for d in args.docs.split(",") if d.strip()]  # type: ignore[misc]
-    modes = tuple(m.strip() for m in args.modes.split(",") if m.strip())
+    docs: list[DocSize] = []
+    for raw_doc in (d.strip() for d in args.docs.split(",") if d.strip()):
+        if raw_doc == "small":
+            docs.append("small")
+        elif raw_doc == "medium":
+            docs.append("medium")
+        elif raw_doc == "big":
+            docs.append("big")
+        else:
+            parser.error(f"unknown --docs value {raw_doc!r} (valid: {', '.join(_VALID_DOCS)})")
+    if not docs:
+        parser.error("--docs must name at least one document size")
+
+    modes_list: list[str] = []
+    for raw_mode in (m.strip() for m in args.modes.split(",") if m.strip()):
+        if raw_mode not in _VALID_MODES:
+            parser.error(f"unknown --modes value {raw_mode!r} (valid: {', '.join(_VALID_MODES)})")
+        modes_list.append(raw_mode)
+    if not modes_list:
+        parser.error("--modes must name at least one execution mode")
+    modes = tuple(modes_list)
 
     os.environ["WRITERAGENT_TESTING"] = "1"
     profile_dir = Path(tempfile.mkdtemp(prefix="wa-speed-bench-profile-")).resolve()
     keeper: Any = None
+    rc = 0
     try:
         ctx = _start_worker_soffice(profile_dir)
         tr._rebootstrap_ctx(ctx)
-        orig_get_config = config_mod.get_config
-
-        def _get_config(key: str) -> Any:
-            if key == "doc.agent_edit_review_mode":
-                return "off"
-            return orig_get_config(key)
-
-        setattr(config_mod, "get_config", _get_config)
+        disable_review_mode()
         keeper = tr._open_keeper(ctx)
         data = run_benchmarks(ctx, docs=docs, modes=modes)
         if data["urp"] and data["inproc"]:
-            print(format_report(data))
-        print("\nRAW_JSON=" + json.dumps(data))
+            print(format_report(data), flush=True)
+        print("\nRAW_JSON=" + json.dumps(data), flush=True)
+        rc = _benchmark_exit_code(data)
     finally:
         if keeper is not None:
             try:
@@ -1453,7 +1442,9 @@ def main(argv: list[str] | None = None) -> int:
                 log.debug("keeper close failed during benchmark teardown", exc_info=True)
         tr._terminate_bootstrap_soffice()
         shutil.rmtree(profile_dir, ignore_errors=True)
-    os._exit(0)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(rc)
 
 
 if __name__ == "__main__":

@@ -9,12 +9,15 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
 from tests.edit_checks.bench_speed import (
     BIG_SPEC,
     MEDIUM_SPEC,
-    _fodt_canonical_digest,
     build_bench_fodt,
+    fodt_canonical_digest,
     format_report,
+    main,
 )
 
 _NS = {
@@ -62,19 +65,19 @@ def test_fodt_canonical_digest_ignores_noise_but_catches_content_change(tmp_path
     p_noisy.write_text(noisy_xml, encoding="utf-8")
     p_edited.write_text(edited_xml, encoding="utf-8")
 
-    d_base, _ = _fodt_canonical_digest(str(p_base))
-    d_noisy, _ = _fodt_canonical_digest(str(p_noisy))
-    d_edited, _ = _fodt_canonical_digest(str(p_edited))
+    d_base, _ = fodt_canonical_digest(str(p_base))
+    d_noisy, _ = fodt_canonical_digest(str(p_noisy))
+    d_edited, _ = fodt_canonical_digest(str(p_edited))
     assert d_base == d_noisy
     assert d_base != d_edited
 
 
-def test_format_report_renders_all_sizes() -> None:
-    def _row(doc: str, snap: float) -> dict[str, object]:
+def test_format_report_marks_unmeasured_edit_as_na() -> None:
+    def _row(doc: str, snap: float, *, measured: bool) -> dict[str, object]:
         return {
             "doc": doc,
-            "paragraphs": 27 if doc == "small" else 354,
-            "tables": 2 if doc == "small" else 5,
+            "paragraphs": 27 if doc == "small" else 2307,
+            "tables": 2 if doc == "small" else 150,
             "orig_snap_s": snap,
             "styles_only_s": 0.1,
             "body_rest_s": snap - 0.1,
@@ -91,14 +94,22 @@ def test_format_report_renders_all_sizes() -> None:
             "save_both_orig_s": 0.6 + 2.0 * snap,
             "save_both_fodt_s": 0.7,
             "one_edit_s": 0.6 + 4.0 * snap,
+            "one_edit_measured": measured,
             "one_edit_failures": [],
         }
 
     report = format_report(
         {
-            "urp": [_row("small", 1.5), _row("medium", 9.0)],
-            "inproc": [_row("small", 0.1), _row("medium", 0.5)],
+            "urp": [_row("small", 1.5, measured=True), _row("big", 40.0, measured=False)],
+            "inproc": [_row("small", 0.1, measured=True), _row("big", 1.7, measured=True)],
         }
     )
-    assert "Small" in report and "Medium" in report and "n/a" in report
-    assert "True" in report
+    edit_line = next(line for line in report.splitlines() if line.startswith("1-edit failures"))
+    assert "0/0" in edit_line
+    assert "n/a/0" in edit_line
+
+
+def test_main_rejects_unknown_doc_size() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--docs", "large"])
+    assert exc.value.code == 2
