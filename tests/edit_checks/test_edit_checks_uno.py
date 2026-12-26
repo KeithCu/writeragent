@@ -59,7 +59,6 @@ from tests.edit_checks.writer import (
     AnchorBlocks,
     DocObjectSplit,
     EMPTY_DOC_OBJECTS,
-    FRESH_HEADING_KNOWN_FAILURES,
     REPLACE_WORD,
     SET_HEADER_TEXT,
     SET_TABLE_CELL,
@@ -1968,16 +1967,13 @@ def test_fresh_heading_styles_blank_doc_uno(ctx: Any) -> None:
         mutated_looks = heading_style_looks(mutated_doc)
     assert any("Heading 3.CharHeight" in d for d in heading_style_differences(fresh_looks, mutated_looks))
 
-    # Real apply_content adding a heading without reading styles first (classified against WA-WRITER-HEADING-LOOK).
-    action_name = "add heading in fresh blank doc"
-    failures = check_fresh_heading_styles(
+    # Real apply_content adding a heading without reading styles first.
+    assert check_fresh_heading_styles(
         ctx,
         _open_blank,
-        action_name,
+        "add heading in fresh blank doc",
         {"target": "end", "content": "<h2>New Section</h2><p>Body text.</p>"},
-    )
-    problems = classify_known_failures([action_name], failures, FRESH_HEADING_KNOWN_FAILURES)
-    assert not problems, "fresh blank doc heading style failures:\n" + "\n".join(problems)
+    ) == []
 
 
 @native_test(timeout=120)
@@ -2005,16 +2001,13 @@ def test_fresh_heading_styles_word_file_uno(ctx: Any) -> None:
             ctx, _open_word, "add plain paragraph in fresh word file", {"target": "end", "content": "<p>Body.</p>"}
         ) == []
 
-        # Real apply_content adding a heading without reading styles first (classified against WA-WRITER-HEADING-LOOK).
-        action_name = "add heading in fresh word file"
-        failures = check_fresh_heading_styles(
+        # Real apply_content adding a heading without reading styles first.
+        assert check_fresh_heading_styles(
             ctx,
             _open_word,
-            action_name,
+            "add heading in fresh word file",
             {"target": "end", "content": ["<h2>Added Heading</h2>", "<p>Body text.</p>"]},
-        )
-        problems = classify_known_failures([action_name], failures, FRESH_HEADING_KNOWN_FAILURES)
-        assert not problems, "fresh Word file heading style failures:\n" + "\n".join(problems)
+        ) == []
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
