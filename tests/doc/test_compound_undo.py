@@ -1,6 +1,6 @@
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import weakref
 
 import pytest
@@ -1269,7 +1269,7 @@ def test_edit_with_property_undo_restores_only_changed() -> None:
         target.setPropertyValue("C", True)
         return "done"
 
-    res = edit_with_property_undo(doc, "Props", target, ("A", "B", "C"), edit)
+    res = edit_with_property_undo(doc, "Props", [(target, ("A", "B", "C"))], edit)
     assert res == "done"
     um.addUndoAction.assert_called_once()
     action = um.addUndoAction.call_args.args[0]
@@ -1293,6 +1293,28 @@ def test_edit_with_property_undo_adds_nothing_when_unchanged() -> None:
     doc = MagicMock()
     doc.getUndoManager.return_value = um
 
-    res = edit_with_property_undo(doc, "Props", target, ("A", "B"), lambda: 42)
+    res = edit_with_property_undo(doc, "Props", [(target, ("A", "B"))], lambda: 42)
     assert res == 42
     um.addUndoAction.assert_not_called()
+
+
+def test_edit_with_property_undo_restores_other_targets_after_a_failed_write() -> None:
+    first, second = MagicMock(), MagicMock()
+    values = {first: 1, second: 2}
+    for target in (first, second):
+        target.getPropertyValue.side_effect = lambda _name, t=target: values[t]
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = False
+    after_write = MagicMock()
+
+    def edit() -> None:
+        values[first], values[second] = 10, 20
+
+    with patch("plugin.doc.compound_undo.add_undo_action") as add:
+        edit_with_property_undo(doc, "Props", [(first, ("A",)), (second, ("B",))], edit, after_write=after_write)
+
+    first.setPropertyValue.side_effect = RuntimeError("deleted")
+    add.call_args.args[2]()
+
+    second.setPropertyValue.assert_called_once_with("B", 2)
+    after_write.assert_called_once_with()
