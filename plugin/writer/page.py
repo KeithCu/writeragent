@@ -51,10 +51,11 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service
-from .format_preserving_replace import replace_preserving_format
-from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write
+from . import write_report
+from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write, run_in_review_session
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
+from .surgical_replace import record_preserve_replace
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
@@ -180,6 +181,7 @@ _PAGE_SET_SPECS = (
 _OPTIONAL_PAGE_PROPS = frozenset({"register_paragraph_style", "first_is_shared", "page_style_layout"})
 
 if TYPE_CHECKING:
+    from .edit_review import EditReviewSession
     from plugin.framework.tool import ToolContext
 
 # region name -> (is_on property, text property)
@@ -1332,13 +1334,18 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
     return None
 
 
-def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: str) -> tuple[int, int]:
-    """Replace from the last match backward, keeping formatting. Returns (fields, shapes).
+def _apply_match_cursors(
+    session: EditReviewSession, doc: Any, text_obj: Any, cursors: list[Any], new_text: str
+) -> tuple[int, int, write_report.FormattingOutcome]:
+    """Replace from the last match backward. Returns (fields, shapes, formatting outcome).
 
-    Runs inside ``record_write``, which refuses with UNDO_UNAVAILABLE when undo is locked.
+    Runs inside *session*, as one undo step. Each match is written by the body's
+    ``record_preserve_replace``, which narrows the write to the changed words so unchanged
+    words keep their formatting and links, and records its own change.
     An unrecorded replace over another author's pending insertion raises before anything is written.
-    A failed replace raises ToolExecutionError with the undo layer's code.
-    A refused write that changed nothing raises the plain error.
+    A locked undo manager raises ``UNDO_UNAVAILABLE`` before anything is written.
+    A failed replace rolls back and raises ToolExecutionError with the replace's own code
+    (such as ``OBJECT_IN_REPLACE_RANGE``) or the undo layer's code.
     A failed before-scan raises before anything is written; a failed after-scan
     is a mutate error and rolls back.
     """
@@ -1348,19 +1355,19 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
                 raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
     before = _scan_region_content(doc, text_obj)
     after_box: list[dict[str, Any]] = [before]
+    report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        # The body's replace, not setString: setString gives the new text the formatting in
-        # front of the cursor and drops its link.
         for cursor in reversed(cursors):
-            replace_preserving_format(doc, cursor, new_text)
+            report.note_formatting(record_preserve_replace(session, doc, cursor, new_text, session.enabled))
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
             raise RuntimeError("the replace removed a field or graphic")
 
-    outcome = commit_or_rollback(doc, title, mutate, what="this header or footer replace")
+    # session=session: a rollback also drops the review records of the matches already written.
+    outcome = commit_or_rollback(doc, title, mutate, what="this header or footer replace", session=session)
     mut_exc = outcome.mutate_error
     if isinstance(mut_exc, ToolExecutionError):
         raise mut_exc
@@ -1368,7 +1375,7 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
         raise ToolExecutionError(str(mut_exc)) from mut_exc
     outcome.raise_failure()
     after = after_box[0]
-    return len(after["fields"]), len(after["images"])
+    return len(after["fields"]), len(after["images"]), report.formatting
 
 
 class PageReplaceHeaderFooterText(ToolWriterPageBase):
@@ -1382,7 +1389,8 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
         "does. Does not turn the region on and does not rewrite it; use "
         "page_set_header_footer_text for a full HTML replacement. A region that only mirrors "
         "the shared header or footer is skipped. Refuses when an image is anchored to a "
-        "character inside the match."
+        "character inside the match, or when the edit would delete a bookmark or cut across "
+        "a reference mark."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1531,8 +1539,8 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             )
 
         try:
-            (fields_preserved, shapes_preserved), recording = record_write(
-                doc, ctx.ctx, lambda: _apply_match_cursors(doc, text_obj, cursors, new_text)
+            (fields_preserved, shapes_preserved, formatting), recording = run_in_review_session(
+                doc, ctx.ctx, lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text)
             )
         except ToolExecutionError as e:
             return self._tool_error(
@@ -1548,6 +1556,10 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
         }
         if notes:
             result["warning"] = notes[0]
+        if formatting == write_report.FORMATTING_UNCHANGED:
+            result.update(replaced_count=0, message=write_report.NO_CHANGE_MESSAGE)
+            return result
+        write_report.apply_formatting_outcome(result, formatting)
         if recording:
             flag_tracked(result)
         return result
