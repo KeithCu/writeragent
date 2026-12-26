@@ -36,7 +36,7 @@ from plugin.writer.edit_locks import table_has_formatting
 from plugin.writer.html_replace import _table_has_visible_border
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
-from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, edit_rng, run_with_fault
 from tests.edit_checks.faults import (
     FAULT_BOOKMARK_LOST,
     FAULT_HEADER_PICTURE_LOST,
@@ -203,7 +203,7 @@ def _ensure_baseline(ctx: Any, doc: Any, prepare: Any) -> _BaselineResult:
     needs_rebuild = False
 
     for action in WRITER_ACTIONS:
-        assert action.make(base_open, random.Random(DEFAULT_SEED)) is not None, (
+        assert action.make(base_open, edit_rng(DEFAULT_SEED, action.name)) is not None, (
             f"{action.name}.make() returned None on the fixture document"
         )
         ran_names.append(action.name)
@@ -1900,7 +1900,7 @@ def test_theme_color_left_behind_fault_and_saved_reader_uno(ctx: Any) -> None:
         base_saved = WRITER_APP.save_snapshots(ctx, doc)
         assert base_saved[".docx"].get("file_problems") == []
 
-        call = action.make(base_open, random.Random(DEFAULT_SEED))
+        call = action.make(base_open, edit_rng(DEFAULT_SEED, action.name))
         assert call is not None
         word = str(call.args["old_content"])
         rgb = 0xC00000

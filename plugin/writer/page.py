@@ -34,6 +34,8 @@ from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
+    is_text_table,
+    iter_elements,
     iter_elements_limited,
     iter_portions,
     keep_style_alive,
@@ -1740,8 +1742,32 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
     return style_name, restart
 
 
+def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
+    """The first live table behind the paragraph of *text* that holds *position*, else None.
+
+    ``gotoNextParagraph`` steps over a table, so only the enumeration of the text
+    shows one there. Tables pending a tracked deletion are skipped: a break on one
+    does not show while changes are hidden, and accepting the deletion moves it only
+    to a paragraph right behind (LibreOffice ``sw/source/core/docnode/ndtbl.cxx``,
+    "Move hard PageBreaks to the succeeding Node"), so a live table there would lose
+    it. A paragraph ends the search. *position* must not be inside a table cell.
+    """
+    elements = iter_elements(text.createEnumeration())
+    for element in elements:
+        # The first paragraph that ends at or after *position* is the one that holds it.
+        if not is_text_table(element) and text.compareRegionEnds(element.getEnd(), position) <= 0:
+            deletions = TrackedDeletions(doc)
+            for behind in elements:
+                if not is_text_table(behind):
+                    return None
+                if not table_is_struck(doc, behind, deletions.state_at(behind)):
+                    return behind
+            return None
+    return None
+
+
 def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
-    """Set BreakType, then PageDescName, then PageNumberOffset in one undo step.
+    """On *para*, a paragraph cursor or a text table, set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
     PageDescName is how Writer switches page style at a break
     (css.style.ParagraphProperties: setting it also requests a page break
@@ -1846,9 +1872,15 @@ class PageInsertBreak(ToolWriterPageBase):
         restart: int | None,
     ) -> dict[str, Any]:
         text = found.getText()
-        # BreakType is a PARAGRAPH property. before_text -> the match's own paragraph;
-        # after_text -> the paragraph that FOLLOWS the match.
+        # BreakType belongs to a paragraph or a table. before_text -> the match's own paragraph;
+        # after_text -> the paragraph or table that FOLLOWS the match's paragraph.
         cursor = text.createTextCursorByRange(found.getStart() if before_text else found.getEnd())
+        if not before_text and not _in_text_table(cursor):
+            table = _table_behind(doc, text, cursor)
+            if table is not None:
+                _apply_page_break(doc, table, page_style, restart)
+                message = "Page break inserted after the anchor; the table that follows it starts the new page."
+                return _page_break_ok(message, page_style, restart)
         if not before_text and not cursor.gotoNextParagraph(False):
             # At the LAST paragraph there is nothing after the anchor; silently breaking
             # on the anchor's own paragraph would push the anchor itself to a new page

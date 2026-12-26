@@ -44,7 +44,11 @@ NO_CHANGE = Allowed()
 
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("rewrite one paragraph", "landed"): (
+        "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
+    ),
+}
 
 
 def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
