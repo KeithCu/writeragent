@@ -22,6 +22,8 @@ from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
     AlignShapes,
+    ConnectShapes,
+    CreateDiagram,
     DeleteShape,
     DeleteShapesMany,
     DistributeShapes,
@@ -3614,3 +3616,95 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
         TestingFactory.close_doc(docx_doc)
         if os.path.exists(docx_path):
             os.unlink(docx_path)
+
+
+def _setup_writer_grouped_connector(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G1", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="G2", x=1000, y=9000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="T", x=9000, y=5500, width=2000, height=1500)["status"] == "ok"
+    grp = GroupShapes().execute(tctx, indices=["G1", "G2"], name="Grp")
+    assert grp["status"] == "ok", grp
+    conn = ConnectShapes().execute(tctx, start="G1", end="T", line_end="arrow")
+    assert conn["status"] == "ok", conn
+    return tctx, conn["name"]
+
+
+def _assert_docx_rect_matches_live(ctx, doc, name, *, tol=50):
+    live = _writer_frame_rects_by_name(doc)[name]
+    reloaded, path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
+    try:
+        docx = _writer_frame_rects_by_name(reloaded)[name]
+    finally:
+        TestingFactory.close_doc(reloaded)
+        if os.path.exists(path):
+            os.unlink(path)
+    for axis, live_v, docx_v in zip(("X", "Y", "Width", "Height"), live, docx):
+        assert abs(docx_v - live_v) <= tol, f"{name} {axis}: docx={docx} live={live}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_edit_grouped_child_resyncs_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[{"action": "edit", "name": "G1", "x": 4500, "y": 8500}],
+    )
+    assert res["status"] == "ok", res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_move_group_resyncs_member_connector_docx_uno(ctx, doc):
+    tctx, conn_name = _setup_writer_grouped_connector(ctx, doc)
+    res = UpsertShape().execute(tctx, action="edit", name="Grp", x=4500, y=8500)
+    assert res["status"] == "ok", res
+    _assert_docx_rect_matches_live(ctx, doc, conn_name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_docx_roundtrip_matches_live_uno(ctx, doc):
+    _setup_writer_grouped_connector(ctx, doc)
+    _assert_docx_rect_matches_live(ctx, doc, "Grp")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_diagram_sync_error_rolls_back_shapes_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = CreateDiagram().execute_safe(
+            tctx,
+            layout="horizontal_flow",
+            nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
+            connections=[{"from": "a", "to": "b", "line_end": "arrow"}],
+        )
+    assert res["status"] == "error", res
+    assert doc.getDrawPage().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_batch_sync_error_preserves_item_failure_details_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=5000, width=2000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=5000, y=5500, width=2000, height=1500)["status"] == "ok"
+    conn = ConnectShapes().execute(tctx, start="A", end="B", line_end="arrow")
+    assert conn["status"] == "ok", conn
+
+    with patch("plugin.draw.shapes._sync_writer_connector", side_effect=RuntimeError("boom")):
+        res = UpsertShapesMany().execute_safe(
+            tctx,
+            shapes=[
+                {"action": "edit", "name": "B", "x": 6500, "y": 7000},
+                {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+            ],
+        )
+    assert res["status"] == "error", res
+    assert res["details"]["item"] == 1, res
+    assert res["details"]["applied_edits"] == ["B"], res

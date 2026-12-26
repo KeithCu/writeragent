@@ -326,9 +326,13 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True) -> None:
 
 
 def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any]) -> None:
-    """Re-sync any Writer connectors on *page* attached to one of *moved_shapes*."""
+    """Re-sync any Writer connectors on *page* attached to one of *moved_shapes* or a shape inside a moved group."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
         return
+    moved = list(moved_shapes)
+    for shape in moved_shapes:
+        if is_group(shape):
+            moved.extend(child for _addr, child, _parent in iter_shape_addresses(shape))
     connectors: list[Any] = []
     for idx in range(int(page.getCount())):
         candidate = page.getByIndex(idx)
@@ -338,14 +342,19 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
         end = candidate.getPropertyValue("EndShape")
         if any(
             (start is not None and uno_same(start, m)) or (end is not None and uno_same(end, m))
-            for m in moved_shapes
+            for m in moved
         ):
             connectors.append(candidate)
     if not connectors:
         return
     _flush_writer_layout(doc)
     for conn in connectors:
-        _sync_writer_connector(doc, conn, flush=False)
+        try:
+            _sync_writer_connector(doc, conn, flush=False)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.exception("Writer connector re-sync")
 
 
 def _apply_enhanced_custom_shape_type(
@@ -1779,6 +1788,13 @@ class GroupShapes(_AnyDocumentShapeTool):
         # shapes can be marked (SdrPageView::IsObjMarkable skips hidden shapes and locked layers).
         if group is None:
             return self._tool_error("None of these shapes can be grouped (hidden shapes and shapes on locked layers cannot).")
+        if is_writer(ctx.doc) and group.getPropertyValue("AnchorType") == AT_PAGE:
+            # SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:260-262) creates the group
+            # format from defaults, leaving HoriOrientRelation/VertOrientRelation at FRAME (0)
+            # although its position is from the paper corner; without PAGE_FRAME (7),
+            # DocxSdrExport::startDMLAnchorInline (sw/source/filter/ww8/docxsdrexport.cxx:930,986)
+            # places the group relative to the margins.
+            _try_writer_at_page_shape_finalize(group, int(group.getPropertyValue("AnchorPageNo")) - 1, _ORIGIN_RELATION["page"])
         group_name = ""
         warnings: list[str] = []
         try:
@@ -1998,8 +2014,8 @@ class CreateDiagram(_AnyDocumentShapeTool):
 
         failed_result: dict[str, Any] | None = None
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Diagram")):
-            with ControllerLock(ctx.doc):
-                try:
+            try:
+                with ControllerLock(ctx.doc):
                     for node, box in zip(nodes, boxes):
                         x, y, w, h = box
                         create_kwargs: dict[str, Any] = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
@@ -2031,37 +2047,37 @@ class CreateDiagram(_AnyDocumentShapeTool):
                             conn_index: int = result["index"]
                             tracked.append((page.getByIndex(conn_index), str(result.get("name") or "")))
                             connected.append({"from": conn.get("from"), "to": conn.get("to"), "index": conn_index})
-                except Exception as exc:
-                    if not is_disposal(exc):
+
+                    if failed_result is not None:
                         _remove_live_shapes(page, tracked, doc=ctx.doc)
-                    raise
+                        return failed_result
 
-                if failed_result is not None:
-                    _remove_live_shapes(page, tracked, doc=ctx.doc)
-                    return failed_result
-
-            # Only needed because connectors were created under ControllerLock:
-            # SdrEdgeObj::ImpRecalcEdgeTrack returns early while SdrModel::isLocked()
-            # (svx/source/svdraw/svdoedge.cxx:583), and SdrModel::setLock(false) ->
-            # Reformat() -> Notify() only marks edge tracks dirty (svdoedge.cxx:1694).
-            # In Writer the layout is flushed and each connector's logic rect and
-            # frame-format position are synced inside the same compound undo; in the
-            # other apps a BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411)
-            # refreshes StartPosition/EndPosition.
-            writer = is_writer(ctx.doc)
-            conn_entries = tracked[len(created):]
-            if writer:
-                if conn_entries:
-                    _flush_writer_layout(ctx.doc)
+                # Only needed because connectors were created under ControllerLock:
+                # SdrEdgeObj::ImpRecalcEdgeTrack returns early while SdrModel::isLocked()
+                # (svx/source/svdraw/svdoedge.cxx:583), and SdrModel::setLock(false) ->
+                # Reformat() -> Notify() only marks edge tracks dirty (svdoedge.cxx:1694).
+                # In Writer the layout is flushed and each connector's logic rect and
+                # frame-format position are synced inside the same compound undo; in the
+                # other apps a BoundRect read (GetCurrentBoundRect, svdoedge.cxx:406-411)
+                # refreshes StartPosition/EndPosition.
+                writer = is_writer(ctx.doc)
+                conn_entries = tracked[len(created):]
+                if writer:
+                    if conn_entries:
+                        _flush_writer_layout(ctx.doc)
+                        for conn_shape, conn_name in conn_entries:
+                            live_conn = _live_shape(page, conn_shape, conn_name)
+                            _sync_writer_connector(ctx.doc, live_conn, flush=False)
+                    # Invalidate once after unlock so Writer paints the whole diagram in one pass.
+                    _try_writer_invalidate_and_pump(ctx.doc)
+                else:
                     for conn_shape, conn_name in conn_entries:
                         live_conn = _live_shape(page, conn_shape, conn_name)
-                        _sync_writer_connector(ctx.doc, live_conn, flush=False)
-                # Invalidate once after unlock so Writer paints the whole diagram in one pass.
-                _try_writer_invalidate_and_pump(ctx.doc)
-            else:
-                for conn_shape, conn_name in conn_entries:
-                    live_conn = _live_shape(page, conn_shape, conn_name)
-                    uno_read(lambda: live_conn.getPropertyValue("BoundRect"), None)
+                        uno_read(lambda: live_conn.getPropertyValue("BoundRect"), None)
+            except Exception as exc:
+                if not is_disposal(exc):
+                    _remove_live_shapes(page, tracked, doc=ctx.doc)
+                raise
 
         out: dict[str, Any] = {"status": "ok", "message": "Diagram created", "page": actual_idx, "layout": layout_name, "nodes": created, "id_to_index": id_to_index, "connections": connected}
         if warnings:
@@ -2311,9 +2327,9 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         shape_obj = page.getByIndex(idx_val)
                         created_shapes.append((shape_obj, res["name"]))
                     else:
-                        shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
-                        if shape_obj is not None:
-                            edited_shapes.append((shape_obj, res["name"]))
+                        _addr, edited, _parent, _err = find_shape_on_page(page, index=idx_val)
+                        edited_shapes.append((edited, res["name"]))
+                        shape_obj = edited if isinstance(idx_val, int) else None
                         applied_edits.append(res.get("name") or idx_val)
                     entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
                     if shape_obj is not None:
