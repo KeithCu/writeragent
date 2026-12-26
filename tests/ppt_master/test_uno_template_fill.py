@@ -167,25 +167,57 @@ def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_
     assert [s.text for s in slides[1].shapes] == ["Agenda", "Point 1"]
     assert slides[2].Name == "Original"
 
-    # Simulate a fallback front insert: new page object receives Fill0's shapes while original slot 0 becomes UserFront.
-    shifted_fill0 = _FakeSlide(doc._master, name="")
-    shifted_fill0.shapes = list(doc._pages.slides[0].shapes)
-    for shp in shifted_fill0.shapes:
-        shp._parent = shifted_fill0
-    doc._pages.slides[0].shapes = []
-    doc._pages.slides[0].Name = "UserFront"
-    doc._pages.slides.insert(1, shifted_fill0)
+    # Plain identity case: an unrecorded user slide inserted at index 0 stays intact on undo.
+    user_front = _FakeSlide(doc._master, name="UserFront")
+    doc._pages.slides.insert(0, user_front)
     assert len(doc._um.actions) == 1
     assert doc._um.locks == 0
     doc._um.actions[0].undo()
     assert [s.Name for s in doc._pages.slides] == ["UserFront", "Original"]
 
-    # Redo refills the tracked-page holder so a second undo removes the re-created slides too.
+    # Redo refills the tracked-page holder; simulate a fallback front insert where Fill0's shapes move
+    # to a new page object while original slot 0 becomes UserFrontFallback.
     doc._um.actions[0].redo()
     assert len(doc._pages.slides) == 4
     assert [s.text for s in doc._pages.slides[1].shapes] == ["Agenda", "Point 1"]
+    shifted_fill0 = _FakeSlide(doc._master, name="")
+    shifted_fill0.shapes = list(doc._pages.slides[0].shapes)
+    for shp in shifted_fill0.shapes:
+        shp._parent = shifted_fill0
+    doc._pages.slides[0].shapes = []
+    doc._pages.slides[0].Name = "UserFrontFallback"
+    doc._pages.slides.insert(1, shifted_fill0)
     doc._um.actions[0].undo()
-    assert [s.Name for s in doc._pages.slides] == ["UserFront", "Original"]
+    assert [s.Name for s in doc._pages.slides] == ["UserFrontFallback", "UserFront", "Original"]
+
+
+def test_apply_fill_plan_undo_skips_anchorless_page_with_user_shapes_and_removes_empty_blank() -> None:
+    doc = _FakeImpressDoc()
+    doc._pages.slides[0].Name = "Original"
+    blank_first_plan = {
+        "slides": [
+            {"layout": "blank", "replacements": {}},
+            {"replacements": {"title": "Second", "body": "Body"}},
+        ]
+    }
+    res = apply_fill_plan_to_doc(doc, blank_first_plan)
+    assert res["status"] == "ok"
+    assert len(doc._pages.slides) == 3
+
+    # Plain undo removes the still-empty blank filled slide along with the titled one.
+    doc._um.actions[0].undo()
+    assert [s.Name for s in doc._pages.slides] == ["Original"]
+
+    # After redo, simulate a fallback front insert: slot 0 (recorded as anchorless) now holds UserFront's shape.
+    doc._um.actions[0].redo()
+    assert len(doc._pages.slides) == 3
+    shifted_blank = _FakeSlide(doc._master, name="BlankMoved")
+    doc._pages.slides[0].Name = "UserFront"
+    doc._pages.slides[0].shapes = [_FakePlaceholder("com.sun.star.drawing.RectangleShape", doc._pages.slides[0])]
+    doc._pages.slides.insert(1, shifted_blank)
+
+    doc._um.actions[0].undo()
+    assert [s.Name for s in doc._pages.slides] == ["UserFront", "BlankMoved", "Original"]
 
 
 def test_apply_fill_plan_rejects_empty_or_non_dict_slides() -> None:

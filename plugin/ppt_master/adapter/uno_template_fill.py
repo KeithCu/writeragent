@@ -134,7 +134,13 @@ def _track_pages(created_pages: list[Any]) -> list[tuple[Any, Any | None]]:
 def _remove_inserted_slides(doc: Any, tracked_pages: list[tuple[Any, Any | None]]) -> None:
     targets: list[Any] = []
     for page, anchor in tracked_pages:
-        parent = uno_read(anchor.getParent, None) if anchor is not None else None
+        if anchor is None:
+            # An anchorless (blank) slide that now holds shapes received someone else's
+            # content in a fallback exchange; skip it rather than deleting the user's slide.
+            if uno_read(lambda: int(page.getCount()), 1) == 0:
+                targets.append(page)
+            continue
+        parent = uno_read(anchor.getParent, None)
         targets.append(parent if parent is not None else page)
     with UndoLock(doc):
         _remove_pages_by_identity(DrawBridge(doc).get_pages(), targets)

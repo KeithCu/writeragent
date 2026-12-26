@@ -105,8 +105,13 @@ def write_layout_keeping(page: Any, layout: Any, keep: list[Any]) -> None:
     Writing ``page.Layout`` runs ``SdPage::SetAutoLayout(layout, true)``
     (``sd/source/core/sdpage.cxx:1701``). When a layout slot is missing,
     ``findAutoLayoutShapesImpl`` (``sd/source/core/sdpage.cxx:1543-1640``) adopts a picture,
-    table, media, or OLE shape in its place and resizes it to the placeholder box.
+    table, media, or OLE shape in its place and resizes it to the placeholder box. The
+    adopted shape stays registered as a presentation object until reload
+    (``InsertPresObj``, ``sd/source/core/sdpage.cxx:2404-2409``; ``IsPresentationObject`` is
+    read-only, ``sd/source/ui/unoidl/unoobj.cxx:118``), and restoring a table's
+    ``Transformation`` can shrink its width and height by 1/100 mm.
     """
+    # Include every shape on the page, comment pins included, because drop_added_shapes compares counts.
     count = uno_read(lambda: int(page.getCount()), 0)
     before = [page.getByIndex(i) for i in range(count)]
     saved: list[tuple[Any, Any, Any]] = []
@@ -1399,6 +1404,7 @@ class DrawBridge:
 
     def _write_page_prop(self, page: Any, prop: str, value: Any) -> None:
         if prop == "Layout":
+            # The slide's real placeholders already moved with the shapes; drop only the ones this write inserts.
             write_layout_keeping(page, value, self._snapshot_shapes(page))
             return
         if prop == "MasterPage":

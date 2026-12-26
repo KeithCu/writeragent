@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from plugin.doc.compound_undo import UndoLock
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.placeholders import find_placeholder
 from plugin.testing_runner import native_test
@@ -112,3 +113,40 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
                 "UserFrontSlide",
                 "Original",
             ]
+
+            # Blank-first fill plan + forced-fallback front slide with user content: undo must not delete UserFrontSlide.
+            while int(pages.getCount()) > 1:
+                pages.remove(pages.getByIndex(0))
+            assert pages.getByIndex(0).Name == "Original"
+            um.clear()
+            blank_plan_path = Path(td) / "blank_first_fill_plan.json"
+            blank_plan_path.write_text(
+                json.dumps({
+                    "slides": [
+                        {"layout": "blank", "replacements": {}},
+                        {"replacements": {"title": "B", "body": "b"}},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            out_blank = _exec(doc, ctx, "apply_ppt_master_template_fill", {"fill_plan_path": str(blank_plan_path)})
+            assert out_blank.get("status") == "ok", out_blank
+            with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
+                add_front_blank = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
+            assert add_front_blank.get("status") == "ok", add_front_blank
+            user_front = pages.getByIndex(0)
+            user_front.Name = "UserFrontSlide"
+            with UndoLock(doc):
+                rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+                user_front.add(rect)
+                rect.Name = "UserShape"
+            assert int(pages.getCount()) == 4
+            assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+
+            um.undo()
+            remaining_names = [pages.getByIndex(i).Name for i in range(int(pages.getCount()))]
+            assert remaining_names[0] == "UserFrontSlide", remaining_names
+            assert remaining_names[-1] == "Original", remaining_names
+            assert int(pages.getCount()) == 3, remaining_names
+            assert int(pages.getByIndex(0).getCount()) == 1
+            assert pages.getByIndex(0).getByIndex(0).Name == "UserShape"
