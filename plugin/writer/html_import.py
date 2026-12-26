@@ -1347,7 +1347,7 @@ def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
 # Built-in root paragraph style created in SwDoc::SwDoc (sw/source/core/doc/docnew.cxx:238,
 # mpDfltTextFormatColl). It has no character formatting of its own (StyleSheetTable::applyDefaults
 # in sw/source/writerfilter/dmapper/StyleSheetTable.cxx:2110 puts Word character defaults on
-# m_xTextDefaults, only paragraph defaults on this style), so parking an empty target here keeps
+# m_xTextDefaults, only paragraph defaults on this style), so parking a target here keeps
 # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) from stamping character attributes
 # onto imported runs. Root-set paragraph defaults are cleared via _root_style_stamp.
 _ROOT_PARA_STYLE = "Paragraph style"
@@ -1360,7 +1360,11 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     which clears direct character and paragraph formatting on the node; capture and reapply both
     untracked so caller-preserved formatting survives the temporary style switch.
     """
-    para = next(iter_elements(cursor.createEnumeration()))
+    # The paragraph enumerated from a collapsed cursor lists no runs, so span the whole paragraph.
+    whole = cursor.getText().createTextCursorByRange(cursor.getStart())
+    whole.gotoStartOfParagraph(False)
+    whole.gotoEndOfParagraph(True)
+    para = next(iter_elements(whole.createEnumeration()))
     chars = tuple(
         n
         for n in writable_char_names(para) or ()
@@ -1378,30 +1382,37 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     # here because the matching Char*Border property already carries the borderless side.
     kept = {n: v for n, v in kept.items() if v is not None}
     fill = {n: v for n, v in fill.items() if v is not None}
+    # Writing a character property on the paragraph also takes it off the runs that override it.
+    own_runs = _run_char_props(para, [n for n in chars if n in kept])
     with record_changes.record_changes(model, False):
         cursor.setPropertyValue("ParaStyleName", style)
-        set_para_props(cursor, kept)
+        set_para_props(para, kept)
         set_para_props(para, fill)
+        for run, props in own_runs:
+            set_para_props(run, props)
 
 
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
-    """Park an empty target paragraph in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
+    """Park the paragraph at *cursor* in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
 
-    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) splits the target node
-    twice, so the stamp comes from two ``FollowStyle`` hops (``SwTextNode::MakeNewTextNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx:3117``). Targets that restart numbering are skipped so
-    switching styles does not disturb restart state. Returns ``(host_style, tail_style)`` when
-    parked, or ``None`` when left untouched.
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) starts in the target node
+    and leaves out imported formatting that the node's style already has, so bold content put
+    before a bold heading would come out plain. It also splits the node twice: an empty target
+    stamps with the style two ``FollowStyle`` hops away (``SwTextNode::MakeNewTextNode``,
+    ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a target with text keeps its own style.
+    Only a collapsed cursor at paragraph start is handled, and an empty target that restarts
+    numbering is skipped so switching styles does not disturb restart state. Returns ``(host_style, tail_style)`` when
+    parked, where ``tail_style`` is the style to give the target back, or ``None``.
     """
-    if (
-        not (cursor.isStartOfParagraph() and cursor.isEndOfParagraph())
-        or cursor.getPropertyValue("ParaIsNumberingRestart")
-    ):
+    if not cursor.isStartOfParagraph() or not cursor.isCollapsed():
+        return None
+    empty = cursor.isEndOfParagraph()
+    if empty and cursor.getPropertyValue("ParaIsNumberingRestart"):
         return None
     styles = model.getStyleFamilies().getByName("ParagraphStyles")
     host_style = cursor.getPropertyValue("ParaStyleName")
     tail_style = host_style
-    for _hop in range(2):
+    for _hop in range(2 if empty else 0):
         tail_style = styles.getByName(tail_style).getPropertyValue("FollowStyle")
     tail = styles.getByName(tail_style)
     if not _style_chain_direct_names(
@@ -1569,7 +1580,7 @@ def import_at_unstyled_target(
     keep_list: bool = False,
     keep_old_break: bool = False,
 ) -> tuple[str | None, dict[str, Any], Any | None, list[str]]:
-    """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
+    """Import *html* at *cursor* with the target parked in ``_ROOT_PARA_STYLE``, then restore its style.
 
     When *guard_leading_block* is True and *cursor* sits at paragraph start, a guardable first
     block is imported behind a temporary paragraph that is removed right afterward so direct

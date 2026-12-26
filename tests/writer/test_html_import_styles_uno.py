@@ -1017,3 +1017,73 @@ def test_inline_top_and_bottom_margins_arrive_uno(ctx: Any, doc: Any) -> None:
     para = body_paragraphs(doc.getText())[0]
     assert abs(para.getPropertyValue("ParaTopMargin") - 700) <= 5
     assert para.getPropertyValue("ParaBottomMargin") == 0
+
+
+_BEFORE_HEADING_CONTENTS = (
+    ("<p><b>New</b> one</p>", ["New one"]),
+    ("<p><b>New</b> one</p><p><b>New</b> two</p>", ["New one", "New two"]),
+    ("<ul><li><b>New</b> one</li><li><b>New</b> two</li></ul>", ["New one", "New two"]),
+)
+
+
+def _paragraph_state(para: Any) -> tuple[Any, ...]:
+    runs = [
+        (r.getString(), r.getPropertyValue("CharWeight"), r.getPropertyValue("CharHeight"), r.getPropertyValue("CharColor"))
+        for r in iter_elements(para.createEnumeration())
+        if r.getString()
+    ]
+    return para.getPropertyValue("ParaStyleName"), para.getPropertyValue("ParaAdjust"), runs
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_bold_survives_blocks_put_before_a_heading_uno(ctx: Any, doc: Any) -> None:
+    """Bold blocks put before a heading or a leading title stay bold, and that paragraph keeps its formatting."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+    cases = (
+        ("Heading 1", 1, {"target": "search", "old_content": "Second heading words", "position": "before"}, False),
+        # A numbering restart on a paragraph with text still takes the plain style during the import.
+        ("Heading 1", 1, {"target": "search", "old_content": "Second heading words", "position": "before"}, True),
+        ("Title", 0, {"target": "beginning"}, False),
+    )
+    for style, index, where, restart in cases:
+        for content, added in _BEFORE_HEADING_CONTENTS:
+            text.setString("")
+            text.setString("Intro\rSecond heading words\rAfter")
+            host = body_paragraphs(text)[index]
+            host.setPropertyValue("ParaStyleName", style)
+            # One size over the whole paragraph, and one word that overrides it.
+            whole = text.createTextCursorByRange(host.getStart())
+            whole.gotoEndOfParagraph(True)
+            whole.setPropertyValue("CharHeight", 30.0)
+            whole.collapseToStart()
+            whole.goRight(3, True)
+            whole.setPropertyValue("CharHeight", 20.0)
+            host.setPropertyValue("ParaAdjust", 3)
+            host.setPropertyValue("BreakType", uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE"))
+            if restart:
+                host.setPropertyValue("NumberingStyleName", "Numbering 123")
+                host.setPropertyValue("ParaIsNumberingRestart", True)
+            before = [_paragraph_state(p) for p in body_paragraphs(text)]
+            undo_before = len(undo_mgr.getAllUndoActionTitles())
+
+            res = ApplyDocumentContent().execute(tctx, content=content, **where)
+            assert res["status"] == "ok", res
+
+            paras = body_paragraphs(text)
+            new = paras[index : index + len(added)]
+            assert [p.getString() for p in new] == added, (style, content)
+            for para in new:
+                assert para.getPropertyValue("ParaStyleName") == "Text body", (style, content)
+                first = next(iter_elements(para.createEnumeration()))
+                assert (first.getString(), first.getPropertyValue("CharWeight")) == ("New", BOLD), (style, content)
+            assert _paragraph_state(paras[index + len(added)]) == before[index], (style, content)
+            # The page break moves to the first added block, which now starts that page.
+            assert new[0].getPropertyValue("BreakType").value == "PAGE_BEFORE", (style, content)
+
+            assert len(undo_mgr.getAllUndoActionTitles()) == undo_before + 1
+            undo_mgr.undo()
+            assert [_paragraph_state(p) for p in body_paragraphs(text)] == before, (style, content)
+            assert body_paragraphs(text)[index].getPropertyValue("BreakType").value == "PAGE_BEFORE"
