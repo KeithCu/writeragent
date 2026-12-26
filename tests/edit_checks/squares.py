@@ -589,10 +589,6 @@ def _place_paras(snap: WriterSnap, place: str, *, body_for_list: bool = False) -
     return [el for el in _place_elements(snap, place, body_for_list=body_for_list) if "cells" not in el]
 
 
-def _place_tables(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[dict[str, Any]]:
-    return [el for el in _place_elements(snap, place, body_for_list=body_for_list) if "cells" in el]
-
-
 def _place_texts(snap: WriterSnap, place: str, *, body_for_list: bool = False) -> list[str]:
     return [p["text"] for p in _place_paras(snap, place, body_for_list=body_for_list)]
 
@@ -603,15 +599,15 @@ def _blocks_on_side(
     needle: str,
     action: str,
 ) -> bool:
-    """Verify new block(s) landed on *action*'s side of the paragraph holding *needle*."""
+    """Verify new block(s) landed immediately on *action*'s side of the paragraph holding *needle*."""
     target_idxs = [i for i, el in enumerate(elements) if "cells" not in el and needle in el["text"]]
     new_idxs = [i for i, el in enumerate(elements) if is_new(el)]
     if not target_idxs or not new_idxs:
         return False
     if action == "before":
-        return max(new_idxs) < min(target_idxs)
+        return max(new_idxs) == min(target_idxs) - 1
     if action == "after":
-        return min(new_idxs) > max(target_idxs)
+        return min(new_idxs) == max(target_idxs) + 1
     return True
 
 
@@ -734,14 +730,42 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
     lead, needle, _tail = target_words_for(place)
     target_text = target_text_for(place)
 
-    def _refused_call(args: dict[str, Any]) -> Call[WriterSnap, Allowed]:
-        return Call(
-            args=args,
-            allowed=NO_CHANGE,
-            landed=lambda _b, _a: False,
-            expect_refused=True,
-            expect_code=expect_code,
-        )
+    def _make_action(
+        tool: str,
+        raw_make: Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed]],
+    ) -> Action[WriterSnap, Allowed]:
+        """Single owner for refusal wrapping and replace-removes-target checking across all edit branches."""
+
+        def wrapped_make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed]:
+            call = raw_make(view, rng)
+            if expect_refused:
+                return Call(
+                    args=call.args,
+                    allowed=NO_CHANGE,
+                    landed=lambda _b, _a: False,
+                    expect_refused=True,
+                    expect_code=expect_code,
+                )
+            if action == "replace":
+                base_landed = call.landed
+
+                def landed_replaced(before: WriterSnap, after: WriterSnap) -> bool:
+                    if any(needle in t for t in _place_texts(after, place, body_for_list=True)):
+                        return False
+                    return base_landed(before, after)
+
+                return Call(
+                    args=call.args,
+                    allowed=call.allowed,
+                    landed=landed_replaced,
+                    expect_refused=call.expect_refused,
+                    expect_code=call.expect_code,
+                    expect_undo=call.expect_undo,
+                    skip_save_formats=call.skip_save_formats,
+                )
+            return call
+
+        return Action(square.id, tool, "map", wrapped_make)
 
     # 1. Restyle (apply_style, matching writer_actions.py)
     if action == "restyle":
@@ -749,8 +773,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
         def make_restyle(_view: WriterSnap, _rng: random.Random) -> Call[WriterSnap, Allowed]:
             args = {"target": "search", "old_content": needle, "style": target_style}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed(_before: WriterSnap, after: WriterSnap) -> bool:
                 return any(
@@ -760,15 +782,13 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed)
 
-        return Action(square.id, "apply_style", "map", make_restyle)
+        return _make_action("apply_style", make_restyle)
 
     # 2. Delete (apply_content with empty replacement)
     if action == "delete":
 
         def make_delete(_view: WriterSnap, _rng: random.Random) -> Call[WriterSnap, Allowed]:
             args = {"target": "search", "old_content": needle, "content": "", "position": "replace"}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
                 had = any(needle in t for t in _place_texts(before, place))
@@ -778,7 +798,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed)
 
-        return Action(square.id, "apply_content", "map", make_delete)
+        return _make_action("apply_content", make_delete)
 
     # 3. Footnote (footnote_insert, matching writer_actions.py)
     if content == "footnote":
@@ -787,8 +807,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             note_text = f"Map footnote {rng.randrange(1000, 9999)}."
             anchor_word = lead if action == "before" else needle
             args = {"note": "footnote", "text": note_text, "insert_after": anchor_word}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
                 if len(after["parts"]["notes"]) != len(before["parts"]["notes"]) + 1:
@@ -806,7 +824,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 landed=landed,
             )
 
-        return Action(square.id, "footnote_insert", "map", make_footnote)
+        return _make_action("footnote_insert", make_footnote)
 
     # 4. Page break (page_insert_break, matching writer_actions.py)
     if content == "page_break":
@@ -814,8 +832,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
         def make_page_break(_view: WriterSnap, _rng: random.Random) -> Call[WriterSnap, Allowed]:
             key = "before_text" if action == "before" else "after_text"
             args = {key: needle}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
                 before_breaks = sum(
@@ -843,7 +859,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 landed=landed,
             )
 
-        return Action(square.id, "page_insert_break", "map", make_page_break)
+        return _make_action("page_insert_break", make_page_break)
 
     # 5. Page number field (field_insert for replace; apply_content titled span for before/after)
     if content == "page_number":
@@ -851,15 +867,13 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
             def make_field_replace(_view: WriterSnap, _rng: random.Random) -> Call[WriterSnap, Allowed]:
                 args = {"field": "PageNumber", "target": "search", "old_content": needle}
-                if expect_refused:
-                    return _refused_call(args)
 
                 def landed(before: WriterSnap, after: WriterSnap) -> bool:
                     return _place_page_number_count(after, place) == _place_page_number_count(before, place) + 1
 
                 return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed)
 
-            return Action(square.id, "field_insert", "map", make_field_replace)
+            return _make_action("field_insert", make_field_replace)
 
         def make_field_insert(_view: WriterSnap, _rng: random.Random) -> Call[WriterSnap, Allowed]:
             args = {
@@ -868,8 +882,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 "content": '<span title="page-number"/>',
                 "position": action,
             }
-            if expect_refused:
-                return _refused_call(args)
 
             def landed(before: WriterSnap, after: WriterSnap) -> bool:
                 if _place_page_number_count(after, place) != _place_page_number_count(before, place) + 1:
@@ -883,7 +895,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
             return Call(args=args, allowed=_allowed_for(square, body_replaced=1), landed=landed)
 
-        return Action(square.id, "apply_content", "map", make_field_insert)
+        return _make_action("apply_content", make_field_insert)
 
     # 6. All remaining content types via apply_content(target="search")
     def make_apply_content(_view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed]:
@@ -892,12 +904,10 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             tok = f"PlainText{tag}"
             html = tok if action == "replace" else f"<p>{tok}</p>"
             args = {"target": "search", "old_content": needle, "content": html, "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_plain(_b: WriterSnap, a: WriterSnap) -> bool:
                 if action == "replace":
-                    return any(tok in t and needle not in t for t in _place_texts(a, place))
+                    return any(tok in t for t in _place_texts(a, place))
                 return _blocks_on_side(
                     _place_elements(a, place, body_for_list=True),
                     lambda el: "cells" not in el and tok in el["text"],
@@ -921,8 +931,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             inner = f"<b>{b_tok}</b> <i>{i_tok}</i>"
             html = inner if action == "replace" else f"<p>{inner}</p>"
             args = {"target": "search", "old_content": needle, "content": html, "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_fmt(_b: WriterSnap, a: WriterSnap) -> bool:
                 if action == "replace":
@@ -948,8 +956,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             p1, p2 = f"FirstPara{tag}", f"SecondPara{tag}"
             old = target_text if action == "replace" else needle
             args = {"target": "search", "old_content": old, "content": f"<p>{p1}</p><p>{p2}</p>", "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_two(_b: WriterSnap, a: WriterSnap) -> bool:
                 els = _place_elements(a, place, body_for_list=True)
@@ -986,8 +992,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 html = f"<ol><li>{i1}<ol><li>{i2}</li></ol></li></ol>"
             old = target_text if action == "replace" else needle
             args = {"target": "search", "old_content": old, "content": html, "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_list(_b: WriterSnap, a: WriterSnap) -> bool:
                 els = _place_elements(a, place, body_for_list=True)
@@ -1025,8 +1029,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             html = f"<table><tr><td>{c1}</td><td>{c2}</td></tr><tr><td>{c3}</td><td>{c4}</td></tr></table>"
             old = target_text if action == "replace" else needle
             args = {"target": "search", "old_content": old, "content": html, "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def _matches_table(el: dict[str, Any]) -> bool:
                 if "cells" not in el:
@@ -1041,8 +1043,9 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 return _blocks_on_side(els, _matches_table, needle, action)
 
             # TablesKeptApart (plugin/writer/table_nesting.py:46) inserts an empty separator
-            # paragraph when a new table would touch an adjacent table.
-            table_added = 2 if square.surroundings == "table_next" else 1
+            # paragraph when a new table would touch an adjacent table; body and section are the
+            # two places where table_next puts a table beside the target and the body count is checked.
+            table_added = 2 if square.surroundings == "table_next" and place in ("body", "section") else 1
             return Call(
                 args=args,
                 allowed=_allowed_for(
@@ -1057,8 +1060,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             h_tok = f"MapHeading{tag}"
             old = target_text if action == "replace" else needle
             args = {"target": "search", "old_content": old, "content": f"<h2>{h_tok}</h2>", "position": action}
-            if expect_refused:
-                return _refused_call(args)
 
             def _matches_heading(el: dict[str, Any]) -> bool:
                 return "cells" not in el and h_tok in el["text"] and el.get("ParaStyleName") == "Heading 2"
@@ -1087,8 +1088,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 "content": f'<img src="{logo_uri}" width="32" height="32">',
                 "position": action,
             }
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_pic(b: WriterSnap, a: WriterSnap) -> bool:
                 if _place_picture_count(a, place) != _place_picture_count(b, place) + 1:
@@ -1114,8 +1113,6 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
                 "content": f'<a href="{url}">{lbl}</a>',
                 "position": action,
             }
-            if expect_refused:
-                return _refused_call(args)
 
             def landed_link(_b: WriterSnap, a: WriterSnap) -> bool:
                 if not _place_has_link(a, place, lbl, url):
@@ -1137,7 +1134,7 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
 
         raise ValueError(f"unsupported content {content!r}")
 
-    return Action(square.id, "apply_content", "map", make_apply_content)
+    return _make_action("apply_content", make_apply_content)
 
 
 # --- JSONL records, multi-night merging, and --map-report formatting --------
@@ -1264,12 +1261,9 @@ def merge_square_records(batches: Sequence[Sequence[SquareRecord]]) -> dict[str,
     return merged
 
 
-def format_map_report(
-    records: Mapping[str, SquareRecord],
-    squares: Sequence[Square] | None = None,
-) -> str:
+def format_map_report(records: Mapping[str, SquareRecord]) -> str:
     """Format ``--map-report``: verdict counts, a place x content worst-verdict grid, and failures with replay lines."""
-    universe = list(all_squares()) if squares is None else list(squares)
+    universe = all_squares()
     counts: dict[ReportVerdict, int] = {v: 0 for v in REPORT_VERDICTS}
     grid_cols: tuple[str, ...] = (*CONTENTS, NO_CONTENT)
     cell_worst: dict[tuple[str, str], ReportVerdict] = {}

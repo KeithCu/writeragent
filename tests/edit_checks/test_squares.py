@@ -21,6 +21,7 @@ import pytest
 from tests.edit_checks.core import App, Failure
 from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Recipe
 from tests.edit_checks.run import (
+    REPO_ROOT,
     SquareSession,
     group_squares_by_document,
     load_square_jsonl,
@@ -214,6 +215,7 @@ def test_plan_is_identical_across_pythonhashseed_subprocesses() -> None:
         env = {**os.environ, "PYTHONHASHSEED": hash_seed}
         res = subprocess.run(
             [sys.executable, "-c", script],
+            cwd=REPO_ROOT,
             env=env,
             capture_output=True,
             text=True,
@@ -393,7 +395,8 @@ def test_square_session_reuses_doc_and_reruns_failure_fresh() -> None:
         patch("tests.edit_checks.run.build_recipe", side_effect=fake_build),
         patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
     ):
-        recs = SquareSession(None, object(), app=fake_app).run_all([sq1, sq2, sq1, sq3, sq_bug])
+        session = SquareSession(None, object(), app=fake_app)
+        recs = [session.run_one(sq) for sq in (sq1, sq2, sq1, sq3, sq_bug)]
 
     assert len(recs) == 5
     assert recs[0].verdict == "passed"

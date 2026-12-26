@@ -45,7 +45,8 @@ def test_combination_map_twelve_squares_all_places_uno(ctx: Any) -> None:
     assert {sq.place for sq in _CI_SQUARES} == set(PLACES)
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
-        records = SquareSession(ctx, doc, seed=0).run_all(_CI_SQUARES)
+        session = SquareSession(ctx, doc, seed=0)
+        records = [session.run_one(sq) for sq in _CI_SQUARES]
 
     assert len(records) == len(_CI_SQUARES)
     unexpected = [rec for rec in records if rec.verdict == "failed"]
@@ -76,10 +77,8 @@ def test_combination_map_planted_wrong_place_fault_replays_uno(ctx: Any) -> None
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
         with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=misdirected_to_body):
-            first_recs = SquareSession(ctx, doc, seed=0, check_save=False).run_all([sq])
+            rec = SquareSession(ctx, doc, seed=0, check_save=False).run_one(sq)
 
-        assert len(first_recs) == 1
-        rec = first_recs[0]
         assert rec.verdict == "failed", format_square_record_line(rec)
         checks = {f["check"] for f in rec.failures}
         assert "landed" in checks and "neighbours" in checks, rec.failures
@@ -93,29 +92,30 @@ def test_combination_map_planted_wrong_place_fault_replays_uno(ctx: Any) -> None
         replay_sq = Square.parse(tokens[tokens.index("--square") + 1])
         assert replay_sq == sq
         with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=misdirected_to_body):
-            replay_recs = SquareSession(ctx, doc, seed=0, check_save=False).run_all([replay_sq])
-        assert len(replay_recs) == 1
-        assert replay_recs[0].verdict == "failed"
-        assert {"landed", "neighbours"} <= {f["check"] for f in replay_recs[0].failures}
+            replay_rec = SquareSession(ctx, doc, seed=0, check_save=False).run_one(replay_sq)
+        assert replay_rec.verdict == "failed"
+        assert {"landed", "neighbours"} <= {f["check"] for f in replay_rec.failures}
 
 
 @native_test(timeout=120)
 def test_combination_map_planted_before_after_swap_fails_uno(ctx: Any) -> None:
-    """Swapping position='before' to 'after' on a before square fails the landed side check."""
-    sq = Square("body", "paragraph", "before", "plain")
+    """Swapping position='before'->'after' and 'replace'->'after' both fail the landed check."""
+    before_sq = Square("body", "paragraph", "before", "plain")
+    replace_sq = Square("header", "two_paragraphs", "replace", "plain")
     real_exec = TestingFactory.execute_tool
 
-    def swap_before_after(
+    def swap_to_after(
         target_doc: Any, exec_ctx: Any, tool_name: str, args: dict[str, Any], **kwargs: Any
     ) -> dict[str, Any]:
-        if tool_name == "apply_content" and args.get("position") == "before":
+        if tool_name == "apply_content" and args.get("position") in ("before", "replace") and args.get("content"):
             args = {**args, "position": "after"}
         return real_exec(target_doc, exec_ctx, tool_name, args, **kwargs)
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
-        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=swap_before_after):
-            recs = SquareSession(ctx, doc, seed=0, check_save=False).run_all([sq])
+        session = SquareSession(ctx, doc, seed=0, check_save=False)
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=swap_to_after):
+            recs = [session.run_one(sq) for sq in (before_sq, replace_sq)]
 
-    assert len(recs) == 1
-    assert recs[0].verdict == "failed", format_square_record_line(recs[0])
-    assert "landed" in {f["check"] for f in recs[0].failures}, recs[0].failures
+    for rec in recs:
+        assert rec.verdict == "failed", format_square_record_line(rec)
+        assert "landed" in {f["check"] for f in rec.failures}, rec.failures

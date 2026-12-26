@@ -1064,10 +1064,6 @@ class SquareSession:
             timestamp=time.time(),
         )
 
-    def run_all(self, squares: Sequence[Square]) -> list[SquareRecord]:
-        """Run every square in *squares* sequentially against this session's document."""
-        return [self.run_one(sq) for sq in squares]
-
 
 def reconcile_square_results(
     planned: Sequence[Square],
