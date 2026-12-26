@@ -20,6 +20,7 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.compound_undo import undo_titles
+from plugin.doc.text_helpers import keep_style_alive, set_para_props
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.writer.style_apply import StyleFormatText
@@ -163,6 +164,42 @@ def test_clone_paragraph_style_uno(ctx, doc):
     assert dst.getPropertyValue("FollowStyle") == "Text body"
     assert float(dst.getPropertyValue("CharWeight")) == 150.0
     assert int(dst.getPropertyValue("ParaTopMargin")) == 400
+
+
+@native_test
+@with_native_doc("writer")
+def test_clone_paragraph_style_with_typed_sequences_uno(ctx, doc):
+    """Tab stops and a theme grab bag, as Word files carry them, survive the clone."""
+    family = doc.getStyleFamilies().getByName("ParagraphStyles")
+    source_name = "Clone Typed Source"
+    clone_name = "Clone Typed Copy"
+    _drop_style(family, clone_name)
+    _drop_style(family, source_name)
+    source = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    family.insertByName(source_name, source)
+    keep_style_alive(source)
+    tab = uno.createUnoStruct("com.sun.star.style.TabStop")
+    tab.Position = 3000
+    tab.FillChar = " "
+    tab.DecimalChar = "."
+    set_para_props(source, {
+        "ParaTabStops": (tab,),
+        "CharInteropGrabBag": (create_property_value("CharThemeColor", "accent1"),),
+    })
+    try:
+        res = StyleClone().execute(
+            TestingFactory.create_context(doc, ctx),
+            style=source_name, new_style=clone_name, family="ParagraphStyles",
+        )
+        assert res["status"] == "ok", res
+        clone = family.getByName(clone_name)
+        tabs = [[(t.Position, t.Alignment.value) for t in s.getPropertyValue("ParaTabStops")] for s in (source, clone)]
+        assert tabs[1] == tabs[0] == [(3000, "LEFT")], tabs
+        bags = [[(v.Name, v.Value) for v in s.getPropertyValue("CharInteropGrabBag")] for s in (source, clone)]
+        assert bags[1] == bags[0] == [("CharThemeColor", "accent1")], bags
+    finally:
+        _drop_style(family, clone_name)
+        _drop_style(family, source_name)
 
 
 @native_test

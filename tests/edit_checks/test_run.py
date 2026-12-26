@@ -63,7 +63,7 @@ from tests.edit_checks.run import (
     write_jsonl,
 )
 from tests.edit_checks.writer import sample_writer_snapshot
-from tests.edit_checks.writer_actions import ACTIONS
+from tests.edit_checks.writer_catalog import ACTIONS
 
 
 def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
@@ -74,7 +74,7 @@ def test_plan_sequences_actions_each_pairs_and_area_filter() -> None:
     assert each_all[0] == [ACTIONS[0].name]
 
     table_actions = select_actions("tables")
-    assert len(table_actions) == 7
+    assert len(table_actions) == 28
     each_tables = plan_sequences(each=True, area="tables")
     assert each_tables == [[a.name] for a in table_actions]
 
@@ -721,9 +721,13 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         encoding="utf-8",
     )
 
+    opened_docs: list[str] = []
+
     @contextmanager
     def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
-        yield MagicMock(), lambda: None
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        yield doc_id, lambda: None
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["writer"].actions
@@ -759,6 +763,7 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
             _run_worker(plan_path, out_path)
 
     assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
     assert mock_build.call_count == 2
     assert seen_calls == [
         ({"open": 1}, {".odt": {"saved": 1}}),
@@ -841,6 +846,79 @@ def test_run_worker_recovers_from_recipe_build_error_in_fresh_doc(
     assert records[0].failures and records[0].failures[0]["check"] == "worker"
     assert "IndexOutOfBoundsException" in records[0].failures[0]["details"]
     assert records[1].failures == [] and not records[1].not_run
+
+
+def test_run_worker_opens_a_fresh_writer_document_and_reuses_fixture_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each Writer sequence gets a fresh document; sequences that share a fixture reuse one unedited save."""
+    plan_path = tmp_path / "writer-fixture-plan.json"
+    out_path = tmp_path / "writer-fixture-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": None, "seed": 3},
+                {"names": ["add a comment"], "recipe": None, "seed": 3},
+            ],
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    opened_docs: list[str] = []
+    prepared: list[tuple[str, str | None]] = []
+
+    @contextmanager
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        doc_id = f"doc-{len(opened_docs) + 1}"
+        opened_docs.append(doc_id)
+        yield doc_id, lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
+    fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
+    fake_target.app.save_snapshots.return_value = {".odt": {"saved": 1}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    seen_calls: list[tuple[Any, Any]] = []
+
+    def _prepare(doc: Any, action_name: str | None = None) -> None:
+        prepared.append((str(doc), action_name))
+
+    def _capture_check(_ctx: Any, _doc: Any, _app: Any, _actions: Any, **kw: Any) -> list[Any]:
+        seen_calls.append((kw["initial_snapshot"], kw["initial_saved"]))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.prepare_writer_document", side_effect=_prepare),
+        patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert opened_docs == ["doc-1", "doc-2"]
+    assert prepared == [("doc-1", "replace a word"), ("doc-2", "add a comment")]
+    assert fake_target.app.save_snapshots.call_count == 1
+    assert seen_calls == [
+        ({"open": 1}, {".odt": {"saved": 1}}),
+        ({"open": 2}, {".odt": {"saved": 1}}),
+    ]
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
@@ -929,13 +1007,22 @@ def test_discover_files_filters_extensions_lock_files_and_validates_path(tmp_pat
 
 def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
     sample = sample_writer_snapshot()
-    assert snapshot_tags(sample) == ("tables", "lists", "footnotes", "comments")
+    assert snapshot_tags(sample) == (
+        "tables",
+        "nested_tables",
+        "lists",
+        "pictures",
+        "frames",
+        "footnotes",
+        "comments",
+    )
 
     # Build a snapshot containing every single one of the 14 supported tags.
     rich = copy.deepcopy(sample)
-    inner_table = copy.deepcopy(rich["body"][10])
+    table_idx = next(i for i, block in enumerate(rich["body"]) if block.get("table_name") == "ScheduleTable")
+    inner_table = copy.deepcopy(rich["body"][table_idx])
     # Nest inner_table inside outer table cell A1.
-    rich["body"][10]["cells"][0][2].append(inner_table)
+    rich["body"][table_idx]["cells"][0][2].append(inner_table)
     # Add a TextField run to a body paragraph.
     rich["body"][0]["runs"].append(("TextField", ("PageNumber",), None, ()))
     # Add a table inside the header region and a picture inside header objects.
@@ -966,7 +1053,7 @@ def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
 
     # A table inside a header/footer frame triggers both tables and header_footer_table.
     hf_frame_snap = copy.deepcopy(sample)
-    table = copy.deepcopy(sample["body"][10])
+    table = copy.deepcopy(next(block for block in sample["body"] if block.get("table_name") == "ScheduleTable"))
     hf_frame_snap["body"] = [b for b in hf_frame_snap["body"] if "cells" not in b]
     hf_frame_snap["parts"]["header"]["objects"]["Standard/HeaderText"] = (
         ("frame", ("AT_PARAGRAPH", {}, [table])),
@@ -1882,7 +1969,7 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
             failures = []
             if names[0] == "replace a word":
                 failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
-            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
+            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "not_rolled_back": False}
 
         def close(self) -> dict[str, Any]:
             calls.append("close")
@@ -1944,3 +2031,59 @@ def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path
     assert [r.not_run for r in recs] == [False, True]
     assert recs[0].failures[0]["check"] == "worker"
     assert len(restarts) == 1
+
+
+def test_known_chain_save_failure_and_missing_undo_step_are_left_out() -> None:
+    known: dict[tuple[str, Any], str] = {("import styles", "save"): "lost on save", ("import styles", "undo"): "no undo step"}
+    record = SequenceRecord(
+        names=["import styles", "replace a word"],
+        failures=[
+            {"check": "save", "action": "replace a word", "details": "styles differ", "chain": True},
+            {"check": "undo", "action": "import styles", "details": "expected 1 undo step, got 0"},
+            {"check": "undo", "action": "replace a word", "details": "expected 1 undo step, got 0"},
+        ],
+        seconds=0.1,
+        skipped=[],
+    )
+    [filtered], omitted = filter_known_failures([record], known)
+    assert omitted == 2
+    assert [(f["action"], f["check"]) for f in filtered.failures] == [("replace a word", "undo")]
+
+
+def test_run_files_in_session_reopens_a_copy_that_was_not_undone(tmp_path: Path) -> None:
+    """A Word file with a chart is not undone, so the next chain must not run on the edited copy."""
+    path = tmp_path / "chart.docx"
+    path.write_bytes(b"chart")
+    sample = sample_writer_snapshot()
+    opens: list[Path] = []
+
+    def fake_open(_ctx: Any, work: Path) -> tuple[Any, str]:
+        opens.append(work)
+        return MagicMock(), ""
+
+    def fake_check_edits(_ctx: Any, doc: Any, app: Any, _actions: Any, **_kw: Any) -> list[Failure]:
+        app.can_undo(doc)
+        return []
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=lambda _doc: sample,
+        save_snapshots=lambda _ctx, _doc: {".odt": sample},
+        can_undo=lambda _doc: False,
+    )
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+    ):
+        run_files_in_session(
+            MagicMock(),
+            [path],
+            [["replace a word"], ["add a comment"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=MagicMock(),
+            open_file=fake_open,
+            close_doc=lambda _d: None,
+        )
+    assert len(opens) == 2

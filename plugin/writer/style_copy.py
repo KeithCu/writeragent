@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from plugin.doc.text_helpers import PROPERTY_READONLY
+from plugin.doc.text_helpers import PROPERTY_READONLY, set_para_props
 from plugin.framework.errors import reraise_if_disposed
 
 log = logging.getLogger("writeragent.writer")
@@ -70,7 +70,9 @@ def copy_direct_style_properties(source: Any, dest: Any) -> tuple[list[str], lis
         if state.value != "DIRECT_VALUE":
             continue
         try:
-            dest.setPropertyValue(name, source.getPropertyValue(name))
+            # Types tab stops and grab bags. A style not yet in the document accepts them
+            # untyped, and insertByName then raises IllegalArgumentException.
+            set_para_props(dest, {name: source.getPropertyValue(name)})
         except Exception as exc:
             reraise_if_disposed(exc)
             log.warning("style clone: could not copy property %s", name, exc_info=True)

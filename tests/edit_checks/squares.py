@@ -17,7 +17,7 @@ from typing import Any, Literal, cast
 
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.recipes import ALLOWED_PLACES, PLACES, Part, Recipe, partition_snapshot, table_all_texts
-from tests.edit_checks.writer_actions import Allowed, NO_CHANGE, WriterSnap
+from tests.edit_checks.writer_types import Allowed, NO_CHANGE, WriterSnap
 from tests.testing_utils import logo_32_path
 
 # Placeholder content value for actions that carry no content (delete, restyle).
@@ -252,6 +252,16 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         verdict="not_possible",
+        reason="page_insert_break refuses a break after the last paragraph, which an empty_doc target is",
+        match=lambda sq: (
+            sq.content == "page_break"
+            and sq.action == "after"
+            and sq.surroundings == "empty_doc"
+            and sq.place in ("body", "list_item")
+        ),
+    ),
+    Rule(
+        verdict="not_possible",
         reason="footnote_insert attaches a footnote anchor beside text, not replacing it",
         match=lambda sq: sq.content == "footnote" and sq.action == "replace",
     ),
@@ -264,14 +274,6 @@ RULES: tuple[Rule, ...] = (
             and sq.action in ("before", "after")
             and sq.content != "footnote"
         ),
-    ),
-    Rule(
-        verdict="known_bug",
-        bug_id="LO-DOCX-FRAME",
-        check="save",
-        save_format=".docx",
-        reason="After saving as .docx, LibreOffice reloads text frames as drawing shapes so frames cannot be found again",
-        match=lambda sq: sq.place == "text_frame",
     ),
 )
 
@@ -1036,22 +1038,35 @@ def edit_for(square: Square) -> Action[WriterSnap, Allowed]:
             def _matches_table(el: dict[str, Any]) -> bool:
                 return "cells" in el and table_all_texts(el) == [c1, c2, c3, c4]
 
-            def landed_table(_b: WriterSnap, a: WriterSnap) -> bool:
+            def gets_tail(b: WriterSnap) -> bool:
+                """A table added as the last block, or before a page break, gets an empty paragraph behind it."""
+                host = next((i for i, el in enumerate(b["body"]) if "cells" not in el and needle in el["text"]), None)
+                return host is not None and (
+                    host + 1 == len(b["body"]) or b["body"][host + 1].get("BreakType") == "PAGE_BEFORE"
+                )
+
+            # TablesKeptApart (plugin/writer/table_nesting.py:46) inserts an empty separator
+            # paragraph when a new table would touch an adjacent table; body and section are the
+            # two places where table_next puts a table beside the target and the body count is checked.
+            separated = square.surroundings == "table_next" and place in ("body", "section")
+
+            def landed_table(b: WriterSnap, a: WriterSnap) -> bool:
+                if action == "after" and not separated and len(a["body"]) == len(b["body"]) + 2:
+                    tail = next((a["body"][i + 1 : i + 2] for i, el in enumerate(a["body"]) if _matches_table(el)), [])
+                    if not gets_tail(b) or not tail or "cells" in tail[0] or tail[0]["text"] != "":
+                        return False
                 els = _place_elements(a, place, body_for_list=True)
                 if action == "replace":
                     return any(_matches_table(el) for el in els)
                 return _blocks_on_side(els, _matches_table, needle, action)
 
-            # TablesKeptApart (plugin/writer/table_nesting.py:46) inserts an empty separator
-            # paragraph when a new table would touch an adjacent table; body and section are the
-            # two places where table_next puts a table beside the target and the body count is checked.
-            table_added = 2 if square.surroundings == "table_next" and place in ("body", "section") else 1
             return Call(
                 args=args,
                 allowed=_allowed_for(
                     square,
                     body_replaced=1 if action == "replace" else 0,
-                    body_added=table_added,
+                    # An upper bound: ``landed_table`` checks when the second paragraph may be there.
+                    body_added=2 if separated or action == "after" else 1,
                 ),
                 landed=landed_table,
             )

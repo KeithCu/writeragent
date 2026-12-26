@@ -62,7 +62,7 @@ def _make_fake_app(
             return dict(saved_override)
         return {".odt": list(doc.lines), ".docx": list(doc.lines)}
 
-    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str]) -> list[str]:
+    def save_diffs(history: list[list[str]], init_saved: list[str], final_saved: list[str], _fmt: str = "") -> list[str]:
         open_final = history[-1]
         if final_saved != open_final or init_saved != history[0]:
             return [f"open={open_final!r} saved={final_saved!r}"]
@@ -468,7 +468,7 @@ def test_check_edits_save_caps_diff_lines_per_format() -> None:
     def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
         return {".odt": list(d.lines), ".docx": list(d.lines)}
 
-    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str]) -> list[str]:
+    def save_diffs(_hist: list[list[str]], init: list[str], final: list[str], _fmt: str = "") -> list[str]:
         if final == ["odt-25"]:
             return [f"styles.ParagraphStyles.S{i}.ParaTopMargin: 0 -> 5" for i in range(25)]
         return ["body.removed: length 0 -> 1 ([] -> ['First bullet'])"]
@@ -685,3 +685,22 @@ def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
         )
 
     assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]
+
+
+def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        # The step restores other text than the edit replaced, like a broken Undo.
+        d.um.push("Edit", ["broken"])
+        d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    for can_undo, expected in ((True, ["undo"]), (False, [])):
+        doc = _FakeDoc(["a", "b"])
+        end: list[list[str]] = []
+        asked: list[list[str]] = []
+        app = replace(_make_fake_app(), can_undo=lambda d, can=can_undo: asked.append(list(d.lines)) is None and can)
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+            failures = check_edits(None, doc, app, [_edit_line_action(0, "x")], end_snapshot=end)
+        assert [f.check for f in failures] == expected
+        assert end == [doc.lines]
+        assert asked == [["a", "b"]], "asked once, of the unedited document"
