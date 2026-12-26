@@ -147,7 +147,7 @@ WriterAgent's `write_range` tool takes a different design approach than Collabor
 
 ### 3.3 Cross-cutting improvements
 
-- **MCP / API exposure:** Shipped as `mcp.tool_exposure_mode` (`delegate` / `direct_flat` / `direct_discovery`) — see [MCP protocol](../mcp-protocol.md#exposing-specialized-tools-directly-mcptool_exposure_mode-experimental).
+- **MCP / API exposure:** Shipped as `mcp.tool_exposure_mode` (`delegate` / `direct_flat` / `direct_discovery`) — see [MCP protocol](../mcp-protocol.md#exposing-specialized-tools-directly-mcptool_exposure_mode).
 - **Performance tuning:** Timeouts and step limits for sub-agent execution
 - **Telemetry:** Track domain usage to prioritize development
 - **Documentation:** Keep [`AGENTS.md`](../../AGENTS.md) synchronized

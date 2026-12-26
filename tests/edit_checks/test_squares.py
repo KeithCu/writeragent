@@ -521,5 +521,34 @@ def test_table_landed_checks_cell_order() -> None:
         cells = [(name, {}, [_para(f"Cell{ch}{tag}")]) for name, ch in zip(("A1", "B1", "A2", "B2"), letters)]
         return {"table_name": "Table1", "cells": cells}
 
-    assert _landed(call, target, table("A", "B", "C", "D"))
-    assert not _landed(call, target, table("B", "A", "C", "D"))
+    def landed(*letters: str) -> bool:
+        return call.landed(_make_snap(body=[target]), _make_snap(body=[target, table(*letters)]))
+
+    assert landed("A", "B", "C", "D")
+    assert not landed("B", "A", "C", "D")
+
+
+def test_page_break_after_the_only_paragraph_of_an_empty_document_is_not_a_square() -> None:
+    assert is_not_possible(Square("body", "page_break", "after", "empty_doc"))
+    assert not is_not_possible(Square("body", "page_break", "before", "empty_doc"))
+    assert not is_not_possible(Square("body", "page_break", "after", "plain"))
+
+
+def test_table_square_allows_one_empty_paragraph_behind_a_last_table() -> None:
+    square = Square("body", "table", "after", "empty_doc")
+    call = edit_for(square).make({}, random.Random(0))
+    assert call is not None and call.allowed.added == 2
+    needle = call.args["old_content"]
+    cells = re.findall(r"<td>([^<]+)</td>", call.args["content"])
+
+    table = {"cells": [(f"c{i}", {}, [_para(text)]) for i, text in enumerate(cells)]}
+
+    def landed(before: list[dict[str, Any]], *after: dict[str, Any]) -> bool:
+        return call.landed(_make_snap(body=before), _make_snap(body=list(after)))
+
+    host = _para(needle)
+    assert landed([host], host, table)
+    assert landed([host], host, table, _para(""))
+    assert not landed([host], host, table, _para("Stray"))
+    # With a paragraph behind the target, no paragraph is added with the table.
+    assert not landed([host, _para("Next.")], host, table, _para(""), _para("Next."))

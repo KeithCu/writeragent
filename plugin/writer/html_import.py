@@ -2148,15 +2148,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     if trail:
         anchor = insert_start_anchor(text, cursor)
         text.insertString(cursor, trail, False)
-        trail_cur = (
-            text.createTextCursor()
-            if anchor is None
-            else text.createTextCursorByRange(anchor.getStart())
-        )
-        if anchor is None:
-            trail_cur.gotoStart(False)
-        else:
-            trail_cur.goRight(1, False)
+        trail_cur = text.createTextCursorByRange(insert_start_from_anchor(text, anchor, cursor).getStart())
         if trail_cur.goRight(len(trail), True) and trail_cur.getString() == trail:
             # Clear direct char formatting inherited from the end of *core* (e.g. "<b>bold</b> ")
             # without creating a Format redline when RecordChanges is on.

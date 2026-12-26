@@ -638,3 +638,69 @@ def test_check_edits_keeps_the_other_calls_when_one_edit_is_taken_out() -> None:
     assert drawn == [full[0], full[2], full[3]]
     # The same action draws differently the second time it comes up.
     assert full[0] != full[3]
+
+
+def test_check_edits_takes_no_saved_base_for_an_expected_refusal() -> None:
+    saves: list[None] = []
+    fake = _make_fake_app()
+
+    def save_snapshots(ctx: Any, doc: Any) -> dict[str, list[str]]:
+        saves.append(None)
+        return fake.save_snapshots(ctx, doc)
+
+    app = replace(fake, save_snapshots=save_snapshots)
+    refused = Action(
+        name="bad_call",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
+    )
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "NOT_FOUND", "message": "missing"},
+    ):
+        assert check_edits(None, _FakeDoc(["a"]), app, [refused]) == []
+    assert saves == []
+
+
+def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
+    """A base taken then would hold the first change, and blame the next edit for it."""
+    should_refuse = Action(
+        name="should_refuse",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"}, allowed=0, landed=lambda _b, _a: False, expect_refused=True
+        ),
+    )
+
+    def apply(doc: _FakeDoc, _ctx: Any, _tool: str, args: dict[str, Any], **_kwargs: Any) -> dict[str, str]:
+        doc.um.push("edit", doc.lines)
+        doc.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=apply):
+        failures = check_edits(
+            None, _FakeDoc(["a", "b"]), _make_fake_app(), [should_refuse, _edit_line_action(1, "B")]
+        )
+
+    assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]
+
+
+def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        # The step restores other text than the edit replaced, like a broken Undo.
+        d.um.push("Edit", ["broken"])
+        d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    for can_undo, expected in ((True, ["undo"]), (False, [])):
+        doc = _FakeDoc(["a", "b"])
+        end: list[list[str]] = []
+        asked: list[list[str]] = []
+        app = replace(_make_fake_app(), can_undo=lambda d, can=can_undo: asked.append(list(d.lines)) is None and can)
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+            failures = check_edits(None, doc, app, [_edit_line_action(0, "x")], end_snapshot=end)
+        assert [f.check for f in failures] == expected
+        assert end == [doc.lines]
+        assert asked == [["a", "b"]], "asked once, of the unedited document"

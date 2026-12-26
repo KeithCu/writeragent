@@ -5,6 +5,7 @@
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
 import base64
+import itertools
 
 import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -28,6 +29,7 @@ from tests.writer.doc_builders import (
     body_texts,
     find_first,
     insert_named_table,
+    insert_toc,
     list_redline_types,
     list_redlines,
     recording_as,
@@ -7559,3 +7561,59 @@ def test_full_document_adjacent_tables_before_kept_list_report_no_numbering_loss
             assert res.get("status") == "ok", res
             assert not any(w.get("code") == "NUMBERING_LOST" for w in res.get("warnings") or []), (recording, between, res)
     doc.setPropertyValue("RecordChanges", False)
+
+
+def _seed_contents_table_paragraph(doc, ctx, *, lead: list[str], style: str):
+    """*lead* paragraphs, a contents list titled "Contents", a table, and the paragraph "Amber p3" in *style*."""
+    reset_body(doc, ctx, *lead, "", "Amber p3")
+    text = doc.getText()
+    paras = body_paragraphs(text)
+    # Updated before the table exists and before the heading style is set, so the list has no
+    # entry that the search would also find.
+    insert_toc(doc, paras[len(lead)].getStart()).update()
+    empty = next(p for p in body_paragraphs(text) if p.getString() == "")
+    insert_named_table(doc, "T1", 1, 1, at=empty.getStart())
+    next(p for p in body_paragraphs(text) if p.getString() == "").dispose()
+    target = next(p for p in body_paragraphs(text) if p.getString() == "Amber p3")
+    target.setPropertyValue("ParaStyleName", style)
+
+
+def _paragraph_styles(doc):
+    return [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in body_paragraphs(doc.getText())]
+
+
+@native_test
+def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx):
+    """A contents list and a table before the insert point leave no cursor one step left of it."""
+    cases = [
+        ([], "Standard", "replace", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+        (["Intro"], "Standard", "replace", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+        ([], "Heading 1", "replace", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+        ([], "Standard", "before", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+        (["Intro"], "Standard", "before", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+        ([], "Standard", "replace", '<table><tr><td>x</td></tr></table><p data-lo-style="Quotations">New words</p>'),
+        ([], "Standard", "after", '<p data-lo-style="Quotations">New <b>words</b></p>'),
+    ]
+    for recording, (lead, style, position, content) in itertools.product((False, True), cases):
+        case = (recording, lead, style, position, content)
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            tctx = native_writer_tool_context(doc, ctx)
+            _seed_contents_table_paragraph(doc, ctx, lead=lead, style=style)
+            before = _paragraph_styles(doc)
+            assert ("Contents", "Contents Heading") in before, (case, before)
+            doc.setPropertyValue("RecordChanges", recording)
+
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="Amber p3", position=position, content=content
+            )
+
+            assert res.get("status") == "ok", (case, res)
+            after = _paragraph_styles(doc)
+            assert ("Contents", "Contents Heading") in after, (case, after)
+            assert ("New words", "Quotations") in after, (case, after)
+            if position != "replace":
+                assert ("Amber p3", style) in after, (case, after)
+
+            doc.getUndoManager().undo()
+            assert _paragraph_styles(doc) == before, (case, _paragraph_styles(doc))
+            assert doc.getTextTables().getElementNames() == ("T1",), case
