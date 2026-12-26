@@ -336,7 +336,15 @@ def add_shape_insert_undo(um: Any, title: str, shape: Any) -> None:
     add_undo_action(um, title, undo, redo)
 
 
-_MISSING_PROP = object()
+MISSING_PROP = object()
+
+
+def unlocked_undo_manager(doc: Any) -> Any | None:
+    """Return *doc*'s undo manager when present and unlocked, else None."""
+    if doc is None:
+        return None
+    um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None)
+    return None if (um is None or is_undo_locked(um)) else um
 
 
 def _write_properties(target: Any, pairs: tuple[tuple[str, Any], ...]) -> None:
@@ -357,19 +365,19 @@ def edit_with_property_undo(
     whose value actually changed. Adds nothing when *edit* raises, no property changed,
     or *doc* has no unlocked undo manager.
     """
-    um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None) if doc is not None else None
-    if um is None or is_undo_locked(um):
+    um = unlocked_undo_manager(doc)
+    if um is None:
         return edit()
-    before = {name: uno_read(partial(target.getPropertyValue, name), _MISSING_PROP) for name in names}
+    before = {name: uno_read(partial(target.getPropertyValue, name), MISSING_PROP) for name in names}
     result = edit()
     undo_pairs: list[tuple[str, Any]] = []
     redo_pairs: list[tuple[str, Any]] = []
     for name in names:
         old = before[name]
-        if old is _MISSING_PROP:
+        if old is MISSING_PROP:
             continue
-        new = uno_read(partial(target.getPropertyValue, name), _MISSING_PROP)
-        if new is _MISSING_PROP or new == old:
+        new = uno_read(partial(target.getPropertyValue, name), MISSING_PROP)
+        if new is MISSING_PROP or new == old:
             continue
         undo_pairs.append((name, old))
         redo_pairs.append((name, new))

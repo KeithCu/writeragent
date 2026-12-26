@@ -715,7 +715,7 @@ class TableSetCell(ToolWriterTableBase):
         try:
             if is_draw(ctx.doc):
                 entry = draw_tables.resolve_draw_table(ctx.doc, name=name, page=kwargs.get("page"), index=kwargs.get("index"))
-                old, new = draw_tables.set_draw_cell(entry, cell_raw, text)
+                old, new = draw_tables.set_draw_cell(ctx.doc, entry, cell_raw, text)
                 return _draw_ok(
                     entry,
                     name,

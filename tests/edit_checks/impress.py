@@ -132,6 +132,7 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     """
     orig_move = DrawBridge.move_slide
     orig_create = DrawBridge.create_slide
+    orig_insert = DrawBridge.insert_slide_with_undo
 
     def _move_on_vcl(self: DrawBridge, from_index: int, to_index: int) -> bool:
         return _run_on_vcl_main(ctx, lambda: orig_move(self, from_index, to_index))
@@ -139,9 +140,13 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     def _create_on_vcl(self: DrawBridge, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
         return _run_on_vcl_main(ctx, lambda: orig_create(self, index, switch))
 
+    def _insert_on_vcl(self: DrawBridge, index: int | None, layout: int | None) -> tuple[Any, int] | None:
+        return _run_on_vcl_main(ctx, lambda: orig_insert(self, index, layout))
+
     with (
         patch.object(DrawBridge, "move_slide", _move_on_vcl),
         patch.object(DrawBridge, "create_slide", _create_on_vcl),
+        patch.object(DrawBridge, "insert_slide_with_undo", _insert_on_vcl),
     ):
         yield
 
@@ -838,6 +843,8 @@ def _diff_slide_shapes(
     slide_label: str,
 ) -> list[str]:
     if rule.shape_op is None:
+        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
+            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         if rule.master_op in ("design", "assign") and len(b_shapes) == len(a_shapes):
             diffs: list[str] = []
             for idx, (bs, as_) in enumerate(zip(b_shapes, a_shapes)):
@@ -848,8 +855,6 @@ def _diff_slide_shapes(
                 elif bs != as_:
                     diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
             return diffs
-        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
-            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "add_top":

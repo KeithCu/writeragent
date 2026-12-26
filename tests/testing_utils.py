@@ -1506,7 +1506,10 @@ class TestingFactory:
     def native_doc(ctx, doc_type="writer", hidden=True, reuse=None):
         """Yield a native LO document. Writer and Calc default to wipe-and-reuse pool (pass reuse=False for fresh doc)."""
         if reuse is None:
-            reuse = _default_native_doc_reuse(doc_type)
+            # A visible Calc document is opened fresh: a pooled one stops being the current view once
+            # another document takes over, and Calc's undo of a filter or a sheet insert or move then
+            # does nothing (sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
+            reuse = _default_native_doc_reuse(doc_type) and (hidden or doc_type != "calc")
         # Wipe-and-reuse the pooled Calc when leftover Writers make a new scalc factory unsafe.
         if doc_type == "calc" and not reuse and _windows_should_reuse_calc(ctx):
             from plugin.testing_runner import _progress_verbose as _progress
