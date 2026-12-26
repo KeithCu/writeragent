@@ -1605,7 +1605,7 @@ def test_insert_mixed_or_plain_html_prepared_html_unchanged(case_id: str, html: 
 
     with (
         patch.object(uuid, "uuid4", return_value=uuid.UUID(_PREP_FIXED_UUID_STR)),
-        patch.object(html_import, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s)),
+        patch.object(html_import, "insert_html_fragment_at_cursor", side_effect=lambda c, s, **kw: imported.append(s) or []),
         patch.object(html_import, "drop_empty_paragraph_before_table"),
         patch.object(html_import, "finish_html_import", side_effect=make_finish_capture(finish_ruby, finish_marked)),
         patch.object(html_import, "place_formulas", side_effect=_capture_formulas),

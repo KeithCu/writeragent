@@ -425,7 +425,7 @@ def replace_single_range_with_content(
             # expands to whole paragraphs.
             start_anchor = insert_start_anchor(text_obj, cursor)
             with html_import.IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
-                html_import.insert_raw_inline_html(model, text_obj, cursor, prepped.html)
+                missing_pictures = html_import.insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
             placed = html_import.finish_html_import(
                 model,
@@ -476,6 +476,7 @@ def replace_single_range_with_content(
                 math=math_entries,
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
                 unplaced_bookmarks=placed.unplaced,
+                missing_pictures=missing_pictures,
             )
 
         # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
@@ -1296,9 +1297,10 @@ def replace_xtext_with_html(
             frozenset(tables_obj.getElementNames()) if tables_obj is not None else frozenset()
         )
         # _clear_region leaves the cursor at the start of the region, so there is no anchor before it.
-        stamp_source, stamped, _imported_end = html_import.import_at_unstyled_target(
+        stamp_source, stamped, _imported_end, missing_pictures = html_import.import_at_unstyled_target(
             model, text_obj, cursor, prepared, None, post_walk=True
         )
+        report.missing_pictures.extend(missing_pictures)
         if guard is not None:
             _drop_guard_paragraph(model, text_obj, guard)
         if tables_before is not None:

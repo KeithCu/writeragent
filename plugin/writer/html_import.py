@@ -70,6 +70,7 @@ from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
     TD_PARA_STYLE,
     direct_page_break,
+    in_header_footer,
     portion_only_at_char_frames,
     range_elements,
     range_paragraph_edges,
@@ -89,6 +90,7 @@ from .bookmark_restore import (
     place_bookmarks,
 )
 from .html_export import strip_html_boilerplate
+from .images.image_tools import store_imported_pictures
 from .nbsp_normalize import normalize_imported_nbsp
 from .range_copy import is_list_rule, table_is_struck
 from .math.html_math_segment import (
@@ -279,13 +281,17 @@ def insert_html_fragment_at_cursor(
     extra_css: str | None = None,
     wrap: bool = True,
     advance: bool = False,
-) -> None:
+    model: Any = None,
+) -> list[str]:
     """Import a fragment via the StarWriter HTML filter at *cursor*.
 
     When *wrap* is True, wraps bare fragments in a full HTML document.
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
+    Pass the Writer document as *model* to store the linked pictures the import adds
+    (``store_imported_pictures``); the return value names the picture files not found.
     """
+    pictures_before = set(model.getGraphicObjects().getElementNames()) if model is not None else set()
     html_fragment = html_import_prep.strip_export_list_labels(
         _split_nested_links(escape_prose_angle_brackets(html_fragment))
     )
@@ -323,6 +329,10 @@ def insert_html_fragment_at_cursor(
             ) from e
     if tail is not None:
         cursor.gotoRange(tail.getStart(), False)
+    if model is None:
+        return []
+    added = [n for n in model.getGraphicObjects().getElementNames() if n not in pictures_before]
+    return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
 
 
 def _math_attempt_entry(
@@ -1349,16 +1359,17 @@ def import_at_unstyled_target(
     *,
     post_walk: bool,
     guard_leading_list: bool = False,
-) -> tuple[str | None, dict[str, Any], Any | None]:
+) -> tuple[str | None, dict[str, Any], Any | None, list[str]]:
     """Import *html* at *cursor* with an empty target parked in ``_ROOT_PARA_STYLE``, then restore its style.
 
     When *guard_leading_list* is True and *cursor* sits at paragraph start, a leading list is
     imported behind a temporary paragraph that is removed right afterward so direct attributes
     on the target paragraph cannot strip the first item's numbering.
 
-    Returns ``(stamp_source, stamped, imported_end)``: what ``clear_stamped_style_attrs`` still has to
+    Returns ``(stamp_source, stamped, imported_end, missing_pictures)``: what ``clear_stamped_style_attrs`` still has to
     clear, and a cursor after the import. With *post_walk* False and nothing stamped, *cursor* itself
-    moves past the import and *imported_end* is None.
+    moves past the import and *imported_end* is None. *missing_pictures* is what
+    ``insert_html_fragment_at_cursor`` returned.
     """
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
@@ -1376,7 +1387,9 @@ def import_at_unstyled_target(
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
     imported_end = _parked_cursor(cursor) if post_walk or stamped else None
     try:
-        insert_html_fragment_at_cursor(cursor, html, wrap=False, advance=imported_end is None)
+        missing_pictures = insert_html_fragment_at_cursor(
+            cursor, html, wrap=False, advance=imported_end is None, model=model
+        )
     except BaseException:
         if unstyled is not None:
             _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
@@ -1391,7 +1404,7 @@ def import_at_unstyled_target(
             imported_end or cursor,
             unstyled[1],
         )
-    return stamp_source, stamped, imported_end
+    return stamp_source, stamped, imported_end, missing_pictures
 
 
 def insert_mixed_or_plain_html(
@@ -1460,7 +1473,7 @@ def insert_mixed_or_plain_html(
         not record_changes.is_recording_changes(model)
         and (exit_list or not cursor_in_list(cursor))
     )
-    stamp_source, stamped, imported_end = import_at_unstyled_target(
+    stamp_source, stamped, imported_end, missing_pictures = import_at_unstyled_target(
         model,
         text_obj,
         cursor,
@@ -1578,6 +1591,7 @@ def insert_mixed_or_plain_html(
         bookmark_markers=placed.markers,
         added_content=added_content,
         tables_added=tables_added,
+        missing_pictures=missing_pictures,
     )
 
 
@@ -1896,14 +1910,17 @@ def _edge_inline_ws(run: str) -> str:
     return "" if ("\n" in run or "\r" in run) else run
 
 
-def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> None:
-    """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end."""
+def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> list[str]:
+    """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end.
+
+    Returns the picture files not found, as ``insert_html_fragment_at_cursor`` does.
+    """
     core = inline_html.strip()
     if not core:
         edge = _edge_inline_ws(inline_html)
         if edge:
             text.insertString(cursor, edge, False)
-        return
+        return []
     # The HTML import drops whitespace at the edges of a fragment, so "<b>muito</b> " would lose
     # its trailing space and fuse with the next word. Put horizontal edge whitespace in as text;
     # runs containing CR/LF are dropped as the HTML filter did, avoiding line breaks or splits.
@@ -1921,7 +1938,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
     # Raising lets the caller's undo group roll back any text a replace already deleted.
     tail = _parked_cursor(cursor)
-    insert_html_fragment_at_cursor(cursor, core, wrap=False)
+    missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
     inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):
@@ -1949,6 +1966,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
             with record_changes.record_changes(model, False):
                 reset_direct_char_formatting(trail_cur)
             cursor.gotoRange(trail_cur.getEnd(), False)
+    return missing_pictures
 
 
 def range_covers_whole_paragraphs(text_range: Any) -> bool:

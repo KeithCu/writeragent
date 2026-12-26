@@ -419,3 +419,14 @@ def test_attach_deleted_notes_adds_list_and_warning() -> None:
     err = write_report.attach_write_report({"status": "error"}, report)
     assert "deleted_notes" not in err
     assert "warnings" not in err
+
+
+def test_attach_names_missing_pictures_merged_across_matches() -> None:
+    report = write_report.WriteReport(missing_pictures=["/tmp/a.png"])
+    report.extend(write_report.WriteReport(missing_pictures=["/tmp/a.png", "/tmp/b.png"]))
+
+    res = write_report.attach_write_report({"status": "ok"}, report)
+
+    [diag] = res["warnings"]
+    assert diag["code"] == "IMAGE_FILE_MISSING"
+    assert "'/tmp/a.png', '/tmp/b.png'" in diag["message"]

@@ -170,7 +170,7 @@ def insert_inline_at_cursor(
         prepped = html_import.prep_import_html(swapped, model, struck_bookmarks=struck_bookmarks)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
-        html_import.insert_raw_inline_html(model, text, cursor, prepped.html)
+        missing_pictures = html_import.insert_raw_inline_html(model, text, cursor, prepped.html)
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         placed = html_import.finish_html_import(
             model,
@@ -193,6 +193,7 @@ def insert_inline_at_cursor(
             duplicate_bookmarks=list(prepped.bookmarks.dropped_duplicates),
             unplaced_bookmarks=placed.unplaced,
             bookmark_markers=placed.markers,
+            missing_pictures=missing_pictures,
         )
 
 
