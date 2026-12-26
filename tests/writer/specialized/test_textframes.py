@@ -146,6 +146,49 @@ def test_frame_set_properties_units():
     assert frame.writes[0][1].Height == 500
 
 
+def test_frame_set_properties_height_size_type():
+    tool = FrameSetProperties()
+
+    # VARIABLE (0) is promoted to MIN (2) when height_mm is set.
+    var_frame = FakeFrame(
+        props={
+            "Size": SimpleNamespace(Width=4000, Height=1000),
+            "SizeType": 0,
+            "AnchorType": SimpleNamespace(value="AT_PARAGRAPH"),
+        }
+    )
+    res_var = tool.execute(_ctx_for_frame(var_frame), name="Box", height_mm=30.0)
+    assert res_var["status"] == "ok"
+    assert res_var["updated"] == ["size"]
+    assert var_frame.props["SizeType"] == 2
+    assert var_frame.props["Size"].Height == 3000
+
+    # FIX (1) stays fixed when height_mm is set.
+    fix_frame = FakeFrame(
+        props={
+            "Size": SimpleNamespace(Width=4000, Height=1000),
+            "SizeType": 1,
+            "AnchorType": SimpleNamespace(value="AT_PARAGRAPH"),
+        }
+    )
+    res_fix = tool.execute(_ctx_for_frame(fix_frame), name="Box", height_mm=30.0)
+    assert res_fix["status"] == "ok"
+    assert fix_frame.props["SizeType"] == 1
+    assert all(prop != "SizeType" for prop, _val in fix_frame.writes)
+
+    # Width-only edit leaves VARIABLE untouched.
+    width_frame = FakeFrame(
+        props={
+            "Size": SimpleNamespace(Width=4000, Height=1000),
+            "SizeType": 0,
+            "AnchorType": SimpleNamespace(value="AT_PARAGRAPH"),
+        }
+    )
+    res_w = tool.execute(_ctx_for_frame(width_frame), name="Box", width_mm=50.0)
+    assert res_w["status"] == "ok"
+    assert width_frame.props["SizeType"] == 0
+
+
 def test_frame_set_properties_rollback():
     frame = FakeFrame(fail_on="AnchorType")
     ctx = _ctx_for_frame(frame)
@@ -305,6 +348,7 @@ def test_frame_insert_default_size_and_undo_path():
     assert size_call[0][0] == "Size"
     assert size_call[0][1].Width == 8000
     assert size_call[0][1].Height == 3000
+    assert ("SizeType", 2) in [(c[0][0], c[0][1]) for c in frame.setPropertyValue.call_args_list]
     host_text.insertTextContent.assert_called_once()
     frame.setName.assert_called_once_with("MyFrame")
     frame_text.insertString.assert_called_once_with(frame_cursor, "hello\nworld", False)
