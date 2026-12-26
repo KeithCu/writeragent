@@ -494,6 +494,72 @@ def test_writer_group_undo_keeps_connectors_uno(ctx, doc):
     assert not _differences(before, _snapshot(doc, "writer"))
 
 
+def _series_state(chart: Any) -> list[Any]:
+    """The chart's ranges, and each chart type's series with their roles and ranges."""
+    out: list[Any] = [tuple((r.StartColumn, r.StartRow, r.EndColumn, r.EndRow) for r in chart.getRanges())]
+    for coord in chart.getEmbeddedObject().getFirstDiagram().getCoordinateSystems():
+        for ctype in coord.getChartTypes():
+            out.append((ctype.getChartType(), tuple(
+                tuple((seq.getValues().getPropertyValue("Role"), seq.getValues().getSourceRangeRepresentation()) for seq in series.getDataSequences())
+                for series in ctype.getDataSeries()
+            )))
+    return out
+
+
+def _make_stock(ctx: Any, model: Any) -> None:
+    """High, low, close in that column order, as an Excel stock chart has them."""
+    model.setDiagram(model.createInstance("com.sun.star.chart.StockDiagram"))
+    sequences = model.getFirstDiagram().getCoordinateSystems()[0].getChartTypes()[0].getDataSeries()[0].getDataSequences()
+    sequences[0].getValues().setPropertyValue("Role", "values-max")
+    sequences[1].getValues().setPropertyValue("Role", "values-min")
+
+
+def _make_column_and_area(ctx: Any, model: Any) -> None:
+    coord = model.getFirstDiagram().getCoordinateSystems()[0]
+    column = coord.getChartTypes()[0]
+    area = ctx.ServiceManager.createInstanceWithContext("com.sun.star.chart2.AreaChartType", ctx)
+    series = column.getDataSeries()
+    column.setDataSeries(series[:1])
+    area.setDataSeries(series[1:])
+    coord.addChartType(area)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_data_range_undo_keeps_series_uno(ctx, doc):
+    """Undo and Redo of a new data_range keep each series in its chart type and role."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:D4").setDataArray((("k", "a", "b", "c"), ("x", 9.0, 2.0, 5.0), ("y", 8.0, 3.0, 6.0), ("z", 7.0, 1.0, 4.0)))
+    um = doc.getUndoManager()
+    for name, data_range, build in (("Stock", "A1:D4", _make_stock), ("Mixed", "A1:C4", _make_column_and_area)):
+        _call(ctx, doc, "calc", "chart_upsert", {"chart_type": "column", "name": name, "data_range": data_range})
+        chart = sheet.getCharts().getByName(name)
+        build(ctx, chart.getEmbeddedObject())
+        um.clear()
+        before = _series_state(chart)
+
+        # The title and color make our redo write the diagram, after Calc rebuilt it from the range.
+        _call(ctx, doc, "calc", "chart_upsert", {"name": name, "data_range": data_range[:-1] + "3", "title": "T", "colors": ["#00FF00"]})
+        after = _series_state(chart)
+        assert after != before
+        um.undo()
+        assert _series_state(chart) == before, name
+        um.redo()
+        assert _series_state(chart) == after, name
+        um.undo()
+        assert _series_state(chart) == before, name
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_refused_data_range_adds_no_undo_step_uno(ctx, doc):
+    doc.getSheets().getByIndex(0).getCellRangeByName("A1:B3").setDataArray((("k", "a"), ("x", 1.0), ("y", 2.0)))
+    _call(ctx, doc, "calc", "chart_upsert", {"chart_type": "column", "name": "Ch1", "data_range": "A1:B3"})
+    doc.getUndoManager().clear()
+    _refused(ctx, doc, "calc", "chart_upsert", {"name": "Ch1", "data_range": "Nope.A1:B3"})
+    assert undo_titles(doc) == ()
+
+
 def _two_unnamed_boxes(ctx: Any, doc: Any) -> list[Any]:
     """Return the two shapes, which the caller keeps so an address lookup cannot return a detached one."""
     for text, x in (("A", 1000), ("B", 7000)):
