@@ -70,6 +70,10 @@ class Action(Generic[SnapT, AllowT]):
     make: Callable[[SnapT, random.Random], Call[SnapT, AllowT] | None]
 
 
+def _can_always_undo(doc: Any) -> bool:
+    return True
+
+
 def _never_clears_undo(_result: dict[str, Any]) -> bool:
     return False
 
@@ -86,6 +90,8 @@ class App(Generic[SnapT, AllowT]):
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
+    # False for a document on which LibreOffice's own Undo is broken; the final rollback is then not checked.
+    can_undo: Callable[[Any], bool] = _can_always_undo
 
 
 @dataclass(frozen=True)
@@ -387,7 +393,10 @@ def check_edits(
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
-        if not undo_broken and undo_actions:
+        if not app.can_undo(doc):
+            if end_snapshot is not None:
+                end_snapshot.append(current)
+        elif not undo_broken and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
             for step_idx in range(total_steps):

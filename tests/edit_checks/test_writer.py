@@ -9,18 +9,23 @@ from __future__ import annotations
 import copy
 import random
 from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
 
 from tests.edit_checks.writer import (
     EMPTY_ANCHORS,
     EMPTY_DOC_OBJECTS,
+    _mask_field_results,
     heading_style_differences,
     normalise_raw_snapshot,
     sample_writer_snapshot,
+    writer_can_undo,
     writer_differences,
     writer_save_differences,
 )
 from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, Allowed
-from tests.writer.roundtrip import visible
+from tests.writer.roundtrip import CHART_CLSID, is_range_anchor, visible
 
 
 def _para(
@@ -214,8 +219,8 @@ def test_save_ignores_docx_header_table_rename_but_catches_header_text_change() 
     assert writer_save_differences([open_0, open_1], saved_0, saved_bad) != []
 
 
-def test_save_allows_footnote_section_column_balance_flip_only_when_notes_change() -> None:
-    """Adding a footnote allows .docx DontBalanceTextColumns False -> True on a multi-column section, catching all other drifts."""
+def test_save_allows_section_column_balance_flip_only_in_docx() -> None:
+    """A .docx copy may turn DontBalanceTextColumns on for a multi-column section; other drifts and other formats fail."""
     sec_two_col = {
         "IsVisible": True,
         "SectionLeftMargin": 0,
@@ -236,16 +241,14 @@ def test_save_allows_footnote_section_column_balance_flip_only_when_notes_change
     open_with_note = copy.deepcopy(open_0)
     open_with_note["parts"]["notes"] = [("Footnotes", "", [_para("Added note.")])]
     saved_0 = copy.deepcopy(open_0)
+    saved_0["file_problems"] = []
     saved_flipped = copy.deepcopy(open_with_note)
     saved_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
     assert writer_save_differences([open_0, open_with_note], saved_0, saved_flipped) == []
 
-    # Without a footnote change, the same DontBalanceTextColumns flip still fails.
-    open_no_note = copy.deepcopy(open_0)
-    open_no_note["body"][0] = _para("Intro edited.")
-    saved_no_note_flipped = copy.deepcopy(open_no_note)
-    saved_no_note_flipped["parts"]["sections"][1]["DontBalanceTextColumns"] = True
-    assert writer_save_differences([open_0, open_no_note], saved_0, saved_no_note_flipped) != []
+    # Without a .docx copy the same flip still fails.
+    odt_0 = copy.deepcopy(open_0)
+    assert writer_save_differences([open_0, open_with_note], odt_0, saved_flipped) != []
 
     # Flipping True -> False, changing a 1-column section, or changing another section property still fails.
     saved_other_prop = copy.deepcopy(saved_flipped)
@@ -346,3 +349,140 @@ def test_add_paragraph_start_and_end_judge_empty_boundary_paragraphs_like_apply_
             call = ACTIONS_BY_NAME[name].make(snap, random.Random(0))
             assert call is not None
             assert call.allowed == (Allowed(added=1) if added else Allowed(replaced=1)), (runs, name)
+
+
+def _docx_pair(open_0: dict[str, Any], open_1: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Saved .docx copies of *open_0* and *open_1*."""
+    saved_0, saved_1 = copy.deepcopy(open_0), copy.deepcopy(open_1)
+    saved_0["file_problems"] = []
+    return saved_0, saved_1
+
+
+def _with_header_props(snap: dict[str, Any]) -> dict[str, Any]:
+    for name in ("header", "footer"):
+        snap["parts"][name]["props"] = {}
+    snap["region_heights"] = {}
+    return snap
+
+
+def test_save_allows_docx_text_column_width_rounding_only() -> None:
+    open_0 = _with_header_props(_snap([_para("Intro.")]))
+    columns = ((32767, 0, 250), (32768, 250, 0))
+    open_0["parts"]["sections"] = [{"TextColumns": {"count": 2, "columns": columns}}]
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("Intro edited.")
+
+    def saved_with(width: int) -> list[str]:
+        saved_0, saved_1 = _docx_pair(open_0, open_1)
+        saved_1["parts"]["sections"][0]["TextColumns"]["columns"] = ((width, 0, 250), columns[1])
+        return writer_save_differences([open_0, open_1], saved_0, saved_1)
+
+    assert saved_with(32765) == []
+    assert saved_with(32760) != []
+
+
+def test_save_ignores_table_names_in_header_frames_of_a_docx() -> None:
+    cell = ("A1", {}, [_para("Cell")])
+    frame = ("frame", ("AT_PARAGRAPH", {}, [{"table_name": "Table1", "rows": 1, "cols": 1, "cells": [cell]}]))
+    open_0 = _with_header_props(_snap([_para("Intro.")]))
+    open_0["parts"]["header"]["on"] = {"Standard": True}
+    open_0["parts"]["header"]["objects"] = {"Standard/HeaderText": (frame,)}
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("Intro edited.")
+    saved_0, saved_1 = _docx_pair(open_0, open_1)
+    renamed = saved_1["parts"]["header"]["objects"]["Standard/HeaderText"][0][1][2][0]
+    renamed["table_name"] = "Table2"
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) == []
+    renamed["cells"][0][2][0] = _para("Other cell")
+    assert writer_save_differences([open_0, open_1], saved_0, saved_1) != []
+
+
+def test_save_matches_converted_page_styles_by_content() -> None:
+    """A page break before them swaps the numbers of the .docx importer's page styles."""
+
+    def pages(first: str, second: str) -> dict[str, Any]:
+        snap = _with_header_props(_snap([_para("One."), _para("Two.", break_type="PAGE_BEFORE", page_desc=first)]))
+        snap["parts"]["page"]["styles"] = {first: {"LeftMargin": 1000}, second: {"LeftMargin": 3000}}
+        return snap
+
+    open_0 = pages("Converted1", "Converted2")
+    open_1 = copy.deepcopy(open_0)
+    open_1["body"][0] = _para("One edited.")
+    saved_0, _unused = _docx_pair(open_0, open_1)
+    swapped = pages("Converted2", "Converted1")
+    swapped["body"][0] = _para("One edited.")
+    assert writer_save_differences([open_0, open_1], saved_0, swapped) == []
+    swapped["parts"]["page"]["styles"]["Converted2"]["LeftMargin"] = 1500
+    assert writer_save_differences([open_0, open_1], saved_0, swapped) != []
+
+
+def test_save_ignores_the_tab_behind_a_footnote_number() -> None:
+    """Restyling a note leaves the body alone, though the .docx copy loses the tab at the note's start."""
+
+    def noted(note: str) -> dict[str, Any]:
+        para = _para("Intro\x00fn\x00")
+        para["runs"] = [("text", (), "Intro"), ("Footnote", note)]
+        return _with_header_props(_snap([para]))
+
+    open_0, saved_0 = noted("\tNote."), noted("\tNote.")
+    saved_0["file_problems"] = []
+    assert writer_save_differences([open_0, noted("\tNote.")], saved_0, noted("Note.")) == []
+    assert writer_save_differences([open_0, noted("\tNote.")], saved_0, noted("Another note.")) != []
+
+
+def test_mask_field_results_replaces_only_dynamic_field_text() -> None:
+    def para(number: str) -> dict[str, Any]:
+        runs = [("text", (), "See page "), ("TextField", ("PageNumber",), number, ()), ("text", (), " for terms.")]
+        return {"runs": runs}
+
+    masked = _mask_field_results("page B for", [para("B")])
+    assert masked == _mask_field_results("page AA for", [para("AA")])
+    assert masked != _mask_field_results("page B far", [para("B")])
+    assert _mask_field_results("terms.", [para("B")]) == "terms."
+
+
+def _chart_entry(width: int, sub: str | None, values: tuple[float, ...] = (1.0,)) -> tuple[Any, ...]:
+    chart = {"diagram_type": "bar", "values": values, "titles": {"main": "Sales", "sub": sub}}
+    return ("AS_CHARACTER", CHART_CLSID, (width, 9000), {"Width": width, "Height": 9000}, chart)
+
+
+def test_differences_allow_the_drift_of_a_chart_that_was_read() -> None:
+    before = _snap([_para("Intro.")])
+    before["parts"]["embedded"] = [_chart_entry(15240, None)]
+
+    def after(entry: tuple[Any, ...]) -> list[str]:
+        snap = copy.deepcopy(before)
+        snap["parts"]["embedded"] = [entry]
+        return writer_differences(before, snap)
+
+    assert after(_chart_entry(15243, "")) == []
+    assert after(_chart_entry(15250, "")) != []
+    assert after(_chart_entry(15240, "Subtitle")) != []
+    assert after(_chart_entry(15240, None, (2.0,))) != []
+
+
+@pytest.mark.parametrize(
+    ("url", "clsid", "can"),
+    [
+        ("file:///a.docx", CHART_CLSID, False),
+        ("file:///a.doc", CHART_CLSID.lower(), False),
+        ("file:///a.docx", "other", True),
+        ("file:///a.odt", CHART_CLSID, True),
+    ],
+)
+def test_only_a_word_file_with_a_chart_skips_undo(url: str, clsid: str, can: bool) -> None:
+    doc = MagicMock()
+    doc.getURL.return_value = url
+    doc.getEmbeddedObjects.return_value.getElementNames.return_value = ("Object1",)
+    doc.getEmbeddedObjects.return_value.getByName.return_value.getPropertyValue.return_value = clsid
+    assert writer_can_undo(doc) is can
+
+
+def test_a_bookmark_without_a_text_is_a_point() -> None:
+    anchor = MagicMock()
+    anchor.getString.return_value = ""
+    anchor.getText.return_value = None
+    assert is_range_anchor(anchor) is False
+    anchor.getText.return_value = MagicMock()
+    anchor.getText.return_value.createTextCursorByRange.return_value.isCollapsed.return_value = False
+    assert is_range_anchor(anchor) is True

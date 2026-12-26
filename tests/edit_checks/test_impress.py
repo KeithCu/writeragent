@@ -59,6 +59,7 @@ def _slide(
         "master": 0,
         "visible": True,
         "background": None,
+        "dark_background": False,
         "transition": {"Effect": "NONE", "Speed": "MEDIUM", "Duration": 1, "Change": 0, "TransitionDuration": 2.0},
         "header_footer": {
             "FooterText": footer,
@@ -361,3 +362,21 @@ def test_shape_text_color_landed_accepts_merged_recolored_runs() -> None:
         ("HelloWorld", (("CharColor", 0xCC3300), ("CharColorTheme", -1), ("CharWeight", 150.0))),
     ]
     assert not call.landed(before, changed)
+
+
+def test_impress_save_pptx_writes_automatic_text_color_as_shown_on_a_dark_background() -> None:
+    """A dark design leaves the text colour automatic; the .pptx holds the white it shows."""
+
+    def deck(color: int, *, dark: bool) -> ImpressSnap:
+        shape = _shape("Title", text="Results")
+        shape["text"][0]["runs"] = [("Results", (("CharColor", color),))]
+        del shape["fill"]["color"]
+        return _snap([{**_slide("One", shapes=[shape]), "dark_background": dark}])
+
+    def saved_as(color: int) -> list[str]:
+        open_0, open_1 = deck(-1, dark=False), deck(-1, dark=True)
+        return impress_save_differences([open_0, open_1], _pptx(deck(0, dark=False)), _pptx(deck(color, dark=True)))
+
+    assert saved_as(0xFFFFFF) == []
+    assert saved_as(0xFF0000) != []
+    assert saved_as(0) != []

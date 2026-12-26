@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import random
 import re
-from collections import Counter
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from tests.edit_checks.core import Action, Call, CheckName
@@ -38,6 +37,8 @@ class Allowed:
     added: int = 0
     removed: int = 0
     parts: frozenset[str] = frozenset()
+    # The snapshot before the edit without what it deletes; non-body parts are compared against it.
+    lost_before: WriterSnap | None = field(default=None, compare=False)
 
 
 NO_CHANGE = Allowed()
@@ -54,10 +55,14 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
 def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[str, Any]:
     """Strip transient names (table names, and .docx numbering style names during save checks)."""
     if "cells" not in block:
+        if not for_save:
+            return block
         # LibreOffice assigns synthetic WWNumN numbering style names on .docx reload, which can shift if lists change.
-        if for_save and "NumberingStyleName" in block:
-            return {k: v for k, v in block.items() if k != "NumberingStyleName"}
-        return block
+        out = {k: v for k, v in block.items() if k != "NumberingStyleName"}
+        # A .docx save can drop the tab behind a note's number, which starts the note's text.
+        if any(run[0] == "Footnote" for run in out.get("runs", ())):
+            out["runs"] = [("Footnote", run[1].lstrip("\t")) if run[0] == "Footnote" else run for run in out["runs"]]
+        return out
     out = {k: v for k, v in block.items() if k != "table_name"}
     out["cells"] = [
         (cname, cprops, [comparable_block(e, for_save=for_save) for e in els])
@@ -477,9 +482,24 @@ def _edited_cell_els(
         if idx == cell_pos:
             if b_cell[:2] != a_cell[:2]:
                 return None
-        elif b_cell != a_cell:
+        elif b_cell != a_cell and not _is_recalculated_cell(b_cell, a_cell):
             return None
     return a_cells[cell_pos][2]
+
+
+def _is_formula_cell(cell: tuple[str, dict[str, Any], list[dict[str, Any]]]) -> bool:
+    return cell[1].get("ctype") == "FORMULA"
+
+
+def _is_recalculated_cell(before: tuple[Any, ...], after: tuple[Any, ...]) -> bool:
+    """True when only the shown value of a formula cell changed: a total follows the cells an edit writes."""
+    if not _is_formula_cell(before) or before[:2] != after[:2] or len(before[2]) != len(after[2]):
+        return False
+    return all(
+        _para_unchanged_except(b, a, frozenset({"text", "runs"}))
+        and [run[:-1] for run in b["runs"]] == [run[:-1] for run in a["runs"]]
+        for b, a in zip(before[2], after[2], strict=True)
+    )
 
 
 def _is_empty_cell(els: Sequence[dict[str, Any]]) -> bool:
@@ -894,20 +914,22 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
     target_idx, block = rng.choice(candidates)
     # Writer cannot end a text body with a table (plugin/writer/html_replace.py), so inserting after the last block adds a trailing empty paragraph.
     is_last = target_idx == len(body) - 1
-    expected_added = 2 if is_last else 1
+    # Writer may also put an empty paragraph between a new table and a page break.
+    before_break = not is_last and body[target_idx + 1].get("BreakType") == "PAGE_BEFORE"
     tag = rng.randrange(100, 999)
     cells = (f"ColA {tag}", f"ColB {tag}", f"ValA {tag}", f"ValB {tag}")
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         t_idx = target_idx + 1
-        if len(after["body"]) != len(before["body"]) + expected_added or t_idx >= len(after["body"]):
+        added = len(after["body"]) - len(before["body"])
+        if added not in ((2,) if is_last else (1, 2) if before_break else (1,)) or t_idx >= len(after["body"]):
             return False
         tbl = after["body"][t_idx]
         if "cells" not in tbl or tbl["rows"] != 2 or tbl["cols"] != 2:
             return False
         if _plain_cell_texts(tbl) != list(cells):
             return False
-        if is_last:
+        if added == 2:
             tail = after["body"][t_idx + 1]
             if "cells" in tail or tail["text"] != "":
                 return False
@@ -923,7 +945,7 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
                 f"<tr><td>{cells[2]}</td><td>{cells[3]}</td></tr></table>"
             ),
         },
-        allowed=Allowed(added=expected_added),
+        allowed=Allowed(added=2 if is_last or before_break else 1),
         landed=landed,
     )
 
@@ -931,12 +953,17 @@ def _make_add_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Al
 # --- Table actions ----------------------------------------------------------
 
 
+def _has_field(block: dict[str, Any]) -> bool:
+    return any(run[0] in ("TextField", "TextFieldStart", "TextFieldStartEnd") for run in block.get("runs", ()))
+
+
 def make_set_table_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     """Build a ``table_set_cell`` call targeting a plain cell (no nested table) of a body table."""
     choices: list[tuple[int, dict[str, Any], int, str]] = []
     for table_idx, table_block in _body_tables(view):
         for cell_pos, (cname, _cprops, els) in enumerate(table_block["cells"]):
-            if any("cells" in el for el in els):
+            # table_set_cell refuses to overwrite a field such as a mail merge field.
+            if any("cells" in el or _has_field(el) for el in els):
                 continue
             choices.append((table_idx, table_block, cell_pos, cname))
     if not choices:
@@ -1001,6 +1028,16 @@ def _deletable_bands(table_block: dict[str, Any], axis: str) -> list[int]:
     return [i for i in range(count) if i not in blocked]
 
 
+def _before_without_band(view: WriterSnap, table_block: dict[str, Any], axis: int, index: int) -> WriterSnap:
+    """The snapshot without what sits in row (*axis* 0) or column (*axis* 1) *index* of *table_block*."""
+    names = [
+        cname
+        for cname, _cprops, _els in table_block["cells"]
+        if (coords := _cell_row_col(cname)) is not None and coords[axis] == index
+    ]
+    return view["before_without_cells"](table_block["table_name"], names)
+
+
 def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     choices: list[tuple[int, dict[str, Any], int]] = []
     for table_idx, table_block in _grid_body_tables(view):
@@ -1024,7 +1061,7 @@ def _make_delete_row(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, A
 
     return Call(
         args={"action": "delete", "axis": "row", "name": table_block["table_name"], "index": row_idx},
-        allowed=Allowed(replaced=1),
+        allowed=Allowed(replaced=1, lost_before=_before_without_band(view, table_block, 0, row_idx)),
         landed=landed,
     )
 
@@ -1077,7 +1114,7 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
 
     return Call(
         args={"action": "delete", "axis": "column", "name": table_block["table_name"], "index": col_idx},
-        allowed=Allowed(replaced=1),
+        allowed=Allowed(replaced=1, lost_before=_before_without_band(view, table_block, 1, col_idx)),
         landed=landed,
     )
 
@@ -1085,10 +1122,11 @@ def _make_delete_column(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
 def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     choices: list[tuple[int, dict[str, Any], int, str]] = []
     for table_idx, table_block in _body_tables(view):
-        for cell_pos, (cname, _cprops, els) in enumerate(table_block["cells"]):
-            if any("cells" in el for el in els):
+        for cell_pos, cell in enumerate(table_block["cells"]):
+            # A nested table takes the place of the formula that works out the cell's value.
+            if any("cells" in el for el in cell[2]) or _is_formula_cell(cell):
                 continue
-            choices.append((table_idx, table_block, cell_pos, cname))
+            choices.append((table_idx, table_block, cell_pos, cell[0]))
     if not choices:
         return None
     table_idx, table_block, cell_pos, cell_name = rng.choice(choices)
@@ -1141,75 +1179,22 @@ def _make_insert_table_in_cell(view: WriterSnap, rng: random.Random) -> Call[Wri
     )
 
 
-def _trim_lines(text: str) -> str:
-    """*text* with every line trimmed, so a note's raw string compares with its joined snapshot paragraphs."""
-    return "\n".join(line.strip() for line in text.replace("\xa0", " ").split("\n"))
-
-
-def _table_footnote_texts(table_block: Mapping[str, Any]) -> Counter[str]:
-    """Count footnotes anchored inside *table_block* (recursing into nested tables) by trimmed text."""
-    counts: Counter[str] = Counter()
-
-    def _walk(blocks: Sequence[Mapping[str, Any]]) -> None:
-        for block in blocks:
-            if "cells" in block:
-                for _cname, _cprops, els in block["cells"]:
-                    _walk(els)
-            else:
-                for run in block.get("runs", ()):
-                    if run[0] == "Footnote" and len(run) >= 2:
-                        counts[_trim_lines(str(run[1]))] += 1
-
-    _walk([table_block])
-    return counts
-
-
-def _note_plain_text(note: tuple[str, str, Sequence[dict[str, Any]]]) -> str:
-    return _trim_lines("\n".join(el["text"] for el in note[2] if "cells" not in el))
-
-
-def _notes_dropped_only(
-    before_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
-    after_notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]],
-    expected_removed: Counter[str],
-) -> bool:
-    """True when *after_notes* keeps every other note untouched in order and drops only *expected_removed*.
-
-    A dropped note whose text holds a ``\\x00`` field or footnote marker cannot match the table's raw
-    string, so only the number of dropped notes accounts for it.
-    """
-    removed_texts: list[str] = []
-    after_idx = 0
-    for note in before_notes:
-        if after_idx < len(after_notes) and after_notes[after_idx] == note:
-            after_idx += 1
-        else:
-            removed_texts.append(_note_plain_text(note))
-    unexpected = Counter(text for text in removed_texts if "\x00" not in text) - expected_removed
-    return after_idx == len(after_notes) and len(removed_texts) == expected_removed.total() and not unexpected
-
-
 def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     tables = _body_tables(view)
     if not tables:
         return None
     table_idx, table_block = rng.choice(tables)
     table_name = table_block["table_name"]
-    table_notes = _table_footnote_texts(table_block)
+    lost_before = view["before_without_cells"](table_name, [cname for cname, _cprops, _els in table_block["cells"]])
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        if not (
-            len(after["body"]) == len(before["body"]) - 1
-            and all(b.get("table_name") != table_name for b in after["body"])
-        ):
-            return False
-        if table_notes:
-            return _notes_dropped_only(before["parts"]["notes"], after["parts"]["notes"], table_notes)
-        return True
+        return len(after["body"]) == len(before["body"]) - 1 and all(
+            b.get("table_name") != table_name for b in after["body"]
+        )
 
     return Call(
         args={"name": table_name},
-        allowed=Allowed(removed=1, parts=frozenset({"notes"})) if table_notes else Allowed(removed=1),
+        allowed=Allowed(removed=1, lost_before=lost_before),
         landed=landed,
     )
 
@@ -1411,6 +1396,21 @@ def _styles_without_paragraph_color(snap: WriterSnap) -> dict[str, Any]:
     return {**styles, "ParagraphStyles": {name: _without_color(props) for name, props in styles["ParagraphStyles"].items()}}
 
 
+def _keeps_or_recolours(
+    before_runs: Sequence[tuple[Any, ...]],
+    after_runs: Sequence[tuple[Any, ...]],
+    recoloured: Callable[[Sequence[tuple[Any, ...]]], list[tuple[Any, ...]]],
+) -> bool:
+    """True when every character of *after_runs* looks as before or as *recoloured* paints it."""
+
+    def characters(runs: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        return [(run[0], run[1], char) if run[0] == "text" else run for run in runs for char in (run[2] if run[0] == "text" else " ")]
+
+    before, after = characters(before_runs), characters(after_runs)
+    new = characters(recoloured(before_runs))
+    return len(after) == len(before) and all(a in (b, n) for a, b, n in zip(after, before, new, strict=True))
+
+
 def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
     para_styles = view["parts"]["styles"]["ParagraphStyles"]
     # Only top-level body paragraphs are checked and allowed to change, so skip styles used anywhere else.
@@ -1448,6 +1448,9 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             out.append(run)
         return _merge_text_runs(out)
 
+    # Text with a colour of its own keeps it, even when it equals the style's old one.
+    own_color = view["own_color_blocks"]()
+
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
         after_style = after["parts"]["styles"]["ParagraphStyles"].get(style_name)
         if after_style is None:
@@ -1463,7 +1466,9 @@ def _make_update_themed_style_color(view: WriterSnap, rng: random.Random) -> Cal
             after_para = after["body"][idx]
             if not _para_unchanged_except(before_para, after_para, frozenset({"runs"})):
                 return False
-            if after_para["runs"] != recoloured(before_para["runs"]):
+            if after_para["runs"] != recoloured(before_para["runs"]) and not (
+                idx in own_color and _keeps_or_recolours(before_para["runs"], after_para["runs"], recoloured)
+            ):
                 return False
         return True
 
@@ -1582,7 +1587,7 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
 
     return Call(
         args=args,
-        allowed=Allowed(parts=frozenset({"header"})),
+        allowed=Allowed(parts=frozenset({"header"}), lost_before=view["before_without_header_bookmarks"](style)),
         landed=landed,
     )
 
