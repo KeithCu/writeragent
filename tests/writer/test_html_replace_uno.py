@@ -13,11 +13,11 @@ from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
-from plugin.doc.text_helpers import set_para_props
+from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.html_replace import (
     replace_full_document,
     replace_single_range_with_content,
@@ -475,3 +475,194 @@ def test_header_ruby_base_with_tab_keeps_ruby(ctx: Any, doc: Any) -> None:
             if reading:
                 readings.append(str(reading))
     assert "かんじ" in readings, readings
+
+
+_PARA_ADJUST_CENTER = 3
+_PARA_ADJUST_RIGHT = 1
+
+
+def _seed_formatted_paragraph(
+    para: Any,
+    style: str,
+    *,
+    adjust: int = _PARA_ADJUST_CENTER,
+    left: int = 1000,
+    top: int = 500,
+    bg: int = 0xFFEECC,
+    keep: bool = True,
+    num_style: str = "Numbering 123",
+) -> None:
+    para.setPropertyValue("ParaStyleName", style)
+    set_para_props(
+        para,
+        {
+            "ParaAdjust": adjust,
+            "ParaLeftMargin": left,
+            "ParaTopMargin": top,
+            "ParaKeepTogether": keep,
+        },
+    )
+    set_paragraph_background(para, bg)
+    if num_style:
+        para.setPropertyValue("NumberingStyleName", num_style)
+
+
+def _assert_paragraph_layout(
+    para: Any,
+    style: str,
+    *,
+    adjust: int = _PARA_ADJUST_CENTER,
+    left: int = 1000,
+    top: int = 500,
+    bg: int = 0xFFEECC,
+    keep: bool = True,
+    num_style: str = "Numbering 123",
+    ctx_label: str = "",
+) -> None:
+    assert para.getPropertyValue("ParaStyleName") == style, f"{ctx_label}: style={para.getPropertyValue('ParaStyleName')!r}"
+    assert int(para.getPropertyValue("ParaAdjust")) == adjust, f"{ctx_label}: adjust={para.getPropertyValue('ParaAdjust')!r}"
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - left) <= 5, f"{ctx_label}: left={para.getPropertyValue('ParaLeftMargin')!r}"
+    assert abs(int(para.getPropertyValue("ParaTopMargin")) - top) <= 5, f"{ctx_label}: top={para.getPropertyValue('ParaTopMargin')!r}"
+    assert para.getPropertyValue("FillStyle").value == "SOLID", f"{ctx_label}: FillStyle={para.getPropertyValue('FillStyle')!r}"
+    assert int(para.getPropertyValue("FillColor")) == bg, f"{ctx_label}: FillColor={para.getPropertyValue('FillColor')!r}"
+    assert bool(para.getPropertyValue("ParaKeepTogether")) is keep, f"{ctx_label}: keep={para.getPropertyValue('ParaKeepTogether')!r}"
+    assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == num_style, (
+        f"{ctx_label}: num={para.getPropertyValue('NumberingStyleName')!r}"
+    )
+
+
+def _portion_runs(para: Any) -> list[tuple[str, float, str, str]]:
+    runs: list[tuple[str, float, str, str]] = []
+    for p in iter_elements(para.createEnumeration()):
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getString():
+            runs.append((
+                p.getString(),
+                float(p.getPropertyValue("CharWeight")),
+                p.getPropertyValue("CharPosture").value,
+                str(p.getPropertyValue("HyperLinkURL") or ""),
+            ))
+    return runs
+
+
+def _reset_target(doc: Any, location: str, lines: tuple[str, ...]) -> Any:
+    body = doc.getText()
+    body.setString("")
+    if location == "body":
+        target = body
+    else:
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        body.insertTextContent(body.createTextCursor(), tbl, False)
+        target = tbl.getCellByName("A1")
+    cur = target.createTextCursor()
+    for idx, line in enumerate(lines):
+        if idx:
+            target.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        target.insertString(cur, line, False)
+    return target
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) -> None:
+    """Inline search and anchor replaces keep direct paragraph layout, list, and style, with one-step Undo."""
+    styles = ("Standard", "Text body", "Heading 1", "Title", "Quotations")
+    cases = (
+        ("two", "plain", "one plain three", "plain"),
+        ("two", "<b>NEW</b>", "one NEW three", "bold"),
+        ("two", "<i>new</i> words", "one new words three", "italic"),
+        ("two", '<a href="https://example.com/">new</a>', "one new three", "link"),
+        ("one two three", "<b>NEW</b>", "NEW", "whole_bold"),
+    )
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    for location in ("body", "cell"):
+        for style in styles:
+            for old_text, content, expected_text, kind in cases:
+                label = f"{location}/{style}/{kind}"
+                target = _reset_target(doc, location, ("one two three",))
+                para = body_paragraphs(target)[0]
+                _seed_formatted_paragraph(para, style)
+                before_runs = _portion_runs(para)
+                style_weight = float(
+                    doc.getStyleFamilies().getByName("ParagraphStyles").getByName(style).getPropertyValue("CharWeight")
+                )
+                undo_mgr.clear()
+
+                res = tool.execute(tctx, target="search", old_content=old_text, content=content)
+                assert res.get("status") == "ok", f"{label}: {res}"
+
+                para = body_paragraphs(target)[0]
+                assert para.getString() == expected_text, f"{label}: text={para.getString()!r}"
+                _assert_paragraph_layout(para, style, ctx_label=label)
+
+                runs = _portion_runs(para)
+                if kind == "plain":
+                    assert all(w == style_weight and pos == "NONE" and not url for _t, w, pos, url in runs), (
+                        f"{label}: {runs}"
+                    )
+                elif kind == "bold":
+                    assert any(t == "NEW" and w >= 150.0 for t, w, _pos, _url in runs), f"{label}: {runs}"
+                    assert all(w == style_weight for t, w, _pos, _url in runs if t.strip() != "NEW"), (
+                        f"{label}: {runs}"
+                    )
+                elif kind == "italic":
+                    assert any(t == "new" and pos == "ITALIC" for t, _w, pos, _url in runs), f"{label}: {runs}"
+                    assert any("words" in t and pos == "NONE" for t, _w, pos, _url in runs), f"{label}: {runs}"
+                elif kind == "link":
+                    assert any(t == "new" and url == "https://example.com/" for t, _w, _pos, url in runs), (
+                        f"{label}: {runs}"
+                    )
+                elif kind == "whole_bold":
+                    assert all(w >= 150.0 for _t, w, _pos, _url in runs), f"{label}: {runs}"
+
+                undo_mgr.undo()
+                para = body_paragraphs(target)[0]
+                assert para.getString() == "one two three", f"{label} undo: text={para.getString()!r}"
+                _assert_paragraph_layout(para, style, ctx_label=f"{label} undo")
+                assert _portion_runs(para) == before_runs, f"{label} undo: {_portion_runs(para)} != {before_runs}"
+
+        # Anchor replace inside one paragraph (plain and bold)
+        for content, expected_text in (("plain", "one plain"), ("<b>NEW</b>", "one NEW")):
+            label = f"{location}/anchor_one/{content}"
+            target = _reset_target(doc, location, ("one two three",))
+            _seed_formatted_paragraph(body_paragraphs(target)[0], "Heading 1")
+            undo_mgr.clear()
+
+            res = tool.execute(tctx, target="search", start_anchor="two", end_anchor="three", content=content)
+            assert res.get("status") == "ok", f"{label}: {res}"
+            para = body_paragraphs(target)[0]
+            assert para.getString() == expected_text, f"{label}: text={para.getString()!r}"
+            _assert_paragraph_layout(para, "Heading 1", ctx_label=label)
+
+            undo_mgr.undo()
+            para = body_paragraphs(target)[0]
+            assert para.getString() == "one two three", f"{label} undo: text={para.getString()!r}"
+            _assert_paragraph_layout(para, "Heading 1", ctx_label=f"{label} undo")
+
+        # Anchor replace across two paragraphs keeps the first paragraph's layout and list
+        for content, expected_text in (("plain", "alpha plain delta"), ("<b>NEW</b>", "alpha NEW delta")):
+            label = f"{location}/anchor_two/{content}"
+            target = _reset_target(doc, location, ("alpha beta", "gamma delta"))
+            p1, p2 = body_paragraphs(target)
+            _seed_formatted_paragraph(p1, "Heading 1")
+            _seed_formatted_paragraph(
+                p2, "Text body", adjust=_PARA_ADJUST_RIGHT, left=2000, top=900, bg=0xCCDDEE, keep=False, num_style=""
+            )
+            undo_mgr.clear()
+
+            res = tool.execute(tctx, target="search", start_anchor="beta", end_anchor="gamma", content=content)
+            assert res.get("status") == "ok", f"{label}: {res}"
+            paras = body_paragraphs(target)
+            assert [p.getString() for p in paras] == [expected_text], f"{label}: {[p.getString() for p in paras]}"
+            _assert_paragraph_layout(paras[0], "Heading 1", ctx_label=label)
+
+            undo_mgr.undo()
+            paras = body_paragraphs(target)
+            assert [p.getString() for p in paras] == ["alpha beta", "gamma delta"], f"{label} undo"
+            _assert_paragraph_layout(paras[0], "Heading 1", ctx_label=f"{label} undo p1")
+            _assert_paragraph_layout(
+                paras[1], "Text body", adjust=_PARA_ADJUST_RIGHT, left=2000, top=900, bg=0xCCDDEE, keep=False, num_style="", ctx_label=f"{label} undo p2"
+            )
