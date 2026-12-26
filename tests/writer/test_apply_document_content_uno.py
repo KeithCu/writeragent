@@ -7580,6 +7580,7 @@ def test_rewrite_keeps_whole_paragraph_underline_and_letter_spacing_uno(ctx, doc
         ("Standard", "Numbering 123", {"CharUnderline": 1}),
         ("Standard", "", {"CharKerning": 100}),
         ("Standard", "", {"CharUnderline": 1, "CharStrikeout": 1}),
+        ("Standard", "", {"CharUnderline": 2}),
     )
     for style, numbering, props in cases:
         reset_body(doc, ctx, "Lead", "Middle words here", "Tail")
@@ -7612,7 +7613,117 @@ def test_rewrite_keeps_whole_paragraph_underline_and_letter_spacing_uno(ctx, doc
             if name == "CharKerning":
                 assert abs(got - value) <= 1, (line, got)
             else:
-                assert got == value, (style, numbering, name, line, got)
+                # A double underline (2) comes back single (1).
+                expected = 1 if name == "CharUnderline" else value
+                assert got == expected, (style, numbering, name, line, got)
+
+
+@native_test
+@with_native_doc("writer")
+def test_rewrite_keeps_underline_in_a_table_cell_uno(ctx, doc):
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Lead")
+    table = insert_named_table(doc, "Cells", 1, 1, {"A1": "Middle words here"})
+    cell = table.getCellByName("A1")
+    cursor = cell.createTextCursor()
+    cursor.gotoEnd(True)
+    cursor.setPropertyValue("CharUnderline", 1)
+
+    line = _read_line(tctx, "Middle words here")
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content=line, content=[line.replace("words", "terms")]
+    )
+
+    assert res.get("status") == "ok", (line, res)
+    check = cell.createTextCursor()
+    check.gotoEnd(True)
+    assert (check.getString(), check.getPropertyValue("CharUnderline")) == ("Middle terms here", 1), line
+
+
+@native_test
+@with_native_doc("writer")
+def test_rewrite_keeps_underline_on_the_unstruck_word_of_a_struck_paragraph_uno(ctx, doc):
+    """Cancelling the paragraph's strikethrough on a word must not cancel its underline."""
+    tctx = native_writer_tool_context(doc, ctx)
+    for underline_on_word in (1, 0):
+        reset_body(doc, ctx, "Lead", "Middle words here", "Tail")
+        para = body_paragraphs(doc.getText())[1]
+        cursor = doc.getText().createTextCursorByRange(para.getStart())
+        cursor.gotoEndOfParagraph(True)
+        cursor.setPropertyValue("CharUnderline", 1)
+        cursor.setPropertyValue("CharStrikeout", 1)
+        word = doc.getText().createTextCursorByRange(para.getStart())
+        word.goRight(6, True)
+        word.setPropertyValue("CharStrikeout", 0)
+        word.setPropertyValue("CharUnderline", underline_on_word)
+
+        line = _read_line(tctx, "words here")
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content=line, content=[line.replace("words", "terms")]
+        )
+
+        assert res.get("status") == "ok", (line, res)
+        check = doc.getText().createTextCursorByRange(body_paragraphs(doc.getText())[1].getStart())
+        check.goRight(6, True)
+        assert check.getPropertyValue("CharUnderline") == underline_on_word, line
+        assert check.getPropertyValue("CharStrikeout") == 0, line
+
+
+@native_test
+@with_native_doc("writer")
+def test_edge_soft_hyphen_growth_stays_out_of_another_authors_change_uno(ctx, doc):
+    """A struck or inserted ``old~`` / ``new~`` before the live hyphen does not get the edit refused."""
+    tctx = native_writer_tool_context(doc, ctx)
+    shy = "\u00ad"
+    for kind in ("struck", "inserted"):
+        if kind == "struck":
+            reset_body(doc, ctx, f"old{shy}{shy}Request for repairs")
+            strike_substring(doc, doc.getText(), f"old{shy}", ctx=ctx, author="Alice")
+            expected = f"old{shy}{shy}Request for fixes"
+        else:
+            reset_body(doc, ctx, f"{shy}Request for repairs")
+            with recording_as(doc, ctx):
+                doc.getText().insertString(doc.getText().getStart(), f"new{shy}", False)
+            expected = f"new{shy}{shy}Request for fixes"
+
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content=f"{shy}Request for repairs", content=[f"{shy}Request for fixes"]
+        )
+
+        assert res.get("status") == "ok", (kind, res)
+        assert body_texts(doc.getText()) == [expected], kind
+        assert len(list_redlines(doc)) == 1, kind
+
+
+@native_test
+@with_native_doc("writer")
+def test_all_matches_keeps_both_replacements_around_a_shared_soft_hyphen_uno(ctx, doc):
+    tctx = native_writer_tool_context(doc, ctx)
+    shy = "\u00ad"
+    reset_body(doc, ctx, f"foo{shy}foo{shy}")
+
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content=f"foo{shy}", content=[f"<b>bar</b>{shy}"], all_matches=True
+    )
+
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [f"bar{shy}{shy}bar{shy}{shy}"], res
+
+
+@native_test
+@with_native_doc("writer")
+def test_dry_run_previews_the_range_with_its_edge_soft_hyphens_uno(ctx, doc):
+    tctx = native_writer_tool_context(doc, ctx)
+    shy = "\u00ad"
+    needle = f"{shy}Request for repairs{shy}"
+    reset_body(doc, ctx, f"{shy}{shy}Request for repairs{shy}")
+
+    preview = ApplyDocumentContent().execute(tctx, target="search", old_content=needle, content=["x"], dry_run=True)
+    res = ApplyDocumentContent().execute(tctx, target="search", old_content=needle, content=["x"])
+
+    assert [row["text"] for row in preview["replaceable"]] == [needle], preview
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [f"{shy}x"], res
 
 
 @native_test

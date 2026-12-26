@@ -371,9 +371,9 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
-    # Whether old_content starts / ends with a soft hyphen, which search itself ignores.
-    soft_hyphen_lead: bool = False
-    soft_hyphen_trail: bool = False
+    # How many soft hyphens old_content starts / ends with; search itself ignores them.
+    soft_hyphen_lead: int = 0
+    soft_hyphen_trail: int = 0
 
     @property
     def grows_block_over_edge_space(self) -> bool:
@@ -1332,8 +1332,10 @@ class ApplyDocumentContent(ToolBase):
         occurrence = params.occurrence
 
         try:
-            ranges, mode = search_find.find_replaceable_ranges(
-                ctx.doc, params.pattern, params.regex, params.case_sensitive, limit=search_options.MAX_SEARCH_REPLACEMENTS
+            ranges, mode = search_find.find_edit_ranges(
+                ctx.doc, params.pattern, params.regex, params.case_sensitive,
+                limit=search_options.MAX_SEARCH_REPLACEMENTS,
+                lead=params.soft_hyphen_lead, trail=params.soft_hyphen_trail, all_matches=params.all_matches,
             )
         except Exception as e:
             reraise_if_disposed(e)
@@ -1750,7 +1752,7 @@ class ApplyDocumentContent(ToolBase):
         cs = anchor.case_sensitive if anchor is not None else None
         old_text: str | None = None
         override: str | None = None
-        soft_hyphen_lead = soft_hyphen_trail = False
+        soft_hyphen_lead = soft_hyphen_trail = 0
 
         if target == "search" and not has_anchors:
             assert old_content is not None
@@ -1771,8 +1773,8 @@ class ApplyDocumentContent(ToolBase):
                 return self._invalid_regex(rex_err)
             if not regex:
                 plain_old = search_normalize.plain_old_content_for_diff(old_content)
-                soft_hyphen_lead = plain_old.startswith("\u00ad")
-                soft_hyphen_trail = plain_old.endswith("\u00ad")
+                soft_hyphen_lead = len(plain_old) - len(plain_old.lstrip("\u00ad"))
+                soft_hyphen_trail = len(plain_old) - len(plain_old.rstrip("\u00ad"))
                 if use_preserve:
                     old_text = plain_old
 
@@ -2050,18 +2052,16 @@ class ApplyDocumentContent(ToolBase):
             return res
 
         many = params.all_matches or params.occurrence is not None or params.old_is_block
-        ranges, mode = search_find.find_replaceable_ranges(
+        ranges, mode = search_find.find_edit_ranges(
             doc,
             params.pattern,
             params.regex,
             params.case_sensitive,
             limit=search_options.MAX_SEARCH_REPLACEMENTS if many else 1,
+            lead=params.soft_hyphen_lead,
+            trail=params.soft_hyphen_trail,
+            all_matches=params.all_matches,
         )
-        if params.soft_hyphen_lead or params.soft_hyphen_trail:
-            ranges = [
-                search_find.grow_over_soft_hyphens(r, lead=params.soft_hyphen_lead, trail=params.soft_hyphen_trail)
-                for r in ranges
-            ]
         if mode.decoded_entities and params.old_text:
             params = replace(
                 params,

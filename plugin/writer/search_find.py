@@ -124,30 +124,6 @@ def find_text_ranges(
     return matches[:limit]
 
 
-def grow_over_soft_hyphens(found: Any, *, lead: bool, trail: bool) -> Any:
-    """*found* widened over the soft hyphens that touch its start (*lead*) or end (*trail*).
-
-    Search ignores U+00AD, so a match stops short of those at its edges. A replacement that
-    brings its own would then double them.
-    """
-    text = found.getText()
-    start = text.createTextCursorByRange(found.getStart())
-    end = text.createTextCursorByRange(found.getEnd())
-    while lead:
-        probe = text.createTextCursorByRange(start)
-        if not probe.goLeft(1, True) or probe.getString() != "\u00ad":
-            break
-        start.goLeft(1, False)
-    while trail:
-        probe = text.createTextCursorByRange(end)
-        if not probe.goRight(1, True) or probe.getString() != "\u00ad":
-            break
-        end.goRight(1, False)
-    grown = text.createTextCursorByRange(start)
-    grown.gotoRange(end, True)
-    return grown
-
-
 def _compare_normalize_with_spans(s: str, mode: MatchMode) -> tuple[str, list[tuple[int, int]]]:
     """Normalize *s* for paragraph-chain matching using the shared search-folding rules."""
     return fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)
@@ -1122,3 +1098,60 @@ def find_replaceable_ranges(
         hits = find_ranges_regex_case(doc, pattern, True, resolved_cs, all_matches=limit > 1, keep=keep)
         return hits, MatchMode(resolved_cs, False)
     return _find_literal_outside_indexes(doc, pattern, case_sensitive=cs, limit=limit)
+
+
+def _grow_over_soft_hyphens(found: Any, deletions: TrackedDeletions, lead: int, trail: int) -> Any:
+    """*found* widened over up to *lead* soft hyphens before it and *trail* after it.
+
+    A hyphen that a pending deletion strikes stays outside: taking it in would make the edit
+    cross that deletion.
+    """
+    text = found.getText()
+
+    def edge(point: Any, count: int, *, forward: bool) -> Any:
+        cursor = text.createTextCursorByRange(point)
+        for _idx in range(count):
+            probe = text.createTextCursorByRange(cursor)
+            step = probe.goRight if forward else probe.goLeft
+            if not step(1, True) or probe.getString() != "\u00ad" or deletions.overlaps(probe):
+                break
+            (cursor.goRight if forward else cursor.goLeft)(1, False)
+        return cursor
+
+    grown = text.createTextCursorByRange(edge(found.getStart(), lead, forward=False))
+    grown.gotoRange(edge(found.getEnd(), trail, forward=True), True)
+    return grown
+
+
+def find_edit_ranges(
+    doc: Any,
+    pattern: str,
+    regex: bool,
+    cs: bool | None,
+    *,
+    limit: int,
+    lead: int,
+    trail: int,
+    all_matches: bool,
+) -> tuple[list[Any], MatchMode]:
+    """The ranges an ``apply_content`` search edit changes, and its ``dry_run`` previews.
+
+    Search ignores U+00AD, so a match stops short of the soft hyphens at its edges, and a
+    replacement that brings its own would double them. Each match takes in as many as
+    ``old_content`` has at that edge (*lead*, *trail*). With *all_matches*, two neighbours
+    that would then touch or overlap stay as found, because replacing one would take text
+    from the other.
+    """
+    hits, mode = find_replaceable_ranges(doc, pattern, regex, cs, limit=limit)
+    if not (lead or trail):
+        return hits, mode
+    deletions = TrackedDeletions(doc)
+    ranges: list[Any] = []
+    for idx, hit in enumerate(hits):
+        grown = _grow_over_soft_hyphens(hit, deletions, lead, trail)
+        if all_matches and ranges:
+            text = ranges[-1].getText()
+            if uno_same(text, grown.getText()) and text.compareRegionStarts(grown, ranges[-1].getEnd()) >= 0:
+                ranges[-1], grown = hits[idx - 1], hit
+        ranges.append(grown)
+    return ranges, mode
