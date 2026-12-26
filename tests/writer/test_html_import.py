@@ -932,6 +932,37 @@ def test_insert_html_fragment_at_cursor_errors():
         html_import.insert_html_fragment_at_cursor(cursor, "<b>x</b>")
 
 
+def test_insert_html_fragment_finds_added_picture_without_comparing_every_pair():
+    """Each getByIndex call returns a new wrapper, as PyUNO does; only the picture the import added is stored."""
+    compared: list[int] = []
+
+    class _Picture:
+        def __init__(self, ident: int) -> None:
+            self.ident = ident
+
+        def __eq__(self, other: Any) -> bool:
+            compared.append(self.ident)
+            return self.ident == other.ident
+
+        def __hash__(self) -> int:
+            return hash(self.ident)
+
+    idents = list(range(50))
+    model = MagicMock()
+    graphics = model.getGraphicObjects.return_value
+    graphics.getCount.side_effect = lambda: len(idents)
+    graphics.getByIndex.side_effect = lambda i: _Picture(idents[i])
+    cursor = MagicMock()
+    cursor.insertDocumentFromURL.side_effect = lambda *_args: idents.insert(10, 99)
+
+    with (
+        patch.object(html_import, "store_imported_pictures", side_effect=lambda _m, added, **_kw: [p.ident for p in added]),
+        patch.object(html_import, "in_header_footer", return_value=False),
+    ):
+        assert insert_html_fragment_at_cursor(cursor, "<p>x</p>", model=model) == [99]
+    assert len(compared) <= len(idents)
+
+
 def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmarks():
     from plugin.writer.html_import import _split_nested_links
 

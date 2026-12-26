@@ -64,7 +64,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
-from plugin.framework.uno_context import create_property_value, supports_service, uno_same
+from plugin.framework.uno_context import create_property_value, supports_service
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
@@ -297,9 +297,12 @@ def insert_html_fragment_at_cursor(
     Pass the Writer document as *model* to store the linked pictures the import adds
     (``store_imported_pictures``); the return value holds the addresses of the picture files that
     could not be loaded. The sidebar and Calc callers leave *model* out because they do not write
-    into the user's Writer document.
+    into the user's Writer document, and the notebook importer because its HTML never contains an
+    ``<img>``.
     """
-    pictures_before = _graphic_objects(model) if model is not None else []
+    # PyUNO hashes and compares a wrapper by the UNO object it wraps (PyUNO_hash and PyUNO_cmp in
+    # pyuno/source/module/pyuno.cxx), so a second wrapper for the same picture is found in the set.
+    pictures_before = set(_graphic_objects(model)) if model is not None else set()
     html_fragment = html_import_prep.strip_export_list_labels(
         _split_nested_links(escape_prose_angle_brackets(html_fragment))
     )
@@ -339,7 +342,7 @@ def insert_html_fragment_at_cursor(
         cursor.gotoRange(tail.getStart(), False)
     if model is None:
         return []
-    added = [p for p in _graphic_objects(model) if not any(uno_same(p, old) for old in pictures_before)]
+    added = [p for p in _graphic_objects(model) if p not in pictures_before]
     return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
 
 

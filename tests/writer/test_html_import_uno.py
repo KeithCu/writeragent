@@ -7310,7 +7310,7 @@ def test_apply_content_links_user_pictures_only_in_body_uno(ctx: Any, doc: Any) 
 @native_test
 @with_native_doc("writer")
 def test_apply_content_warns_about_missing_picture_uno(ctx: Any, doc: Any) -> None:
-    missing = os.path.join(tempfile.gettempdir(), "wa_no_such_folder", "nothere.png")
+    missing = os.path.join(tempfile.gettempdir(), "wa no such folder", "nothere.png")
     tool_ctx = native_writer_tool_context(doc, ctx)
     reset_body(doc, ctx, "Body")
 
@@ -7318,7 +7318,7 @@ def test_apply_content_warns_about_missing_picture_uno(ctx: Any, doc: Any) -> No
 
     assert res.get("status") == "ok", res
     [warning] = [w for w in res["warnings"] if w["code"] == "IMAGE_FILE_MISSING"]
-    assert missing in warning["message"], warning
+    assert uno.systemPathToFileUrl(missing) in warning["message"], warning
     assert "Text" in doc.getText().getString()
 
 
