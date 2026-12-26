@@ -283,50 +283,90 @@ def _look(portion) -> tuple:
     return tuple(portion.getPropertyValue(n) for n in ("CharFontName", "CharHeight", "CharColor"))
 
 
-_LOOK_HTML = (
-    "<b>bold</b> rest",
-    "a<br>b",
-    "<a href='http://x.y/'>link</a>",
-    "see <a href='http://x.y/'>link</a>",
-    "<span style='font-size:20pt'>big</span> x",
-    "<strong>strong</strong> <em>em</em>",
+_GEORGIA = ("Georgia", 16.0, 0xFF0000)
+_BOLD = {"CharWeight": FontWeight.BOLD}
+# Each HTML with the runs it styles itself; every other run has the cell's look.
+_LOOK_CASES: tuple = (
+    ("<b>bold</b> rest", {"bold": _BOLD}),
+    ("a<br>b", {}),
+    ("<a href='http://x.y/'>link</a>", {}),
+    ("see <a href='http://x.y/'>link</a>", {}),
+    ("<span style='font-size:20pt'>big</span> x", {"big": {"CharHeight": 20.0}}),
+    ("<strong>strong</strong> <em>em</em>", {"strong": _BOLD, "em": {"CharPosture": "ITALIC"}}),
+    ("<p style='font-size:12pt'>p12</p>", {"p12": {"CharHeight": 12.0}}),
 )
 
 
-def _assert_look(cell, html: str, look: tuple) -> None:
-    """Every run of *cell* has *look* (font, size, color) except what *html* styles."""
-    name, size, color = look
+def _assert_look(cell, html: str, styled: dict) -> None:
+    """Every run of *cell* has the Georgia look except what *html* styles."""
+    name, size, color = _GEORGIA
     for portion in _cell_portions(cell):
         if portion.getPropertyValue("TextPortionType") == "TextField":
             assert portion.getPropertyValue("TextField").getPropertyValue("URL") == "http://x.y/", html
-            # Calc draws a URL field in its link color whatever CharColor holds.
             assert _look(portion)[:2] == (name, size), (html, _look(portion))
+            # The link keeps its own color; .xlsx export writes the stored one.
+            assert portion.getPropertyValue("CharColor") != color, html
             continue
         text = portion.getString()
-        height = 20.0 if text == "big" else size
-        assert _look(portion) == (name, height, color), (html, text, _look(portion))
-        assert (portion.getPropertyValue("CharWeight") == FontWeight.BOLD) == (text in ("bold", "strong")), (html, text)
-        assert (portion.getPropertyValue("CharPosture").value == "ITALIC") == (text == "em"), (html, text)
+        expected = {"CharFontName": name, "CharHeight": size, "CharColor": color, "CharWeight": FontWeight.NORMAL, "CharPosture": "NONE"}
+        expected.update(styled.get(text, {}))
+        actual = {prop: portion.getPropertyValue(prop) for prop in expected}
+        actual["CharPosture"] = actual["CharPosture"].value
+        assert actual == expected, (html, text, actual)
 
 
 @native_test
 @with_native_doc("calc")
 def test_insert_cell_html_keeps_the_cell_look_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
-    georgia = ("Georgia", 16.0, 0xFF0000)
-    for row, html in enumerate(_LOOK_HTML):
+    for row, (html, styled) in enumerate(_LOOK_CASES):
         cell = sheet.getCellByPosition(0, row)
-        for prop, value in zip(("CharFontName", "CharHeight", "CharColor"), georgia):
+        for prop, value in zip(("CharFontName", "CharHeight", "CharColor"), _GEORGIA):
             cell.setPropertyValue(prop, value)
         res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": f"A{row + 1}", "html": html})
         assert res.get("status") == "ok", res
         note_windows_html_paste_leftover()
-        _assert_look(cell, html, georgia)
-        assert _look(cell) == georgia, (html, _look(cell))
+        _assert_look(cell, html, styled)
+        # Styling that covers the whole content becomes the cell's own.
+        if not html.startswith("<p "):
+            assert _look(cell) == _GEORGIA, (html, _look(cell))
 
         # One Undo takes the paste and the restored look back together.
         doc.getUndoManager().undo()
-        assert cell.getString() == "" and _look(cell) == georgia, (html, cell.getString(), _look(cell))
+        assert cell.getString() == "" and _look(cell) == _GEORGIA, (html, cell.getString(), _look(cell))
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_the_fill_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    white, blue = 0xFFFFFF, 0x1F3864
+    for row, html in enumerate(("Q1 <i>total</i>", "42")):
+        cell = sheet.getCellByPosition(0, row)
+        cell.setPropertyValue("CharColor", white)
+        cell.setPropertyValue("CellBackColor", blue)
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": f"A{row + 1}", "html": html})
+        assert res.get("status") == "ok", res
+        note_windows_html_paste_leftover()
+        assert (cell.getPropertyValue("CellBackColor"), cell.getPropertyValue("CharColor")) == (blue, white), html
+        assert all(p.getPropertyValue("CharColor") == white for p in _cell_portions(cell)), html
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_table_does_not_take_the_anchor_look_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    anchor = sheet.getCellByPosition(0, 4)
+    anchor.setPropertyValue("CharColor", 0xFFFFFF)
+    anchor.setPropertyValue("CharWeight", FontWeight.BOLD)
+    html = "<table><tr><td>a</td><td><b>b</b></td></tr></table>"
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A5", "html": html})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    # The table lands one row below the anchor.
+    for column, weight in ((0, FontWeight.NORMAL), (1, FontWeight.BOLD)):
+        portion = _cell_portions(sheet.getCellByPosition(column, 5))[0]
+        assert (portion.getPropertyValue("CharColor"), portion.getPropertyValue("CharWeight")) == (-1, weight), column
 
 
 @native_test
@@ -334,7 +374,7 @@ def test_insert_cell_html_keeps_the_cell_look_uno(ctx, doc):
 def test_insert_cell_html_in_untouched_cell_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     plain = sheet.getCellByPosition(5, 20)
-    untouched = (plain.getPropertyValue("CharFontName"), 10.0, -1)
+    font = plain.getPropertyValue("CharFontName")
     height = sheet.getRows().getByIndex(20).getPropertyValue("Height")
     # A cell with another look first, so the hidden Writer is reused after it.
     other = sheet.getCellByPosition(0, 0)
@@ -344,14 +384,14 @@ def test_insert_cell_html_in_untouched_cell_uno(ctx, doc):
     assert res.get("status") == "ok", res
     note_windows_html_paste_leftover()
 
-    for row, html in enumerate(("<b>bold</b> rest", "<a href='http://x.y/'>link</a>"), start=10):
+    for row, html in enumerate(("42", "<b>bold</b> rest", "<a href='http://x.y/'>link</a>"), start=10):
         cell = sheet.getCellByPosition(2, row)
         res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": f"C{row + 1}", "html": html})
         assert res.get("status") == "ok", res
-        # Calc names the default font with a fallback list on runs ("Liberation Sans;Arial").
+        # The exact name: .xlsx export writes a fallback list as one unknown font.
+        assert cell.getPropertyValue("CharFontName") == font, (html, cell.getPropertyValue("CharFontName"))
         for portion in _cell_portions(cell):
-            name, size, _color = _look(portion)
-            assert name.split(";")[0] == untouched[0].split(";")[0] and size == 10.0, (html, _look(portion))
+            assert _look(portion)[:2] == (font, 10.0), (html, _look(portion))
         # A link field is a little taller than plain text, but not as tall as a 12 point line.
         limit = height * 1.15 if html.startswith("<a ") else height + 1
         assert sheet.getRows().getByIndex(row).getPropertyValue("Height") < limit, html

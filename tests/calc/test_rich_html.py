@@ -50,6 +50,7 @@ def _cell_and_docs():
     """Minimal Calc + hidden Writer mocks for ``insert_cell_html_rich``."""
     cell = MagicMock()
     cell.getText.return_value = MagicMock()
+    cell.getPropertyValues.side_effect = lambda names: ("",) * len(names)
 
     calc_ctrl = MagicMock()
     active_sheet = MagicMock()

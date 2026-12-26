@@ -66,6 +66,10 @@ _LOOK_PROPS = tuple(
         ]
     )
 )
+# A link keeps its own color: Calc shows the link color anyway, but .xlsx export writes the
+# stored one.
+_LINK_PROPS = tuple(name for name in _LOOK_PROPS if name != "CharColor")
+_FONT_PROPS = tuple(name for name in _LOOK_PROPS if name.startswith("CharFontName"))
 
 
 def _take_hidden_writer(uno_ctx: Any) -> Any:
@@ -97,48 +101,95 @@ def _take_hidden_writer(uno_ctx: Any) -> Any:
     return doc
 
 
-def _apply_cell_look(temp_doc: Any, look: dict[str, Any]) -> None:
+def _look_of(props: Any) -> dict[str, Any]:
+    """The look a cell or cell style holds."""
+    return dict(zip(_LOOK_PROPS, props.getPropertyValues(_LOOK_PROPS)))
+
+
+def _apply_cell_look(temp_doc: Any, look: dict[str, Any], table_look: dict[str, Any]) -> None:
     """Give the imported text the cell's look wherever the HTML does not style it.
 
     Without this the paste carries the hidden Writer's look, which replaces the cell's.
-    The HTML styles a property when its value is direct (<b>, <span style>) or differs
-    from the Standard paragraph style: <strong>, <em>, <code>, headings and link color come
-    from named styles, which getPropertyStates does not report as direct.
+    The HTML styles a property when it is a direct value on the run (<b>, <span style>) or
+    on its paragraph (a style covering the whole paragraph is held there), or when it
+    differs from the Standard paragraph style: <strong>, <em>, <code>, headings and link
+    color come from named styles, which getPropertyStates does not report as direct.
+
+    Text in an HTML table gets *table_look* instead: a table is pasted into other cells
+    than the anchor, so the anchor's look (a header's white bold, say) is not theirs.
     """
     standard = temp_doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
-    defaults = [(name, standard.getPropertyValue(name)) for name in _LOOK_PROPS]
+    defaults = standard.getPropertyValues(_LOOK_PROPS)
     paragraphs = iter_xtext_paragraphs(temp_doc.getText(), DeletionState())
     # The guard paragraph outlives this paste, so it must not take the cell's look.
     next(paragraphs, None)
     for para, _state in paragraphs:
+        wanted = look if para.getPropertyValue("TextTable") is None else table_look
+        para_states = para.getPropertyStates(_LOOK_PROPS)
+        # A list, because writing attributes can split or merge the portions being walked.
         for portion in list(iter_elements(para.createEnumeration())):
-            states = portion.getPropertyStates(_LOOK_PROPS)
-            for (name, default), state in zip(defaults, states):
-                if state.value != "DIRECT_VALUE" and portion.getPropertyValue(name) == default:
-                    portion.setPropertyValue(name, look[name])
+            # One call each per portion: single reads and writes make large tables slow.
+            columns = zip(
+                _LOOK_PROPS,
+                defaults,
+                portion.getPropertyValues(_LOOK_PROPS),
+                portion.getPropertyStates(_LOOK_PROPS),
+                para_states,
+            )
+            unstyled = tuple(
+                name
+                for name, default, value, state, para_state in columns
+                if value == default and "DIRECT_VALUE" not in (state.value, para_state.value)
+            )
+            if unstyled:
+                portion.setPropertyValues(unstyled, tuple(wanted[name] for name in unstyled))
 
 
-def _restore_cell_look(cell: Any, look: dict[str, Any]) -> None:
-    """Put the cell's look back after the paste, keeping what the HTML styled.
+def _cell_font_name(name: str, value: Any, look: dict[str, Any]) -> Any:
+    """*value*, or the cell's own spelling when it is the cell's font with fallbacks added.
 
-    Pasting rich text resets the cell to the default look and leaves the styling in the
-    text runs, so the next write to the cell would start from the default. Calc's RTF
-    import also drops a link's character attributes, so a link gets the look here. It
-    still shows in the link color, which Calc picks itself for a URL field
-    (ScEditUtil::GetCellFieldValue).
+    The paste turns "Liberation Sans" into "Liberation Sans;Arial", which .xlsx export
+    writes as the name of a font that does not exist.
     """
+    if name in _FONT_PROPS and value.split(";")[0] == look[name].split(";")[0]:
+        return look[name]
+    return value
+
+
+def _restore_cell_look(cell: Any, look: dict[str, Any], back_color: int) -> None:
+    """Put the cell's look and fill back after the paste, keeping what the HTML styled.
+
+    Pasting rich text drops the cell's direct attributes and leaves the styling in the
+    text runs, so the text would lose its fill (white text on a dark header becomes
+    unreadable) and the next write to the cell would start from the default. Calc's RTF
+    import also drops a link's character attributes, so a link gets the look here, except
+    its color.
+
+    When the HTML styles the whole content, Calc holds that styling on the cell, so it is
+    the cell's look from then on.
+    """
+    # Written only when it differs, so a fill from a cell style gets no direct attribute.
+    if cell.getPropertyValue("CellBackColor") != back_color:
+        cell.setPropertyValue("CellBackColor", back_color)
     # A number has no text runs: the paste put its styling on the cell itself.
     if cell.getType() not in (TEXT, EMPTY):
+        for name in _FONT_PROPS:
+            value = cell.getPropertyValue(name)
+            font = _cell_font_name(name, value, look)
+            if font != value:
+                cell.setPropertyValue(name, font)
         return
     runs = []
     for para, _state in iter_xtext_paragraphs(cell.getText(), DeletionState()):
         for portion in iter_elements(para.createEnumeration()):
             if portion.getPropertyValue("TextPortionType") == "TextField":
                 # All in one call: a field does not read back the attributes it holds, so
-                # setting one property at a time undoes the ones set before.
-                portion.setPropertyValues(_LOOK_PROPS, tuple(look[name] for name in _LOOK_PROPS))
+                # setting one property at a time undoes the ones set before. Before the
+                # cell's attributes, or a cell holding only a link takes the link color.
+                portion.setPropertyValues(_LINK_PROPS, tuple(look[name] for name in _LINK_PROPS))
             else:
-                runs.append((portion, tuple(portion.getPropertyValue(name) for name in _LOOK_PROPS)))
+                values = portion.getPropertyValues(_LOOK_PROPS)
+                runs.append((portion, tuple(_cell_font_name(n, v, look) for n, v in zip(_LOOK_PROPS, values))))
     # Setting the cell's attributes also makes Calc recalculate the row height.
     for name, value in look.items():
         cell.setPropertyValue(name, value)
@@ -188,7 +239,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
     # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
     check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
-    look = {name: cell.getPropertyValue(name) for name in _LOOK_PROPS}
+    look = _look_of(cell)
+    back_color = cell.getPropertyValue("CellBackColor")
+    table_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
 
     content = normalize_character_references(html)
     prepared = html_import.ensure_html_linebreaks(content)
@@ -207,7 +260,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         step = "insert HTML into hidden Writer"
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
         step = "apply cell look"
-        _apply_cell_look(temp_doc, look)
+        _apply_cell_look(temp_doc, look, table_look)
 
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text
@@ -241,7 +294,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 c_ctrl.insertTransferable(transferable)
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report where else a table went.
-                _restore_cell_look(cell, look)
+                _restore_cell_look(cell, look, back_color)
     except ToolExecutionError:
         raise
     except Exception as e:
