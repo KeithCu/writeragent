@@ -4557,6 +4557,31 @@ def test_writer_text_box_edit_drops_whitespace_paragraphs_uno(ctx, doc):
     assert doc.getGraphicObjects().hasByName("Pic")
 
 
+def _edit_blank_box_with_anchored_picture(ctx, doc, paragraph):
+    """Edit a one-paragraph box holding *paragraph* and a picture anchored to it."""
+    shape, text = _writer_caption_box(doc, paragraph)
+    _anchor_picture(doc, text, "Pic", AT_PARAGRAPH)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getGraphicObjects().hasByName("Pic")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_empty_paragraph_uno(ctx, doc):
+    """A box that holds only a logo keeps it when a caption is added."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_picture_on_blank_paragraph_uno(ctx, doc):
+    """The same, when the logo's paragraph holds only spaces."""
+    _edit_blank_box_with_anchored_picture(ctx, doc, "  ")
+
+
 def _append_table(doc, text):
     """Add a paragraph break and a one-cell table at the end of *text*; an empty paragraph follows the table."""
     cursor = text.createTextCursor()

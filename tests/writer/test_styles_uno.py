@@ -712,24 +712,73 @@ def test_style_import_reports_relative_width_logo_of_another_height_uno(ctx, doc
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_import_ignores_margin_resize_of_synced_logo_uno(ctx, doc):
-    """A height that follows a relative width changes with the margins, and the logo is the same."""
+    """A side that follows a relative one changes with the page, and the logo is the same."""
     with tempfile.TemporaryDirectory() as tmp:
 
-        def add_synced_logo(target) -> None:
-            logo = _add_header_logo(target, tmp, 500)
-            logo.setPropertyValue("RelativeWidth", 50)
-            logo.setPropertyValue("IsSyncHeightToWidth", True)
+        def add_synced_logos(target) -> None:
+            tall = _add_header_logo(target, tmp, 500)
+            tall.setName("Image2")
+            tall.setPropertyValue("RelativeHeight", 10)
+            tall.setPropertyValue("IsSyncWidthToHeight", True)
+            wide = _add_header_logo(target, tmp, 500)
+            wide.setPropertyValue("RelativeWidth", 50)
+            wide.setPropertyValue("IsSyncHeightToWidth", True)
 
         def fill_template(src) -> None:
-            add_synced_logo(src)
-            src.getStyleFamilies().getByName("PageStyles").getByName("Standard").setPropertyValue("LeftMargin", 4000)
+            add_synced_logos(src)
+            std = src.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+            std.setPropertyValue("LeftMargin", 4000)
+            std.setPropertyValue("Height", 20000)
 
         tpl_path = _save_template(ctx, tmp, fill_template)
-        add_synced_logo(doc)
+        add_synced_logos(doc)
 
         result = _import_page_styles(ctx, doc, tpl_path)
 
         assert "removed header/footer content" not in result["warning"], result
+
+
+def _add_header_frame(target, height: int, **props) -> None:
+    """Put a text frame named Address in the Standard header, then set *props* on it."""
+    header = _standard_header(target)
+    frame = target.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("Address")
+    frame.setPropertyValue("AnchorType", AS_CHARACTER)
+    frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 4000, height))
+    header.insertTextContent(header.getEnd(), frame, False)
+    for name, value in props.items():
+        frame.setPropertyValue(name, value)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_ignores_height_of_automatic_height_frame_uno(ctx, doc):
+    """A frame sized to its text is the same frame, though its height is not saved."""
+
+    def add_frame(target) -> None:
+        _add_header_frame(target, 600, RelativeWidth=50, FrameIsAutomaticHeight=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = _save_template(ctx, tmp, add_frame)
+        add_frame(doc)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert "removed header/footer content" not in result["warning"], result
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_import_reports_minimum_height_frame_of_another_height_uno(ctx, doc):
+    """A minimum height is saved with the frame, so frames that differ in it are different."""
+    min_size_type = uno.getConstantByName("com.sun.star.text.SizeType.MIN")
+    with tempfile.TemporaryDirectory() as tmp:
+        tpl_path = _save_template(ctx, tmp, lambda src: _add_header_frame(src, 1500, SizeType=min_size_type))
+        _add_header_frame(doc, 600, SizeType=min_size_type)
+
+        result = _import_page_styles(ctx, doc, tpl_path)
+
+        assert 'object "Address"' in result["warning"], result
 
 
 @native_test

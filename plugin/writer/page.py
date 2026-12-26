@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
+from com.sun.star.text.SizeType import MIN as MIN_SIZE, VARIABLE as VARIABLE_SIZE  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title, undo_titles
 from plugin.doc.visual_helpers import color_param
@@ -279,6 +280,10 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
+# MINFLY, 23 twips (sw/inc/swtypes.hxx:59), in 1/100 mm.
+_SMALLEST_FRAME_HEIGHT = 41
+
+
 class RegionShape(NamedTuple):
     """One shape anchored in a header or footer region."""
 
@@ -286,6 +291,7 @@ class RegionShape(NamedTuple):
     is_picture: bool
     # (RelativeWidth, RelativeHeight, width, height). Width and height are 0 for an axis that is
     # relative or follows the other one, because the page margins change its laid-out size.
+    # Height is also 0 for a frame with automatic height and no minimum, which is not saved.
     size: tuple[int, int, int, int]
 
 
@@ -303,6 +309,11 @@ def _region_shape(shape: Any) -> RegionShape:
     # Drawing shapes have no IsSync properties (aShapeMap_Impl, sw/source/core/unocore/unomap.cxx).
     width = 0 if rel_width or (rel_height and uno_read(lambda: shape.IsSyncWidthToHeight, False)) else size.Width
     height = 0 if rel_height or (rel_width and uno_read(lambda: shape.IsSyncHeightToWidth, False)) else size.Height
+    # LibreOffice saves a VARIABLE frame's height as 0 (xmloff/source/text/txtparae.cxx:3050),
+    # and the frame reloads as a MIN frame of the smallest height. Drawing shapes have no SizeType.
+    size_type = uno_read(lambda: shape.SizeType, None)
+    if size_type == VARIABLE_SIZE or (size_type == MIN_SIZE and size.Height <= _SMALLEST_FRAME_HEIGHT):
+        height = 0
     return RegionShape(shape_name(shape), is_graphic(shape), (rel_width, rel_height, width, height))
 
 

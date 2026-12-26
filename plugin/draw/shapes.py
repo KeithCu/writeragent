@@ -855,7 +855,8 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     """Replace the text of a Writer text box without deleting the pictures in it.
 
     ``setString`` on the whole box removes paragraph-anchored pictures, so the new text goes
-    into the first non-blank run, keeping that run's formatting, and every other run is cleared.
+    into the first non-blank run, or the last run of blanks when no run has visible text,
+    keeping that run's formatting, and every other run is cleared.
     """
     tb_text = tb_frame.getText()
     # A text box can also hold a table, which has no portions of its own.
@@ -867,14 +868,18 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
         for portion, kind in iter_portions(para.createEnumeration())
         if portion is not None and kind != "Frame"
     ]
-    target = next((p for p, kind in portions if kind == "Text" and p.getString().strip()), None)
+    texts = [p for p, kind in portions if kind == "Text" and p.getString()]
+    target = next((p for p in texts if p.getString().strip()), texts[-1] if texts else None)
     # A box with a table keeps its last paragraph: LibreOffice loses a table that ends a text box
-    # when it saves to ODT. A box with no text run keeps it too, to take the new text.
+    # when it saves to ODT. A box with no characters in any run keeps it too, to take the new text.
     droppable = paras if target is not None and len(paras) == len(elements) else paras[:-1]
     text_paras = [para for para in droppable if para.getString()]
     # Clear the other runs first, last to first, while the target still holds only old text.
-    for portion, _kind in reversed(portions):
-        if portion is not target:
+    # An empty text run is left alone: in a box with one empty paragraph, setString("") on it
+    # selects the whole paragraph, which deletes the pictures anchored to it
+    # (IsSelectFrameAnchoredAtPara, sw/source/core/undo/undobj.cxx).
+    for portion, kind in reversed(portions):
+        if portion is not target and (kind != "Text" or portion.getString()):
             portion.setString("")
     # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
     # before the insert so blank lines inside the new text stay.
