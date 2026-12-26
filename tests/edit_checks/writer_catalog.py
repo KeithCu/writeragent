@@ -22,8 +22,8 @@ ACTIONS: list[Action[WriterSnap, Allowed]] = [*FIRST_ACTIONS, *TEXT_ACTIONS, *TA
 LEFT_OUT: dict[str, str] = {**TEXT_LEFT_OUT, **TABLE_LEFT_OUT, **STYLE_LEFT_OUT}
 
 # About half of the first-job actions skip the save check in CI; one action per kind of
-# saved content keeps it. Themed first-job actions keep save so their KNOWN_FAILURES
-# save lines cannot become unexpected passes. Remaining-job names below also skip save.
+# saved content keeps it. Themed first-job actions keep the save check. Remaining-job
+# names below also skip save.
 # RUNNER_ONLY is built from the text, table, and style lists only, so first-job names
 # in CI_SAVE_SKIP stay in CI.
 CI_SAVE_SKIP: frozenset[str] = frozenset(

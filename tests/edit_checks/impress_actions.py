@@ -480,9 +480,7 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
     ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
-    ("shape_text_color", "save"): "WA-THEME-COLORS",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
 }
@@ -527,7 +525,6 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
     ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
     ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
     ("shape_text", "undo"): "shape_upsert edit text records no undo step",
     ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
