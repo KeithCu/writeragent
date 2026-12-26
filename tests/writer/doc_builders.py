@@ -348,6 +348,7 @@ RESET_PARA_PROPS: tuple[str, ...] = (
     "CharWeight",
     "CharHeight",
     "CharColor",
+    "CharColorTheme",
     "HyperLinkURL",
     "BreakType",
     "PageDescName",
@@ -429,6 +430,10 @@ def wipe_writer_doc(doc: Any) -> None:
     # and RES_PAGEDESC during setPropertyToDefault, so clear them explicitly.
     cur.setPropertyValue("BreakType", uno.Enum("com.sun.star.style.BreakType", "NONE"))
     cur.setPropertyValue("PageDescName", "")
+
+    heading1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    for prop in ("CharColor", "CharColorTheme"):
+        heading1.setPropertyToDefault(prop)
 
 
 def insert_named_table(

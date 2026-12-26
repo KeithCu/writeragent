@@ -2879,3 +2879,40 @@ def test_shape_upsert_schema_keys_covered_by_edit_undo() -> None:
     accounted = covered_table | covered_geom | covered_explicit | non_mutating_on_edit
     missing = schema_keys - accounted
     assert not missing, f"shape_upsert schema keys missing from Draw edit undo coverage: {sorted(missing)}"
+
+
+def test_resync_writer_connectors_for_only_syncs_attached_connectors():
+    from plugin.draw.shapes import _resync_writer_connectors_for
+    from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+
+    moved, other, third = MagicMock(), MagicMock(), MagicMock()
+    moved.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    other.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    third.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+
+    attached_conn = MagicMock()
+    attached_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    attached_conn.getPropertyValue.side_effect = lambda p: moved if p == "StartShape" else other
+
+    unrelated_conn = MagicMock()
+    unrelated_conn.getShapeType.return_value = "com.sun.star.drawing.ConnectorShape"
+    unrelated_conn.getPropertyValue.side_effect = lambda p: other if p == "StartShape" else third
+
+    items = [moved, other, third, attached_conn, unrelated_conn]
+    page = MagicMock()
+    page.getCount.return_value = len(items)
+    page.getByIndex.side_effect = lambda i: items[i]
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == TEXT_DOCUMENT_SERVICE
+    doc.hasControllersLocked.return_value = False
+
+    with (
+        patch("plugin.draw.shapes.uno_same", side_effect=lambda a, b: a is b),
+        patch("plugin.draw.shapes._flush_writer_layout") as mock_flush,
+        patch("plugin.draw.shapes._sync_writer_connector") as mock_sync,
+    ):
+        _resync_writer_connectors_for(doc, page, [moved])
+
+    mock_flush.assert_called_once_with(doc)
+    mock_sync.assert_called_once_with(doc, attached_conn, flush=False)

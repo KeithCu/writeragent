@@ -8,8 +8,10 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from tests.writer.doc_builders import reloaded_as
 from com.sun.star.awt import FontWeight
 
 
@@ -197,3 +199,185 @@ def test_conditional_formatting_refused_on_protected_sheet_uno(ctx, doc):
         assert len(rules) == 1, rules
     finally:
         sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_undo_cases_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    def _cell_rules(row: int) -> list[tuple[int, str, str]]:
+        cf = sheet.getCellByPosition(0, row).getPropertyValue("ConditionalFormat")
+        return [
+            (
+                int(cf.getByIndex(i).getConditionOperator()),
+                str(cf.getByIndex(i).getFormula1()),
+                str(cf.getByIndex(i).getStyleName()),
+            )
+            for i in range(cf.getCount())
+        ]
+
+    def _all_rules() -> dict[int, list[tuple[int, str, str]]]:
+        return {row: _cell_rules(row) for row in range(6)}
+
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "LESS", "formula1": "5", "style": "Bad"},
+    ).get("status") == "ok"
+
+    baseline = _all_rules()
+    assert all(len(rules) == 2 for rules in baseline.values()), baseline
+
+    # 1. Remove by rule_index and undo: both rules return on every cell.
+    res_rem_one = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
+    assert res_rem_one.get("status") == "ok", res_rem_one
+    assert all(len(_cell_rules(r)) == 1 for r in range(6))
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # 2. Clear all rules, undo, and redo: undo restores both rules and redo clears sheet.ConditionalFormats too.
+    res_clear = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A6"]})
+    assert res_clear.get("status") == "ok", res_clear
+    assert all(len(_cell_rules(r)) == 0 for r in range(6))
+    assert len(sheet.ConditionalFormats.getConditionalFormats()) == 0
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+    doc.getUndoManager().redo()
+    assert all(len(_cell_rules(r)) == 0 for r in range(6))
+    assert len(sheet.ConditionalFormats.getConditionalFormats()) == 0
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # Clearing a plain range with no rules leaves the undo stack untouched.
+    before_plain = undo_titles(doc)
+    res_plain = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["D1:D5"]})
+    assert res_plain.get("status") == "ok", res_plain
+    assert undo_titles(doc) == before_plain
+
+    # 3. Add a rule on a sub-range A3:A4 and undo: A3:A4 keeps its original two rules.
+    res_sub = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A3:A4"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+    )
+    assert res_sub.get("status") == "ok", res_sub
+    assert len(_cell_rules(2)) == 3 and len(_cell_rules(3)) == 3
+    doc.getUndoManager().undo()
+    assert _all_rules() == baseline
+
+    # Listing and adding on A1:A6 still see both rules even when Undo left split IDs.
+    res_list = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A6"]})
+    assert len(res_list.get("rules", [])) == 2, res_list
+    res_third = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "EQUAL", "formula1": "9", "style": "Warning"},
+    )
+    assert res_third.get("status") == "ok" and res_third.get("rule_count") == 3, res_third
+
+
+def _touching_sheet_formats(sheet, range_name: str) -> list:
+    addr = sheet.getCellRangeByName(range_name).getRangeAddress()
+    return [
+        fmt
+        for fmt in sheet.ConditionalFormats.getConditionalFormats()
+        if fmt.getPropertyValue("Range").queryIntersection(addr).getCount()
+    ]
+
+
+def _create_sheet_format(doc, sheet, range_name: str, entry_type: int):
+    """Add a format to ``sheet.ConditionalFormats``; reload the document before expecting the cells to use it.
+
+    ``ScCondFormatsObj::createByRange`` (``sc/source/ui/unoobj/condformatuno.cxx``)
+    only adds to the sheet's list on LibreOffice 26.2, so no cell carries the format
+    there. The ODS import calls ``AddCondFormatData`` for every listed format
+    (``sc/source/filter/xml/xmlcondformat.cxx``), which puts it on the cells.
+    """
+    ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    ranges.addRangeAddress(sheet.getCellRangeByName(range_name).getRangeAddress(), False)
+    cf_id = sheet.ConditionalFormats.createByRange(ranges)
+    fmt = next(cf for cf in sheet.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_id))
+    fmt.createEntry(entry_type, 0)
+    return fmt
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_clear_removes_color_scale_and_data_bar_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR, 3 = ICONSET.
+    cases = (("G1:G4", 1), ("H1:H4", 2), ("I1:I4", 3))
+    for range_name, entry_type in cases:
+        _create_sheet_format(doc, sheet, range_name, entry_type)
+
+    with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
+        loaded_sheet = loaded.getSheets().getByIndex(0)
+        for range_name, entry_type in cases:
+            before_touching = _touching_sheet_formats(loaded_sheet, range_name)
+            assert len(before_touching) == 1 and int(before_touching[0].getByIndex(0).getType()) == entry_type
+
+            res = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": [range_name]})
+            assert res.get("status") == "ok", res
+            assert _touching_sheet_formats(loaded_sheet, range_name) == []
+
+            loaded.getUndoManager().undo()
+            restored = _touching_sheet_formats(loaded_sheet, range_name)
+            assert len(restored) == 1 and int(restored[0].getByIndex(0).getType()) == entry_type
+
+    # Clearing A1:A2 out of a rule on A1:A6 can leave a sheet-level entry that still
+    # covers A2, so clearing those rule-free cells again must add no undo step.
+    res_add = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    )
+    assert res_add.get("status") == "ok", res_add
+    res = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A2"]})
+    assert res.get("status") == "ok", res
+    before_titles = list(undo_titles(doc))
+    res = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A2"]})
+    assert res.get("status") == "ok", res
+    assert list(undo_titles(doc)) == before_titles
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    # Rule R on A1:A6 via tool, then rule S on overlapping A4:A6 via XConditionalFormats.
+    res_add = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    )
+    assert res_add.get("status") == "ok", res_add
+
+    fmt_s = _create_sheet_format(doc, sheet, "A4:A6", 0)  # ConditionEntryType.CONDITION
+    entry_s = fmt_s.getByIndex(0)
+    entry_s.setPropertyValue("Operator", 1)  # ConditionFormatOperator.LESS
+    entry_s.setPropertyValue("Formula1", "5")
+    entry_s.setPropertyValue("StyleName", "Bad")
+
+    with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
+        loaded_sheet = loaded.getSheets().getByIndex(0)
+        assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
+
+        res_list = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": ["A1:A6"]})
+        assert res_list.get("status") == "ok" and res_list.get("rules") == [], res_list
+
+        res_rem = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
+        assert res_rem.get("status") == "error" and res_rem.get("code") == "INVALID_PARAM", res_rem
+        assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2

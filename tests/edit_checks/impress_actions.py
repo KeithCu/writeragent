@@ -462,12 +462,8 @@ ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_hide_footer", "save"): (
-        "LibreOffice .pptx export omits the footer placeholder when hidden "
-        "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
-    ),
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
+    ("shape_text_color", "landed"): "WA-THEME-COLORS",
+    ("shape_text_color", "save"): "WA-THEME-COLORS",
 }
 
 
@@ -497,8 +493,7 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
-    ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
+    ("shape_text_color", "landed"): "WA-THEME-COLORS",
 }
 
 # Precondition tool calls for Impress actions whose target needs a second master or prior design.

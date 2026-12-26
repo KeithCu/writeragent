@@ -114,7 +114,7 @@ EXCLUDED_GROUPS: tuple[ExcludedGroup, ...] = (
         name="interop_and_theme_internals",
         reason="Internal OOXML interop grab bags, complex-color theme slots, and user-defined XML attributes",
         properties=frozenset({"UserDefinedAttributes", "ParaUserDefinedAttributes"}),
-        suffixes=("InteropGrabBag", "ComplexColor", "ColorTheme", "ColorLumMod", "ColorLumOff", "ColorTintOrShade"),
+        suffixes=("InteropGrabBag", "ComplexColor", "ColorLumMod", "ColorLumOff", "ColorTintOrShade"),
     ),
     ExcludedGroup(
         name="printer_and_display_hints",
