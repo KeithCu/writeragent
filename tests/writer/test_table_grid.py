@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for Writer table grid, column-band, and cell-name helpers."""
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -12,9 +12,14 @@ from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
     TableFormulaRefresh,
     _column_band_cells,
+    _range_excludes_inserted_band,
+    band_cell_names,
+    band_insert_formula_notes,
     has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
+    _table_geom,
+    rewrite_formula_for_band_delete,
     wide_box,
     writer_named_cells,
 )
@@ -203,3 +208,208 @@ def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
         pass
     assert idle_fields.createEnumeration.call_count == 0
     idle_fields.refresh.assert_not_called()
+
+
+def _rewrite(table, formula, host, edited, axis, idx):
+    band = set(band_cell_names(table, axis, idx))
+    return rewrite_formula_for_band_delete(formula, host, edited, axis, band, _table_geom(table))
+
+
+@pytest.mark.parametrize(
+    "formula,host,edited,axis,idx,expected,broken",
+    [
+        ("sum <B2:B4>", "Items", "Items", "row", 1, "sum <B3:B4>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 2, "sum <B2:B4>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 3, "sum <B2:B3>", False),
+        ("sum <Items.B2:B4>", "Other", "Items", "row", 1, "sum <Items.B3:B4>", False),
+        ("sum <B4:B2>", "Items", "Items", "row", 1, "sum <B4:B3>", False),
+        ("sum <B2:D2>", "Items", "Items", "column", 1, "sum <C2:D2>", False),
+        ("sum <B2:D2>", "Items", "Items", "column", 3, "sum <B2:C2>", False),
+        ("sum <B2:D3>", "Items", "Items", "row", 1, "sum <B3:D3>", False),
+        ("sum (<B2:B4>)", "Items", "Items", "row", 1, "sum (<B3:B4>)", False),
+        ("SUM(<B2:B4>)-(<B6>+<B7>)", "Items", "Items", "row", 1, "SUM(<B3:B4>)-(<B6>+<B7>)", False),
+        ("<B2>*2", "Items", "Items", "row", 1, "<B2>*2", True),
+        ("sum <B2:B2>", "Items", "Items", "row", 1, "sum <B2:B2>", True),
+        ("sum <C2:C4>", "Items", "Items", "row", 1, "sum <C3:C4>", False),
+        ("sum <Other.B2:B4>", "Items", "Items", "row", 1, "sum <Other.B2:B4>", False),
+        ("sum <?:B4>", "Items", "Items", "row", 1, "sum <?:B4>", False),
+    ],
+)
+def test_rewrite_formula_for_band_delete(formula, host, edited, axis, idx, expected, broken) -> None:
+    """A lost range end shrinks to the nearest remaining cell inside the range edges; a lone deleted cell stays broken."""
+    rows, cols = (7, 4) if "B6" in formula or "D3" in formula else (5, 4)
+    table = FakeTable(rows, cols, name=edited)
+    new_formula, is_broken = _rewrite(table, formula, host, edited, axis, idx)
+    assert (new_formula, is_broken) == (expected, broken)
+
+
+def test_rewrite_formula_uses_band_cell_names_under_a_merged_header() -> None:
+    """A merged header makes body cells use later letters than the first-row column index."""
+    table = FakeTable(
+        2,
+        6,
+        cell_names=["A1", "B1", "C1", "D1", "E1", "A2", "B2", "C2", "D2", "E2", "F2"],
+        seps_by_row={0: [3333, 5000, 6667, 8333], 1: [1667, 3333, 5000, 6667, 8333]},
+    )
+    new_formula, broken = _rewrite(table, "sum <C2:E2>", "T", "T", "column", 1)
+    assert (new_formula, broken) == ("sum <D2:E2>", False)
+    lone, lone_broken = _rewrite(table, "<C2>*2", "T", "T", "column", 1)
+    assert (lone, lone_broken) == ("<C2>*2", True)
+
+
+def test_rewrite_formula_row_delete_uses_horizontal_neighbour() -> None:
+    """A merged neighbour row names the surviving cell by position, not by the deleted cell's letter."""
+    table = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3", "B3", "C3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={
+            0: [2500, 5000, 7500],
+            1: [2500, 5000, 7500],
+            2: [5000, 7500],
+            3: [2500, 5000, 7500],
+            4: [2500, 5000, 7500],
+        },
+    )
+    price, price_broken = _rewrite(table, "sum <C2:C4>", "T", "T", "row", 3)
+    assert (price, price_broken) == ("sum <C2:B3>", False)
+    amount, amount_broken = _rewrite(table, "sum <D2:D4>", "T", "T", "row", 3)
+    assert (amount, amount_broken) == ("sum <D2:C3>", False)
+
+
+def test_rewrite_skips_full_width_merge_and_keeps_block_merge() -> None:
+    """A full-width subheading is skipped; a merge that stays inside a block range is kept."""
+    heading = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={0: [2500, 5000, 7500], 1: [2500, 5000, 7500], 2: [], 3: [2500, 5000, 7500], 4: [2500, 5000, 7500]},
+    )
+    last, last_broken = _rewrite(heading, "sum <D2:D4>", "T", "T", "row", 3)
+    assert (last, last_broken) == ("sum <D2:D2>", False)
+    first, first_broken = _rewrite(heading, "sum <D2:D4>", "T", "T", "row", 1)
+    assert (first, first_broken) == ("sum <D4:D4>", False)
+
+    block = FakeTable(
+        5,
+        5,
+        cell_names=[
+            "A1", "B1", "C1", "D1", "E1",
+            "A2", "B2", "C2", "D2", "E2",
+            "A3", "B3", "E3",
+            "A4", "B4", "C4", "D4", "E4",
+            "A5", "B5", "C5", "D5", "E5",
+        ],
+        seps_by_row={
+            0: [2000, 4000, 6000, 8000],
+            1: [2000, 4000, 6000, 8000],
+            2: [2000, 8000],
+            3: [2000, 4000, 6000, 8000],
+            4: [2000, 4000, 6000, 8000],
+        },
+    )
+    kept, kept_broken = _rewrite(block, "sum <B2:D4>", "T", "T", "row", 3)
+    assert (kept, kept_broken) == ("sum <B2:B3>", False)
+
+
+def test_rewrite_warns_when_neighbour_reaches_outside_the_range() -> None:
+    """A merged neighbour that LibreOffice would count, or a column neighbour outside the range, stays broken."""
+    price = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3", "B3", "C3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={0: [2500, 5000, 7500], 1: [2500, 5000, 7500], 2: [2500, 5000], 3: [2500, 5000, 7500], 4: [2500, 5000, 7500]},
+    )
+    formula, broken = _rewrite(price, "sum <C2:C4>", "T", "T", "row", 3)
+    assert (formula, broken) == ("sum <C2:C4>", True)
+
+    cols = FakeTable(
+        4,
+        5,
+        cell_names=[
+            "A1", "B1", "C1", "D1", "E1",
+            "A2", "B2", "C2", "D2", "E2",
+            "A3", "B3", "C3", "D3", "E3",
+            "A4", "B4", "C4",
+        ],
+        seps_by_row={0: [2000, 4000, 6000, 8000], 1: [2000, 4000, 6000, 8000], 2: [2000, 4000, 6000, 8000], 3: [6000, 8000]},
+    )
+    col_formula, col_broken = _rewrite(cols, "sum <B2:B4>", "T", "T", "column", 3)
+    assert (col_formula, col_broken) == ("sum <B2:B4>", True)
+
+
+def test_rewrite_walks_past_vertical_merge_cover_in_deleted_row() -> None:
+    """Deleting the start of an empty vertical merge still finds the next remaining cell."""
+    table = FakeTable(
+        6,
+        2,
+        cell_names=["A1", "B1", "A2", "B2", "A3", "A4", "B4", "A5", "B5", "A6", "B6"],
+        seps_by_row={0: [5000], 1: [5000], 2: [5000], 3: [5000], 4: [5000], 5: [5000]},
+    )
+    formula, broken = _rewrite(table, "sum <B2:B5>", "T", "T", "row", 1)
+    assert (formula, broken) == ("sum <B4:B5>", False)
+
+
+@pytest.mark.parametrize(
+    "formula,axis,inserted,expected",
+    [
+        ("sum <B2:B6>", "row", 2, False),
+        ("sum <B6:B2>", "row", 2, False),
+        ("sum <B2:E2>", "column", 2, False),
+        ("sum <B2:B5>", "row", 5, True),
+        ("sum <B5:B2>", "row", 5, True),
+        ("sum <B2:D2>", "column", 4, True),
+        ("sum <B3:D3>", "row", 3, False),
+        ("sum <B2:B5>", "column", 2, False),
+    ],
+)
+def test_range_excludes_inserted_band_uses_axis_end(formula, axis, inserted, expected) -> None:
+    """A note fires only when the range's last cell along the axis sits immediately before the new band."""
+    table = FakeTable(7, 6, name="T")
+    band = set(band_cell_names(table, axis, inserted))
+    assert _range_excludes_inserted_band(formula, "T", "T", axis, band, _table_geom(table)) is expected
+
+
+def test_range_excludes_inserted_band_ragged_column_total() -> None:
+    """A column total whose row edges sit a few units apart still counts as the same column."""
+    table = FakeTable(6, 4, name="T", seps_by_row={4: [2503, 5003, 7503]})
+    geom = _table_geom(table)
+    band = set(band_cell_names(table, "column", 2))
+    assert _range_excludes_inserted_band("sum <B2:B5>", "T", "T", "column", band, geom) is False
+    after_c = set(band_cell_names(table, "column", 3))
+    assert _range_excludes_inserted_band("sum <B2:C5>", "T", "T", "column", after_c, geom) is True
+
+
+def test_band_insert_formula_notes_skips_running_total() -> None:
+    """A running total already ends on its own row, so appending a row does not note it."""
+    running = FakeTable(6, 3, name="T")
+    with patch(
+        "plugin.writer.table_grid._iter_formulas_referring_to",
+        return_value=[("T", "C5", None, "sum <B2:B5>", False, None)],
+    ):
+        assert band_insert_formula_notes(None, running, "T", "row", 5) == []
+    below = FakeTable(6, 2, name="T")
+    with patch(
+        "plugin.writer.table_grid._iter_formulas_referring_to",
+        return_value=[("T", "B6", None, "sum <B2:B5>", False, None)],
+    ):
+        notes = band_insert_formula_notes(None, below, "T", "row", 5)
+    assert notes and "B6" in notes[0] and "B2:B5" in notes[0]

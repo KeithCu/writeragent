@@ -17,6 +17,7 @@ import uno
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 from plugin.framework.uno_context import enum_has_more
+from plugin.writer.range_copy import writer_cell_name
 from tests.edit_checks.writer_actions import WriterSnap
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
@@ -84,6 +85,8 @@ ALLOWED_PLACES: dict[str, frozenset[str]] = {
     "watermark": frozenset({"header", "first_page_header"}),
 }
 KINDS: tuple[str, ...] = tuple(ALLOWED_PLACES)
+# Kinds that append their own top-level blocks to the body, in recipe order.
+_BODY_BLOCK_KINDS = frozenset({"paragraph", "formatted_paragraph", "heading", "bullet_list", "numbered_list", "table", "page_break"})
 
 # 100 distinct 5-8 letter words with no word a substring of any other, so Writer search
 # actions (which match [A-Za-z]{4,} with substring uniqueness) can target every part.
@@ -119,14 +122,6 @@ def _alpha_code(num: int) -> str:
         chars.append(chr(ord("a") + (n % 26)))
         n //= 26
     return "".join(reversed(chars))
-
-
-def _col_letter(col_idx: int) -> str:
-    return chr(ord("A") + col_idx)
-
-
-def _cell_name(row_idx: int, col_idx: int) -> str:
-    return f"{_col_letter(col_idx)}{row_idx + 1}"
 
 
 @dataclass(frozen=True)
@@ -365,7 +360,7 @@ def _recipe_specs(recipe: Recipe) -> list[_PartSpec]:
                     for c in range(cols):
                         if merged and r == 0 and c > 0:
                             continue
-                        cells[_cell_name(r, c)] = make_text(idx)
+                        cells[writer_cell_name(c, r)] = make_text(idx)
             specs.append(_PartSpec(idx, part, cells=cells, name=name))
         elif kind == "picture":
             name = str(opts["name"]) if "name" in opts else f"RecipePic_{idx}"
@@ -1293,7 +1288,7 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
     parts_snap = snap["parts"]
 
     # Special guard for single-empty-paragraph recipe.
-    if len(specs) == 1 and specs[0].part.kind == "paragraph" and specs[0].part.options.get("empty"):
+    if len(specs) == 1 and specs[0].part.kind == "paragraph" and specs[0].part.options.get("empty") and specs[0].part.place == "body":
         body = snap["body"]
         if len(body) != 1 or "cells" in body[0] or body[0]["text"] != "":
             errs.append(f"part 1 (empty paragraph): expected exactly one empty body paragraph, got {len(body)} block(s)")
@@ -1315,9 +1310,6 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
     if real_section_count != expected_sections:
         errs.append(f"sections: expected {expected_sections}, got {real_section_count}")
 
-    # Track top-level body block positions to verify document order and adjacency.
-    body_block_positions: list[tuple[int, int]] = []
-
     for spec in specs:
         part = spec.part
         kind = part.kind
@@ -1336,10 +1328,6 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     lambda el, t=spec.text: "cells" not in el and _contains_token(el["text"], t),
                 )
                 _report_count(errs, label, place, counts)
-                if place == "body":
-                    pos = [i for i, b in enumerate(snap["body"]) if "cells" not in b and _contains_token(b["text"], spec.text)]
-                    if len(pos) == 1:
-                        body_block_positions.append((spec.index, pos[0]))
 
         elif kind == "formatted_paragraph":
             counts = _count_in_places(
@@ -1428,17 +1416,12 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     errs.append(f"{label}: expected {exp_rows}x{exp_cols}, got {tbl['rows']}x{tbl['cols']}")
                 if opts.get("repeat_heading") and not (tbl.get("RepeatHeadline") and tbl.get("HeaderRowCount", 0) >= 1):
                     errs.append(f"{label}: expected RepeatHeadline=True and HeaderRowCount>=1")
-                all_ct = _table_all_texts(tbl)
+                cell_texts = {cell[0]: _table_all_texts({"cells": [cell]}) for cell in tbl["cells"]}
                 for cname, ctext in spec.cells.items():
-                    if not any(_contains_token(ct, ctext) for ct in all_ct):
+                    # A merge renames the cells after it, so a merged table is searched as a whole.
+                    texts = _table_all_texts(tbl) if opts.get("merged") else cell_texts.get(cname, [])
+                    if not any(_contains_token(ct, ctext) for ct in texts):
                         errs.append(f"{label}: missing cell {cname} text {ctext!r}")
-                if kind == "table" and place == "body":
-                    pos = [
-                        i for i, b in enumerate(snap["body"])
-                        if "cells" in b and any(_contains_token(ct, anchor_text) for ct in _table_all_texts(b))
-                    ]
-                    if len(pos) == 1:
-                        body_block_positions.append((spec.index, pos[0]))
 
         elif kind == "picture":
             want_missing = bool(opts.get("linked", False))
@@ -1633,6 +1616,17 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     errs.append(f"{label}: watermark shape is not behind text (Opaque={matched_shapes[0].get('Opaque')!r})")
 
     # Verify body block order matches recipe document order.
+    body_block_positions: list[tuple[int, int]] = []
+    for spec in specs:
+        if spec.part.place != "body" or spec.part.kind not in _BODY_BLOCK_KINDS:
+            continue
+        for text in spec.items or tuple(spec.cells.values())[:1] or (spec.text,):
+            pos = [
+                i for i, b in enumerate(snap["body"])
+                if text and any(_contains_token(t, text) for t in (_table_all_texts(b) if "cells" in b else [b["text"]]))
+            ]
+            if len(pos) == 1:
+                body_block_positions.append((spec.index, pos[0]))
     for (idx_a, pos_a), (idx_b, pos_b) in zip(body_block_positions, body_block_positions[1:]):
         if pos_a >= pos_b:
             errs.append(f"body order: part {idx_a} (at {pos_a}) should precede part {idx_b} (at {pos_b})")

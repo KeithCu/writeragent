@@ -345,8 +345,7 @@ def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
     """Add a problem when ``python-docx`` or ``openpyxl`` cannot open the saved file.
 
     LibreOffice's own Python often has neither library; the check then runs in the
-    interpreter named by ``LIBRARY_PYTHON_ENV``. Problem texts leave out the file's
-    temporary path so that one saved before and after an edit compares equal.
+    interpreter named by ``LIBRARY_PYTHON_ENV``.
     """
     if ext == ".docx":
         library, name = _docx, "python-docx"
@@ -379,8 +378,10 @@ def _check_with_library(file_path: Path, ext: str, problems: list[str]) -> None:
                 warnings.simplefilter("ignore")
                 library.load_workbook(file_path).close()
     except Exception as exc:
-        detail = str(exc).replace(str(file_path), "<saved file>")
-        problems.append(f"{name} failed to open the saved {ext}: {type(exc).__name__}: {detail}")
+        # python-docx puts the path in some errors (docx/api.py Document);
+        # the same package saved under two names must still compare equal.
+        detail = str(exc).replace(str(file_path), "the file")
+        problems.append(f"{name} failed to open the file: {type(exc).__name__}: {detail}")
 
 
 def check_saved_file(path: str | os.PathLike[str]) -> list[str]:

@@ -6,24 +6,7 @@
 from types import SimpleNamespace
 
 from plugin.tests.testing_utils import FakeUndoManager, FakeUnoEnum
-from plugin.writer.range_copy import writer_cell_position
-
-
-def _col_letters(col_idx: int) -> str:
-    """0-based column index -> spreadsheet letters (0->A, 25->Z, 26->AA)."""
-    s = ""
-    n = col_idx
-    while True:
-        s = chr(ord("A") + n % 26) + s
-        n = n // 26 - 1
-        if n < 0:
-            break
-    return s
-
-
-def _cell_name(col_idx: int, row_idx: int) -> str:
-    """0-based (col, row) -> A1-style name (col 0/row 0 -> 'A1')."""
-    return "%s%d" % (_col_letters(col_idx), row_idx + 1)
+from plugin.writer.range_copy import writer_cell_name, writer_cell_position
 
 
 class FakeBand:
@@ -102,7 +85,7 @@ class FakeTable:
         if self._explicit_names is not None:
             return list(self._explicit_names)
         return [
-            "%s%d" % (chr(ord("A") + c), r + 1)
+            writer_cell_name(c, r)
             for r in range(self._rows.n) for c in range(self._cols.n)
         ]
 
@@ -124,7 +107,7 @@ class FakeTable:
         )
 
     def getCellByPosition(self, col, row):
-        return self.getCellByName(_cell_name(col, row))
+        return self.getCellByName(writer_cell_name(col, row))
 
 
 class FakeBodyText:
