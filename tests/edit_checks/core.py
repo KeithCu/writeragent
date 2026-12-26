@@ -76,6 +76,10 @@ class Action(Generic[SnapT, AllowT]):
     make: Callable[[SnapT, random.Random], Call[SnapT, AllowT] | None]
 
 
+def _can_always_undo(doc: Any) -> bool:
+    return True
+
+
 def _never_clears_undo(_result: dict[str, Any]) -> bool:
     return False
 
@@ -92,6 +96,8 @@ class App(Generic[SnapT, AllowT]):
     undo_cleared: Callable[[dict[str, Any]], bool] = _never_clears_undo
     undo_allowed: AllowT | None = None
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
+    # False for a document on which LibreOffice's own Undo is broken; the final rollback is then not checked.
+    can_undo: Callable[[Any], bool] = _can_always_undo
 
 
 @dataclass(frozen=True)
@@ -228,6 +234,7 @@ def check_edits(
     initial_saved: dict[str, SnapT] | None = None,
     check_save: bool = True,
     skipped: list[str] | None = None,
+    end_snapshot: list[SnapT] | None = None,
 ) -> list[Failure]:
     """Run *actions* in order on *doc* and return every :class:`Failure` without raising.
 
@@ -238,6 +245,12 @@ def check_edits(
     action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
     when a harness opts out of export/reload checks (for example non-save planted faults, or
     actions a suite chooses not to save-check).
+
+    A call expected to be refused takes no saved base: the document must not change, so there is
+    nothing to compare a saved copy with. If it succeeds anyway before a base was taken, the chain
+    has no save comparison. When ``end_snapshot`` is passed, the snapshot of *doc* as it is left is
+    appended after the final Undo. With no successful edit it is the last known snapshot, which can
+    be ``initial_snapshot``.
     """
     uses: Counter[str] = Counter()
     failures: list[Failure] = []
@@ -258,6 +271,8 @@ def check_edits(
     untracked_change = False
     last_edit_action = ""
     skip_formats: set[str] = set()
+    # Asked of the unedited document: an edit can delete what breaks Undo while Undo stays broken.
+    can_undo = app.can_undo(doc)
 
     for action in actions:
         rng = edit_rng(seed, action.name, uses[action.name])
@@ -275,7 +290,8 @@ def check_edits(
                 skipped.append(action.name)
             continue
 
-        if check_save and saved_base is None:
+        # A base taken after a successful edit would not match history[0].
+        if check_save and saved_base is None and not call.expect_refused and len(history) == 1:
             saved_base = app.save_snapshots(ctx, doc)
             # Saving (e.g. a Writer doc with header watermark/pictures) can push LibreOffice's
             # own undo step ("Sort shapes"); refresh titles_before so it is not blamed on the edit.
@@ -414,8 +430,8 @@ def check_edits(
 
     if len(history) > 1:
         save_added_steps = 0
-        if check_save:
-            assert saved_base is not None
+        # No base means a call that should have been refused succeeded first, which "landed" reports.
+        if check_save and saved_base is not None:
             titles_before_save = undo_titles(um)
             final_saved = app.save_snapshots(ctx, doc)
             titles_after_save = undo_titles(um)
@@ -431,7 +447,10 @@ def check_edits(
             if save_problems:
                 failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
-        if not undo_broken and not untracked_change and undo_actions:
+        if not can_undo:
+            if end_snapshot is not None:
+                end_snapshot.append(current)
+        elif not undo_broken and not untracked_change and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
             for step_idx in range(total_steps):
@@ -444,9 +463,13 @@ def check_edits(
                 failures.append(Failure("undo", last_edit_action, undo_err, chain=True))
             else:
                 undone = app.snapshot(doc)
+                if end_snapshot is not None:
+                    end_snapshot.append(undone)
                 undo_diffs = app.differences(undo_base, undone, app.undo_allowed)
                 if undo_diffs:
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20]), chain=True))
+    elif end_snapshot is not None:
+        end_snapshot.append(current)
 
     return failures
 

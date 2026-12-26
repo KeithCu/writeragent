@@ -1652,9 +1652,7 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_create_polygon shape_edit_text shape_edit_arrowheads shape_edit_flip shape_many_create "
             "shape_many_mixed shape_connect shape_diagram_horizontal_flow shape_diagram_vertical_flow "
             "shape_diagram_grid shape_diagram_custom shape_group shape_ungroup shape_delete_on_page "
-            "shape_delete_list shape_delete_pattern chart_create chart_delete image_insert_caret "
-            "image_insert_header image_delete frame_insert_page frame_insert_inline frame_insert_in_frame "
-            "embedded_insert_empty embedded_insert_data form_create_one"
+            "shape_delete_list shape_delete_pattern frame_insert_page frame_insert_in_frame form_create_one"
         ),
         ("undo", "the edit records no undo step"): (
             "shape_edit_place_size shape_edit_text shape_edit_fill shape_edit_gradient shape_edit_outline "

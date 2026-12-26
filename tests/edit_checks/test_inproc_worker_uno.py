@@ -24,10 +24,12 @@ from plugin.testing_runner import native_test
 from tests.edit_checks.chains import Chain
 from tests.edit_checks.core import Action
 from tests.edit_checks.recipes import BASIC_RECIPE
+from tests.edit_checks.squares import Square
 from tests.edit_checks.run import (
     SequenceRecord,
     run_chains,
     run_file_sequences,
+    run_map_squares,
     run_sequences,
     run_shrink,
     shrink_targets,
@@ -108,6 +110,14 @@ def test_impress_rebuild_after_a_selected_comment_keeps_libreoffice_alive_uno(ct
     # Only a lost or hung LibreOffice counts: before 26.8, undoing a slide delete renames
     # shapes, which the checks report (impress_known_failures_for_version).
     assert not [f for r in records for f in r.failures if f["check"] in ("worker", "timeout")], records
+
+
+@native_test(timeout=240)
+def test_a_new_picture_is_in_the_saved_copy_inside_libreoffice_uno(ctx: Any) -> None:
+    """Inside soffice no layout runs on its own, so ``writer_snapshot`` runs one before it reads the draw page."""
+    _linux_only()
+    [record], _rc = run_map_squares([Square.parse("body/picture/after/plain")], timeout=120, workers=1)
+    assert record.verdict == "passed", record
 
 
 @native_test(timeout=240)

@@ -28,6 +28,7 @@ from plugin.chatbot.rich_text import (
     span_matches_message,
     strip_legacy_ai_label,
 )
+from plugin.tests.testing_utils import FakeUnoEnum
 
 
 class MockTextCursor:
@@ -138,6 +139,16 @@ class MockText:
     def getEnd(self):
         end = len(self._content)
         return MockTextCursor(self, end, end)
+
+    def compareRegionStarts(self, first, second):
+        # XTextRangeCompare: 1 when *first* starts before *second*.
+        return (first._start < second._start) - (first._start > second._start)
+
+    def createEnumeration(self):
+        paragraph = MagicMock()
+        paragraph.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+        paragraph.getStart.return_value = self.getStart()
+        return FakeUnoEnum([paragraph])
 
     def getString(self):
         return self._content

@@ -100,9 +100,21 @@ def _prepare_for_action(suite: AppSuite[Any, Any], ctx: Any, doc: Any, action_na
     return suite.make_preparer(ctx, doc)
 
 
-def _needs_doc_rebuild(doc: Any, app: App[Any, Any], base_open: Any, failures: Sequence[Failure]) -> bool:
-    """True when *doc* no longer matches *base_open* or an undo/refusal check failed."""
-    return any(f.check in ("undo", "refused") for f in failures) or bool(app.differences(base_open, app.snapshot(doc), None))
+def _needs_doc_rebuild(
+    doc: Any,
+    app: App[Any, Any],
+    base_open: Any,
+    failures: Sequence[Failure],
+    end_snapshot: Sequence[Any] = (),
+) -> bool:
+    """True when *doc* no longer matches *base_open* or an undo/refusal check failed.
+
+    *end_snapshot* holds the snapshot of *doc* as it is now, when the caller already has it.
+    """
+    if any(f.check in ("undo", "refused") for f in failures):
+        return True
+    now = end_snapshot[0] if end_snapshot else app.snapshot(doc)
+    return bool(app.differences(base_open, now, None))
 
 
 def run_clean_action(
@@ -129,16 +141,21 @@ def run_clean_action(
         effective_saved = None
     else:
         effective_saved = initial_saved
+    end_snapshot: list[Any] = []
     failures = check_edits(
         ctx,
         doc,
         app,
         [action],
         seed=seed,
+        # Setup calls change *doc*, and a rebuild need not restore everything (Calc keeps column
+        # widths and row heights). Otherwise *doc* still matches *base_open*.
+        initial_snapshot=None if setup_calls or needs_rebuild else base_open,
         initial_saved=effective_saved,
         check_save=check_save,
+        end_snapshot=end_snapshot,
     )
-    return failures, bool(setup_calls) or _needs_doc_rebuild(doc, app, base_open, failures)
+    return failures, bool(setup_calls) or _needs_doc_rebuild(doc, app, base_open, failures, end_snapshot)
 
 
 def run_fault_step(

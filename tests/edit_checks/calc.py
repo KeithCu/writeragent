@@ -985,13 +985,29 @@ def _apply_structure(
         if (mapped := mapper(*parse_address(item["cell"]))) is not None
     ]
     body["merges"] = [label for item in body["merges"] if (label := _shift_addr_label(item, mapper))]
+
+    def moved_rule(rule: dict[str, Any]) -> dict[str, Any]:
+        # LibreOffice moves the references in a rule's formulas along with its range.
+        def moved(formula: str) -> str:
+            return _rewrite_formula(
+                formula, sheet, sheet, mapper, deleted_col=col_delete, deleted_row=row_delete
+            )
+
+        out_rule = dict(rule)
+        for key in ("formula1", "formula2"):
+            if key in out_rule:
+                out_rule[key] = moved(out_rule[key])
+        if "entries" in out_rule:
+            out_rule["entries"] = [{**entry, "formula": moved(entry["formula"])} for entry in out_rule["entries"]]
+        return out_rule
+
     new_cf = []
     for item in body["conditional"]:
         ranges = [
             label for raw in item["ranges"] if (label := _shift_range_label(raw, mapper, col_delete, row_delete))
         ]
         if ranges:
-            new_cf.append({**item, "ranges": ranges})
+            new_cf.append({**item, "ranges": ranges, "rules": [moved_rule(rule) for rule in item["rules"]]})
     body["conditional"] = new_cf
     if row_insert is not None:
         body["hidden_rows"] = [idx + 1 if idx >= row_insert else idx for idx in body["hidden_rows"]]
