@@ -493,6 +493,21 @@ def _format_exception_details(exc: BaseException, tb_text: str) -> str:
     return f"{head}\n{body}" if body else head
 
 
+def disable_review_mode() -> None:
+    """Keep review mode off regardless of user config, matching ``plugin.testing_runner``."""
+    # Worker-only weight: keep plugin.framework.config out of the parent CLI.
+    import plugin.framework.config as config_mod
+
+    orig_get_config = config_mod.get_config
+
+    def _get_config(key: str) -> Any:
+        if key == "doc.agent_edit_review_mode":
+            return "off"
+        return orig_get_config(key)
+
+    setattr(config_mod, "get_config", _get_config)
+
+
 def _collect_setup_calls(
     seq_names: Sequence[str],
     setup_before: Mapping[str, Sequence[tuple[str, dict[str, Any]]]],
@@ -511,7 +526,6 @@ def _collect_setup_calls(
 
 def _run_worker(plan_path: Path, out_path: Path) -> int:
     # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
-    import plugin.framework.config as config_mod
     from plugin.framework.queue_executor import install_from_environ
     import plugin.testing_runner as tr
     from plugin.tests.testing_utils import TestingFactory
@@ -536,15 +550,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         tr._rebootstrap_ctx(ctx)
         lo_ver = libreoffice_version(ctx)
 
-        # Keep review mode off regardless of user config, matching plugin.testing_runner.
-        orig_get_config = config_mod.get_config
-
-        def _get_config(key: str) -> Any:
-            if key == "doc.agent_edit_review_mode":
-                return "off"
-            return orig_get_config(key)
-
-        setattr(config_mod, "get_config", _get_config)
+        disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
         doc_cm = target.open_doc(ctx)
