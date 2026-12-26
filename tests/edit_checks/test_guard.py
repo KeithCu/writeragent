@@ -14,7 +14,7 @@ from plugin.app import get_tools
 from plugin.framework.tool import ToolBase, ToolRegistry
 from tests.edit_checks.core import Action, Call
 from tests.edit_checks.runner import registered_suites
-from tests.edit_checks.writer import REFUSED_CALL
+from tests.edit_checks.writer import REFUSED_CALL, sample_writer_snapshot_for
 
 _DOC_TYPES = ("writer", "calc", "draw", "impress")
 
@@ -59,12 +59,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "mail_merge_run"): "does not change the open document",
     ("writer", "writing_plan_write_section"): "inserts through apply_content, which has its own actions",
     # --- Covered tools: remaining enum values ("to do") ---------------------
-    ("writer", "apply_content", "target", "selection"): "to do",
-    ("writer", "apply_content", "target", "full_document"): "to do",
-    ("writer", "apply_style", "target", "beginning"): "to do",
-    ("writer", "apply_style", "target", "end"): "to do",
-    ("writer", "apply_style", "target", "selection"): "to do",
-    ("writer", "apply_style", "target", "full_document"): "to do",
     ("writer", "page_replace_header_footer_text", "region", "header"): "to do",
     ("writer", "page_replace_header_footer_text", "region", "header_first"): "to do",
     ("writer", "page_replace_header_footer_text", "region", "footer_first"): "to do",
@@ -75,8 +69,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "page_set_header_footer_text", "region", "footer_first"): "to do",
     ("writer", "page_set_header_footer_text", "region", "header_left"): "to do",
     ("writer", "page_set_header_footer_text", "region", "footer_left"): "to do",
-    ("writer", "style_format_text", "target", "selection"): "to do",
-    ("writer", "style_format_text", "target", "full_document"): "to do",
     # --- Writer tools without actions yet ("to do") -------------------------
     ("writer", "bookmark_cleanup"): "to do",
     ("writer", "bookmark_create"): "to do",
@@ -137,11 +129,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "shape_ungroup"): "to do",
     ("writer", "shape_upsert"): "to do",
     ("writer", "shape_upsert_many"): "to do",
-    ("writer", "style_clone"): "to do",
-    ("writer", "style_create"): "to do",
-    ("writer", "style_import"): "to do",
-    ("writer", "table_merge_cells"): "to do",
-    ("writer", "table_split_cell"): "to do",
     # --- Calc tools without actions yet ("to do") ---------------------------
     ("calc", "chart_delete"): "to do",
     ("calc", "chart_upsert"): "to do",
@@ -381,7 +368,8 @@ def check_guard(
             saw_any_call = False
             tool_enums = enums_by_app_tool.get((doc_type, action.tool), {})
             for seed in range(_ACTION_SAMPLE_SEEDS):
-                call: Call[Any, Any] | None = action.make(snap, random.Random(seed))
+                action_snap = sample_writer_snapshot_for(action.name) if doc_type == "writer" else snap
+                call: Call[Any, Any] | None = action.make(action_snap, random.Random(seed))
                 if call is None:
                     continue
                 saw_any_call = True
@@ -483,15 +471,20 @@ def test_edit_checks_guard_fails_when_an_action_is_removed() -> None:
 
     # Removing any sole-cover editing action on Writer or Calc triggers a guard finding.
     for app_name, action_name, expected_needle in (
-        ("writer", "set a cell", "table_set_cell"),
-        ("writer", "add a paragraph before", "position='before'"),
-        ("writer", "add a paragraph at the start", "target='beginning'"),
+        ("writer", "merge a block of cells", "table_merge_cells"),
+        ("writer", "replace the full document starting with a paragraph", "target='full_document'"),
+        ("writer", "apply a paragraph style at the beginning", "target='beginning'"),
         ("writer", "add a footnote", "footnote_insert"),
         ("calc", "clear_filter", "sheet_clear_filter"),
     ):
+        drop = (
+            {a.name for a in actions_by_app[app_name] if a.name.startswith("replace the full document")}
+            if action_name.startswith("replace the full document")
+            else {action_name}
+        )
         trimmed = {
             **actions_by_app,
-            app_name: tuple(a for a in actions_by_app[app_name] if a.name != action_name),
+            app_name: tuple(a for a in actions_by_app[app_name] if a.name not in drop),
         }
         findings = check_guard(registry, trimmed, sample_snaps, LEFT_OUT)
         assert any(expected_needle in msg for msg in findings), (

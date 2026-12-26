@@ -19,8 +19,77 @@ from tests.edit_checks.writer import (
     writer_differences,
     writer_save_differences,
 )
-from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, Allowed
+from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME
+from tests.edit_checks.writer_types import Allowed
 from tests.writer.roundtrip import visible
+
+
+def _set_cell_text(snap: dict[str, Any], table_name: str, cell_name: str, text: str) -> None:
+    table = next(block for block in snap["body"] if block.get("table_name") == table_name)
+    for idx, (cname, props, els) in enumerate(table["cells"]):
+        if cname != cell_name:
+            continue
+        para = copy.deepcopy(els[0])
+        para["text"] = text
+        para["runs"] = [("text", (), text)]
+        table["cells"][idx] = (cname, props, [para])
+        return
+    raise AssertionError(f"{table_name}.{cell_name} missing")
+
+
+def test_save_ignores_stale_formula_shown_value_when_a_neighbour_cell_changes() -> None:
+    """A formula cell can keep its old shown value until reload; the save delta must still match."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    _set_cell_text(after, "CalcTable", "B2", "Set431")
+    saved_after = copy.deepcopy(after)
+    _set_cell_text(saved_after, "CalcTable", "A2", "10")
+    assert writer_save_differences([before, after], before, saved_after) == []
+
+    saved_lost_edit = copy.deepcopy(before)
+    _set_cell_text(saved_lost_edit, "CalcTable", "A2", "10")
+    assert writer_save_differences([before, after], before, saved_lost_edit) != []
+
+
+def test_save_reports_lost_formula_cell_look() -> None:
+    """Save comparison still sees a formula cell that lost colour or bold in the saved copy."""
+    before = sample_writer_snapshot()
+    table = next(block for block in before["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (("CharColor", 0x1F4E79), ("CharWeight", 150.0)), para["text"])]
+        table["cells"][idx] = (cname, props, [para])
+        break
+    after = copy.deepcopy(before)
+    saved_kept = copy.deepcopy(after)
+    assert writer_save_differences([before, after], before, saved_kept) == []
+    saved_lost = copy.deepcopy(after)
+    saved_table = next(block for block in saved_lost["body"] if block.get("table_name") == "CalcTable")
+    for idx, (cname, props, els) in enumerate(saved_table["cells"]):
+        if cname != "A2":
+            continue
+        para = copy.deepcopy(els[0])
+        para["runs"] = [("text", (), para["text"])]
+        saved_table["cells"][idx] = (cname, props, [para])
+        break
+    assert writer_save_differences([before, after], before, saved_lost) != []
+
+
+def test_docx_frame_save_reports_changed_shape_text() -> None:
+    """A .docx reload stores frame text on shapes; a changed shape text is a frames difference."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    saved_init = copy.deepcopy(before)
+    saved_final = copy.deepcopy(before)
+    for snap in (saved_init, saved_final):
+        snap["parts"]["frames"] = []
+        snap["parts"]["shapes"] = ({"text": "Frame caption sits here."},)
+    saved_final["parts"]["shapes"] = ({"text": "changed frame text"},)
+    diffs = writer_save_differences([before, after], saved_init, saved_final, ".docx")
+    assert diffs
+    assert any("frames" in diff for diff in diffs)
 
 
 def _para(
@@ -65,6 +134,20 @@ def _snap(body: list[dict[str, Any]]) -> dict[str, Any]:
         "anchor_blocks": EMPTY_ANCHORS,
         "region_heights": {},
     }
+
+
+def test_save_ignores_docx_default_note_tab_stop_rewrite() -> None:
+    """A .docx reload can rewrite a footnote DEFAULT tab stop from 20003 to 1251."""
+    before = sample_writer_snapshot()
+    after = copy.deepcopy(before)
+    saved_init = copy.deepcopy(before)
+    saved_final = copy.deepcopy(before)
+    saved_init["parts"]["notes"][0][2][0]["ParaTabStops"] = ((20003, "DEFAULT", " "),)
+    saved_final["parts"]["notes"][0][2][0]["ParaTabStops"] = ((1251, "DEFAULT", " "),)
+    assert writer_save_differences([before, after], saved_init, saved_final, ".docx") == []
+
+    saved_final["parts"]["notes"][0][2][0]["text"] = "changed note"
+    assert writer_save_differences([before, after], saved_init, saved_final, ".docx") != []
 
 
 def test_writer_differences_allows_break_transfer_to_added_block() -> None:
