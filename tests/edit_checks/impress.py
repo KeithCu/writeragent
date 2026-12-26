@@ -61,6 +61,15 @@ ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
 _T = TypeVar("_T")
 
+# True when these checks run inside soffice (inproc_worker), already on the VCL main thread.
+_on_vcl_main = False
+
+
+def set_on_vcl_main() -> None:
+    """Make :func:`_run_on_vcl_main` call directly; posting to the current thread and waiting never returns."""
+    global _on_vcl_main
+    _on_vcl_main = True
+
 
 class _VclCallback(unohelper.Base, XCallback):
     def __init__(self, fn: Callable[[], _T]) -> None:
@@ -89,6 +98,8 @@ def _run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
     heap under repeated rebuilds.
     """
+    if _on_vcl_main:
+        return fn()
     cb = _VclCallback(fn)
     raw_ctx = unwrap_uno(ctx)
     poster = raw_ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", raw_ctx)
@@ -1108,7 +1119,9 @@ def _normalize_saved_slide(
         sb_tr = sb.get("transition") if isinstance(sb, dict) else None
         # Both ODP (xmloff/source/draw/sdpropls.cxx:1964) and PPTX (pptx-epptooxml.cxx:1235)
         # export auto-advance Duration only when Change == 1 (automatic advance).
-        if oa_tr.get("Change") != 1 and isinstance(sb_tr, dict) and sa_tr.get("Duration") == sb_tr.get("Duration"):
+        # An added slide has no saved copy from before the edit; an omitted Duration reloads as 1.
+        omitted_duration = sb_tr.get("Duration") if isinstance(sb_tr, dict) else 1
+        if oa_tr.get("Change") != 1 and sa_tr.get("Duration") == omitted_duration:
             sa_tr["Duration"] = oa_tr["Duration"]
         if oa_tr.get("Effect") == "NONE":
             if not is_pptx:
@@ -1585,6 +1598,14 @@ def _tiny_png_bytes(width: int = 12, height: int = 8) -> bytes:
 def _wipe_draw_doc(ctx: Any, doc: Any) -> Any:
     """Reset *doc* to a single empty page, clean stray non-placeholder shapes from masters, and release proxies."""
     release_held_shapes(doc)
+
+    # Drop the view's selection before anything is removed. A selected comment marker stays on
+    # the mark list until the event loop runs, which it does not between an in-soffice wipe and
+    # rebuild; renaming a page then reads the freed shape (SdDrawPage::setName,
+    # sd/source/ui/unoidl/unopage.cxx:2263 -> DrawViewShell::GetSidebarContextName,
+    # sd/source/ui/view/drviewsa.cxx:805 -> SelectionAnalyzer::GetContextForSelection_SD,
+    # svx/source/sidebar/SelectionAnalyzer.cxx:98) and LibreOffice segfaults.
+    doc.getCurrentController().select(None)
 
     # Remove all annotations under SolarMutex before removing slides or shapes: removing an
     # AnnotationShape via page.remove leaves its SdAnnotation pointing at freed memory, and
@@ -2343,17 +2364,13 @@ def _make_shape_text_color(view: ImpressSnap, _rng: random.Random) -> Call[Impre
                 b_para["numbering_level"],
             ):
                 return False
-            if len(a_para["runs"]) != len(b_para["runs"]):
+            # Compare per character: neighbouring runs that differed only in color become one run.
+            recolored = {"CharColor": 0xCC3300, "CharColorTheme": -1}
+            expected = [
+                (ch, tuple((k, recolored.get(k, v)) for k, v in look)) for txt, look in b_para["runs"] for ch in txt
+            ]
+            if [(ch, look) for txt, look in a_para["runs"] for ch in txt] != expected:
                 return False
-            for (b_txt, b_look), (a_txt, a_look) in zip(b_para["runs"], a_para["runs"]):
-                if a_txt != b_txt:
-                    return False
-                expected_look = tuple(
-                    (k, 0xCC3300 if k == "CharColor" else (-1 if k == "CharColorTheme" else v))
-                    for k, v in b_look
-                )
-                if a_look != expected_look:
-                    return False
         return True
 
     return Call(

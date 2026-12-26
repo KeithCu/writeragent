@@ -1666,3 +1666,128 @@ def test_extract_block_lo_styles_pre_in_list_keeps_list_attrs_on_first_line() ->
     assert len(recs) == 2
     assert [r.in_list for r in recs] == [True, True]
     assert [r.list_level for r in recs] == [0, None]
+
+
+def test_extract_block_lo_styles_records_inline_para_props() -> None:
+    """Inline paragraph CSS properties are recorded per block slot and merged across shared wrappers."""
+    extract = html_import_styles.extract_block_lo_styles
+
+    html = (
+        '<p style="margin-left:2cm; margin-top:1cm; text-indent:1cm; line-height:200%; '
+        'border:1pt solid #000000; break-before:page">One</p>'
+        '<blockquote style="margin-right:1cm"><p style="break-after:page">Two</p></blockquote>'
+        '<p style="font-weight:bold">Three</p>'
+    )
+    recs = extract(html).records
+    assert len(recs) == 3
+    assert {
+        "ParaLeftMargin",
+        "ParaTopMargin",
+        "ParaFirstLineIndent",
+        "ParaLineSpacing",
+        "TopBorder",
+        "BottomBorder",
+        "LeftBorder",
+        "RightBorder",
+        "BreakType",
+    } <= recs[0].inline_para_props
+    assert {"ParaRightMargin", "BreakType"} <= recs[1].inline_para_props
+    assert recs[2].inline_para_props == frozenset()
+    # Of the inline CSS, only a top or bottom margin is written after the import.
+    assert [r.has_attrs() for r in recs] == [True, False, False]
+
+    # Alignment stays owned by BlockRecord.align; modern break-* counts only for value "page";
+    # legacy page-break-after distinguishes avoid (keep-with-next) from always (break).
+    props_of = html_import_styles.inline_style_para_props
+    assert props_of("text-align: center") == frozenset()
+    assert props_of("break-before: page") == frozenset({"BreakType"})
+    assert props_of("break-after: page") == frozenset({"BreakType"})
+    assert props_of("break-before: avoid; break-after: avoid") == frozenset()
+    assert props_of("page-break-after: avoid") == frozenset({"ParaKeepTogether"})
+    assert props_of("page-break-after: always") == frozenset({"BreakType"})
+    # Lengths and line heights LibreOffice's CSS1 parser ignores do not count, while
+    # supported lengths, shorthands, unitless line-height, and trailing !important do.
+    for ignored in ("margin-left:2em", "text-indent:10%", "margin:auto", "padding:1em", "line-height:1.5em"):
+        assert props_of(ignored) == frozenset(), ignored
+    assert props_of("margin:1em 0") == frozenset({"ParaLeftMargin", "ParaRightMargin"})
+    assert props_of("margin:1cm") == frozenset(
+        {"ParaTopMargin", "ParaBottomMargin", "ParaLeftMargin", "ParaRightMargin"}
+    )
+    assert props_of("margin-left:0") == frozenset({"ParaLeftMargin"})
+    assert props_of("margin-left:2cm !important") == frozenset({"ParaLeftMargin"})
+    assert props_of("line-height:1.5") == frozenset({"ParaLineSpacing"})
+    assert props_of("page-break-after: always !important") == frozenset({"BreakType"})
+    assert props_of("break-before:page!important") == frozenset({"BreakType"})
+
+    # LibreOffice draws no border line without both a style and a width, and gives a side with
+    # no line no spacing, so these declarations alone leave the replaced paragraph's box alone.
+    for ignored in (
+        "padding:3mm", "padding-left:3mm", "border-color:red", "border-width:2pt",
+        "border-style:dashed", "border-left-width:2pt",
+    ):
+        assert props_of(ignored) == frozenset(), ignored
+    all_borders = frozenset(
+        f"{side}{kind}" for side in ("Left", "Right", "Top", "Bottom") for kind in ("Border", "BorderDistance")
+    )
+    assert props_of("border:none") == all_borders
+    assert props_of("border-width:2pt; border-style:solid") == all_borders
+    assert props_of("border:1pt solid #000; padding:3mm") == all_borders
+    left = frozenset({"LeftBorder", "LeftBorderDistance"})
+    assert props_of("border-left-width:2pt; border-style:solid") == left
+    assert props_of("border-left:1pt solid #000; padding:3mm") == left
+
+@pytest.mark.parametrize(
+    "css,expected",
+    [
+        ("margin:0", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin:12pt 0 0", {"margin-top": 423, "margin-bottom": 0}),
+        ("margin:0 auto", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin-bottom:0.5cm !important", {"margin-bottom": 500}),
+        ("margin:0; margin-top:-6pt", {"margin-top": 0, "margin-bottom": 0}),
+        ("margin-top:1em; margin-left:2cm; color:red", {}),
+    ],
+)
+def test_inline_vertical_margins(css: str, expected: dict[str, int]) -> None:
+    assert html_import_styles.inline_vertical_margins(css) == expected
+
+
+def test_block_records_hold_margins_headings_and_asked_sizes() -> None:
+    html = (
+        '<h1>Plain</h1><h2 style="margin:0; font-size:1.5em">Em</h2>'
+        '<h3><span style="font-size:12pt">Run</span></h3><ul><li><h4 data-lo-para="font-size:9pt">Nested</h4></li></ul>'
+        '<h5><font size="3">Font</font></h5><p style="margin-bottom:6pt">Body</p>'
+    )
+    extracted = html_import_styles.extract_block_lo_styles(html)
+    assert [(r.heading, r.sized, r.sized_inside) for r in extracted.records] == [
+        (True, False, False), (True, False, False), (True, False, True),
+        (True, True, False), (True, False, True), (False, False, False),
+    ]
+    assert [r.margins for r in extracted.records] == [
+        {}, {"margin-top": 0, "margin-bottom": 0}, {}, {}, {}, {"margin-bottom": 212},
+    ]
+    assert extracted.has_block_attrs()
+    # Headings alone are no block attributes, but their records are kept.
+    plain = html_import_styles.extract_block_lo_styles("<h2>Head</h2><p>Body</p>")
+    assert [r.heading for r in plain.records] == [True, False]
+    assert not plain.has_block_attrs()
+    # After text outside a block, the heading's record meets another paragraph.
+    assert not html_import_styles.extract_block_lo_styles("Intro<h2>Head</h2>").records[0].heading
+
+
+@pytest.mark.parametrize(
+    ("style", "sized"),
+    [
+        ("font:14pt Arial", True),
+        ("font: italic bold 14px/1.2 Arial", True),
+        ("font:1.5em/14pt Arial", False),
+        ("font-family: Arial 12pt", False),
+        ("mso-bidi-font-size:12pt", False),
+        ("font-size:larger", False),
+        ("font-size:inherit", False),
+        ("font-size:12", False),
+        ("font-size:x-large", True),
+    ],
+)
+def test_block_records_read_the_size_of_the_font_shorthand(style: str, sized: bool) -> None:
+    extracted = html_import_styles.extract_block_lo_styles(f'<h2 style="{style}">Head</h2>')
+    assert extracted.records[0].sized is sized

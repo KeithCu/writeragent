@@ -107,6 +107,12 @@ def test_format_report_marks_unmeasured_edit_as_na() -> None:
     edit_line = next(line for line in report.splitlines() if line.startswith("1-edit failures"))
     assert "0/0" in edit_line
     assert "n/a/0" in edit_line
+    # The projected big-document time is marked; the measured small one is not.
+    urp_edit_line = next(line for line in report.splitlines() if line.startswith("Baseline URP: 1 edit"))
+    assert [cell.strip() for cell in urp_edit_line.split("|")[1:]] == ["6.600s", "n/a", "~160.600s"]
+    assert "~160.600s" in urp_edit_line
+    assert "6.600s" in urp_edit_line
+    assert "~6.600s" not in urp_edit_line
 
 
 def test_main_rejects_unknown_doc_size() -> None:
