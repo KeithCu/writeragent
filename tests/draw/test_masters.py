@@ -271,7 +271,10 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
             self._layout = val
             self.layout_writes += 1
             for s in self.shapes:
-                if s.getShapeType().startswith("com.sun.star.presentation."):
+                if (
+                    s.getShapeType().startswith("com.sun.star.presentation.")
+                    or s.getShapeType() == "com.sun.star.drawing.GraphicObjectShape"
+                ):
                     s.pos = (1500, 5500)
                     s.size = (25000, 3500)
                     s.dep = True
@@ -281,17 +284,19 @@ def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_
     m0, m1 = _Master("Default"), _Master("Beehive")
     moved_title = _PhShape("com.sun.star.presentation.TitleTextShape", False, (5000, 6000), (10000, 2000))
     auto_body = _PhShape("com.sun.star.presentation.OutlinerShape", True, (1400, 3685), (25199, 9134))
-    page = _LayoutPage(m0, 1, [moved_title, auto_body], recreate_on_layout=True)
+    pic = _PhShape("com.sun.star.drawing.GraphicObjectShape", False, (3000, 7000), (4000, 3000))
+    page = _LayoutPage(m0, 1, [moved_title, auto_body, pic], recreate_on_layout=True)
 
     assign_master_page(doc, page, m1)
     assert page.MasterPage is m1
     assert page.layout_writes == 1
     assert um.locked_during_remove == [True]
     assert um.locks == 0
-    # Newly recreated placeholder was dropped; hand-moved title kept its geometry and dep=False; auto body moved.
-    assert page.shapes == [moved_title, auto_body]
+    # Newly recreated placeholder was dropped; hand-moved title and picture kept geometry and dep=False; auto body moved.
+    assert page.shapes == [moved_title, auto_body, pic]
     assert moved_title.pos == (5000, 6000) and moved_title.size == (10000, 2000) and moved_title.dep is False
     assert auto_body.pos == (1500, 5500) and auto_body.size == (25000, 3500) and auto_body.dep is True
+    assert pic.pos == (3000, 7000) and pic.size == (4000, 3000) and pic.dep is False
 
     # Blank layout and slides with only hand-moved placeholders skip Layout re-assignment.
     blank_page = _LayoutPage(m0, 20, [auto_body])

@@ -10,11 +10,13 @@ import json
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from plugin.draw.bridge import DrawBridge
 from plugin.draw.placeholders import find_placeholder
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
-from tests.edit_checks.impress import open_draw_doc
+from tests.edit_checks.impress import guard_draw_page_exchange, open_draw_doc
 
 
 def _exec(doc: Any, ctx: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -82,3 +84,31 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             assert int(pages.getCount()) == 4
             um.undo()
             assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == ["UserFrontSlide", "Original"]
+
+            # Repeat the front-slide case with fallback forced for slide_add: undo must follow
+            # the filled slides' contents to their new page objects rather than deleting UserFrontSlide.
+            pages.remove(pages.getByIndex(0))
+            um.clear()
+            out_fb = _exec(doc, ctx, "apply_ppt_master_template_fill", {"fill_plan_path": str(plan_path)})
+            assert out_fb.get("status") == "ok", out_fb
+            with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
+                add_front_fb = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
+            assert add_front_fb.get("status") == "ok", add_front_fb
+            pages.getByIndex(0).Name = "UserFrontSlide"
+            assert int(pages.getCount()) == 4
+
+            um.undo()
+            assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == ["UserFrontSlide", "Original"]
+
+            um.redo()
+            assert int(pages.getCount()) == 4
+            with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
+                add_front_after_redo = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
+            assert add_front_after_redo.get("status") == "ok", add_front_after_redo
+            pages.getByIndex(0).Name = "UserFrontAfterRedo"
+            um.undo()
+            assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == [
+                "UserFrontAfterRedo",
+                "UserFrontSlide",
+                "Original",
+            ]

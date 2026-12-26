@@ -17,7 +17,7 @@ from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch, iter_page_
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, logo_32_path, with_native_doc
 from tests.draw.draw_tool_helpers import settled_shapes
 from tests.edit_checks.impress import (
     _run_on_vcl_main,
@@ -1029,3 +1029,65 @@ def test_draw_slide_add_front_keeps_line_size(ctx):
         pos, sz = moved_line.getPosition(), moved_line.getSize()
         assert (pos.X, pos.Y) == (1000, 1000)
         assert (sz.Width, sz.Height) == (5000, 2500)
+
+
+@native_test
+def test_impress_fallback_move_keeps_picture_hand_moved_title_and_auto_placeholder_link(ctx):
+    """Impress fallback move across layouts keeps hand-moved titles, pictures, and auto placeholder dependence."""
+    from plugin.draw.bridge import DrawBridge
+
+    with guard_draw_page_exchange(ctx), open_draw_doc(ctx, "impress") as doc:
+        pages = doc.getDrawPages()
+        assert _exec(doc, ctx, "slide_set_layout", {"page": 0, "layout": "text"}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 0, "role": "title", "text": "Moved Title"}).get("status") == "ok"
+        p0 = pages.getByIndex(0)
+        p0.Name = "PicSlide"
+        title = p0.getByIndex(0)
+        title.setPosition(Point(5000, 6000))
+        title.setSize(Size(10000, 2000))
+        p0.remove(p0.getByIndex(1))
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        p0.add(pic)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+        pic.setPosition(Point(3000, 7000))
+        pic.setSize(Size(4000, 3000))
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "blank", "activate": False}).get("status") == "ok"
+        pages.getByIndex(1).Name = "BlankSlide"
+
+        assert _exec(doc, ctx, "slide_add", {"layout": "text", "activate": False}).get("status") == "ok"
+        assert _exec(doc, ctx, "placeholder_set_text", {"page": 2, "role": "body", "text": "Auto Body"}).get("status") == "ok"
+        pages.getByIndex(2).Name = "AutoSlide"
+
+        assert p0.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(2).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True
+
+        def _box(shape):
+            pos, sz = shape.getPosition(), shape.getSize()
+            return ((pos.X, pos.Y), (sz.Width, sz.Height))
+
+        um = doc.getUndoManager()
+        um.clear()
+
+        bridge = DrawBridge(doc, ctx=ctx)
+        with patch.object(bridge, "_try_native_move", return_value=False):
+            assert bridge.move_slide(0, 2) is True
+
+        assert _names(pages) == ["BlankSlide", "AutoSlide", "PicSlide"]
+        moved_pic_slide = pages.getByIndex(2)
+        assert int(moved_pic_slide.getCount()) == 2
+        assert _box(moved_pic_slide.getByIndex(0)) == ((5000, 6000), (10000, 2000))
+        assert moved_pic_slide.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert _box(moved_pic_slide.getByIndex(1)) == ((3000, 7000), (4000, 3000))
+        assert moved_pic_slide.getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(1).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True
+
+        um.undo()
+        assert _names(pages) == ["PicSlide", "BlankSlide", "AutoSlide"]
+        undone_pic_slide = pages.getByIndex(0)
+        assert int(undone_pic_slide.getCount()) == 2
+        assert _box(undone_pic_slide.getByIndex(0)) == ((5000, 6000), (10000, 2000))
+        assert undone_pic_slide.getByIndex(0).getPropertyValue("IsPlaceholderDependent") is False
+        assert _box(undone_pic_slide.getByIndex(1)) == ((3000, 7000), (4000, 3000))
+        assert undone_pic_slide.getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
+        assert pages.getByIndex(2).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True

@@ -98,6 +98,33 @@ def drop_added_shapes(page: Any, before: list[Any]) -> None:
                 raise
             return
 
+
+def write_layout_keeping(page: Any, layout: Any, keep: list[Any]) -> None:
+    """Assign *layout* on *page*, drop newly created placeholders, and restore *keep* shapes.
+
+    Writing ``page.Layout`` runs ``SdPage::SetAutoLayout(layout, true)``
+    (``sd/source/core/sdpage.cxx:1701``). When a layout slot is missing,
+    ``findAutoLayoutShapesImpl`` (``sd/source/core/sdpage.cxx:1543-1640``) adopts a picture,
+    table, media, or OLE shape in its place and resizes it to the placeholder box.
+    """
+    count = uno_read(lambda: int(page.getCount()), 0)
+    before = [page.getByIndex(i) for i in range(count)]
+    saved: list[tuple[Any, Any, Any]] = []
+    for shape in keep:
+        saved.append((
+            shape,
+            uno_read(lambda: shape.getPropertyValue("Transformation"), None),
+            uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None),
+        ))
+    page.Layout = layout
+    drop_added_shapes(page, before)
+    for shape, tf, dep in saved:
+        if tf is not None and uno_read(lambda: shape.getPropertyValue("Transformation"), None) != tf:
+            shape.setPropertyValue("Transformation", tf)
+        # Keep this order: writing Transformation clears IsPlaceholderDependent.
+        if dep is not None and uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None) != dep:
+            shape.setPropertyValue("IsPlaceholderDependent", dep)
+
 # Fresh Impress slide defaults. SdDrawDocument::CreatePage (sd/source/core/drawdoc2.cxx)
 # copies header/footer, transition, advance, and notes header/footer settings from the
 # preceding slide, whereas SdXImpressDocument::InsertSdPage leaves defaults. Speed and
@@ -718,11 +745,21 @@ class DrawBridge:
         if um is None or is_undo_locked(um):
             return False
         doc = self.doc
+        expected_count = int(self.get_pages().getCount())
 
         def _replay(src_idx: int, dst_idx: int) -> None:
+            bridge = DrawBridge(doc)
+            pages = bridge.get_pages()
+            current_count = int(pages.getCount())
+            if current_count != expected_count:
+                log.info(
+                    "move_slide undo skipped: slide count changed from %d to %d",
+                    expected_count,
+                    current_count,
+                )
+                return
             with UndoLock(doc):
-                bridge = DrawBridge(doc)
-                bridge._bubble_page(bridge.get_pages(), src_idx, dst_idx)
+                bridge._bubble_page(pages, src_idx, dst_idx)
 
         try:
             add_undo_action(
@@ -1146,12 +1183,12 @@ class DrawBridge:
             log.exception("move_slide restore exchanged pages failed")
             return False
 
-    def _snapshot_shapes(self, page: Any, *, include_annotations: bool = False) -> list[Any]:
+    def _snapshot_shapes(self, page: Any) -> list[Any]:
         count = uno_read(lambda: int(page.getCount()), 0)
         shapes: list[Any] = []
         for i in range(count):
             shape = page.getByIndex(i)
-            if not include_annotations and shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
+            if shape_type_name(shape) == _ANNOTATION_SHAPE_TYPE:
                 # Internal comment pins belong to SdPage::maAnnotations and are recreated by
                 # _swap_annotations (SdPage::removeAnnotationNoNotify, sd/source/core/sdpage2.cxx:601).
                 continue
@@ -1171,9 +1208,22 @@ class DrawBridge:
         ``setSize`` before ``remove`` writes the shape's true values into ``maPosition`` /
         ``maSize`` (``unoshape.cxx:1059, 1117``) so ``Create`` re-applies them intact and later
         ``add`` calls return early.
+
+        ``SdPage::Changed`` (``sd/source/core/sdpage.cxx:759-790``) treats ``setSize`` as a
+        user resize and clears ``IsPlaceholderDependent`` (the shape's ``SdrObjUserCall``
+        pointer to its slide). Clear that flag on master-dependent shapes before transfer and
+        restore it in ``finally`` so ``SdXShape::SetMasterDepend``
+        (``sd/source/ui/unoidl/unoobj.cxx:1003-1021``) repoints the user call to the current
+        slide (``dest`` on success, ``src`` on rollback).
         """
+        dependent: list[Any] = []
+        for shape in shapes:
+            if uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None) is True:
+                dependent.append(shape)
         moved: list[Any] = []
         try:
+            for shape in dependent:
+                shape.setPropertyValue("IsPlaceholderDependent", False)
             for shape in shapes:
                 shape.setPosition(shape.getPosition())
                 shape.setSize(shape.getSize())
@@ -1201,6 +1251,14 @@ class DrawBridge:
                         raise
                     log.debug("move_slide undo shape move failed", exc_info=True)
             raise
+        finally:
+            for shape in dependent:
+                try:
+                    shape.setPropertyValue("IsPlaceholderDependent", True)
+                except Exception as restore_exc:
+                    if is_disposal(restore_exc):
+                        raise
+                    log.debug("move_slide restore placeholder dependence failed", exc_info=True)
 
     def _swap_page_meta(self, first: Any, second: Any) -> None:
         """Swap name, layout, master, visibility, footer/date/number, transition, notes, and comments."""
@@ -1340,21 +1398,18 @@ class DrawBridge:
         return uno_read(read, (False, None))
 
     def _write_page_prop(self, page: Any, prop: str, value: Any) -> None:
-        # Assigning Layout instantiates placeholders (apply_slide_layout).
-        # The slide's real placeholders already moved with the shapes; drop
-        # only the ones this write just inserted.
-        before = self._snapshot_shapes(page, include_annotations=True) if prop == "Layout" else None
+        if prop == "Layout":
+            write_layout_keeping(page, value, self._snapshot_shapes(page))
+            return
         if prop == "MasterPage":
             page.MasterPage = value
-        else:
-            # Sound reads as True when the stop-previous-sound flag is set; writing a
-            # non-bool sound ("" or XSoundReference) does not clear that flag
-            # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
-            if prop == "Sound" and not isinstance(value, bool):
-                page.setPropertyValue(prop, False)
-            page.setPropertyValue(prop, value)
-        if before is not None:
-            drop_added_shapes(page, before)
+            return
+        # Sound reads as True when the stop-previous-sound flag is set; writing a
+        # non-bool sound ("" or XSoundReference) does not clear that flag
+        # (sd/source/ui/unoidl/unopage.cxx:731-750, 1196-1210), so clear it first.
+        if prop == "Sound" and not isinstance(value, bool):
+            page.setPropertyValue(prop, False)
+        page.setPropertyValue(prop, value)
 
     def _swap_notes(self, first: Any, second: Any) -> None:
         # None notes shape is valid; asymmetric None with non-empty notes must raise before

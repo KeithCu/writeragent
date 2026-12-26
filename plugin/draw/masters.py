@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideMastersBase
-from plugin.draw.bridge import DrawBridge, drop_added_shapes, shape_type_name
+from plugin.draw.bridge import DrawBridge, write_layout_keeping
 from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework.errors import available_miss_details, is_disposal, uno_read
 
@@ -32,41 +32,34 @@ def assign_master_page(doc: Any, page: Any, master: Any) -> None:
     the master reference without calling ``SetAutoLayout``, leaving placeholders at the old
     master's rectangles until the document is saved and reopened. Writing
     ``page.Layout = layout`` invokes ``SdPage::SetAutoLayout(layout, true)``
-    (``sd/source/core/sdpage.cxx:1701``), which moves every presentation shape and recreates
-    deleted ones. Snapshot shapes beforehand so any placeholder the user moved by hand
-    (``IsPlaceholderDependent == False``, ``sd/source/ui/unoidl/unoobj.cxx:997-1021``)
-    keeps its placement and any deleted placeholder stays absent without recording a stray
-    delete step on the undo stack.
+    (``sd/source/core/sdpage.cxx:1701``), which moves presentation shapes, can adopt and
+    resize user pictures, tables, media, or charts when a placeholder is missing
+    (``findAutoLayoutShapesImpl``, ``sd/source/core/sdpage.cxx:1543-1640``), and recreates
+    deleted placeholders. Keep every non-dependent shape (hand-moved placeholders as well
+    as pictures, tables, charts, and other user shapes) at its placement and drop recreated
+    placeholders without recording a stray delete step on the undo stack.
     """
     layout = uno_read(lambda: page.getPropertyValue("Layout"), None)
 
-    before_shapes: list[Any] = []
-    hand_moved: list[tuple[Any, Any]] = []
+    keep: list[Any] = []
     has_dependent = False
 
     if layout is not None and layout != BLANK_LAYOUT_ID:
         count = uno_read(lambda: int(page.getCount()), 0)
         for i in range(count):
             shape = page.getByIndex(i)
-            before_shapes.append(shape)
-            if not shape_type_name(shape).startswith("com.sun.star.presentation."):
-                continue
             dep = uno_read(lambda: shape.getPropertyValue("IsPlaceholderDependent"), None)
-            if dep is False:
-                hand_moved.append((shape, shape.getPropertyValue("Transformation")))
-            elif dep is True:
+            if dep is True:
                 has_dependent = True
+            else:
+                keep.append(shape)
 
     page.MasterPage = master
 
     if not has_dependent:
         return
     with UndoLock(doc):
-        page.Layout = layout
-        drop_added_shapes(page, before_shapes)
-        for shape, tf in hand_moved:
-            shape.setPropertyValue("Transformation", tf)
-            shape.setPropertyValue("IsPlaceholderDependent", False)
+        write_layout_keeping(page, layout, keep)
 
 
 def iter_masters(doc: Any) -> list[tuple[int, Any, str]]:

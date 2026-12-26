@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 
+import uno
 from com.sun.star.awt import Point, Size
 
 from plugin.framework.uno_context import create_property_value
@@ -18,6 +19,7 @@ try:
     from plugin.tests.testing_utils import (  # ty: ignore[unresolved-import]
         TestingFactory,
         close_draw_family_doc,
+        logo_32_path,
         settle_after_draw_family_close,
         with_native_doc,
     )
@@ -25,6 +27,7 @@ except ImportError:
     from tests.testing_utils import (
         TestingFactory,
         close_draw_family_doc,
+        logo_32_path,
         settle_after_draw_family_close,
         with_native_doc,
     )
@@ -371,6 +374,11 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         assert _exec(doc, ctx, "placeholder_set_text", {"page": 3, "role": "title", "text": "Body Deleted"}).get("status") == "ok"
         p3 = pages.getByIndex(3)
         p3.remove(p3.getByIndex(1))
+        pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+        p3.add(pic)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(logo_32_path()))
+        pic.setPosition(Point(3000, 7000))
+        pic.setSize(Size(4000, 3000))
 
         def _boxes(page):
             rows = []
@@ -387,6 +395,7 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
             return rows
 
         before_s0 = _boxes(pages.getByIndex(0))
+        before_s3 = _boxes(pages.getByIndex(3))
         default_master_name = str(pages.getByIndex(0).MasterPage.Name or "")
         um = doc.getUndoManager()
         um.clear()
@@ -400,16 +409,20 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         after_s2 = _boxes(pages.getByIndex(2))
         after_s3 = _boxes(pages.getByIndex(3))
 
-        # Slide 0 title moved from Default's placement; slide 1 hand-moved title stayed; slide 2 blank stayed intact; slide 3 deleted body stayed absent.
+        # Slide 0 title moved from Default's placement; slide 1 hand-moved title stayed;
+        # slide 2 blank stayed intact; slide 3 title moved while its picture stayed and deleted body stayed absent.
         assert after_s0[0][1:3] != before_s0[0][1:3], f"title did not move on design_apply: {after_s0}"
         assert after_s1[0][1:3] == ((5000, 6000), (10000, 2000)), after_s1
         assert after_s1[0][3] == "Hand Moved" and after_s1[1][3] == "Keep Body"
         assert after_s2 == [("RectangleShape", (2000, 2000), (4000, 3000), "")]
-        assert len(after_s3) == 1 and after_s3[0][3] == "Body Deleted", after_s3
+        assert len(after_s3) == 2 and after_s3[0][3] == "Body Deleted", after_s3
+        assert after_s3[0][1:3] != before_s3[0][1:3], f"slide 3 title did not move on design_apply: {after_s3}"
+        assert after_s3[1] == ("GraphicObjectShape", (3000, 7000), (4000, 3000), ""), after_s3
+        assert pages.getByIndex(3).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
 
         # Live placeholder placement must match saving and reopening the .odp.
         with tempfile.TemporaryDirectory() as td:
-            url = "file://" + os.path.join(td, "designed.odp")
+            url = uno.systemPathToFileUrl(os.path.join(td, "designed.odp"))
             doc.storeToURL(url, (create_property_value("FilterName", "impress8"),))
             desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
             reopened = desktop.loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
@@ -423,7 +436,8 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
                 close_draw_family_doc(reopened)
                 settle_after_draw_family_close()
 
-        # slide_set_master back to Default moves slide 0's title back and leaves no stray delete-placeholder undo on slide 3.
+        # slide_set_master back to Default moves slide 0's and slide 3's titles back,
+        # keeps slide 3's picture intact, and leaves no stray delete-placeholder undo.
         um.clear()
         back0 = _exec(doc, ctx, "slide_set_master", {"page": 0, "master": default_master_name})
         assert back0.get("status") == "ok", back0
@@ -432,4 +446,7 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
         back3 = _exec(doc, ctx, "slide_set_master", {"page": 3, "master": default_master_name})
         assert back3.get("status") == "ok", back3
         assert tuple(um.getAllUndoActionTitles() or ()) == ()
-        assert len(_boxes(pages.getByIndex(3))) == 1
+        after_back3 = _boxes(pages.getByIndex(3))
+        assert len(after_back3) == 2, after_back3
+        assert after_back3[0][1:3] == before_s3[0][1:3], after_back3
+        assert after_back3[1] == ("GraphicObjectShape", (3000, 7000), (4000, 3000), ""), after_back3

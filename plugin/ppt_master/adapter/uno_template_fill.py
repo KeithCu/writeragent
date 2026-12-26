@@ -122,9 +122,22 @@ def _apply_slide_specs(
     return filled, unmatched, created_pages
 
 
-def _remove_inserted_slides(doc: Any, tracked_pages: list[Any]) -> None:
+def _track_pages(created_pages: list[Any]) -> list[tuple[Any, Any | None]]:
+    """Pair each created page with its first shape so undo follows contents across fallback exchanges."""
+    tracked: list[tuple[Any, Any | None]] = []
+    for page in created_pages:
+        anchor = page.getByIndex(0) if uno_read(lambda: int(page.getCount()), 0) > 0 else None
+        tracked.append((page, anchor))
+    return tracked
+
+
+def _remove_inserted_slides(doc: Any, tracked_pages: list[tuple[Any, Any | None]]) -> None:
+    targets: list[Any] = []
+    for page, anchor in tracked_pages:
+        parent = uno_read(anchor.getParent, None) if anchor is not None else None
+        targets.append(parent if parent is not None else page)
     with UndoLock(doc):
-        _remove_pages_by_identity(DrawBridge(doc).get_pages(), tracked_pages)
+        _remove_pages_by_identity(DrawBridge(doc).get_pages(), targets)
         tracked_pages.clear()
 
 
@@ -132,11 +145,11 @@ def _reapply_inserted_slides(
     doc: Any,
     ctx: Any,
     specs: list[tuple[int, Any]],
-    tracked_pages: list[Any],
+    tracked_pages: list[tuple[Any, Any | None]],
 ) -> None:
     with UndoLock(doc):
         _filled, _unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
-        tracked_pages[:] = created_pages
+        tracked_pages[:] = _track_pages(created_pages)
 
 
 def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
@@ -162,7 +175,7 @@ def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> d
     with UndoLock(doc):
         filled, unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
 
-    tracked_pages: list[Any] = list(created_pages)
+    tracked_pages = _track_pages(created_pages)
     um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None)
     if um is not None:
         add_undo_action(

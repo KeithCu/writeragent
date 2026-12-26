@@ -16,10 +16,14 @@ from plugin.ppt_master.adapter.uno_template_fill import _choose_layout_id, apply
 
 
 class _FakePlaceholder:
-    def __init__(self, shape_type: str) -> None:
+    def __init__(self, shape_type: str, parent: _FakeSlide) -> None:
         self._type = shape_type
+        self._parent: _FakeSlide | None = parent
         self.text = ""
         self.Name = ""
+
+    def getParent(self) -> _FakeSlide | None:
+        return self._parent
 
     def getShapeType(self) -> str:
         return self._type
@@ -46,16 +50,16 @@ class _FakeSlide:
     def Layout(self, val: int) -> None:
         self._layout = val
         if val == layout_id("title_only"):
-            self.shapes = [_FakePlaceholder("com.sun.star.presentation.TitleTextShape")]
+            self.shapes = [_FakePlaceholder("com.sun.star.presentation.TitleTextShape", self)]
         elif val == layout_id("title"):
             self.shapes = [
-                _FakePlaceholder("com.sun.star.presentation.TitleTextShape"),
-                _FakePlaceholder("com.sun.star.presentation.SubtitleShape"),
+                _FakePlaceholder("com.sun.star.presentation.TitleTextShape", self),
+                _FakePlaceholder("com.sun.star.presentation.SubtitleShape", self),
             ]
         elif val == layout_id("text"):
             self.shapes = [
-                _FakePlaceholder("com.sun.star.presentation.TitleTextShape"),
-                _FakePlaceholder("com.sun.star.presentation.OutlinerShape"),
+                _FakePlaceholder("com.sun.star.presentation.TitleTextShape", self),
+                _FakePlaceholder("com.sun.star.presentation.OutlinerShape", self),
             ]
         else:
             self.shapes = []
@@ -163,9 +167,14 @@ def test_apply_fill_plan_fills_placeholders_reports_unmatched_and_undoes_in_one_
     assert [s.text for s in slides[1].shapes] == ["Agenda", "Point 1"]
     assert slides[2].Name == "Original"
 
-    # Insert an unrecorded user slide at index 0 before undoing: undo must remove the filled pages by identity.
-    user_front = _FakeSlide(doc._master, name="UserFront")
-    doc._pages.slides.insert(0, user_front)
+    # Simulate a fallback front insert: new page object receives Fill0's shapes while original slot 0 becomes UserFront.
+    shifted_fill0 = _FakeSlide(doc._master, name="")
+    shifted_fill0.shapes = list(doc._pages.slides[0].shapes)
+    for shp in shifted_fill0.shapes:
+        shp._parent = shifted_fill0
+    doc._pages.slides[0].shapes = []
+    doc._pages.slides[0].Name = "UserFront"
+    doc._pages.slides.insert(1, shifted_fill0)
     assert len(doc._um.actions) == 1
     assert doc._um.locks == 0
     doc._um.actions[0].undo()

@@ -2180,7 +2180,6 @@ def test_snapshot_shapes_skips_annotation_pins_and_fallback_move_records_one_und
     doc = _UndoMoveDoc(pages, um)
     bridge = DrawBridge(doc)
     assert bridge._snapshot_shapes(p0) == [box]
-    assert bridge._snapshot_shapes(p0, include_annotations=True) == [box, pin]
 
     assert bridge.move_slide(0, 1) is True
     assert bridge.last_move_undo_recorded is True
@@ -2192,6 +2191,11 @@ def test_snapshot_shapes_skips_annotation_pins_and_fallback_move_records_one_und
     assert [p.Name for p in pages.pages] == ["First", "Second"]
     um.actions[0].redo()
     assert [p.Name for p in pages.pages] == ["Second", "First"]
+
+    # Inserting a page changes the slide count; undo must skip instead of shifting the wrong slides.
+    pages.pages.insert(0, _MovePage("Inserted", [_MoveShape("extra")]))
+    um.actions[0].undo()
+    assert [p.Name for p in pages.pages] == ["Inserted", "Second", "First"]
 
     locked_um = _RecordingUM(locked=True)
     locked_bridge = DrawBridge(_UndoMoveDoc(pages, locked_um))
