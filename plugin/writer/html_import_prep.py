@@ -141,8 +141,8 @@ def strip_export_heading_numbers(html: str) -> str:
 
 
 _OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
-_STYLE_ATTR_RE = re.compile(r"""(\sstyle\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
-_MODERN_PAGE_BREAK_RE = re.compile(r"(?<![-\w])break-(before|after)\s*:\s*page(?![-\w])", re.IGNORECASE)
+TAG_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
+_MODERN_PAGE_BREAK_RE = re.compile(r"""(["'=;]\s*)break-(before|after)\s*:\s*page(?![-\w])""", re.IGNORECASE)
 
 
 def normalize_css_page_breaks(html: str) -> str:
@@ -157,20 +157,20 @@ def normalize_css_page_breaks(html: str) -> str:
     if "break-" not in low or "style" not in low:
         return html
 
-    def _rewrite_style(m: re.Match[str]) -> str:
-        css = m.group(3)
-        rewritten = _MODERN_PAGE_BREAK_RE.sub(
-            lambda b: f"page-break-{b.group(1).lower()}: always",
-            css,
+    def _rewrite_attr(m: re.Match[str]) -> str:
+        if m.group(1).lower() != "style" or not m.group(2):
+            return m.group(0)
+        return _MODERN_PAGE_BREAK_RE.sub(
+            lambda b: f"{b[1]}page-break-{b[2].lower()}:always",
+            m.group(0),
         )
-        return m.group(0) if rewritten == css else f"{m.group(1)}{m.group(2)}{rewritten}{m.group(2)}"
 
     def _rewrite_tag(m: re.Match[str]) -> str:
         tag = m.group(0)
         low = tag.lower()
         if "style" not in low or "break-" not in low:
             return tag
-        return _STYLE_ATTR_RE.sub(_rewrite_style, tag)
+        return TAG_ATTR_RE.sub(_rewrite_attr, tag)
 
     return _OPEN_TAG_RE.sub(_rewrite_tag, html)
 

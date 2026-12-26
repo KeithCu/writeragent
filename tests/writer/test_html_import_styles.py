@@ -1705,3 +1705,16 @@ def test_extract_block_lo_styles_records_inline_para_props() -> None:
     assert props_of("break-before: avoid; break-after: avoid") == frozenset()
     assert props_of("page-break-after: avoid") == frozenset({"ParaKeepTogether"})
     assert props_of("page-break-after: always") == frozenset({"BreakType"})
+    # Lengths and line heights LibreOffice's CSS1 parser ignores do not count, while
+    # supported lengths, shorthands, unitless line-height, and trailing !important do.
+    for ignored in ("margin-left:2em", "text-indent:10%", "margin:auto", "padding:1em", "line-height:1.5em"):
+        assert props_of(ignored) == frozenset(), ignored
+    assert props_of("margin:1em 0") == frozenset({"ParaLeftMargin", "ParaRightMargin"})
+    assert props_of("margin:1cm") == frozenset(
+        {"ParaTopMargin", "ParaBottomMargin", "ParaLeftMargin", "ParaRightMargin"}
+    )
+    assert props_of("margin-left:0") == frozenset({"ParaLeftMargin"})
+    assert props_of("margin-left:2cm !important") == frozenset({"ParaLeftMargin"})
+    assert props_of("line-height:1.5") == frozenset({"ParaLineSpacing"})
+    assert props_of("page-break-after: always !important") == frozenset({"BreakType"})
+    assert props_of("break-before:page!important") == frozenset({"BreakType"})

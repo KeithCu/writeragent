@@ -48,7 +48,7 @@ from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
-from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE
+from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE, PAGE_BOTH
 from com.sun.star.style.ParagraphAdjust import (
     BLOCK as PARA_ADJUST_BLOCK,
     CENTER as PARA_ADJUST_CENTER,
@@ -7324,6 +7324,46 @@ def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
         assert [p.getString() for p in undone] == ["first", "second", "third"], old_content
         assert abs(int(undone[1].getPropertyValue("ParaLeftMargin")) - 500) <= 5, old_content
 
+    # Unsupported CSS length units (em, %) are ignored by LibreOffice, so the replaced
+    # paragraph keeps its old direct margin and first-line indent.
+    for css in ("margin-left:2em", "text-indent:10%"):
+        for old_content, content in (
+            ("second", f'<p style="{css}">New</p>'),
+            ("first\nsecond", f'<p>first</p><p style="{css}">New</p>'),
+        ):
+            label = (css, old_content)
+            seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+            second = body_paragraphs(text)[1]
+            second.setPropertyValue("ParaLeftMargin", 900)
+            second.setPropertyValue("ParaFirstLineIndent", 600)
+            undo_mgr.clear()
+            res = tool.execute(tctx, target="search", old_content=old_content, position="replace", content=content)
+            assert res.get("status") == "ok", (label, res)
+            paras = body_paragraphs(text)
+            assert [p.getString() for p in paras] == ["first", "New", "third"], label
+            assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 900) <= 5, (
+                label, paras[1].getPropertyValue("ParaLeftMargin")
+            )
+            assert abs(int(paras[1].getPropertyValue("ParaFirstLineIndent")) - 600) <= 5, (
+                label, paras[1].getPropertyValue("ParaFirstLineIndent")
+            )
+
+    # Trailing !important on an inline page break still triggers the leading-block guard.
+    seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+    body_paragraphs(text)[1].setPropertyValue("ParaBottomMargin", 500)
+    undo_mgr.clear()
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="second",
+        position="after",
+        content='<h2 style="page-break-after:always !important">New</h2>',
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["first", "second", "New", "third"]
+    assert paras[2].getPropertyValue("BreakType") == PAGE_AFTER, paras[2].getPropertyValue("BreakType")
+
 
 @native_test(timeout=180)
 @with_native_doc("writer", reuse=False)
@@ -7424,3 +7464,44 @@ def test_first_list_after_formatted_paragraph_keeps_layout_and_undo_uno(ctx: Any
     assert [p.getString() for p in undone] == ["first", "second", "third"]
     assert int(undone[1].getPropertyValue("ParaAdjust")) == 3
     assert abs(int(undone[1].getPropertyValue("ParaBottomMargin")) - 500) <= 5
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_first_block_inline_break_combines_with_existing_break_uno(ctx: Any, doc: Any) -> None:
+    """Replacing a paragraph with a break keeps both opposite breaks (PAGE_BOTH) and resists auto."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    for old_break, css, expected_break in (
+        (PAGE_BEFORE, "break-after:page", PAGE_BOTH),
+        (PAGE_AFTER, "page-break-before:always", PAGE_BOTH),
+        (PAGE_BEFORE, "page-break-before:auto", PAGE_BEFORE),
+    ):
+        label = (old_break.value, css)
+        seed_styled_body(doc, [("Standard", "first"), ("Standard", "second"), ("Standard", "third")])
+        body_paragraphs(text)[1].setPropertyValue("BreakType", old_break)
+        undo_mgr.clear()
+
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="second",
+            position="replace",
+            content=f'<p style="{css}">New</p>',
+        )
+        assert res.get("status") == "ok", (label, res)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["first", "New", "third"], label
+        assert paras[1].getPropertyValue("BreakType") == expected_break, (
+            label, paras[1].getPropertyValue("BreakType"), expected_break
+        )
+
+        undo_mgr.undo()
+        undone = body_paragraphs(text)
+        assert [p.getString() for p in undone] == ["first", "second", "third"], (label, "undo")
+        assert undone[1].getPropertyValue("BreakType") == old_break, (
+            label, "undo", undone[1].getPropertyValue("BreakType")
+        )

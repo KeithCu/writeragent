@@ -352,7 +352,6 @@ _ALL_BORDER_PROPS = (
     "BottomBorderDistance",
 )
 _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
-    "margin": ("ParaTopMargin", "ParaBottomMargin", "ParaLeftMargin", "ParaRightMargin"),
     "margin-top": ("ParaTopMargin",),
     "margin-bottom": ("ParaBottomMargin",),
     "margin-left": ("ParaLeftMargin",),
@@ -371,7 +370,6 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "border-top-width": ("TopBorder", "TopBorderDistance"),
     "border-bottom": ("BottomBorder", "BottomBorderDistance"),
     "border-bottom-width": ("BottomBorder", "BottomBorderDistance"),
-    "padding": ("LeftBorderDistance", "RightBorderDistance", "TopBorderDistance", "BottomBorderDistance"),
     "padding-left": ("LeftBorderDistance",),
     "padding-right": ("RightBorderDistance",),
     "padding-top": ("TopBorderDistance",),
@@ -384,6 +382,9 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "orphans": ("ParaOrphans",),
     "direction": ("WritingMode",),
 }
+# Sides that each value of a margin or padding shorthand sets, by position
+# (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233).
+_SHORTHAND_SIDES = (("top", "right", "bottom", "left"), ("right", "left"), ("bottom",), ("left",))
 
 
 def inline_style_para_props(css: str) -> frozenset[str]:
@@ -393,13 +394,17 @@ def inline_style_para_props(css: str) -> frozenset[str]:
     ``break-before`` and ``break-after`` count only for value ``page`` (the only value
     rewritten to LibreOffice's legacy ``page-break-*`` names), and ``page-break-after``
     follows ``SwCSS1Parser::SetFormatBreak`` (``sw/source/filter/html/htmlcss1.cxx:151-168``).
+    A length or line height LibreOffice cannot read (such as ``em``, ``rem``, ``%``, or
+    ``auto`` for margins, padding, and indents; see ``ParseCSS1_margin_left`` in
+    ``sw/source/filter/html/svxcss1.cxx:1998``) is not counted, so the replaced paragraph
+    keeps its own value.
     """
     if not css:
         return frozenset()
     found: set[str] = set()
     for part in css.split(";"):
         prop, sep, val = part.partition(":")
-        val_low = val.strip().lower()
+        val_low = re.sub(r"\s*!\s*important$", "", val.strip().lower())
         if not sep or not val_low:
             continue
         prop_low = prop.strip().lower()
@@ -415,9 +420,19 @@ def inline_style_para_props(css: str) -> frozenset[str]:
             elif val_low in ("always", "left", "right"):
                 found.add("BreakType")
             continue
-        names = _INLINE_CSS_PARA_PROPS.get(prop_low)
-        if names:
-            found.update(names)
+        if prop_low in ("margin", "padding"):
+            for sides, token in zip(_SHORTHAND_SIDES, val_low.split()):
+                if _parse_length_to_unit(token) is not None:
+                    for side in sides:
+                        found.update(_INLINE_CSS_PARA_PROPS[f"{prop_low}-{side}"])
+            continue
+        if prop_low == "text-indent" or prop_low.startswith(("margin-", "padding-")):
+            if _parse_length_to_unit(val_low) is None:
+                continue
+        elif prop_low == "line-height":
+            if _line_height_fields(val_low) is None and not re.fullmatch(r"\d*\.?\d+", val_low):
+                continue
+        found.update(_INLINE_CSS_PARA_PROPS.get(prop_low, ()))
     return frozenset(found)
 
 

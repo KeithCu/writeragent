@@ -38,6 +38,7 @@ import re
 import uuid
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, final
 
+from com.sun.star.style.BreakType import PAGE_BOTH
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, UndoStepOrRollback
@@ -227,11 +228,10 @@ def _parked_cursor(cursor: Any) -> Any:
 
 
 _LINK_TAG_RE = re.compile(r"<(/?)a(?=[\s/>])([^>]*)>", re.IGNORECASE)
-_LINK_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 
 
 def _strip_link_anchor_attrs(open_tag: str) -> str:
-    return _LINK_ATTR_RE.sub(
+    return html_import_prep.TAG_ATTR_RE.sub(
         lambda attr: "" if attr.group(1).lower() in ("id", "name") else attr.group(0),
         open_tag,
     )
@@ -1346,7 +1346,8 @@ def _drop_leading_block_guard(
     the kept node and copies the guard's instead. Any direct break or page style the first
     block imported is therefore saved first and written back afterward so both an existing
     break on the target paragraph (when the first block asked for none) and a break asked for
-    by the first block survive. When *keep_list* is True (for example replacing a list item
+    by the first block survive; a break before on one and a break after on the other combine
+    into ``PAGE_BOTH``. When *keep_list* is True (for example replacing a list item
     with ``<p>`` under ``keep_layout``), direct list numbering that landed on the guard is
     restored onto the first block if that block has no numbering of its own.
     """
@@ -1379,6 +1380,9 @@ def _drop_leading_block_guard(
                 guard_num = numbering_format(guard)
         guard.gotoRange(brk.getEnd(), True)
     guard.setString("")
+    bt = first_break.get("BreakType")
+    if bt is not None and {bt.value, guard.getPropertyValue("BreakType").value} == {"PAGE_BEFORE", "PAGE_AFTER"}:
+        first_break["BreakType"] = PAGE_BOTH
     if first_break:
         set_para_props(guard, first_break)
     if guard_num.get("NumberingStyleName"):

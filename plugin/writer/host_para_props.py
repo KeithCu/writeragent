@@ -302,10 +302,9 @@ def restore_host_para_props(
                 else set()
             )
             if rec is not None and rec.inline_para_props:
-                # Keep break/page-style names out of explicit_uno so a replaced paragraph's
-                # existing page break or page style is never dropped by inline CSS (such as
-                # page-break-after: avoid or a break on a landscape section); an inline break
-                # still stays wherever the old paragraph had none or differs from the old one.
+                # Keep break and page-style names out of explicit_uno so inline CSS never
+                # clears an existing break or page style, and on the first block
+                # _drop_leading_block_guard has already combined opposite breaks.
                 explicit_uno |= rec.inline_para_props - frozenset(BREAK_CHECK_PROPS)
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
