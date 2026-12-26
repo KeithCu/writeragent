@@ -22,7 +22,7 @@ from tests.harness.strip_bundle import skip_if_release_build
 from plugin.doc.document_research_tools import ListNearbyFiles
 from plugin.doc.visual_helpers import GraphicEntry, anchor_type_index
 from plugin.framework.client.http_transport import HttpResult
-from plugin.framework.errors import DocumentDisposedError, NetworkError
+from plugin.framework.errors import DocumentDisposedError, NetworkError, ToolExecutionError
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.tool import ToolRegistry, prepare_tool_call
 from plugin.writer.images.images import (
@@ -1147,6 +1147,33 @@ def test_image_insert_header_failure_is_tool_execution_error():
     assert res["status"] != "ok"
     assert res.get("code") == "TOOL_EXECUTION_ERROR"
     assert "header insert" in res.get("message", "")
+
+
+def test_image_insert_header_disposal_reports_document_disposed():
+    ctx = TestingFactory.create_context(doc_type="writer")
+    with (
+        patch("os.path.isfile", return_value=True),
+        patch("plugin.writer.images.images.insert_image_into_header_footer", side_effect=DisposedException("disposed")),
+    ):
+        res = ImageInsert().execute_safe(ctx, path="/tmp/logo.png", target="header", style="Standard", auto_height=True)
+    assert res["status"] == "error"
+    assert res.get("code") == "DOCUMENT_DISPOSED"
+
+
+def test_image_insert_header_domain_error_preserves_code_and_details():
+    ctx = TestingFactory.create_context(doc_type="writer")
+    with (
+        patch("os.path.isfile", return_value=True),
+        patch(
+            "plugin.writer.images.images.insert_image_into_header_footer",
+            side_effect=ToolExecutionError("refused", code="INVALID_PARAM", details={"x": 1}),
+        ),
+    ):
+        res = ImageInsert().execute_safe(ctx, path="/tmp/logo.png", target="header", style="Standard", auto_height=True)
+    assert res["status"] == "error"
+    assert res.get("code") == "INVALID_PARAM"
+    assert res.get("details") == {"x": 1}
+    assert "refused" in res.get("message", "")
 
 
 def test_image_crop_bake_failure_is_tool_execution_error():

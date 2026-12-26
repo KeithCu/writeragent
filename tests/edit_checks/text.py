@@ -16,6 +16,7 @@ from tests.edit_checks.writer_helpers import (
     comparable_block,
     edited_cell_els,
     expected_formatted_runs,
+    expected_replaced_runs,
     find_table_cell,
     frame_elements,
     inserted_blocks_at,
@@ -245,7 +246,12 @@ def _search_replace_word(
             if after["body"][idx]["text"] != expected:
                 return False
             if html == "b":
-                expected_runs = expected_formatted_runs(before["body"][idx]["runs"], word, {"CharWeight": 150.0})
+                replaced_runs = expected_replaced_runs(before["body"][idx]["runs"], word, tok)
+                expected_runs = (
+                    expected_formatted_runs(replaced_runs, tok, {"CharWeight": 150.0})
+                    if replaced_runs is not None
+                    else None
+                )
                 return (
                     expected_runs is not None
                     and after["body"][idx]["runs"] == expected_runs
@@ -371,10 +377,10 @@ def _make_hyperlink_url(view: WriterSnap, rng: random.Random) -> Call[WriterSnap
             return False
         if after["body"][idx]["text"] != before["body"][idx]["text"]:
             return False
-        return any(
-            run[0] == "text" and "milestones heading" in run[2] and dict(run[1]).get("HyperLinkURL") == url
-            for run in after["body"][idx]["runs"]
-        ) and body_unchanged_except(before, after, {idx})
+        # The heading phrase can sit in several runs; every run covering it must carry the new URL.
+        return _phrase_has_url(after["body"][idx], "milestones heading", url) and body_unchanged_except(
+            before, after, {idx}
+        )
 
     return Call(
         args={
@@ -640,19 +646,7 @@ def _make_across_table(plain: bool) -> Callable[[WriterSnap, random.Random], Cal
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
             if not plain:
                 return False
-            lead = para_index_containing(before, start)
-            tail = para_index_containing(before, end)
-            if lead is None or tail is None or lead >= len(after["body"]) or "cells" in after["body"][lead]:
-                return False
-            if after["body"][lead]["text"] != new_text:
-                return False
-            if len(after["body"]) != len(before["body"]) - (tail - lead):
-                return False
-            return [comparable_block(b) for b in before["body"][:lead]] == [
-                comparable_block(b) for b in after["body"][:lead]
-            ] and [comparable_block(b) for b in before["body"][tail + 1 :]] == [
-                comparable_block(b) for b in after["body"][lead + 1 :]
-            ]
+            return _span_became(before, after, start, end, new_text)
 
         return Call(
             args={"target": "selection", "content": f"<p>{tok} across table.</p>"},
@@ -683,6 +677,23 @@ def _block_inserted_after(before: WriterSnap, after: WriterSnap, phrase: str, te
     if idx is None:
         return False
     return inserted_blocks_at(before, after, idx + 1, [text])
+
+
+def _phrase_has_url(block: dict[str, Any], phrase: str, url: str) -> bool:
+    """True when every text run covering *phrase* carries *url*."""
+    start = block["text"].find(phrase)
+    if start < 0:
+        return False
+    end = start + len(phrase)
+    pos = 0
+    for run in block.get("runs", []):
+        if run[0] != "text":
+            continue
+        run_end = pos + len(run[2])
+        if run_end > start and pos < end and dict(run[1]).get("HyperLinkURL") != url:
+            return False
+        pos = run_end
+    return True
 
 
 def _span_became(before: WriterSnap, after: WriterSnap, start_phrase: str, end_phrase: str, text: str) -> bool:

@@ -96,6 +96,36 @@ def test_occurrence_rejects_first_match_when_second_was_requested() -> None:
     assert call.landed(before, after) is False
 
 
+def test_search_inline_html_rejects_replacement_without_bold() -> None:
+    before, call = _call("search inline HTML")
+    after = copy.deepcopy(before)
+    word = call.args["old_content"]
+    tok = call.args["content"].removeprefix("<b>").removesuffix("</b>")
+    idx = next(i for i, b in enumerate(after["body"]) if "cells" not in b and word in b["text"])
+    after["body"][idx]["text"] = after["body"][idx]["text"].replace(word, tok, 1)
+    after["body"][idx]["runs"] = [("text", (), after["body"][idx]["text"])]
+    assert call.landed(before, after) is False
+
+
+def test_heading_link_accepts_url_split_across_runs() -> None:
+    before = sample_writer_snapshot()
+    call = ACTIONS_BY_NAME["change a heading link target"].make(before, random.Random(0))
+    assert call is not None
+    after = copy.deepcopy(before)
+    idx = next(i for i, b in enumerate(after["body"]) if "cells" not in b and "milestones heading" in b["text"])
+    url = call.args["hyperlink_url"]
+    after["body"][idx]["runs"] = [
+        ("text", (), "See "),
+        ("text", (("HyperLinkURL", url),), "milestones"),
+        ("text", (("HyperLinkURL", url),), " "),
+        ("text", (("HyperLinkURL", url),), "heading"),
+        ("text", (), " link."),
+    ]
+    assert call.landed(before, after) is True
+    after["body"][idx]["runs"][2] = ("text", (), " ")
+    assert call.landed(before, after) is False
+
+
 def test_search_in_table_cell_rejects_body_paragraph_overwrite() -> None:
     before, call = _call("search in a table cell")
     after = copy.deepcopy(before)

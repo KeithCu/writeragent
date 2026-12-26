@@ -17,8 +17,9 @@ from tests.edit_checks.writer_catalog import CI_ACTIONS, CI_SAVE_NAMES, KNOWN_FA
 _SEED = 7
 
 
-# First-job actions keep the save check; remaining CI actions skip save so the suite stays near two minutes.
-@native_test(timeout=300)
+# First-job actions keep the save check; remaining CI actions skip save.
+# A loaded run of all 42 actions takes about fifteen minutes, so the timeout is 1200s.
+@native_test(timeout=1200)
 def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
     """Every CI Writer action runs once on its fixture and passes all checks (modulo KNOWN_FAILURES)."""
     all_failures: list[Failure] = []
@@ -31,11 +32,11 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
         with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
             prepare_writer_document(doc, action.name)
             check_save = action.name in CI_SAVE_NAMES
+            # writer_snapshot reads every style and materializes it; take that snapshot once and reuse it.
+            open_snap = WRITER_APP.snapshot(doc)
             initial_saved = None
             if check_save and writer_uses_basic_fixture(action.name):
                 if basic_saved is None:
-                    # writer_snapshot reads every style and materializes it; check_edits snapshots before it saves.
-                    WRITER_APP.snapshot(doc)
                     basic_saved = WRITER_APP.save_snapshots(ctx, doc)
                 initial_saved = basic_saved
             step_skipped: list[str] = []
@@ -47,6 +48,7 @@ def test_writer_actions_on_basic_document_uno(ctx: Any) -> None:
                 seed=_SEED,
                 skipped=step_skipped,
                 check_save=check_save,
+                initial_snapshot=open_snap,
                 initial_saved=initial_saved,
             )
             if step_skipped:

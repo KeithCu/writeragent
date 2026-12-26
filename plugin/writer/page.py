@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title
+from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title, undo_titles
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -451,10 +451,30 @@ def header_footer_layout(style: Any, region: str) -> tuple[bool, bool | None]:
 
 # Result warning for a tool that had to write a page-style property, which empties the undo stack.
 PAGE_STYLE_UNDO_CLEARED_WARNING = N_(
-    "Turning on the header or footer or its auto height cleared the document's undo history "
+    "Changing the page style cleared the document's undo history "
     "(LibreOffice does that on every page style change), so Ctrl+Z cannot undo this change "
     "or earlier edits. Tell the user."
 )
+
+
+def flag_page_style_undo_cleared(
+    result: dict[str, Any],
+    doc: Any,
+    undo_before: tuple[str, ...] | None,
+    *,
+    cleared: bool = False,
+) -> dict[str, Any]:
+    """Attach ``PAGE_STYLE_UNDO_CLEARED_WARNING`` when a page-style write emptied the undo stack.
+
+    LibreOffice's ``SwXPageStyle::SetPropertyValues_Impl`` calls ``DelAllUndoObj``
+    (``sw/source/core/unocore/unostyle.cxx:3176``), clearing earlier undo steps.
+    Warns when the undo stack held steps before the call and holds none after it,
+    or when *cleared* is True (for tools that write text after toggling a region
+    on, pushing a new undo step on top of the wiped stack).
+    """
+    if cleared or (bool(undo_before) and undo_titles(doc) == ()):
+        result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
+    return result
 
 
 def set_header_footer_auto_height(style: Any, region: str, enabled: bool) -> bool:
@@ -528,6 +548,9 @@ def _copy_page_regions(
 ) -> tuple[int, list[str]]:
     """Copy on, non-mirror header/footer regions onto the clone.
 
+    Caller must have already enabled HeaderIsOn/FooterIsOn and copied direct
+    page-style properties (including sharing switches and region dimensions) onto
+    *clone* so each first/left variant resolves to its own XText.
     Flow is copied inside the same document.
     """
     shapes_copied = 0
@@ -541,23 +564,6 @@ def _copy_page_regions(
         src_text = uno_read(lambda: source.getPropertyValue(text_prop), None)
         if src_text is None:
             continue
-        clone.setPropertyValue(is_on_prop, True)
-
-        # Copy size values after turning the region on: Header*/Footer* size
-        # properties live in the region's own item set, which exists only
-        # while the region is on (sw/source/core/unocore/unostyle.cxx
-        # SwXPageStyle::SetPropertyValues_Impl skips them otherwise).
-        prefix = _region_kind(region).title()
-        for size_prop in (
-            "IsDynamicHeight", "DynamicSpacing",
-            "BodyDistance", "Height",
-            "LeftMargin", "RightMargin"
-        ):
-            prop_name = f"{prefix}{size_prop}"
-            best_effort(
-                lambda: clone.setPropertyValue(prop_name, source.getPropertyValue(prop_name)),
-                "_copy_page_regions: %s not on this page style" % prop_name,
-            )
 
         dest_text = clone.getPropertyValue(text_prop)
         if dest_text is None:
@@ -612,6 +618,16 @@ def copy_page_style(
     styles.insertByName(new_name, clone)
     keep_style_alive(clone)
     try:
+        # Turn enabled header/footer regions on before copying direct properties:
+        # SwXPageStyle::SetPropertyValues_Impl (sw/source/core/unocore/unostyle.cxx:3014-3078)
+        # drops Header*/Footer*/FirstIsShared writes while the region's SvxSetItem does not
+        # exist, and turning a region on resets its sharing flags and size defaults.
+        # Because getProperties() visits FirstIsShared and many Header*/Footer* attributes before
+        # HeaderIsOn/FooterIsOn, enabling both regions first lets copy_direct_style_properties
+        # apply every sharing switch and region attribute before _copy_page_regions copies text.
+        for is_on_prop in ("HeaderIsOn", "FooterIsOn"):
+            if _region_is_on(source, is_on_prop):
+                clone.setPropertyValue(is_on_prop, True)
         copied, skipped = copy_direct_style_properties(source, clone)
         shapes_copied, skipped_shapes = _copy_page_regions(doc, source, clone)
     except Exception:
@@ -858,14 +874,16 @@ class PageSetStyleProperties(ToolWriterPageBase):
                 pending.append((kwarg.removesuffix("_mm"), uno_prop, converted))
 
         updated: list[str] = []
+        undo_before = undo_titles(doc)
 
         def fail(label: str, exc: Exception) -> dict[str, Any]:
             prefix = f"Failed to set {label} on page style '{style_name}': {exc}. "
             suffix = "Nothing was changed." if not updated else f"Earlier properties ({', '.join(updated)}) stay applied."
-            return self._tool_error(
+            err = self._tool_error(
                 prefix + suffix,
                 top_level={"style_name": style_name, "updated": updated, "failed": {label: str(exc)}},
             )
+            return flag_page_style_undo_cleared(err, doc, undo_before)
 
         # is_landscape is applied first. If width/height were not passed, restore
         # the snapshotted dimensions so the setter doesn't swap them silently.
@@ -896,7 +914,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
 
         result = {"status": "ok", "style_name": style_name, "updated": updated}
         flag_style_unreviewed(result, ctx.doc)
-        return result
+        return flag_page_style_undo_cleared(result, doc, undo_before)
 
 
 class PageGetHeaderFooterText(ToolWriterPageBase):
@@ -1063,6 +1081,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                 code=e.code,
             )
 
+        undo_before = undo_titles(ctx.doc)
         try:
             # Write only when off: every page-style write empties the undo stack (set_header_footer_auto_height).
             undo_cleared = not was_on
@@ -1112,8 +1131,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             # the text rewrite itself is recorded by Writer when recording is active.
             if before != after:
                 flag_style_unreviewed(result, ctx.doc)
-            if undo_cleared:
-                result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
+            flag_page_style_undo_cleared(result, ctx.doc, undo_before, cleared=undo_cleared)
             res = attach_write_report(result, report)
             # Kept non-spec spans were refused above. What reaches here is either a dropped
             # span or a field XHTML exports without a span (User, input, cross-reference),
@@ -1159,10 +1177,11 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                     "page_set_header_footer_text: rollback %s failed" % is_on_prop,
                 )
             err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
-            return self._tool_error(
+            err = self._tool_error(
                 f"Error writing to {region} text on page style '{style_name}': {e}",
                 code=err_code,
             )
+            return flag_page_style_undo_cleared(err, ctx.doc, undo_before)
 
 
 # One \x01 per field and per struck character: a field shows digits the reader sees, and
@@ -1596,6 +1615,7 @@ class PageSetColumns(ToolWriterPageBase):
                 "spacing_mm": column_spacing_mm(text_columns),
             }
 
+        undo_before = undo_titles(ctx.doc)
         apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
         style.setPropertyValue("TextColumns", text_columns)
 
@@ -1606,7 +1626,7 @@ class PageSetColumns(ToolWriterPageBase):
             "spacing_mm": effective_spacing_mm,
         }
         flag_style_unreviewed(result, ctx.doc)
-        return result
+        return flag_page_style_undo_cleared(result, ctx.doc, undo_before)
 
 
 def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | None, int | None]:

@@ -46,6 +46,35 @@ def _style_of(view: WriterSnap, idx: int) -> str | None:
     return view["body"][idx].get("ParaStyleName")
 
 
+def _block_paras(block: dict[str, Any]) -> list[dict[str, Any]]:
+    """Paragraphs in *block*, walking nested tables."""
+    if "cells" not in block:
+        return [block]
+    out: list[dict[str, Any]] = []
+    for _cname, _cprops, els in block["cells"]:
+        for el in els:
+            out.extend(_block_paras(el))
+    return out
+
+
+def _table_shape_same(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when table geometry and cell names stay the same, ignoring paragraph look."""
+    if ("cells" in before) != ("cells" in after):
+        return False
+    if "cells" not in before:
+        return True
+    if {k: v for k, v in before.items() if k != "cells"} != {k: v for k, v in after.items() if k != "cells"}:
+        return False
+    if len(before["cells"]) != len(after["cells"]):
+        return False
+    for (b_name, b_props, b_els), (a_name, a_props, a_els) in zip(before["cells"], after["cells"]):
+        if b_name != a_name or b_props != a_props or len(b_els) != len(a_els):
+            return False
+        if any(not _table_shape_same(b_el, a_el) for b_el, a_el in zip(b_els, a_els)):
+            return False
+    return True
+
+
 def _text_unchanged(before: WriterSnap, after: WriterSnap) -> bool:
     if len(before["body"]) != len(after["body"]):
         return False
@@ -95,24 +124,35 @@ def _apply_para(
                 if len(before["body"]) != len(after["body"]):
                     return False
                 for b_block, a_block in zip(before["body"], after["body"]):
-                    if "cells" in b_block:
-                        if comparable_block(b_block) != comparable_block(a_block):
-                            return False
-                        continue
-                    if a_block.get("ParaStyleName") != style:
+                    if "cells" in b_block and not _table_shape_same(b_block, a_block):
                         return False
-                    for key in ("text", "NumberingStyleName", "NumberingLevel", "ListLabelString", "BreakType"):
-                        if b_block.get(key) != a_block.get(key):
+                    b_paras = _block_paras(b_block)
+                    a_paras = _block_paras(a_block)
+                    if len(b_paras) != len(a_paras):
+                        return False
+                    # Heading 2 and Heading 3 apply Outline numbering, so list fields can change.
+                    stay = ("text", "BreakType") if style in ("Heading 2", "Heading 3") else (
+                        "text",
+                        "NumberingStyleName",
+                        "NumberingLevel",
+                        "ListLabelString",
+                        "BreakType",
+                    )
+                    for b_para, a_para in zip(b_paras, a_paras):
+                        if a_para.get("ParaStyleName") != style:
                             return False
-                    for prop in ("HyperLinkURL", "CharColor"):
-                        before_marked = [
-                            (r[2], dict(r[1])[prop]) for r in b_block["runs"] if r[0] == "text" and prop in dict(r[1])
-                        ]
-                        after_marked = [
-                            (r[2], dict(r[1])[prop]) for r in a_block["runs"] if r[0] == "text" and prop in dict(r[1])
-                        ]
-                        if before_marked != after_marked:
-                            return False
+                        for key in stay:
+                            if b_para.get(key) != a_para.get(key):
+                                return False
+                        for prop in ("HyperLinkURL", "CharColor"):
+                            before_marked = [
+                                (r[2], dict(r[1])[prop]) for r in b_para["runs"] if r[0] == "text" and prop in dict(r[1])
+                            ]
+                            after_marked = [
+                                (r[2], dict(r[1])[prop]) for r in a_para["runs"] if r[0] == "text" and prop in dict(r[1])
+                            ]
+                            if before_marked != after_marked:
+                                return False
                 return True
             if _style_of(after, idx) != style:
                 return False
@@ -227,20 +267,28 @@ def _format_action(
                 if len(before["body"]) != len(after["body"]):
                     return False
                 for b_block, a_block in zip(before["body"], after["body"]):
-                    if "cells" in b_block:
-                        if comparable_block(b_block) != comparable_block(a_block):
-                            return False
-                        continue
-                    if not check(b_block, a_block, drawn or {}, phrase):
+                    if "cells" in b_block and not _table_shape_same(b_block, a_block):
                         return False
-                    if "CharColor" in (drawn or {}):
-                        if not _runs_same_except_color(b_block, a_block):
-                            return False
-                    elif "ParaAdjust" in (drawn or {}):
-                        if not para_unchanged_except(b_block, a_block, frozenset({"ParaAdjust"})):
-                            return False
-                    elif not para_unchanged_except(b_block, a_block, frozenset(drawn or {})):
+                    b_paras = _block_paras(b_block)
+                    a_paras = _block_paras(a_block)
+                    if len(b_paras) != len(a_paras):
                         return False
+                    for b_para, a_para in zip(b_paras, a_paras):
+                        if not a_para.get("text") and ("ParaAdjust" in (drawn or {}) or "CharColor" in (drawn or {})):
+                            ignore = frozenset({"ParaAdjust"} if "ParaAdjust" in (drawn or {}) else {"runs"})
+                            if not para_unchanged_except(b_para, a_para, ignore):
+                                return False
+                            continue
+                        if not check(b_para, a_para, drawn or {}, phrase):
+                            return False
+                        if "CharColor" in (drawn or {}):
+                            if not _runs_same_except_color(b_para, a_para):
+                                return False
+                        elif "ParaAdjust" in (drawn or {}):
+                            if not para_unchanged_except(b_para, a_para, frozenset({"ParaAdjust"})):
+                                return False
+                        elif not para_unchanged_except(b_para, a_para, frozenset(drawn or {})):
+                            return False
                 return True
             if idx >= len(after["body"]) or "cells" in after["body"][idx]:
                 return False
@@ -259,9 +307,11 @@ def _runs_same_except_color(before: dict[str, Any], after: dict[str, Any]) -> bo
     if len(b_runs) != len(a_runs):
         return False
     for b_run, a_run in zip(b_runs, a_runs):
-        if b_run[0] != a_run[0] or b_run[2] != a_run[2]:
+        if b_run[0] != a_run[0]:
             return False
         if b_run[0] == "text":
+            if b_run[2] != a_run[2]:
+                return False
             b_look = {k: v for k, v in dict(b_run[1]).items() if k != "CharColor"}
             a_look = {k: v for k, v in dict(a_run[1]).items() if k != "CharColor"}
             if b_look != a_look:
@@ -399,6 +449,29 @@ def _make_create(kind: str) -> Callable[[WriterSnap, random.Random], Call[Writer
     return make
 
 
+def _clone_source_entry(view: WriterSnap, family: str, source: str) -> dict[str, Any] | None:
+    """Return the catalog entry for *source*, rebuilding a used page style from page/header/footer parts."""
+    styles = view.get("parts", {}).get("styles")
+    if not isinstance(styles, dict):
+        return None
+    unused = styles.get(family, {}).get(source)
+    if isinstance(unused, dict):
+        return unused
+    if family != "PageStyles":
+        return None
+    used = view.get("parts", {}).get("page", {}).get("styles", {}).get(source)
+    if not isinstance(used, dict):
+        return None
+    header = view["parts"]["header"]
+    footer = view["parts"]["footer"]
+    entry = dict(used)
+    entry["HeaderIsOn"] = header["on"].get(source)
+    entry.update(header.get("props", {}).get(source, {}))
+    entry["FooterIsOn"] = footer["on"].get(source)
+    entry.update(footer.get("props", {}).get(source, {}))
+    return entry
+
+
 def _make_clone(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterSnap, Allowed] | None]:
     def make(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
         styles = view.get("parts", {}).get("styles")
@@ -407,7 +480,11 @@ def _make_clone(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterS
         family = "PageStyles" if kind == "page" else "ParagraphStyles"
         source = "Standard" if kind == "page" else "Heading 1"
         new_name = f"AgentClone{kind.title()}{rng.randrange(100, 999)}"
-        if source not in styles.get(family, {}) or new_name in styles.get(family, {}):
+        # Used page styles live under parts["page"], not in the unused PageStyles catalog.
+        source_entry = _clone_source_entry(view, family, source)
+        if source_entry is None or new_name in styles.get(family, {}):
+            return None
+        if kind == "page" and new_name in view.get("parts", {}).get("page", {}).get("styles", {}):
             return None
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -420,8 +497,15 @@ def _make_clone(kind: str) -> Callable[[WriterSnap, random.Random], Call[WriterS
                     if after_styles.get(fam, {}).get(name) != entry:
                         return False
             cloned = after_styles.get(family, {}).get(new_name)
-            source_entry = before_styles.get(family, {}).get(source, {})
-            return cloned == source_entry
+            source_now = _clone_source_entry(before, family, source)
+            if not isinstance(cloned, dict) or not isinstance(source_now, dict):
+                return False
+            # A cloned page style follows itself; every other property matches the source.
+            if {k: v for k, v in cloned.items() if k != "FollowStyle"} != {
+                k: v for k, v in source_now.items() if k != "FollowStyle"
+            }:
+                return False
+            return cloned.get("FollowStyle") in (source_now.get("FollowStyle"), new_name)
 
         parts = _STYLE_PARTS | (frozenset({"page", "header", "footer"}) if kind == "page" else frozenset())
         return Call(
@@ -532,13 +616,16 @@ STYLE_ACTIONS: list[Action[WriterSnap, Allowed]] = [
         {"CharColor": "#1F4E79"},
         None,
         lambda view, _rng: (0, "") if view["body"] else None,
-        lambda _b, after, drawn, _phrase: bool(after.get("runs"))
-        and all(
-            run[0] != "text"
-            or not str(run[2]).strip()
-            or dict(run[1]).get("HyperLinkURL")
-            or dict(run[1]).get("CharColor") == _LOOK_COLOR_INT[drawn["CharColor"]]
-            for run in after.get("runs", [])
+        lambda _b, after, drawn, _phrase: (not after.get("text") and not after.get("runs"))
+        or (
+            bool(after.get("runs"))
+            and all(
+                run[0] != "text"
+                or not str(run[2]).strip()
+                or dict(run[1]).get("HyperLinkURL")
+                or dict(run[1]).get("CharColor") == _LOOK_COLOR_INT[drawn["CharColor"]]
+                for run in after.get("runs", [])
+            )
         ),
     ),
     _format_action(

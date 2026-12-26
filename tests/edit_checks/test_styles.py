@@ -80,6 +80,31 @@ def test_import_missing_rejects_overwritten_heading() -> None:
     assert call.landed(before, after) is False
 
 
+def test_clone_page_style_reads_used_standard_from_page_parts() -> None:
+    before = sample_writer_snapshot()
+    before["parts"]["styles"]["PageStyles"] = {}
+    before["parts"]["page"]["styles"]["Standard"] = {"LeftMargin": 2000}
+    before["parts"]["header"]["on"]["Standard"] = True
+    before["parts"]["header"]["props"] = {"Standard": {"HeaderHeight": 500, "FirstIsShared": True}}
+    before["parts"]["footer"]["on"]["Standard"] = True
+    before["parts"]["footer"]["props"] = {"Standard": {"FooterHeight": 400}}
+    call = ACTIONS_BY_NAME["clone a page style with its headers"].make(before, random.Random(3))
+    assert call is not None
+    after = copy.deepcopy(before)
+    after["parts"]["styles"]["PageStyles"][call.args["new_style"]] = {
+        "LeftMargin": 2000,
+        "HeaderIsOn": True,
+        "HeaderHeight": 500,
+        "FirstIsShared": True,
+        "FooterIsOn": True,
+        "FooterHeight": 400,
+        "FollowStyle": call.args["new_style"],
+    }
+    assert call.landed(before, after) is True
+    after["parts"]["styles"]["PageStyles"][call.args["new_style"]]["LeftMargin"] = 1000
+    assert call.landed(before, after) is False
+
+
 def test_reset_direct_formatting_rejects_colour_cleared_too() -> None:
     before = sample_writer_snapshot()
     crimson = next(b for b in before["body"] if "cells" not in b and "crimson" in b["text"])

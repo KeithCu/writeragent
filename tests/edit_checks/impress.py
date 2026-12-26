@@ -1169,6 +1169,114 @@ def _save_diff_slide(
     _save_rule(ob_s, oa_s, sb_s, sa_s, f"{label}.shapes", out)
 
 
+def _slide_content_tokens(slide: dict[str, Any]) -> Counter[Any]:
+    """Identifying non-empty content items on *slide* for matching slides across adds, removes, and moves."""
+    tokens: Counter[Any] = Counter()
+    for text in _shape_texts(slide):
+        tokens[("text", text)] += 1
+
+    def _walk_shapes(shapes: Sequence[dict[str, Any]]) -> None:
+        for shp in shapes:
+            if shp.get("name"):
+                tokens[("shape_name", shp["name"])] += 1
+            pic = shp.get("picture")
+            if isinstance(pic, dict) and pic.get("hash"):
+                tokens[("picture", pic["hash"])] += 1
+            chart = shp.get("chart")
+            if isinstance(chart, dict):
+                title = chart.get("titles", {}).get("main")
+                if title:
+                    tokens[("chart_title", title)] += 1
+                if chart.get("data"):
+                    tokens[("chart_data", chart["data"])] += 1
+            if "children" in shp:
+                _walk_shapes(shp["children"])
+
+    _walk_shapes(slide["shapes"])
+    if (slide.get("notes") or "").strip():
+        tokens[("notes", slide["notes"].strip())] += 1
+    for author, comment in slide.get("comments", ()):
+        tokens[("comment", author, comment)] += 1
+    footer = (slide.get("header_footer") or {}).get("FooterText") or ""
+    if footer.strip():
+        tokens[("footer", footer.strip())] += 1
+    return tokens
+
+
+def _slide_match_score(before_slide: dict[str, Any], after_slide: dict[str, Any]) -> int:
+    """Positive score when *before_slide* and *after_slide* share identifying content or differ in one field."""
+    overlap = sum((_slide_content_tokens(before_slide) & _slide_content_tokens(after_slide)).values())
+    if overlap > 0:
+        return overlap * 10
+    if (
+        before_slide.get("layout") == after_slide.get("layout")
+        and before_slide.get("visible") == after_slide.get("visible")
+        and before_slide.get("master") == after_slide.get("master")
+        and sum(1 for key in set(before_slide) | set(after_slide) if before_slide.get(key) != after_slide.get(key)) <= 1
+    ):
+        return 1
+    return 0
+
+
+def _match_slides(
+    before_slides: Sequence[dict[str, Any]],
+    after_slides: Sequence[dict[str, Any]],
+) -> list[int | None]:
+    """Match each slide in *after_slides* to its index in *before_slides* (or ``None`` when added)."""
+    matched: list[int | None] = [None] * len(after_slides)
+    used_before: set[int] = set()
+
+    # Pass 1: exact slide equality (preferring same index first).
+    for j, a_slide in enumerate(after_slides):
+        if j < len(before_slides) and j not in used_before and before_slides[j] == a_slide:
+            matched[j] = j
+            used_before.add(j)
+    for j, a_slide in enumerate(after_slides):
+        if matched[j] is not None:
+            continue
+        hit = next((i for i, b_slide in enumerate(before_slides) if i not in used_before and b_slide == a_slide), None)
+        if hit is not None:
+            matched[j] = hit
+            used_before.add(hit)
+
+    # Pass 2: non-empty slide name match (preferring same index first).
+    for j, a_slide in enumerate(after_slides):
+        if matched[j] is not None or not a_slide.get("name"):
+            continue
+        if j < len(before_slides) and j not in used_before and before_slides[j].get("name") == a_slide["name"]:
+            matched[j] = j
+            used_before.add(j)
+    for j, a_slide in enumerate(after_slides):
+        if matched[j] is not None or not a_slide.get("name"):
+            continue
+        hit = next(
+            (i for i, b_slide in enumerate(before_slides) if i not in used_before and b_slide.get("name") == a_slide["name"]),
+            None,
+        )
+        if hit is not None:
+            matched[j] = hit
+            used_before.add(hit)
+
+    # Pass 3: content similarity for remaining slides (renamed or unnamed slides that were edited and shifted).
+    rem_b = [i for i in range(len(before_slides)) if i not in used_before]
+    rem_a = [j for j in range(len(after_slides)) if matched[j] is None]
+    if rem_b and rem_a:
+        scored: list[tuple[int, int, int, int, int]] = []
+        for i in rem_b:
+            for j in rem_a:
+                score = _slide_match_score(before_slides[i], after_slides[j])
+                if score > 0:
+                    scored.append((score, int(i == j), -abs(i - j), -i, -j))
+        scored.sort(reverse=True)
+        for _score, _same, _dist, neg_i, neg_j in scored:
+            i, j = -neg_i, -neg_j
+            if i not in used_before and matched[j] is None:
+                matched[j] = i
+                used_before.add(i)
+
+    return matched
+
+
 def impress_save_differences(
     history: list[ImpressSnap],
     initial_saved: ImpressSnap,
@@ -1194,39 +1302,22 @@ def impress_save_differences(
     if not is_pptx:
         _save_rule(b_masters, a_masters, sb_masters, sa_masters, "masters", diffs)
 
-    open_slide_delta = len(a_slides) - len(b_slides)
     if len(sb_slides) != len(b_slides) or len(sa_slides) != len(a_slides):
         diffs.append(f"slide_count: open {len(b_slides)}->{len(a_slides)} saved {len(sb_slides)}->{len(sa_slides)}")
         return diffs
 
-    if abs(open_slide_delta) > 1:
-        diffs.append(f"slides: multi-slide count delta {open_slide_delta:+d} is not supported by save check")
-        return diffs
+    # Track each final slide back to its original index across every step in history so adds,
+    # removes, moves, and multi-slide chains align each slide against its own saved baseline.
+    mapping: list[int | None] = list(range(len(b_slides)))
+    prev_slides = b_slides
+    for snap in history[1:]:
+        curr_slides = [_comparable_slide(s) for s in snap["slides"]]
+        step = _match_slides(prev_slides, curr_slides)
+        mapping = [None if prev_idx is None else mapping[prev_idx] for prev_idx in step]
+        prev_slides = curr_slides
 
-    aligned_ob: list[Any] = list(b_slides)
-    aligned_sb: list[Any] = list(sb_slides)
-
-    if open_slide_delta == 0 and b_slides != a_slides:
-        perm: list[int] = []
-        used: set[int] = set()
-        for slide in a_slides:
-            match = next((i for i, orig in enumerate(b_slides) if i not in used and orig == slide), None)
-            if match is None:
-                perm = []
-                break
-            perm.append(match)
-            used.add(match)
-        if perm:
-            aligned_ob = [b_slides[i] for i in perm]
-            aligned_sb = [sb_slides[i] for i in perm]
-    elif open_slide_delta == 1:
-        ins = next((i for i in range(len(b_slides)) if b_slides[i] != a_slides[i]), len(b_slides))
-        aligned_ob.insert(ins, _MISSING)
-        aligned_sb.insert(ins, _MISSING)
-    elif open_slide_delta == -1:
-        rem = next((i for i in range(len(a_slides)) if b_slides[i] != a_slides[i]), len(b_slides) - 1)
-        aligned_ob.pop(rem)
-        aligned_sb.pop(rem)
+    aligned_ob: list[Any] = [_MISSING if orig_idx is None else b_slides[orig_idx] for orig_idx in mapping]
+    aligned_sb: list[Any] = [_MISSING if orig_idx is None else sb_slides[orig_idx] for orig_idx in mapping]
 
     for idx, (ob, oa, sb, sa) in enumerate(zip(aligned_ob, a_slides, aligned_sb, sa_slides)):
         _save_diff_slide(ob, oa, sb, sa, f"slides[{idx}]", is_pptx=is_pptx, out=diffs)
@@ -2241,3 +2332,25 @@ _IMPRESS_ONLY_ACTION_NAMES = frozenset({
 DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = tuple(
     action for action in IMPRESS_ACTIONS if action.name not in _IMPRESS_ONLY_ACTION_NAMES
 )
+
+
+@contextmanager
+def open_basic_impress(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
+    """Open an Impress deck under ``guard_page_comment_mutations``, build the basic deck, and yield ``(doc, reset)``."""
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "impress") as doc:
+        def _reset() -> None:
+            build_basic_impress(ctx, doc)
+
+        _reset()
+        yield doc, _reset
+
+
+@contextmanager
+def open_basic_draw(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
+    """Open a Draw document under ``guard_page_comment_mutations``, build the basic doc, and yield ``(doc, reset)``."""
+    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+        def _reset() -> None:
+            build_basic_draw(ctx, doc)
+
+        _reset()
+        yield doc, _reset
