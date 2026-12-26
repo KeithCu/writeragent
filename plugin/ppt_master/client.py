@@ -65,9 +65,9 @@ def export_project_to_doc(
     )
 
 
-def apply_template_fill(doc: Any, plan_path: str | Path) -> dict[str, Any]:
+def apply_template_fill(doc: Any, plan_path: str | Path, ctx: Any = None) -> dict[str, Any]:
     """Apply a fill plan JSON file to *doc*."""
-    return apply_fill_plan_file(doc, Path(plan_path).expanduser().resolve())
+    return apply_fill_plan_file(doc, Path(plan_path).expanduser().resolve(), ctx=ctx)
 
 
 def apply_native_enhance(doc: Any, project_path: str | Path) -> dict[str, Any]:

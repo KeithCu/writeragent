@@ -36,8 +36,8 @@ from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
 from plugin.draw.tree import is_group, iter_shape_addresses
-from plugin.framework.errors import is_disposal, uno_read
-from plugin.framework.i18n import _
+from plugin.framework.errors import append_warnings, is_disposal, uno_read
+from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -467,6 +467,11 @@ class DuplicateSlide(_SlideMutationTool):
         return {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
 
 
+_SLIDE_MOVE_NO_UNDO_WARNING = N_(
+    "LibreOffice could not record an undo step for this page move, so Ctrl+Z cannot take it back. Tell the user."
+)
+
+
 class MoveSlide(_SlideMutationTool):
     name: str | None = "slide_move"
     description: str = (
@@ -494,7 +499,7 @@ class MoveSlide(_SlideMutationTool):
             return self._tool_error(str(exc))
         if not ok:
             return self._tool_error("Could not move slide from %s to %s." % (from_page, to_page))
-        return {
+        result: dict[str, Any] = {
             "status": "ok",
             "message": "Slide moved",
             "from_page": from_page,
@@ -502,6 +507,9 @@ class MoveSlide(_SlideMutationTool):
             "pages": page_entries(bridge.get_pages()),
             "active_page_index": bridge.get_active_page_index(),
         }
+        if not bridge.last_move_undo_recorded:
+            append_warnings(result, [str(_(_SLIDE_MOVE_NO_UNDO_WARNING))])
+        return result
 
 
 class RenameSlide(_SlideMutationTool):

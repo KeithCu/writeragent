@@ -70,6 +70,7 @@ for _friendly, _auto, _id, _aliases, _blurb in LAYOUT_TABLE:
         _AVAILABLE_NAMES.append(_alias)
 
 _AVAILABLE_NAMES.sort()
+BLANK_LAYOUT_ID: int = _NAME_TO_ID["blank"]
 
 
 def layout_id(name_or_id: Any) -> int | None:

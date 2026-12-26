@@ -1134,7 +1134,7 @@ def _tables_in(els: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return [el for el in els if "cells" in el]
 
 
-def _table_all_texts(tbl: Mapping[str, Any]) -> list[str]:
+def table_all_texts(tbl: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     for _cname, _cprops, cell_els in tbl["cells"]:
         for el in cell_els:
@@ -1395,12 +1395,12 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
             target_place = "table_cell" if kind == "nested_table" else place
             counts = _count_in_places(
                 by_place,
-                lambda el, t=anchor_text: "cells" in el and any(_contains_token(ct, t) for ct in _table_all_texts(el)),
+                lambda el, t=anchor_text: "cells" in el and any(_contains_token(ct, t) for ct in table_all_texts(el)),
             )
             _report_count(errs, label, target_place, counts)
             here_tables = [
                 t for t in _tables_in(by_place[target_place])
-                if any(_contains_token(ct, anchor_text) for ct in _table_all_texts(t))
+                if any(_contains_token(ct, anchor_text) for ct in table_all_texts(t))
             ]
             if len(here_tables) == 1:
                 tbl = here_tables[0]
@@ -1416,10 +1416,10 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
                     errs.append(f"{label}: expected {exp_rows}x{exp_cols}, got {tbl['rows']}x{tbl['cols']}")
                 if opts.get("repeat_heading") and not (tbl.get("RepeatHeadline") and tbl.get("HeaderRowCount", 0) >= 1):
                     errs.append(f"{label}: expected RepeatHeadline=True and HeaderRowCount>=1")
-                cell_texts = {cell[0]: _table_all_texts({"cells": [cell]}) for cell in tbl["cells"]}
+                cell_texts = {cell[0]: table_all_texts({"cells": [cell]}) for cell in tbl["cells"]}
                 for cname, ctext in spec.cells.items():
                     # A merge renames the cells after it, so a merged table is searched as a whole.
-                    texts = _table_all_texts(tbl) if opts.get("merged") else cell_texts.get(cname, [])
+                    texts = table_all_texts(tbl) if opts.get("merged") else cell_texts.get(cname, [])
                     if not any(_contains_token(ct, ctext) for ct in texts):
                         errs.append(f"{label}: missing cell {cname} text {ctext!r}")
 
@@ -1623,7 +1623,7 @@ def problems(snap: WriterSnap, recipe: Recipe) -> list[str]:
         for text in spec.items or tuple(spec.cells.values())[:1] or (spec.text,):
             pos = [
                 i for i, b in enumerate(snap["body"])
-                if text and any(_contains_token(t, text) for t in (_table_all_texts(b) if "cells" in b else [b["text"]]))
+                if text and any(_contains_token(t, text) for t in (table_all_texts(b) if "cells" in b else [b["text"]]))
             ]
             if len(pos) == 1:
                 body_block_positions.append((spec.index, pos[0]))

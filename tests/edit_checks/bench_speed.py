@@ -796,6 +796,7 @@ def format_report(data: dict[str, Any]) -> str:
                 vals.append(f"{'n/a':>9}")
         lines.append(f"{label:<38} | {' | '.join(vals)}")
 
+    # "~" marks a projected time: the edit was not run for that document.
     def _edit_time_str(rec: dict[str, Any]) -> str:
         return f"{'' if rec['one_edit_measured'] else '~'}{rec['one_edit_s']:.3f}s"
 

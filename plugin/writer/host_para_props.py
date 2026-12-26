@@ -272,6 +272,7 @@ def restore_host_para_props(
 
     While Track Changes records, the first block's inline values do not count: the import
     runs without ``_drop_leading_block_guard`` and can drop them, so the old value comes back.
+    Its top and bottom margins do count, because ``apply_block_lo_styles`` writes them itself.
     """
     elems = list(new_elems)
     if len(elems) == len(hosts):
@@ -310,6 +311,9 @@ def restore_host_para_props(
                 # Keep break and page-style names out of explicit_uno so inline CSS never
                 # clears an existing break or page style.
                 explicit_uno |= rec.inline_para_props - frozenset(BREAK_CHECK_PROPS)
+            if rec is not None:
+                # Without this a named margin that equals the style's value looks dropped.
+                explicit_uno |= rec.margin_props()
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.
