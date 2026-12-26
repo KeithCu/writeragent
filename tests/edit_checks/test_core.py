@@ -492,3 +492,41 @@ def test_check_edits_save_caps_diff_lines_per_format() -> None:
     assert len(lines) == 21
     assert sum(ln.startswith("[.odt] ") for ln in lines) == 20
     assert any(ln.startswith("[.docx] body.removed:") for ln in lines)
+
+
+def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
+    """Call.skip_save_formats skips that format for single calls and chains while keeping other formats checked."""
+    app_docx_bad = _make_fake_app(saved_override={".odt": ["A", "b"], ".docx": ["a", "b"]})
+    app_odt_bad = _make_fake_app(saved_override={".odt": ["a", "b"], ".docx": ["a", "b"]})
+
+    skip_docx = Action(
+        name="refresh_like",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            skip_save_formats=frozenset({".docx"}),
+        ),
+    )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("set", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        # Skipping .docx passes when only .docx diverges.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx]) == []
+        # .odt is not skipped, so an .odt failure next to it still fails.
+        odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx])
+        assert [f.check for f in odt_fails] == ["save"] and "[.odt]" in odt_fails[0].details
+        # Without skip_save_formats, .docx divergence still fails.
+        normal_fails = check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [_edit_line_action(0, "A")])
+        assert [f.check for f in normal_fails] == ["save"] and "[.docx]" in normal_fails[0].details
+        # In a chain containing skip_docx, .docx is skipped while .odt still catches save failures.
+        assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")]) == []
+        chain_odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx, _edit_line_action(1, "b")])
+        assert [f.check for f in chain_odt_fails] == ["save"] and "[.odt]" in chain_odt_fails[0].details

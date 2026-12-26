@@ -27,10 +27,12 @@ import plugin.framework.config as config_mod
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
 from tests.edit_checks.core import Failure
+from tests.edit_checks.recipes import RECIPES, Recipe, parse_recipe_spec
 from tests.edit_checks.run import (
     TARGETS,
     VALID_TAGS,
     SequenceRecord,
+    _collect_setup_calls,
     _format_exception_details,
     _run_worker,
     discover_files,
@@ -50,6 +52,7 @@ from tests.edit_checks.run import (
     reconcile_file_worker_results,
     reconcile_worker_results,
     replay_command,
+    resolve_recipes,
     run_file_sequences,
     run_files_in_session,
     run_sequences,
@@ -176,11 +179,12 @@ def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_l
 
 def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
     seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
-    buckets = [seqs]
+    jobs = [(seq, None) for seq in seqs]
+    buckets = [jobs]
     done = [SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=2)]
 
     # Dead worker: first unfinished sequence becomes a worker failure, rest are marked not_run.
-    reconciled = reconcile_worker_results(seqs, buckets, [done], [1], seed=2, interrupted=False)
+    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], seed=2, interrupted=False)
     assert len(reconciled) == 3
     assert reconciled[0].names == ["set a cell"] and not reconciled[0].failures
     assert reconciled[1].names == ["insert a row"]
@@ -203,7 +207,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
                 seed=2,
             )
         ]
-        after_stop = reconcile_worker_results(seqs, buckets, [stopped], [rc], seed=2, interrupted=False)
+        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], seed=2, interrupted=False)
         assert len(after_stop) == 3
         assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
@@ -318,8 +322,8 @@ def test_run_sequences_reaps_stale_worker_dirs_and_uses_shared_worker_prefix(
                 write_jsonl(
                     out_path,
                     [
-                        SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0)
-                        for seq in plan["sequences"]
+                        SequenceRecord(names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0)
+                        for j in plan["jobs"]
                     ],
                 )
                 results.append(WorkerResult(index=spec.index, files=[], returncode=0))
@@ -458,7 +462,10 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
                 seen_plans.append(plan)
                 write_jsonl(
                     out_path,
-                    [SequenceRecord(names=seq, failures=[], seconds=0.1, skipped=[], seed=0, app=plan["app"]) for seq in plan["sequences"]],
+                    [
+                        SequenceRecord(names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0, app=plan["app"])
+                        for j in plan["jobs"]
+                    ],
                 )
             return [WorkerResult(index=1, files=[], returncode=0)], None
         finally:
@@ -615,7 +622,10 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
     """Close-time RuntimeError after all sequences finish is logged, not fatal; errors before the loop still fail."""
     plan_path = tmp_path / "plan.json"
     out_path = tmp_path / "out.jsonl"
-    plan_path.write_text(json.dumps({"app": "draw", "sequences": [["shape_rename"]], "seed": 0, "timeout": 30}), encoding="utf-8")
+    plan_path.write_text(
+        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None}], "seed": 0, "timeout": 30}),
+        encoding="utf-8",
+    )
 
     @contextmanager
     def _close_aborts(_ctx: Any) -> Iterator[tuple[Any, Any]]:
@@ -626,6 +636,7 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
 
     fake_target = MagicMock()
     fake_target.actions = TARGETS["draw"].actions
+    fake_target.setup_before = {}
     fake_target.open_doc = _close_aborts
     fake_target.app.snapshot.return_value = {"snap": 1}
     fake_target.app.save_snapshots.return_value = {".odg": {"snap": 1}}
@@ -674,6 +685,71 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
         pytest.raises(RuntimeError, match="Binary URP bridge disposed|baseline failed"),
     ):
         _run_worker(plan_path, out_path)
+
+
+def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each recipe job rebuilds the doc and takes fresh base_open and base_saved snapshots before check_edits."""
+    recipe_json = RECIPES[0].to_json()
+    plan_path = tmp_path / "recipe-plan.json"
+    out_path = tmp_path / "recipe-out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "writer",
+            "jobs": [
+                {"names": ["replace a word"], "recipe": recipe_json},
+                {"names": ["add a comment"], "recipe": recipe_json},
+            ],
+            "seed": 3,
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    @contextmanager
+    def _open_fake(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        yield MagicMock(), lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.setup_before = {}
+    fake_target.open_doc = _open_fake
+    fake_target.app.snapshot.side_effect = [{"open": 1}, {"open": 2}]
+    fake_target.app.save_snapshots.side_effect = [{".odt": {"saved": 1}}, {".odt": {"saved": 2}}]
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    seen_calls: list[tuple[Any, Any]] = []
+
+    def _capture_check(_ctx: Any, _doc: Any, _app: Any, _actions: Any, **kw: Any) -> list[Any]:
+        seen_calls.append((kw["initial_snapshot"], kw["initial_saved"]))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.build_recipe") as mock_build,
+        patch("tests.edit_checks.run.check_edits", side_effect=_capture_check),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+
+    assert exit_info.value.code == 0
+    assert mock_build.call_count == 2
+    assert seen_calls == [
+        ({"open": 1}, {".odt": {"saved": 1}}),
+        ({"open": 2}, {".odt": {"saved": 2}}),
+    ]
 
 
 def test_shuffle_limit_and_list_file(tmp_path: Path) -> None:
@@ -1385,11 +1461,13 @@ def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: py
     with pytest.raises(ValueError, match="unknown tag"):
         validate_tag("no_such_tag")
 
-    # --files rejected for non-writer apps, --tag rejected without --files.
+    # --files rejected for non-writer apps, --tag rejected without --files, and --files cannot combine with --recipe.
     assert main(["--app", "calc", "--files", str(tmp_path), "--each"]) == 2
     assert "--files is only supported for --app writer" in capsys.readouterr().err
     assert main(["--tag", "tables", "--each"]) == 2
     assert "--tag requires --files" in capsys.readouterr().err
+    assert main(["--files", str(tmp_path), "--recipe", "table_first", "--each"]) == 2
+    assert "--files cannot be combined with --recipe or --recipes" in capsys.readouterr().err
 
     # --files with --summary is rejected by parser.error (SystemExit(2)).
     with pytest.raises(SystemExit) as exc_info:
@@ -1474,3 +1552,213 @@ def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: py
     assert all(p["tag"] == "tables" for p in seen_plans)
     assert [r.file for r in recs] == [str(doc_a), str(doc_b)]
     assert len(load_jsonl(out_file)) == 2
+
+
+def test_recipe_cli_resolution_jsonl_replay_and_worker_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--recipe / --recipes all resolve Writer recipes, write JSON into --out, and include --recipe in replay commands."""
+    assert resolve_recipes() is None
+    by_name = resolve_recipes(recipe_arg="table_first")
+    assert by_name is not None and len(by_name) == 1 and by_name[0].name == "table_first"
+
+    rec_json = by_name[0].to_json()
+    assert resolve_recipes(recipe_arg=rec_json) == by_name
+
+    rand_list = resolve_recipes(recipe_arg="random:5:4")
+    assert rand_list is not None and len(rand_list) == 1 and len(rand_list[0].parts) == 4
+
+    all_recs = resolve_recipes(recipes_arg="all")
+    assert all_recs == list(RECIPES)
+
+    with pytest.raises(ValueError, match="only supported with --app writer"):
+        resolve_recipes(recipe_arg="table_first", app="calc")
+    with pytest.raises(ValueError, match="at most one"):
+        resolve_recipes(recipe_arg="table_first", recipes_arg="all")
+
+    # --out JSONL holds recipe as native JSON and round-trips into SequenceRecord.
+    fail_rec = SequenceRecord(
+        names=["set a cell"],
+        failures=[{"check": "neighbours", "action": "set a cell", "details": "table diff"}],
+        seconds=0.3,
+        skipped=[],
+        seed=5,
+        recipe=rec_json,
+    )
+    out_path = tmp_path / "recipes.jsonl"
+    write_jsonl(out_path, [fail_rec])
+    raw_line = json.loads(out_path.read_text(encoding="utf-8").strip())
+    assert raw_line["recipe"] == by_name[0].to_dict()
+
+    reloaded = load_jsonl(out_path)
+    assert reloaded[0].recipe == rec_json
+    assert Recipe.from_json(reloaded[0].recipe or "") == by_name[0]
+
+    # Replay command includes --recipe with parseable JSON; both summary and record line show it.
+    cmd = replay_command(["set a cell"], seed=5, recipe=rec_json)
+    assert "--recipe " in cmd
+    assert rec_json in cmd
+    summary = format_summary(reloaded)
+    assert cmd in summary
+    rec_line = format_record_line(reloaded[0])
+    assert "[table_first]" in rec_line
+    assert cmd in rec_line
+
+    # Combining --recipes all with --actions fans out across every hand-written recipe in worker plans.
+    seen_jobs: list[dict[str, Any]] = []
+
+    def fake_run_workers(specs: list[WorkerSpec], **_kw: object) -> tuple[list[WorkerResult], None]:
+        try:
+            for spec in specs:
+                plan_path = Path(spec.cmd[spec.cmd.index("--worker-plan") + 1])
+                w_out = Path(spec.cmd[spec.cmd.index("--worker-out") + 1])
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                seen_jobs.extend(plan["jobs"])
+                write_jsonl(
+                    w_out,
+                    [
+                        SequenceRecord(
+                            names=j["names"], failures=[], seconds=0.1, skipped=[], seed=0, recipe=j["recipe"]
+                        )
+                        for j in plan["jobs"]
+                    ],
+                )
+            return [WorkerResult(index=s.index, files=[], returncode=0) for s in specs], None
+        finally:
+            for spec in specs:
+                if spec.cleanup is not None:
+                    spec.cleanup()
+
+    with (
+        patch("tests.edit_checks.run.uno_parallel.reap_stale_worker_dirs"),
+        patch("tests.edit_checks.run.lo_paths.build_child_env", return_value={}),
+        patch("tests.edit_checks.run.uno_parallel.run_workers", side_effect=fake_run_workers),
+    ):
+        records, rc = run_sequences(
+            [["set a cell"]],
+            app="writer",
+            workers=2,
+            recipes=RECIPES[:3],
+            out_file=out_path,
+            lo_python="/fake/python",
+        )
+    assert rc == 0
+    assert len(records) == 3
+    assert [parse_recipe_spec(r.recipe or "").name for r in records] == [r.name for r in RECIPES[:3]]
+    assert len(seen_jobs) == 3
+
+    # CLI rejects --recipe with --app calc and with --summary.
+    assert main(["--app", "calc", "--actions", "write_value", "--recipe", "table_first"]) == 2
+    assert "only supported with --app writer" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--summary", str(out_path), "--recipe", "table_first"])
+    assert exc_info.value.code == 2
+
+
+def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """App targets expose setup_before, chains deduplicate shared setup calls, and _run_worker runs them before snapshotting."""
+    for name in (
+        "set_borders_none",
+        "cf_remove_one",
+        "sheet_unhide",
+        "sheet_unprotect",
+        "sheet_switch_back",
+        "pivot_refresh",
+        "write_formatted_strings",
+    ):
+        assert TARGETS["calc"].setup_before.get(name), name
+    for name in ("slide_set_master", "design_apply_twice"):
+        assert TARGETS["impress"].setup_before.get(name), name
+
+    # Shared setup calls in a chain run once in first-seen order; distinct setup calls all run once.
+    impress_setup = _collect_setup_calls(["slide_set_master", "design_apply_twice"], TARGETS["impress"].setup_before)
+    assert impress_setup == [("design_apply", {"design": "beehive"})]
+    calc_setup = _collect_setup_calls(["sheet_unhide", "sheet_unprotect", "sheet_unhide"], TARGETS["calc"].setup_before)
+    assert calc_setup == [
+        ("sheet_create", {"sheet": "Spare"}),
+        ("sheet_hide", {"sheet": "Spare", "visible": False}),
+        ("sheet_create", {"sheet": "Locked"}),
+        ("sheet_protect", {"sheet": "Locked", "protect": True}),
+    ]
+    assert _collect_setup_calls(["write_value"], TARGETS["calc"].setup_before) == []
+    # Protecting or hiding a shared fixture sheet would break earlier edits and sibling setups in a chain.
+    for action_name, calls in TARGETS["calc"].setup_before.items():
+        for tool_name, tool_args in calls:
+            if tool_name in ("sheet_hide", "sheet_protect"):
+                assert tool_args.get("sheet") not in ("Sales", "Costs", "Summary"), (
+                    f"{action_name} setup {tool_name} must not target shared fixture sheet {tool_args.get('sheet')!r}"
+                )
+
+    plan_path = tmp_path / "setup_plan.json"
+    out_path = tmp_path / "setup_out.jsonl"
+    plan_path.write_text(
+        json.dumps({
+            "app": "calc",
+            "jobs": [
+                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None},
+                {"names": ["write_value"], "recipe": None},
+            ],
+            "seed": 0,
+            "timeout": 30,
+        }),
+        encoding="utf-8",
+    )
+
+    @contextmanager
+    def _open_ok(_ctx: Any) -> Iterator[tuple[Any, Any]]:
+        yield MagicMock(), lambda: None
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["calc"].actions
+    fake_target.setup_before = TARGETS["calc"].setup_before
+    fake_target.open_doc = _open_ok
+    fake_target.app.doc_type = "calc"
+    fake_target.app.snapshot.return_value = {"base": True}
+    fake_target.app.save_snapshots.return_value = {".ods": {"base": True}}
+
+    fake_tr = MagicMock()
+    fake_tr._NativeTestWatchdog.return_value.disarm.return_value = False
+    fake_tr._open_keeper.return_value = None
+
+    monkeypatch.setattr(config_mod, "get_config", config_mod.get_config)
+    monkeypatch.setattr(plugin, "testing_runner", fake_tr, raising=False)
+    monkeypatch.setitem(sys.modules, "plugin.testing_runner", fake_tr)
+
+    setup_seen: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = []
+    check_kwargs: list[tuple[Any, Any]] = []
+
+    def fake_apply_setup(_ctx: Any, _doc: Any, _doc_type: str, label: str, calls: Any) -> None:
+        setup_seen.append((label, list(calls)))
+
+    def fake_check_edits(*_args: Any, initial_snapshot: Any, initial_saved: Any, **_kw: Any) -> list[Any]:
+        check_kwargs.append((initial_snapshot, initial_saved))
+        return []
+
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"calc": fake_target}),
+        patch("tests.edit_checks.run._start_worker_soffice", return_value=MagicMock()),
+        patch("tests.edit_checks.run.libreoffice_version", return_value=(26, 8)),
+        patch("tests.edit_checks.run.apply_setup", side_effect=fake_apply_setup),
+        patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+        patch("tests.edit_checks.run.os._exit", side_effect=SystemExit(0)),
+        patch("plugin.framework.queue_executor.install_from_environ"),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            _run_worker(plan_path, out_path)
+    assert exit_info.value.code == 0
+    assert setup_seen == [
+        (
+            "sheet_unhide,sheet_unprotect",
+            [
+                ("sheet_create", {"sheet": "Spare"}),
+                ("sheet_hide", {"sheet": "Spare", "visible": False}),
+                ("sheet_create", {"sheet": "Locked"}),
+                ("sheet_protect", {"sheet": "Locked", "protect": True}),
+            ],
+        )
+    ]
+    # Sequence with setup passes None so check_edits snapshots after setup; sequence without setup reuses base.
+    assert check_kwargs[0] == (None, None)
+    assert check_kwargs[1] == ({"base": True}, {".ods": {"base": True}})
