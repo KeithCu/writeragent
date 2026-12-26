@@ -28,8 +28,9 @@ from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
 from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
+from .edit_locks import open_edge_paragraph
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
-from .table_nesting import TablesKeptApart, ensure_beginning_paragraph, raise_if_range_hosts_nested_table
+from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
 
 
 def insert_html_at_cursor(
@@ -114,9 +115,9 @@ def _open_absorb_paragraph_at_end(
     StarWriter HTML import behavior (verified with headed/native UNO probes):
 
     - **Paragraph start** (``target=beginning`` after ``gotoStart``): the first block does **not**
-      merge into existing text. When the body starts with a table and changes are not recorded,
-      ``_insert_at_beginning`` opens an empty paragraph before the table via
-      ``ensure_beginning_paragraph`` so the insert lands ahead of it; otherwise no prep is needed.
+      merge into existing text, so no prep is needed here. Unrecorded inserts into a body that
+      starts with a table, index or protected section, or ends with an index or protected
+      section, first get an empty paragraph outside it (``open_edge_paragraph``).
     - **Paragraph end** (``target=end``) when the absorb paragraph has content: the first
       imported ``<p>`` *merges* into that paragraph, so applying ``data-lo-style`` would restyle
       neighbor text. Insert ``PARAGRAPH_BREAK`` first; LibreOffice leaves the cursor in the new
@@ -339,6 +340,7 @@ def _insert_at_end(
     recording: bool,
 ) -> write_report.WriteReport:
     """Insert *content* at the end of the document body."""
+    open_edge_paragraph(model, "end")
     text = model.getText()
     cursor = text.createTextCursor()
     cursor.gotoEnd(False)
@@ -360,7 +362,7 @@ def _insert_at_beginning(
 ) -> write_report.WriteReport:
     """Insert *content* at the beginning of the document body."""
     text = model.getText()
-    created = ensure_beginning_paragraph(model)
+    created = open_edge_paragraph(model, "beginning")
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
     if created or _should_insert_into_empty_paragraph(cursor, content, recording=recording):
@@ -514,8 +516,8 @@ def insert_content_at_position(
     caret was mid-paragraph. When recording, an insert at a caret in an empty paragraph
     or at ``'beginning'`` when the first paragraph is empty opens a fresh paragraph after
     the empty one so Reject restores its style and direct formatting; when not recording,
-    ``'beginning'`` opens an empty paragraph before any leading table (moving its page style,
-    page number and page break onto that paragraph) and block content (or any content placed into
+    ``'beginning'`` and ``'end'`` first get an empty paragraph where the body edge needs one
+    (``open_edge_paragraph``), and block content (or any content placed into
     that paragraph) replaces the empty paragraph instead of leaving an empty trailing line. When the selection is non-collapsed and *content* is inline
     (no block markup, no real newline), it replaces the selection in place, keeping the
     host paragraph and its style with Track Changes on or off. Pass *selection* to act

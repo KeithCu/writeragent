@@ -1415,7 +1415,7 @@ class IndexesCreate(ToolWriterIndexBase):
             index.update()
             return None
 
-        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
+        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False, block=True)
         if error is not None:
             return error
 

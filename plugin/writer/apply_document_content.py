@@ -44,7 +44,7 @@ from plugin.writer.surgical_replace import (
     record_preserve_replace,
 )
 from plugin.writer.target_resolver import (
-    beginning_before_leading_table,
+    will_open_edge_paragraph,
     covering_cursors,
     leading_tables,
     request_insert_range,
@@ -618,7 +618,7 @@ def _edit_insert_at(
     plain = params.plain
     has_table = params.has_table
     target = params.target
-    if not beginning_before_leading_table(ctx.doc, target, review=params.track_reviewable):
+    if not will_open_edge_paragraph(ctx.doc, target, review=params.track_reviewable):
         edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         if (lock := edit_lock(ctx.doc, edge)) is not None:
             return lock.error()
