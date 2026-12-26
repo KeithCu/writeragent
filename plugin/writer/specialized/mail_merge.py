@@ -22,8 +22,9 @@ using LibreOffice's com.sun.star.text.MailMerge and DatabaseContext services.
 
 import logging
 import os
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Generator
 from urllib.parse import unquote, urlparse
 
 from ..recorded_edit import flag_tracked
@@ -88,6 +89,20 @@ def _create_global_service(ctx: Any, service_name: str) -> Any:
     return smgr.createInstanceWithContext(service_name, comp_ctx)
 
 
+@contextmanager
+def _data_source_connection(db_ctx: Any, name: str) -> Generator[Any]:
+    """Open a connection to registered data source *name* and close it on exit."""
+    conn = db_ctx.getByName(name).getConnection("", "")
+    try:
+        yield conn
+    finally:
+        try:
+            conn.close()
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            log.debug("mail merge: closing data-source connection failed", exc_info=True)
+
+
 class ListDataSources(ToolWriterMailMergeBase):
     """List all registered LibreOffice data sources and inspect tables and columns."""
 
@@ -141,9 +156,7 @@ class ListDataSources(ToolWriterMailMergeBase):
             source_entry["location"] = str(location or "")
             if include_tables:
                 try:
-                    ds = db_ctx.getByName(name)
-                    conn = ds.getConnection("", "")
-                    try:
+                    with _data_source_connection(db_ctx, name) as conn:
                         tables_container = conn.getTables()
                         table_names = list(tables_container.getElementNames())
 
@@ -158,12 +171,6 @@ class ListDataSources(ToolWriterMailMergeBase):
                                 tables_info.append({"table": t_name, "columns": []})
 
                         source_entry["tables"] = tables_info
-                    finally:
-                        try:
-                            conn.close()
-                        except Exception as exc:
-                            reraise_if_disposed(exc)
-                            log.debug("mail merge: closing data-source connection failed", exc_info=True)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     source_entry["tables_error"] = str(exc)
@@ -302,45 +309,40 @@ def _verify_merge_column(
                 f"Data source '{data_source_name}' is not registered; "
                 f"inserted field without verifying column '{column_name}'."
             )
-        ds = db_ctx.getByName(data_source_name)
-        conn = ds.getConnection("", "")
-        try:
+        with _data_source_connection(db_ctx, data_source_name) as conn:
             container = conn.getTables() if command_type == "table" else conn.getQueries()
             if not container.hasByName(table_name):
                 available_tables = list(container.getElementNames())
                 kind_label = "Table" if command_type == "table" else "Query"
+                message = (
+                    f"{kind_label} '{table_name}' was not found in data source '{data_source_name}'. "
+                    f"Available: {', '.join(available_tables) or '(none)'}."
+                )
+                if command_type == "table" and conn.getQueries().hasByName(table_name):
+                    message += f" '{table_name}' is a query: pass command_type=\"query\"."
+                return (
+                    make_tool_error(message, code="UNKNOWN_TABLE", available_tables=available_tables),
+                    None,
+                )
+            # The column container decides, because it matches names the way the merge does
+            # (a Calc table ignores case).
+            columns = container.getByName(table_name).getColumns()
+            if not columns.hasByName(column_name):
+                available_columns = list(columns.getElementNames())
                 return (
                     make_tool_error(
-                        f"{kind_label} '{table_name}' was not found in data source '{data_source_name}'. "
-                        f"Available: {', '.join(available_tables) or '(none)'}.",
-                        code="UNKNOWN_TABLE",
-                        available_tables=available_tables,
+                        f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
+                        f"Available columns: {', '.join(available_columns) or '(none)'}.",
+                        code="UNKNOWN_COLUMN",
+                        available_columns=available_columns,
                     ),
                     None,
                 )
-            columns = list(container.getByName(table_name).getColumns().getElementNames())
-        finally:
-            try:
-                conn.close()
-            except Exception as close_exc:
-                reraise_if_disposed(close_exc)
-                log.debug("mail merge: closing data-source connection failed", exc_info=True)
     except Exception as exc:
         reraise_if_disposed(exc)
         return None, (
             f"Could not read data source '{data_source_name}' ({exc}); "
             f"inserted field without verifying column '{column_name}'."
-        )
-
-    if column_name not in columns:
-        return (
-            make_tool_error(
-                f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
-                f"Available columns: {', '.join(columns) or '(none)'}.",
-                code="UNKNOWN_COLUMN",
-                available_columns=columns,
-            ),
-            None,
         )
     return None, None
 

@@ -92,11 +92,38 @@ _EMPTY_INDEX_HINTS: dict[str, str] = {
     "toc": "headings (outline styles such as Heading 1-10)",
     "alphabetical": "alphabetical index marks (index_add_mark with kind='alphabetical')",
     "user": "user index marks (index_add_mark with kind='user')",
-    "illustration": "figure/illustration captions (Illustration category)",
-    "table": "table captions (Table category)",
-    "object": "captions on embedded/OLE objects (or OLE objects)",
+    "illustration": "captions in the '{category}' category",
+    "table": "captions in the '{category}' category",
+    "object": "embedded objects such as spreadsheets, charts, drawings or formulas (captions do not count)",
     "bibliography": "bibliography cites (index_add_mark with kind='bibliography')",
 }
+
+# The ObjectIndex source flags (offapi/com/sun/star/text/ObjectIndex.idl).
+_OBJECT_INDEX_SOURCES = (
+    "CreateFromStarCalc",
+    "CreateFromStarChart",
+    "CreateFromStarDraw",
+    "CreateFromStarMath",
+    "CreateFromOtherEmbeddedObjects",
+)
+
+# Fallback only. SwXDocumentIndex is shared by alphabetical *and* bibliography.
+_INDEX_IMPL_TO_KIND = {
+    "SwXContentIndex": "toc",
+    "SwXDocumentIndex": "alphabetical",
+    "SwXUserIndex": "user",
+}
+
+
+def _illustration_category(doc: Any) -> str:
+    """Caption sequence a figure index should collect: "Figure", or "Illustration" when only that one is used."""
+    masters = doc.getTextFieldMasters()
+
+    def used(sequence: str) -> bool:
+        name = "com.sun.star.text.fieldmaster.SetExpression." + sequence
+        return masters.hasByName(name) and bool(masters.getByName(name).DependentTextFields)
+
+    return "Illustration" if used("Illustration") and not used("Figure") else "Figure"
 
 
 def _index_has_no_entries(index: Any) -> bool:
@@ -117,12 +144,6 @@ def _index_has_no_entries(index: Any) -> bool:
     body = full[len(hdr_text):] if hdr_text and full.startswith(hdr_text) else full
     return not body.strip()
 
-# Fallback only. SwXDocumentIndex is shared by alphabetical *and* bibliography.
-_INDEX_IMPL_TO_KIND = {
-    "SwXContentIndex": "toc",
-    "SwXDocumentIndex": "alphabetical",
-    "SwXUserIndex": "user",
-}
 
 _EMPTY_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
 
@@ -1407,8 +1428,16 @@ class IndexesCreate(ToolWriterIndexBase):
         if title is not None:
             index.Title = title
 
+        # An illustration, table or object index collects nothing until its source is set.
+        category = ""
         if index_kind == "toc":
             index.CreateFromOutline = create_from_outline
+        elif index_kind in ("illustration", "table"):
+            category = "Table" if index_kind == "table" else _illustration_category(doc)
+            index.LabelCategory = category
+        elif index_kind == "object":
+            for prop in _OBJECT_INDEX_SOURCES:
+                index.setPropertyValue(prop, True)
 
         replaced_pending = False
         # Read before the insert, so only changes in the text the index is built from count.
@@ -1450,7 +1479,7 @@ class IndexesCreate(ToolWriterIndexBase):
 
         empty = _index_has_no_entries(index)
         if empty:
-            how_to_fill = _EMPTY_INDEX_HINTS[index_kind]
+            how_to_fill = _EMPTY_INDEX_HINTS[index_kind].format(category=category)
             message = (
                 f"Created '{index_kind}' index, but it is currently empty (only the title was inserted). "
                 f"Add {how_to_fill} and run index_update_all to populate it."

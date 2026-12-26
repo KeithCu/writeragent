@@ -1276,9 +1276,9 @@ def test_refresh_toc_entry_capture_failure_and_disposal():
     ("kind", "title", "expected_hint"),
     [
         ("alphabetical", "Alphabetical Index", "index marks"),
-        ("illustration", "Table of Figures", "captions"),
-        ("table", "Index of Tables", "captions"),
-        ("object", "Table of Objects", "captions"),
+        ("illustration", "Table of Figures", "'figure' category"),
+        ("table", "Index of Tables", "'table' category"),
+        ("object", "Table of Objects", "embedded objects"),
     ],
 )
 def test_indexes_create_empty_reports_empty_and_how_to_fill(kind: str, title: str, expected_hint: str):

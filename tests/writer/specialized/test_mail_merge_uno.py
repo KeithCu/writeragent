@@ -66,7 +66,8 @@ def test_mail_merge_insert_field_visible_docx_and_merge_uno(ctx, doc):
             assert bad["code"] == "UNKNOWN_COLUMN"
             assert "First" in bad["message"] and "Town" in bad["message"]
 
-            for old, col in (("NAME", "First"), ("TOWN", "Town")):
+            # A Calc source matches column names without regard to case, so "first" is accepted.
+            for old, col in (("NAME", "first"), ("TOWN", "Town")):
                 res = InsertField().execute(
                     tool_ctx,
                     column_name=col,
@@ -79,7 +80,7 @@ def test_mail_merge_insert_field_visible_docx_and_merge_uno(ctx, doc):
                 assert res["status"] == "ok", res
                 assert "warning" not in res
 
-            assert doc.getText().getString() == "Dear <First>, welcome to <Town>."
+            assert doc.getText().getString() == "Dear <first>, welcome to <Town>."
 
             # Round-trip through .docx and verify the visible placeholders survive reopen.
             docx_path = os.path.join(tmp, "letter.docx")
@@ -94,7 +95,7 @@ def test_mail_merge_insert_field_visible_docx_and_merge_uno(ctx, doc):
                 (create_property_value("Hidden", True),),
             )
             try:
-                assert reopened.getText().getString() == "Dear <First>, welcome to <Town>."
+                assert reopened.getText().getString() == "Dear <first>, welcome to <Town>."
             finally:
                 TestingFactory.close_doc(reopened)
 

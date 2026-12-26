@@ -147,7 +147,7 @@ Paragraph and character clones share the source parent and copy only properties 
 
 ### The `style_import` Tool
 
-If the user has a preferred template file (.ott or .odt), the agent can import all its styles at once to ensure branding consistency. Styles load through the document's style families (`XStyleLoader` on `SwXStyleFamilies`): `overwrite=false` adds only missing styles, and `overwrite=true` replaces same-named styles. Only `.odt` and `.ott` files are accepted, and at least one style category must be enabled. Non-page imports run under `UndoLock` so LibreOffice does not record a no-op "Insert file" undo step; the result always warns that Undo does not revert imported styles (and notes when loading page styles cleared earlier undo history, or names any page styles and shortened header/footer text lost when overwriting page styles).
+If the user has a preferred template file (.ott or .odt), the agent can import all its styles at once to ensure branding consistency. Styles load through the document's style families (`XStyleLoader` on `SwXStyleFamilies`): `overwrite=false` adds only missing styles, and `overwrite=true` replaces same-named styles. Only `.odt` and `.ott` files are accepted, and at least one style category must be enabled. Non-page imports run under `UndoLock` so LibreOffice does not record a no-op "Insert file" undo step; the result always warns that Undo does not revert imported styles. It also notes when loading page styles cleared earlier undo history. When overwriting page styles removes header or footer content, it names the page style, region, and what was lost: shortened text, picture names, or a table.
 
 **Tool Parameters:**
 * `path`: Absolute filesystem path to an existing template file.

@@ -1206,3 +1206,12 @@ def test_form_create_missing_control_key_names_key_and_allowed_values():
     assert "'control'" in res["message"]
     for allowed in CONTROL_TYPE_MAP:
         assert allowed in res["message"]
+
+
+@pytest.mark.parametrize("control", ["slider", ""])
+def test_form_create_bad_control_is_an_invalid_param(control):
+    res = FormCreate().execute(_mock_form_ctx(), fields=[{"name": "agree", "control": control}])
+    assert res["status"] == "error"
+    entry = res["details"]["results"][0]
+    assert entry["code"] == "INVALID_PARAM", res
+    assert entry["details"]["parameter"] == "control", res

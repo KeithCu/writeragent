@@ -53,7 +53,8 @@ from .page import (
     copy_page_style,
     flag_page_style_undo_cleared,
     get_page_style_properties,
-    snapshot_page_header_footer_texts,
+    page_style_write_cleared_undo,
+    snapshot_page_header_footer_content,
 )
 from plugin.writer.specialized_base import ToolWriterStyleBase, enum_param
 from .style_copy import copy_direct_style_properties
@@ -1019,7 +1020,7 @@ class StyleImport(ToolWriterStyleBase):
         )
 
         undo_before = undo_titles(ctx.doc) if load_page else None
-        hf_before = snapshot_page_header_footer_texts(ctx.doc) if (load_page and overwrite) else {}
+        hf_before = snapshot_page_header_footer_content(ctx.doc) if (load_page and overwrite) else {}
 
         # XStyleLoader is implemented by the style families, not the document
         # (sw/source/core/unocore/unostyle.cxx:SwXStyleFamilies::loadStylesFromURL).
@@ -1035,7 +1036,7 @@ class StyleImport(ToolWriterStyleBase):
                 ctx.doc.getStyleFamilies().loadStylesFromURL(url, opts)
 
         warnings: list[str] = []
-        if load_page and bool(undo_before) and undo_titles(ctx.doc) == ():
+        if load_page and page_style_write_cleared_undo(ctx.doc, undo_before):
             warnings.append(
                 _("Undo does not revert imported styles, and importing page styles cleared earlier undo history.")
             )
@@ -1043,13 +1044,20 @@ class StyleImport(ToolWriterStyleBase):
             warnings.append(_("Undo does not revert imported styles."))
 
         if hf_before:
-            hf_after = snapshot_page_header_footer_texts(ctx.doc)
+            hf_after = snapshot_page_header_footer_content(ctx.doc)
             lost: list[str] = []
-            for (style_name, region), old_text in hf_before.items():
-                if hf_after.get((style_name, region), "") != old_text:
+            for (style_name, region), (old_text, old_images, old_table) in hf_before.items():
+                new_text, new_images, new_table = hf_after.get((style_name, region), ("", (), False))
+                parts: list[str] = []
+                if old_text and new_text != old_text:
                     compact = " ".join(old_text.split())
                     preview = compact[:57] + "..." if len(compact) > 60 else compact
-                    lost.append(f'{style_name} ({region}: "{preview}")')
+                    parts.append(f'"{preview}"')
+                parts.extend(f'picture "{name}"' for name in old_images if name not in new_images)
+                if old_table and not new_table:
+                    parts.append("table")
+                if parts:
+                    lost.append(f"{style_name} ({region}: {', '.join(parts)})")
             if lost:
                 warnings.append(
                     _("Overwriting page styles removed header/footer content: %s.") % "; ".join(lost)

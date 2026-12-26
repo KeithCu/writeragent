@@ -31,7 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
-from plugin.doc.text_helpers import iter_elements
+from plugin.doc.text_helpers import anchors_paragraph_objects, iter_elements, iter_portions
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
@@ -847,27 +847,49 @@ def _text_box_graphics(doc: Any, tb_frame: Any) -> list[str]:
 
 
 def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
-    """Replace text runs inside *tb_frame* without touching Frame/graphic portions or paragraph anchors."""
+    """Replace the text of a Writer text box without deleting the pictures in it.
+
+    ``setString`` on the whole box removes paragraph-anchored pictures, so the new text goes
+    into the first non-blank run, keeping that run's formatting, and every other run is cleared.
+    """
     tb_text = tb_frame.getText()
-    text_runs: list[Any] = []
-    for para in iter_elements(tb_text.createEnumeration()):
-        if not uno_read(lambda p=para: bool(p.supportsService("com.sun.star.text.Paragraph")), False):
-            continue
-        for portion in iter_elements(para.createEnumeration()):
-            if uno_read(lambda r=portion: r.getPropertyValue("TextPortionType"), None) == "Text":
-                text_runs.append(portion)
-    if text_runs:
-        # Prefer the first non-empty text run so a caption paragraph keeps its place relative
-        # to picture-only paragraphs, and clear the remaining text runs.
-        target_run = next((r for r in text_runs if (uno_read(r.getString, "") or "").strip()), text_runs[0])
-        target_run.setString(text)
-        for run in text_runs:
-            if run is not target_run:
-                run.setString("")
-    elif text:
-        cur = tb_text.createTextCursor()
-        cur.gotoEnd(False)
-        cur.setString(text)
+    # A text box can also hold a table, which has no portions of its own.
+    paras = [p for p in iter_elements(tb_text.createEnumeration()) if p.supportsService("com.sun.star.text.Paragraph")]
+    portions = [
+        (portion, kind)
+        for para in paras
+        for portion, kind in iter_portions(para.createEnumeration())
+        if portion is not None and kind != "Frame"
+    ]
+    target = next((p for p, kind in portions if kind == "Text" and p.getString().strip()), None)
+    text_paras = [para for para in paras if para.getString()]
+    # Clear the other runs first, last to first, while the target still holds only old text.
+    for portion, _kind in reversed(portions):
+        if portion is not target:
+            portion.setString("")
+    if target is None:
+        if text:
+            tb_text.insertString(tb_text.getEnd(), text, False)
+        return
+    # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
+    # before the insert so blank lines inside the new text stay.
+    for para in text_paras:
+        if (
+            not para.getString()
+            and not anchors_paragraph_objects(para)
+            and not any(kind == "Frame" for _portion, kind in iter_portions(para.createEnumeration()))
+        ):
+            para.dispose()
+    # Insert at the target's end, then delete the old characters in front of it. Text inserted at
+    # the target's start takes the formatting of the run on its left, and clearing that run
+    # afterwards deletes the new text (SwContentIndexReg::Update, sw/source/core/bastyp/index.cxx,
+    # moves that run's end past the insert).
+    owner = target.getText()
+    old = owner.createTextCursorByRange(target.getStart())
+    length = len(target.getString())
+    owner.insertString(target.getEnd(), text, False)
+    old.goRight(length, True)
+    old.setString("")
 
 
 def _apply_shape_properties(
@@ -1570,7 +1592,8 @@ def _execute_upsert_shape(
             frame_label = old_name or str(shape_idx)
             return make_tool_error(
                 f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
-                "Use frame_set_properties (textframes toolset) instead.",
+                "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
+                "Its position is set only through its anchor and orientation, and it cannot be rotated.",
                 code="TEXT_FRAME_OBJECT",
                 frame_name=old_name or None,
             )

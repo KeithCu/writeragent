@@ -27,6 +27,7 @@ from tests.writer.doc_builders import (
     review_mode,
     strike_substring,
 )
+from com.sun.star.style.NumberingType import ARABIC
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
@@ -1600,10 +1601,28 @@ def test_refresh_toc_entry_refuses_insertion_and_format_change_uno(ctx, doc):
         toc.IsProtected = True
 
 
+def _append_caption(doc, sequence: str, label: str) -> None:
+    """Append a paragraph captioned "<sequence> N: label" with a number field of that sequence."""
+    text = doc.getText()
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), sequence + " ", False)
+    field = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+    master = doc.getTextFieldMasters().getByName("com.sun.star.text.fieldmaster.SetExpression." + sequence)
+    field.attachTextFieldMaster(master)
+    field.setPropertyValue("Content", sequence + "+1")
+    field.setPropertyValue("NumberingType", ARABIC)
+    text.insertTextContent(text.getEnd(), field, False)
+    text.insertString(text.getEnd(), ": " + label, False)
+
+
+def _index_text(doc, position: int) -> str:
+    return doc.getDocumentIndexes().getByIndex(position).getAnchor().getString()
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_index_create_empty_reports_how_to_fill_uno(ctx, doc):
-    """Empty alphabetical/figures/tables/objects indexes report that they are empty and how to fill them."""
+    """An empty index says how to fill it, and doing that fills it."""
     tctx = native_writer_tool_context(doc, ctx)
     doc.getText().setString("Plain body paragraph.")
 
@@ -1613,14 +1632,51 @@ def test_index_create_empty_reports_how_to_fill_uno(ctx, doc):
     assert "empty" in res_alpha["message"].lower()
     assert "index marks" in res_alpha["message"].lower()
 
-    res_fig = IndexesCreate().execute(tctx, kind="illustration", target="beginning", create_from_outline=True)
-    assert res_fig["status"] == "ok", res_fig
-    assert res_fig.get("empty") is True, res_fig
-    assert "captions" in res_fig["message"].lower()
-
     # After adding an alphabetical mark, a new alphabetical index is populated (not empty).
     mark_res = IndexesAddMark().execute(tctx, text="Plain", kind="alphabetical", target="search", old_content="Plain")
     assert mark_res["status"] == "ok", mark_res
     res_full = IndexesCreate().execute(tctx, kind="alphabetical", target="search", old_content="body", create_from_outline=True)
     assert res_full["status"] == "ok", res_full
     assert "empty" not in res_full, res_full
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_index_create_caption_and_object_indexes_collect_their_source_uno(ctx, doc):
+    """Following the hint of an empty figure, table or object index fills it."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.getText().setString("Plain body paragraph.")
+
+    def add_sheet() -> None:
+        sheet = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+        sheet.CLSID = "47BBB4CB-CE4C-4E80-A591-42D9AE74950F"
+        sheet.setName("CostSheet")
+        doc.getText().insertTextContent(doc.getText().getEnd(), sheet, False)
+
+    for kind, hint, fill, entry in (
+        ("table", "'Table' category", lambda: _append_caption(doc, "Table", "Costs"), "Table 1: Costs"),
+        ("illustration", "'Figure' category", lambda: _append_caption(doc, "Figure", "Revenue"), "Figure 1: Revenue"),
+        ("object", "embedded objects", add_sheet, "CostSheet"),
+    ):
+        res = IndexesCreate().execute(tctx, kind=kind, target="beginning", create_from_outline=True)
+        assert res.get("empty") is True, res
+        assert hint in res["message"], res
+        fill()
+        assert IndexesUpdateAll().execute(tctx)["status"] == "ok"
+        assert entry in _index_text(doc, 0), _index_text(doc, 0)
+        doc.getDocumentIndexes().getByIndex(0).dispose()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_index_create_figures_collects_illustration_captions_uno(ctx, doc):
+    """A document that captions its pictures as "Illustration" gets those in its figure index."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.getText().setString("Plain body paragraph.")
+    _append_caption(doc, "Illustration", "Revenue")
+
+    res = IndexesCreate().execute(tctx, kind="illustration", target="beginning", create_from_outline=True)
+
+    assert res["status"] == "ok", res
+    assert "empty" not in res, res
+    assert "Illustration 1: Revenue" in _index_text(doc, 0), _index_text(doc, 0)

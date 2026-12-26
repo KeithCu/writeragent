@@ -279,13 +279,17 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
-def snapshot_page_header_footer_texts(doc: Any) -> dict[tuple[str, str], str]:
-    """Return ``{(page_style_name, region): non_empty_text}`` for enabled non-mirrored headers/footers."""
+def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], tuple[str, tuple[str, ...], bool]]:
+    """Return ``{(page_style_name, region): (text, picture_names, has_table)}`` for headers/footers that hold any.
+
+    Covers enabled regions that are not a mirror of the shared one. Pictures and tables are
+    read too, because ``getString()`` is empty for a region that holds only a logo or a table.
+    """
     families = doc.getStyleFamilies()
     if not families.hasByName("PageStyles"):
         return {}
     page_styles = families.getByName("PageStyles")
-    snap: dict[tuple[str, str], str] = {}
+    snap: dict[tuple[str, str], tuple[str, tuple[str, ...], bool]] = {}
     for style_name in page_styles.getElementNames():
         style = page_styles.getByName(style_name)
         for region, (is_on_prop, text_prop) in REGION_PROPS.items():
@@ -295,8 +299,11 @@ def snapshot_page_header_footer_texts(doc: Any) -> dict[tuple[str, str], str]:
             if text_obj is None:
                 continue
             raw = uno_read(text_obj.getString, "")
-            if isinstance(raw, str) and raw.strip():
-                snap[(str(style_name), region)] = raw.strip()
+            text = raw.strip() if isinstance(raw, str) else ""
+            scan = uno_read(lambda t=text_obj: _scan_region_content(doc, t), _empty_scan())
+            images = tuple(scan["images"])
+            if text or images or scan["has_table"]:
+                snap[(str(style_name), region)] = (text, images, scan["has_table"])
     return snap
 
 
@@ -478,6 +485,11 @@ PAGE_STYLE_UNDO_CLEARED_WARNING = N_(
 )
 
 
+def page_style_write_cleared_undo(doc: Any, undo_before: tuple[str, ...] | None) -> bool:
+    """True when the undo stack held steps before a page-style write and holds none now."""
+    return bool(undo_before) and undo_titles(doc) == ()
+
+
 def flag_page_style_undo_cleared(
     result: dict[str, Any],
     doc: Any,
@@ -493,7 +505,7 @@ def flag_page_style_undo_cleared(
     or when *cleared* is True (for tools that write text after toggling a region
     on, pushing a new undo step on top of the wiped stack).
     """
-    if cleared or (bool(undo_before) and undo_titles(doc) == ()):
+    if cleared or page_style_write_cleared_undo(doc, undo_before):
         result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
     return result
 

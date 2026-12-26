@@ -17,13 +17,14 @@ import os
 import tempfile
 
 import uno
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.writer.style_apply import StyleFormatText
 from plugin.writer.styles import StyleClone, StyleCreate, StyleGetInfo, StyleImport, StyleList, StyleUpdate
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
 from tests.writer.roundtrip import roundtrip
 
 
@@ -573,3 +574,30 @@ def test_style_import_undo_warning_and_lost_header_uno(ctx, doc):
         assert "Standard" in res_page["warning"], res_page
         assert "Company Letterhead Header" in res_page["warning"], res_page
         assert doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderIsOn") is False
+
+        # A header that holds only a logo has no text, and is still reported when it goes.
+        std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+        std.setPropertyValue("HeaderIsOn", True)
+        header = std.getPropertyValue("HeaderText")
+        img_path = os.path.join(tmp, "logo.png")
+        with open(img_path, "wb") as f:
+            f.write(png_bytes(4, 4, (20, 80, 200)))
+        logo = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        logo.setName("OldLogo")
+        logo.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        logo.setPropertyValue("AnchorType", AS_CHARACTER)
+        logo.setPropertyValue("Width", 500)
+        logo.setPropertyValue("Height", 500)
+        header.insertTextContent(header.createTextCursor(), logo, False)
+
+        res_logo = StyleImport().execute(
+            tool_ctx,
+            path=tpl_path,
+            overwrite=True,
+            load_paragraph_styles=False,
+            load_page_styles=True,
+            load_frame_styles=False,
+            load_numbering_styles=False,
+        )
+        assert res_logo["status"] == "ok", res_logo
+        assert 'Standard (header: picture "OldLogo")' in res_logo["warning"], res_logo

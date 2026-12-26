@@ -259,7 +259,7 @@ def test_insert_field_basic():
     db_ctx.getByName.return_value.getConnection.return_value = conn
     tables = MagicMock()
     tables.hasByName.return_value = True
-    tables.getByName.return_value.getColumns.return_value.getElementNames.return_value = ("FirstName", "Town")
+    tables.getByName.return_value.getColumns.return_value.hasByName.side_effect = lambda n: n in ("FirstName", "Town")
     conn.getTables.return_value = tables
 
     cursor_mock = MagicMock()
@@ -304,7 +304,9 @@ def test_insert_field_rejects_unknown_column_and_lists_available():
     db_ctx.getByName.return_value.getConnection.return_value = conn
     tables = MagicMock()
     tables.hasByName.return_value = True
-    tables.getByName.return_value.getColumns.return_value.getElementNames.return_value = ("First", "Town")
+    columns = tables.getByName.return_value.getColumns.return_value
+    columns.hasByName.side_effect = lambda n: n in ("First", "Town")
+    columns.getElementNames.return_value = ("First", "Town")
     conn.getTables.return_value = tables
 
     res = InsertField().execute(
@@ -321,6 +323,30 @@ def test_insert_field_rejects_unknown_column_and_lists_available():
     assert "Town" in res["message"]
     doc.createInstance.assert_not_called()
     conn.close.assert_called_once()
+
+
+def test_insert_field_table_miss_points_to_query_command_type():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = MagicMock()
+    db_ctx.getByName.return_value.getConnection.return_value = conn
+    conn.getTables.return_value.hasByName.return_value = False
+    conn.getTables.return_value.getElementNames.return_value = ("Sheet1",)
+    conn.getQueries.return_value.hasByName.side_effect = lambda n: n == "Names"
+
+    res = InsertField().execute(
+        ctx,
+        column_name="First",
+        data_source_name="Clients",
+        table_name="Names",
+        target="beginning",
+    )
+
+    assert res["code"] == "UNKNOWN_TABLE", res
+    assert 'command_type="query"' in res["message"]
+    doc.createInstance.assert_not_called()
 
 
 def test_insert_field_warns_when_source_cannot_be_read():
