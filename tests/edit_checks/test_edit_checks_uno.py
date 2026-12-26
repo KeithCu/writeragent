@@ -13,6 +13,7 @@ import unittest
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -33,6 +34,8 @@ from tests.edit_checks.faults import (
     FAULT_HEADER_PICTURE_LOST,
     PLANTED_FAULTS,
     SNAPSHOT_PROPERTY_FAULTS,
+    clean_writer_char_color_clears_theme,
+    fault_writer_char_color_leaves_theme,
 )
 from tests.edit_checks.generic_faults import GENERIC_FAULTS, can_attempt_fault
 from tests.edit_checks.runner import (
@@ -41,6 +44,7 @@ from tests.edit_checks.runner import (
     run_clean_action,
     run_fault_step,
 )
+from tests.edit_checks.saved_files import check_saved_file
 from tests.edit_checks.writer import (
     ADD_COMMENT,
     Allowed,
@@ -52,9 +56,9 @@ from tests.edit_checks.writer import (
     SET_TABLE_CELL,
     WRITER_ACTIONS,
     WRITER_APP,
+    basic_document,
     dedup_hf_shapes,
     normalise_raw_snapshot,
-    wipe_writer_doc,
     writer_blind_spot_examples,
     writer_differences,
     writer_save_differences,
@@ -62,7 +66,7 @@ from tests.edit_checks.writer import (
     writer_snapshot,
     writer_undo_cleared,
 )
-from tests.edit_checks.writer_actions import KNOWN_FAILURES
+from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, KNOWN_FAILURES
 from tests.writer.doc_builders import (
     add_comment,
     body_elements,
@@ -71,6 +75,7 @@ from tests.writer.doc_builders import (
     insert_named_table,
     reloaded_as_docx,
     seed_styled_body,
+    wipe_writer_doc,
 )
 from tests.writer.roundtrip import (
     differences as roundtrip_differences,
@@ -1869,3 +1874,55 @@ def test_comment_skips_form_field_words_uno(ctx: Any) -> None:
 
         failures = check_edits(ctx, doc, WRITER_APP, [ADD_COMMENT], seed=DEFAULT_SEED)
         assert classify_known_failures([ADD_COMMENT.name], failures, KNOWN_FAILURES) == [], failures
+
+
+@native_test(timeout=120)
+def test_theme_color_left_behind_fault_and_saved_reader_uno(ctx: Any) -> None:
+    """Writing CharColor on themed Writer text without clearing CharColorTheme is caught open and in saved .docx."""
+    action = ACTIONS_BY_NAME["format a themed word directly"]
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        basic_document(doc)
+        base_open = WRITER_APP.snapshot(doc)
+        base_saved = WRITER_APP.save_snapshots(ctx, doc)
+        assert base_saved[".docx"].get("file_problems") == []
+
+        call = action.make(base_open, random.Random(DEFAULT_SEED))
+        assert call is not None
+        word = str(call.args["old_content"])
+        rgb = 0xC00000
+
+        # 1. A clean color change clears CharColorTheme and passes all checks (landed, neighbours, save, undo).
+        def _clean_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            clean_writer_char_color_clears_theme(target_doc, word, rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_clean_exec):
+            clean_failures = check_edits(
+                ctx, doc, WRITER_APP, [action], seed=DEFAULT_SEED, initial_snapshot=base_open, initial_saved=base_saved
+            )
+        assert clean_failures == [], clean_failures
+
+        # 2. The planted fault writes CharColor and leaves CharColorTheme in place: caught by landed and save.
+        basic_document(doc)
+
+        def _fault_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            fault_writer_char_color_leaves_theme(target_doc, word, rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_fault_exec):
+            fault_failures = check_edits(
+                ctx, doc, WRITER_APP, [action], seed=DEFAULT_SEED, initial_snapshot=base_open, initial_saved=base_saved
+            )
+        caught = {f.check for f in fault_failures}
+        assert "landed" in caught and "save" in caught, fault_failures
+        save_details = "\n".join(f.details for f in fault_failures if f.check == "save")
+        assert "saved_file: theme color disagrees" in save_details, save_details
+
+        # 3. Direct check of saved_files.py: setting CharColor on themed text leaving theme link yields 1 problem.
+        basic_document(doc)
+        fault_writer_char_color_leaves_theme(doc, word, rgb)
+        loader = reloaded_as_docx(ctx, doc)
+        with loader:
+            problems = check_saved_file(loader.path)
+        assert len(problems) == 1, problems
+        assert "accent1" in problems[0] and "#C00000" in problems[0], problems
