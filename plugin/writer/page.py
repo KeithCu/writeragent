@@ -1661,12 +1661,14 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
 
 
 def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
-    """The table right behind the paragraph of *text* that holds *position*, else None.
+    """The first live table behind the paragraph of *text* that holds *position*, else None.
 
     ``gotoNextParagraph`` steps over a table, so only the enumeration of the text
-    shows one there. Tables pending a tracked deletion are skipped, because accepting
-    the deletion removes them and the break can go with them. *position* must not be
-    inside a table cell.
+    shows one there. Tables pending a tracked deletion are skipped: a break on one
+    does not show while changes are hidden, and accepting the deletion moves it only
+    to a paragraph right behind (LibreOffice ``sw/source/core/docnode/ndtbl.cxx``,
+    "Move hard PageBreaks to the succeeding Node"), so a live table there would lose
+    it. A paragraph ends the search. *position* must not be inside a table cell.
     """
     elements = iter_elements(text.createEnumeration())
     for element in elements:
