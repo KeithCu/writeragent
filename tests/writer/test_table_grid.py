@@ -15,7 +15,9 @@ from plugin.writer.table_grid import (
     has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
+    rewrite_formula_for_band_delete,
     wide_box,
+    writer_cell_name,
     writer_named_cells,
 )
 from tests.testing_utils import FakeUnoEnum
@@ -203,3 +205,33 @@ def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
         pass
     assert idle_fields.createEnumeration.call_count == 0
     idle_fields.refresh.assert_not_called()
+
+
+def test_writer_cell_name_matches_base52_letters() -> None:
+    assert writer_cell_name(0, 0) == "A1"
+    assert writer_cell_name(1, 4) == "B5"
+    assert writer_cell_name(26, 0) == "a1"
+
+
+@pytest.mark.parametrize(
+    "formula,host,edited,axis,deleted,expected,broken",
+    [
+        ("sum <B2:B4>", "Items", "Items", "row", 1, "sum <B2:B3>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 2, "sum <B2:B3>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 3, "sum <B2:B3>", False),
+        ("sum <Items.B2:B4>", "Other", "Items", "row", 1, "sum <Items.B2:B3>", False),
+        ("sum <B4:B2>", "Items", "Items", "row", 1, "sum <B3:B2>", False),
+        ("sum <B2:D2>", "Items", "Items", "column", 1, "sum <B2:C2>", False),
+        ("sum <B2:D2>", "Items", "Items", "column", 3, "sum <B2:C2>", False),
+        ("sum <B2:D3>", "Items", "Items", "row", 1, "sum <B2:D2>", False),
+        ("sum (<B2:B4>)", "Items", "Items", "row", 1, "sum (<B2:B3>)", False),
+        ("<B2>*2", "Items", "Items", "row", 1, "<B2>*2", True),
+        ("sum <B2:B2>", "Items", "Items", "row", 1, "sum <B2:B2>", True),
+        ("sum <C2:C4>", "Items", "Items", "row", 1, "sum <C2:C3>", False),
+        ("sum <Other.B2:B4>", "Items", "Items", "row", 1, "sum <Other.B2:B4>", False),
+    ],
+)
+def test_rewrite_formula_for_band_delete(formula, host, edited, axis, deleted, expected, broken) -> None:
+    """A lost range end shrinks to the nearest remaining cell; a lone deleted cell stays broken."""
+    new_formula, is_broken = rewrite_formula_for_band_delete(formula, host, edited, axis, deleted)
+    assert (new_formula, is_broken) == (expected, broken)

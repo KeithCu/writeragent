@@ -3032,7 +3032,7 @@ class _TableProxy:
         return _result(call_host_tool("table_list"))
 
     def manage_structure(self, action: str, axis: str, index: int, *, name: str | None = None, page: int | None = None, shape_index: int | None = None) -> _Item:
-        """Insert or delete one table row or column. index is 0-based (for insert, equal to the current count appends at the end). Cannot delete the last remaining row or column. A Writer column index counts the cells of the first row. An insert shifts later indexes at once, also while changes are recorded; a tracked delete shifts nothing until the user accepts it. Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes.
+        """Insert or delete one table row or column. index is 0-based (for insert, equal to the current count appends at the end). Cannot delete the last remaining row or column. A Writer column index counts the cells of the first row. An insert shifts later indexes at once, also while changes are recorded; a tracked delete shifts nothing until the user accepts it. Writer: when Track Changes or review mode is on, insert and delete are recorded as tracked changes. After an untracked delete, a formula range whose first or last cell went ends at the nearest remaining cell; a formula that named the deleted cell alone is left broken and named in a warning. A row or column inserted immediately after a sum range is not part of that sum; the answer notes it.
 
         Args:
             action (required): insert or delete one band member. One of: insert, delete.

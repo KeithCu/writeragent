@@ -4725,3 +4725,198 @@ def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, do
             )
     finally:
         fields.removeRefreshListener(spy)
+
+
+def _items_total_table(doc, name: str):
+    tbl = insert_named_table(
+        doc,
+        name,
+        5,
+        2,
+        {
+            "A1": "Item", "B1": "Cost",
+            "A2": "a", "B2": "10",
+            "A3": "b", "B3": "20",
+            "A4": "c", "B4": "30",
+            "A5": "Total",
+        },
+    )
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    return tbl
+
+
+def _cols_total_table(doc, name: str):
+    tbl = insert_named_table(
+        doc,
+        name,
+        2,
+        5,
+        {"A1": "Item", "B1": "10", "C1": "20", "D1": "30", "E1": "Total"},
+    )
+    tbl.getCellByName("B2").setValue(10)
+    tbl.getCellByName("C2").setValue(20)
+    tbl.getCellByName("D2").setValue(30)
+    tbl.getCellByName("E2").setFormula("sum <B2:D2>")
+    return tbl
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_row_delete_repairs_end_of_sum_range_uno(ctx, doc):
+    """Deleting the first or last item shrinks sum ranges in this table and another; Undo restores them."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    cases = (
+        ("first", 1, "50", "sum <B2:B3>"),
+        ("middle", 2, "40", "sum <B2:B3>"),
+        ("last", 3, "30", "sum <B2:B3>"),
+    )
+    for label, index, total, formula in cases:
+        tbl = _items_total_table(doc, "Items_%s" % label)
+        other = insert_named_table(doc, "Other_%s" % label, 1, 1)
+        other.getCellByName("A1").setFormula("sum <Items_%s.B2:B4>" % label)
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name="Items_%s" % label, index=index
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getFormula() == formula, (label, tbl.getCellByName("B4").getFormula())
+        assert tbl.getCellByName("B4").getString() == total, (label, tbl.getCellByName("B4").getString())
+        assert other.getCellByName("A1").getFormula() == "sum <Items_%s.B2:B3>" % label
+        assert other.getCellByName("A1").getString() == total
+        assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+        um.undo()
+        assert tbl.getCellByName("B5").getFormula() == "sum <B2:B4>"
+        assert tbl.getCellByName("B5").getString() == "60"
+        assert tbl.getCellByName("B2").getString() == "10"
+        assert other.getCellByName("A1").getFormula() == "sum <Items_%s.B2:B4>" % label
+        assert other.getCellByName("A1").getString() == "60"
+        tbl.dispose()
+        other.dispose()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_column_delete_repairs_end_of_sum_range_uno(ctx, doc):
+    """Deleting the first or last summed column shrinks the range; Undo restores values and formulas."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    cases = (
+        ("first", 1, "50"),
+        ("middle", 2, "40"),
+        ("last", 3, "30"),
+    )
+    for label, index, total in cases:
+        tbl = _cols_total_table(doc, "Cols_%s" % label)
+        other = insert_named_table(doc, "OtherCols_%s" % label, 1, 1)
+        other.getCellByName("A1").setFormula("sum <Cols_%s.B2:D2>" % label)
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="column", name="Cols_%s" % label, index=index
+        )
+        assert res["status"] == "ok", res
+        total_cell = tbl.getCellByName("D2")
+        assert total_cell.getFormula() == "sum <B2:C2>", (label, total_cell.getFormula())
+        assert total_cell.getString() == total, (label, total_cell.getString())
+        assert other.getCellByName("A1").getFormula() == "sum <Cols_%s.B2:C2>" % label
+        assert other.getCellByName("A1").getString() == total
+        assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+        um.undo()
+        assert tbl.getCellByName("E2").getFormula() == "sum <B2:D2>"
+        assert tbl.getCellByName("E2").getString() == "60"
+        assert other.getCellByName("A1").getFormula() == "sum <Cols_%s.B2:D2>" % label
+        assert other.getCellByName("A1").getString() == "60"
+        tbl.dispose()
+        other.dispose()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_delete_warns_when_formula_loses_its_only_cell_uno(ctx, doc):
+    """A formula that named the deleted cell alone, or a range with nothing left, stays broken and is named in a warning."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "Single", 3, 2, {"B1": "10", "B2": "20"})
+    tbl.getCellByName("A3").setFormula("<B2>*2")
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="Single", index=1)
+    assert res["status"] == "ok", res
+    leftover = tbl.getCellByName("A2")
+    assert leftover.getFormula() == "<?>*2"
+    warnings = " ".join(res.get("warnings") or [])
+    assert "A2" in warnings and "Single" in warnings and "<?>*2" in warnings, res
+
+    tbl2 = insert_named_table(doc, "OneItem", 3, 2, {"B2": "10", "A3": "Total"})
+    tbl2.getCellByName("B3").setFormula("sum <B2:B2>")
+    res2 = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="OneItem", index=1)
+    assert res2["status"] == "ok", res2
+    leftover2 = tbl2.getCellByName("B2")
+    assert leftover2.getFormula() == "sum <?:?>"
+    warnings2 = " ".join(res2.get("warnings") or [])
+    assert "B2" in warnings2 and "OneItem" in warnings2 and "<?:?>" in warnings2, res2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
+    """Deleting a row from a formula-free table adds no extra undo step."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
+    um = doc.getUndoManager()
+    um.clear()
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="Plain", index=1)
+    assert res["status"] == "ok", res
+    assert "warnings" not in res
+    assert list(undo_titles(doc) or ()) == ["WriterAgent: Delete row"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
+    """A saved .docx after deleting the first item has the repaired total, including a Word TableFormula field."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = _items_total_table(doc, "DocxItems")
+    res = ManageTableStructure().execute(
+        tool_ctx, action="delete", axis="row", name="DocxItems", index=1
+    )
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("B4").getString() == "50"
+    with reloaded_as_docx(ctx, doc) as docx_doc:
+        docx_tbl = docx_doc.getTextTables().getByIndex(0)
+        assert docx_tbl.getCellByName("B4").getString() == "50"
+
+    doc.getText().setString("")
+    native = _items_total_table(doc, "WordSrc")
+    assert native.getCellByName("B5").getString() == "60"
+    with reloaded_as_docx(ctx, doc) as word_doc:
+        word_tbl = word_doc.getTextTables().getByIndex(0)
+        word_ctx = TestingFactory.create_context(doc=word_doc, ctx=ctx, env="native")
+        word_um = word_doc.getUndoManager()
+        word_um.clear()
+        word_res = ManageTableStructure().execute(
+            word_ctx, action="delete", axis="row", name=word_tbl.getName(), index=1
+        )
+        assert word_res["status"] == "ok", word_res
+        # After reopen the Writer formula is a TableFormula field; the repaired total is 50.
+        assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
+        word_um.undo()
+        assert word_tbl.getCellByName("B5").getString() == "60", word_tbl.getCellByName("B5").getString()
+        word_um.redo()
+        assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
+        with reloaded_as_docx(ctx, word_doc) as saved:
+            saved_tbl = saved.getTextTables().getByIndex(0)
+            assert saved_tbl.getCellByName("B4").getString() == "50"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_above_total_notes_range_excludes_new_row_uno(ctx, doc):
+    """A row inserted immediately above the total is not part of the sum; the answer notes that."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = _items_total_table(doc, "InsertAbove")
+    res = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="row", name="InsertAbove", index=4
+    )
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("B6").getFormula() == "sum <B2:B4>"
+    assert tbl.getCellByName("B6").getString() == "60"
+    warnings = " ".join(res.get("warnings") or [])
+    assert "B6" in warnings and "B2:B4" in warnings and "5" in warnings, res
