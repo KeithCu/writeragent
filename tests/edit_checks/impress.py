@@ -47,7 +47,15 @@ from plugin.tests.testing_utils import (
     settle_after_draw_family_close,
 )
 from tests.edit_checks.core import Action, App, Call
-from tests.writer.roundtrip import differences as roundtrip_differences
+from tests.edit_checks.saved_files import check_saved_file, new_file_problems
+from tests.writer.roundtrip import (
+    ACCENT1_RGB,
+    ACCENT2_RGB,
+    THEME_ACCENT1,
+    THEME_ACCENT2,
+    complex_color_theme,
+    differences as roundtrip_differences,
+)
 
 ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
@@ -236,12 +244,14 @@ _SHAPE_PROPS = (
     "RotateAngle",
     "FillStyle",
     "FillColor",
+    "FillComplexColor",
     "FillTransparence",
     "FillGradientName",
     "FillHatchName",
     "FillBitmapName",
     "LineStyle",
     "LineColor",
+    "LineComplexColor",
     "LineWidth",
     "LineTransparence",
     "Title",
@@ -259,6 +269,7 @@ _RUN_PROPS = (
     "CharWeight",
     "CharPosture",
     "CharColor",
+    "CharColorTheme",
     "CharUnderline",
     "CharStrikeout",
 )
@@ -321,6 +332,8 @@ def _norm_fill(
     gradient: Any,
     hatch: Any,
     bitmap: Any,
+    *,
+    color_theme: int = -1,
 ) -> dict[str, Any] | None:
     if style is None:
         return None
@@ -329,6 +342,7 @@ def _norm_fill(
     out: dict[str, Any] = {"style": style, "transparency": transparence}
     if style == "SOLID":
         out["color"] = color
+        out["theme"] = color_theme
     elif style == "GRADIENT":
         out["gradient"] = gradient
     elif style == "HATCH":
@@ -338,7 +352,14 @@ def _norm_fill(
     return out
 
 
-def _norm_outline(style: Any, color: Any, width: Any, transparence: Any) -> dict[str, Any] | None:
+def _norm_outline(
+    style: Any,
+    color: Any,
+    width: Any,
+    transparence: Any,
+    *,
+    color_theme: int = -1,
+) -> dict[str, Any] | None:
     if style is None:
         return None
     if style == "NONE":
@@ -346,6 +367,7 @@ def _norm_outline(style: Any, color: Any, width: Any, transparence: Any) -> dict
     return {
         "style": style,
         "color": color,
+        "theme": color_theme,
         "width": width,
         "transparency": transparence,
     }
@@ -355,7 +377,10 @@ def _read_background(bg: Any) -> dict[str, Any] | None:
     if bg is None:
         return None
     vals = [_get_prop(bg, name) for name in _BG_FILL_PROPS]
-    return _norm_fill(*vals)
+    # FillComplexColor is part of FILL_PROPERTIES (include/svx/unoshprp.hxx:306) on both slide
+    # backgrounds (sd/source/ui/unoidl/unopback.cxx:41) and masters (sd/source/core/stlsheet.cxx:102).
+    bg_theme = complex_color_theme(bg.getPropertyValue("FillComplexColor"))
+    return _norm_fill(*vals, color_theme=bg_theme)
 
 
 def _read_shape_text(shape: Any) -> list[dict[str, Any]]:
@@ -508,12 +533,14 @@ def _build_shape_dict(
         _plain(prop_map["FillGradientName"]),
         _plain(prop_map["FillHatchName"]),
         _plain(prop_map["FillBitmapName"]),
+        color_theme=complex_color_theme(prop_map["FillComplexColor"]),
     )
     outline = _norm_outline(
         _plain(prop_map["LineStyle"]),
         _plain(prop_map["LineColor"]),
         _plain(prop_map["LineWidth"]),
         _plain(prop_map["LineTransparence"]),
+        color_theme=complex_color_theme(prop_map["LineComplexColor"]),
     )
     placeholder: tuple[str, bool] | None = None
     if full_type.startswith("com.sun.star.presentation."):
@@ -696,11 +723,13 @@ class ImpressAllowed:
     master_op: Literal["assign", "design", "edit_hf"] | None = None
     master_index: int | None = None
     master_name: str | None = None
+    table_size_tol: int = 0
 
 
 NO_CHANGE = ImpressAllowed()
-# LibreOffice switches the active slide view to the undone slide during undo().
-UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True)
+# LibreOffice switches the active slide view to the undone slide during undo(),
+# and table row-insert / column-delete undo rounds TableShape size by 1 unit (0.01 mm).
+UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True, table_size_tol=2)
 
 
 def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
@@ -783,6 +812,25 @@ def _shape_diff_with_fields(
     return roundtrip_differences({label: b_cmp}, {label: a_cmp})
 
 
+def _align_table_sizes(
+    b_shapes: list[dict[str, Any]],
+    a_shapes: list[dict[str, Any]],
+    tol: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Treat ``TableShape`` size pairs within *tol* (1/100 mm) as equal while keeping all other fields strict."""
+    out_a: list[dict[str, Any]] = []
+    for bs, as_ in zip(b_shapes, a_shapes):
+        if (
+            bs.get("type") == "TableShape"
+            and as_.get("type") == "TableShape"
+            and _coords_close(bs.get("size"), as_.get("size"), tol=tol)
+        ):
+            out_a.append({**as_, "size": bs["size"]})
+        else:
+            out_a.append(as_)
+    return b_shapes, out_a
+
+
 def _diff_slide_shapes(
     b_shapes: list[dict[str, Any]],
     a_shapes: list[dict[str, Any]],
@@ -800,6 +848,8 @@ def _diff_slide_shapes(
                 elif bs != as_:
                     diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
             return diffs
+        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
+            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "add_top":
@@ -948,7 +998,14 @@ def impress_differences(
             continue
         if idx != rule.slide_index:
             if bs != as_:
-                diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
+                if rule.table_size_tol > 0:
+                    b_rest = {k: v for k, v in bs.items() if k != "shapes"}
+                    a_rest = {k: v for k, v in as_.items() if k != "shapes"}
+                    if b_rest != a_rest:
+                        diffs.extend(roundtrip_differences({label: b_rest}, {label: a_rest}))
+                    diffs.extend(_diff_slide_shapes(bs["shapes"], as_["shapes"], rule, label))
+                else:
+                    diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
             continue
         b_rest = {k: v for k, v in bs.items() if k != "shapes" and k not in rule.slide_fields}
         a_rest = {k: v for k, v in as_.items() if k != "shapes" and k not in rule.slide_fields}
@@ -986,6 +1043,7 @@ def _save_and_snapshot_formats(
                     {k: v for k, v in slide.items() if k not in ("name", "master")}
                     for slide in snap["slides"]
                 ]
+                snap["file_problems"] = check_saved_file(path)
             out[suffix] = snap
         finally:
             if reloaded is not None:
@@ -1091,6 +1149,14 @@ def _normalize_saved_slide(
                     sa_hf["DateTimeText"] = dt_text
                     sa_hf["IsDateTimeVisible"] = True
                     out["shapes"] = [s for i, s in enumerate(sa_shapes) if i != dt_idx]
+        # PPTX export omits the footer placeholder when hidden (sd/source/filter/eppt/pptx-epptooxml.cxx,
+        # PowerPointExport::WritePlaceholderReferenceShapes), so reloaded FooterText is empty while hidden.
+        if (
+            oa_hf.get("IsFooterVisible") is False
+            and sa_hf.get("IsFooterVisible") is False
+            and sa_hf.get("FooterText") == ""
+        ):
+            sa_hf["FooterText"] = oa_hf["FooterText"]
         out["header_footer"] = sa_hf
 
     return out
@@ -1141,7 +1207,16 @@ def _fmt_save_val(val: Any) -> str:
     return "-" if val is _MISSING else str(val)[:60]
 
 
-def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -> None:
+def _save_rule(
+    ob: Any,
+    oa: Any,
+    sb: Any,
+    sa: Any,
+    label: str,
+    out: list[str],
+    *,
+    is_odf: bool = False,
+) -> None:
     """Verify *sa* equals *oa*, or *oa* is unchanged from *ob* and *sa* equals *sb* (recursing into dicts/lists)."""
     leaf = label.rsplit(".", 1)[-1]
     is_coord = leaf in ("pos", "size")
@@ -1159,6 +1234,19 @@ def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -
         for key in keys:
             if key == "page_index":
                 continue
+            # XMLComplexColorExport::doExport (xmloff/source/text/XMLComplexColorExport.cxx:38-40)
+            # skips ThemeColorType::Unknown, so .odp/.odg reload re-inherits the parent style's
+            # fill/line theme even when an explicit RGB color saved faithfully (including on newly
+            # added masters/shapes where sb is _MISSING, such as design_apply).
+            if (
+                is_odf
+                and key == "theme"
+                and oa.get("theme") == -1
+                and (sb is _MISSING or (isinstance(sb, dict) and sa.get("theme") == sb.get("theme")))
+                and "color" in oa
+                and sa.get("color") == oa.get("color")
+            ):
+                continue
             # Keys deliberately stripped from saved snapshots (e.g. .pptx slide name/master) are absent from both sb and sa.
             if key not in sa and isinstance(sb, dict) and key not in sb:
                 continue
@@ -1169,6 +1257,7 @@ def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -
                 sa.get(key, _MISSING),
                 f"{label}.{key}",
                 out,
+                is_odf=is_odf,
             )
         return
     if (
@@ -1185,6 +1274,7 @@ def _save_rule(ob: Any, oa: Any, sb: Any, sa: Any, label: str, out: list[str]) -
                 sa[idx],
                 f"{label}[{idx}]",
                 out,
+                is_odf=is_odf,
             )
         return
     out.append(
@@ -1271,18 +1361,18 @@ def _save_diff_slide(
         imap = {old: new for new, old in enumerate(kept)}
         ob_aligned = _rewrite_connectors([ob_s[i] for i in kept], imap)
         sb_aligned = _rewrite_connectors([sb_s[i] for i in kept], imap) if rem < len(sb_s) else sb_s
-        _save_rule(ob_aligned, oa_s, sb_aligned, sa_s, f"{label}.shapes", out)
+        _save_rule(ob_aligned, oa_s, sb_aligned, sa_s, f"{label}.shapes", out, is_odf=not is_pptx)
         return
 
     if len(oa_s) == len(ob_s) + 1:
         if len(sa_s) != len(sb_s) + 1:
             out.append(f"{label}.shapes: count delta open=+1 saved={len(sa_s) - len(sb_s)}")
             return
-        _save_rule(ob_s, oa_s[:-1], sb_s, sa_s[:-1], f"{label}.shapes", out)
-        _save_rule(_MISSING, oa_s[-1], _MISSING, sa_s[-1], f"{label}.shapes[{len(oa_s) - 1}]", out)
+        _save_rule(ob_s, oa_s[:-1], sb_s, sa_s[:-1], f"{label}.shapes", out, is_odf=not is_pptx)
+        _save_rule(_MISSING, oa_s[-1], _MISSING, sa_s[-1], f"{label}.shapes[{len(oa_s) - 1}]", out, is_odf=not is_pptx)
         return
 
-    _save_rule(ob_s, oa_s, sb_s, sa_s, f"{label}.shapes", out)
+    _save_rule(ob_s, oa_s, sb_s, sa_s, f"{label}.shapes", out, is_odf=not is_pptx)
 
 
 def _slide_content_tokens(slide: dict[str, Any]) -> Counter[Any]:
@@ -1415,7 +1505,7 @@ def impress_save_differences(
 
     is_pptx = not sb_masters and not sa_masters and bool(sa_slides) and "name" not in sa_slides[0]
     if not is_pptx:
-        _save_rule(b_masters, a_masters, sb_masters, sa_masters, "masters", diffs)
+        _save_rule(b_masters, a_masters, sb_masters, sa_masters, "masters", diffs, is_odf=True)
 
     if len(sb_slides) != len(b_slides) or len(sa_slides) != len(a_slides):
         diffs.append(f"slide_count: open {len(b_slides)}->{len(a_slides)} saved {len(sb_slides)}->{len(sa_slides)}")
@@ -1436,6 +1526,9 @@ def impress_save_differences(
 
     for idx, (ob, oa, sb, sa) in enumerate(zip(aligned_ob, a_slides, aligned_sb, sa_slides)):
         _save_diff_slide(ob, oa, sb, sa, f"slides[{idx}]", is_pptx=is_pptx, out=diffs)
+
+    for prob in new_file_problems(initial_saved.get("file_problems", ()), final_saved.get("file_problems", ())):
+        diffs.append(f"saved_file: {prob}")
 
     return diffs
 
@@ -1552,7 +1645,14 @@ def _add_connected_boxes_and_group(
     box_a.setSize(Size(5000, 3000))
     box_a.Name = box_names[0]
     box_a.setString(box_texts[0])
-    box_a.setPropertyValue("FillColor", 0x336699)
+    # Give BoxA/DrawBoxA Accent 1 theme fill/line explicitly (LO < 26.8 default drawing style has
+    # no theme fill/line; commit 6b3ba34d3ae7 added it in 26.8) and Accent 2 text.
+    box_a.setPropertyValue("FillColor", ACCENT1_RGB)
+    box_a.setPropertyValue("FillColorTheme", THEME_ACCENT1)
+    box_a.setPropertyValue("LineColor", ACCENT1_RGB)
+    box_a.setPropertyValue("LineComplexColor", box_a.getPropertyValue("FillComplexColor"))
+    box_a.setPropertyValue("CharColor", ACCENT2_RGB)
+    box_a.setPropertyValue("CharColorTheme", THEME_ACCENT2)
 
     box_b = doc.createInstance("com.sun.star.drawing.RectangleShape")
     page.add(box_b)
@@ -2162,7 +2262,10 @@ def _make_shape_fill(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap
         a_fill = after["slides"][s_idx]["shapes"][sh_idx]["fill"]
         if b_fill is None or a_fill is None:
             return False
-        return a_fill == {**b_fill, "color": 0xCC3300}
+        expected = {**b_fill, "color": 0xCC3300}
+        if "theme" in expected:
+            expected["theme"] = -1
+        return a_fill == expected
 
     return Call(
         args={"action": "edit", "page": s_idx, "index": shp["page_index"], "fill_color": "#CC3300"},
@@ -2171,6 +2274,90 @@ def _make_shape_fill(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap
             shape_op="edit",
             shape_index=sh_idx,
             shape_fields=frozenset({"fill"}),
+        ),
+        landed=landed,
+    )
+
+
+def _make_shape_line(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
+    candidates = [
+        cand
+        for cand in _editable_shape_candidates(view)
+        if isinstance(cand[2].get("outline"), dict) and cand[2]["outline"].get("style") != "NONE"
+    ]
+    if not candidates:
+        return None
+    s_idx, sh_idx, shp = candidates[0]
+
+    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
+        b_out = before["slides"][s_idx]["shapes"][sh_idx]["outline"]
+        a_out = after["slides"][s_idx]["shapes"][sh_idx]["outline"]
+        if b_out is None or a_out is None:
+            return False
+        expected = {**b_out, "color": 0xCC3300}
+        if "theme" in expected:
+            expected["theme"] = -1
+        return a_out == expected
+
+    return Call(
+        args={"action": "edit", "page": s_idx, "index": shp["page_index"], "line_color": "#CC3300"},
+        allowed=ImpressAllowed(
+            slide_index=s_idx,
+            shape_op="edit",
+            shape_index=sh_idx,
+            shape_fields=frozenset({"outline"}),
+        ),
+        landed=landed,
+    )
+
+
+def _make_shape_text_color(view: ImpressSnap, _rng: random.Random) -> Call[ImpressSnap, ImpressAllowed] | None:
+    candidates = [
+        cand
+        for cand in _editable_shape_candidates(view)
+        if any(
+            dict(run[1]).get("CharColorTheme", -1) >= 0
+            for para in (cand[2].get("text") or ())
+            for run in para["runs"]
+        )
+    ]
+    if not candidates:
+        return None
+    s_idx, sh_idx, shp = candidates[0]
+
+    def landed(before: ImpressSnap, after: ImpressSnap) -> bool:
+        b_paras = before["slides"][s_idx]["shapes"][sh_idx].get("text") or []
+        a_paras = after["slides"][s_idx]["shapes"][sh_idx].get("text") or []
+        if len(a_paras) != len(b_paras) or not a_paras:
+            return False
+        for b_para, a_para in zip(b_paras, a_paras):
+            if (a_para["text"], a_para["align"], a_para["left_margin"], a_para["numbering_level"]) != (
+                b_para["text"],
+                b_para["align"],
+                b_para["left_margin"],
+                b_para["numbering_level"],
+            ):
+                return False
+            if len(a_para["runs"]) != len(b_para["runs"]):
+                return False
+            for (b_txt, b_look), (a_txt, a_look) in zip(b_para["runs"], a_para["runs"]):
+                if a_txt != b_txt:
+                    return False
+                expected_look = tuple(
+                    (k, 0xCC3300 if k == "CharColor" else (-1 if k == "CharColorTheme" else v))
+                    for k, v in b_look
+                )
+                if a_look != expected_look:
+                    return False
+        return True
+
+    return Call(
+        args={"action": "edit", "page": s_idx, "index": shp["page_index"], "text_color": "#CC3300"},
+        allowed=ImpressAllowed(
+            slide_index=s_idx,
+            shape_op="edit",
+            shape_index=sh_idx,
+            shape_fields=frozenset({"text"}),
         ),
         landed=landed,
     )
@@ -2399,6 +2586,8 @@ PAGE_COMMENT_DELETE = Action("page_comment_delete", "page_comment_delete", "comm
 SHAPE_CREATE = Action("shape_create", "shape_upsert", "shapes", _make_shape_create)
 SHAPE_MOVE = Action("shape_move", "shape_upsert", "shapes", _make_shape_move)
 SHAPE_FILL = Action("shape_fill", "shape_upsert", "shapes", _make_shape_fill)
+SHAPE_LINE = Action("shape_line", "shape_upsert", "shapes", _make_shape_line)
+SHAPE_TEXT_COLOR = Action("shape_text_color", "shape_upsert", "shapes", _make_shape_text_color)
 SHAPE_RENAME = Action("shape_rename", "shape_upsert", "shapes", _make_shape_rename)
 SHAPE_TEXT = Action("shape_text", "shape_upsert", "shapes", _make_shape_text)
 SHAPE_DELETE = Action("shape_delete", "shape_delete", "shapes", _make_shape_delete)
@@ -2426,6 +2615,8 @@ IMPRESS_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = (
     SHAPE_CREATE,
     SHAPE_MOVE,
     SHAPE_FILL,
+    SHAPE_LINE,
+    SHAPE_TEXT_COLOR,
     SHAPE_RENAME,
     SHAPE_TEXT,
     SHAPE_DELETE,

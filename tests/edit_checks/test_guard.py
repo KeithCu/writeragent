@@ -140,7 +140,6 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("writer", "style_clone"): "to do",
     ("writer", "style_create"): "to do",
     ("writer", "style_import"): "to do",
-    ("writer", "style_update"): "to do",
     ("writer", "table_merge_cells"): "to do",
     ("writer", "table_split_cell"): "to do",
     # --- Calc tools without actions yet ("to do") ---------------------------

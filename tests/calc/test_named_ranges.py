@@ -17,7 +17,7 @@
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import pytest
 
 from com.sun.star.uno import RuntimeException
@@ -587,8 +587,6 @@ def test_named_range_create_from_titles_two_ranges_is_invalid_param():
 
 
 def test_named_range_delete_refuses_when_formulas_break_until_confirm():
-    from unittest.mock import patch
-
     nr = _nr("TaxRate", "0.1")
     ctx = _workbook("Sheet1", [_sheet("Sheet1", {})], {"TaxRate": nr})
 
@@ -623,3 +621,30 @@ def test_named_range_delete_refuses_when_formulas_break_until_confirm():
     assert shadow_refused["code"] == "REFS_WOULD_BREAK"
     assert shadow_refused["details"]["broken_cells"] == ["Sheet1.A1"]
     sheet1.NamedRanges.removeByName.assert_not_called()
+
+
+def test_edit_rename_refuses_shadow_conflicts():
+    nr = _nr("Qty", "$Sales.$A$1")
+    sales = _sheet("Sales", {"LocalRate": _nr("LocalRate", "$Sales.$B$1")})
+    sales.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    summary = _sheet("Summary", {"Amount": _nr("Amount", "$Summary.$A$1")})
+    summary.getRangeAddress.return_value = SimpleNamespace(Sheet=1)
+    global_rate = _nr("GlobalRate", "$Sales.$C$1")
+    ctx = _workbook("Sales", [sales, summary], {"Qty": nr, "GlobalRate": global_rate})
+
+    # Global rename shadowed by an existing local name on any sheet.
+    res_global = calc_tool("named_range_edit").execute_safe(ctx, name="Qty", new_name="Amount", scope="global")
+    assert res_global["status"] == "error"
+    assert res_global["code"] == "INVALID_PARAM"
+    assert "shadow" in res_global["message"]
+    nr.setName.assert_not_called()
+
+    # Sheet-local rename onto a global name's spelling.
+    local_rate = sales.NamedRanges.getByName("LocalRate")
+    res_local = calc_tool("named_range_edit").execute_safe(
+        ctx, name="LocalRate", new_name="GlobalRate", scope="Sales"
+    )
+    assert res_local["status"] == "error"
+    assert res_local["code"] == "INVALID_PARAM"
+    assert "shadow" in res_local["message"]
+    local_rate.setName.assert_not_called()
