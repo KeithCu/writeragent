@@ -13,8 +13,9 @@ from unittest.mock import MagicMock, patch
 
 from com.sun.star.uno import RuntimeException
 
-from plugin.calc.conditional import _entry_to_dict
+from plugin.calc.conditional import _entry_to_dict, _read_conditional_format
 from plugin.framework.tool import prepare_tool_call
+from plugin.tests.testing_utils import FakeUndoManager
 from tests.calc.tool_lookup import calc_tool
 
 
@@ -435,3 +436,100 @@ def test_conditional_formatting_protected_sheet_returns_cells_protected():
         assert res_rem["status"] == "error"
         assert res_rem["code"] == "CELLS_PROTECTED"
         cell_range.setPropertyValue.assert_not_called()
+
+
+def test_conditional_formatting_rolls_back_on_write_failure():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    fake_undo = FakeUndoManager()
+    doc.getUndoManager.return_value = fake_undo
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = True
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    ctx = SimpleNamespace(doc=doc)
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=5)
+    formats = MagicMock()
+    formats.getCount.return_value = 2
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.setPropertyValue.side_effect = RuntimeException("write failed", None)
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res_add = calc_tool("conditional_formatting_add").execute_safe(
+            ctx, range=["A1:A6"], operator="GREATER", formula1="5", style="Result"
+        )
+        assert res_add["status"] == "error"
+        assert fake_undo.undone == 1
+        cell_range.setPropertyToDefault.assert_called_with("ConditionalFormat")
+
+        res_rem = calc_tool("conditional_formatting_remove").execute_safe(ctx, range=["A1:A6"], rule_index=0)
+        assert res_rem["status"] == "error"
+        assert fake_undo.undone == 2
+
+
+def test_read_conditional_format_checks_source_position():
+    def _entry(col: int, row: int) -> MagicMock:
+        e = MagicMock()
+        e.getConditionOperator.return_value = 9
+        e.getFormula1.return_value = "A1>5"
+        e.getFormula2.return_value = ""
+        e.getStyleName.return_value = "Good"
+        e.getSourcePosition.return_value = SimpleNamespace(Sheet=0, Column=col, Row=row)
+        return e
+
+    def _container(entries: list[MagicMock], label: str) -> MagicMock:
+        c = MagicMock(name=label)
+        c.getCount.return_value = len(entries)
+        c.getByIndex.side_effect = lambda i: entries[i]
+        return c
+
+    def _group(fmt: MagicMock) -> MagicMock:
+        g = MagicMock()
+        g.getCount.return_value = 1
+        g.getByIndex.return_value.getCellByPosition.return_value.getPropertyValue.return_value = fmt
+        return g
+
+    def _sheet_format(formula1: str = "A1>5", entry_type: int = 0) -> MagicMock:
+        entry = MagicMock()
+        entry.getType.return_value = entry_type
+        entry.getPropertyValue.side_effect = {
+            "Operator": 24,
+            "Formula1": formula1,
+            "Formula2": "",
+            "StyleName": "Good",
+        }.__getitem__
+        fmt = MagicMock()
+        fmt.getCount.return_value = 1
+        fmt.getByIndex.return_value = entry
+        fmt.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
+        return fmt
+
+    def _range_with_groups(mixed: MagicMock, groups: list[MagicMock], sheet_formats: list[MagicMock] | None = None) -> MagicMock:
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = [True] * len(groups) + [False]
+        enum.nextElement.side_effect = groups
+        rng = MagicMock()
+        rng.getPropertyValue.return_value = mixed
+        rng.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+        rng.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = sheet_formats or [_sheet_format()]
+        return rng
+
+    # Distinct SourcePositions must NOT collapse into the first group's container.
+    based_a1 = _container([_entry(0, 0)], "A1:A3")
+    based_a4 = _container([_entry(0, 3)], "A4:A6")
+    mixed = _container([], "DONTCARE")
+    assert _read_conditional_format(_range_with_groups(mixed, [_group(based_a1), _group(based_a4)])) is mixed
+
+    # Cloned split IDs from Undo share one SourcePosition and DO recover the rules.
+    split_clone = _container([_entry(0, 0)], "A4:A6 clone")
+    assert _read_conditional_format(_range_with_groups(mixed, [_group(based_a1), _group(split_clone)])) is based_a1
+
+    # Those same cell groups must NOT recover when the sheet-level formats differ,
+    # or when one of them is not a classic condition (1 = color scale).
+    for sheet_formats in ([_sheet_format(), _sheet_format("A1<2")], [_sheet_format(entry_type=1)]):
+        rng = _range_with_groups(mixed, [_group(based_a1), _group(split_clone)], sheet_formats)
+        assert _read_conditional_format(rng) is mixed

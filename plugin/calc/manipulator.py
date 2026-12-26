@@ -59,6 +59,7 @@ from plugin.calc.calc_utils import (
     CELL_FLAG_FORMULA,
     REF_SHEET_DELETED,
     NumberFormatCategories,
+    PreserveCalcView,
     elapsed_format_key,
     resolve_document_locale,
     source_ref_sheet,
@@ -1649,7 +1650,9 @@ class CellManipulator:
         # Per-side TopBorder2/BottomBorder2/LeftBorder2/RightBorder2 on a range boxes every cell
         # (cellsuno.cxx comment above lcl_GetCellsPropertySet), whereas TableBorder2 separates the
         # outer frame from inner grid lines (ScHelperFunctions::FillBoxItems). Setting Is*LineValid=True
-        # with an empty BorderLine2 removes that line.
+        # with an empty BorderLine2 removes that line, but on LibreOffice 26.8.3 Undo of TableBorder2
+        # does not bring back removed lines. Resetting TopBorder2 first calls ClearItems on ATTR_BORDER
+        # (sc/source/ui/unoobj/cellsuno.cxx:1814-1843), whose undo restores the prior borders.
         line = uno.createUnoStruct(
             "com.sun.star.table.BorderLine2",
             Color=color,
@@ -1674,6 +1677,7 @@ class CellManipulator:
             IsHorizontalLineValid=True,
             IsVerticalLineValid=True,
         )
+        obj.setPropertyToDefault("TopBorder2")
         obj.setPropertyValue("TableBorder2", tb)
 
     # ── Style operations ───────────────────────────────────────────────
@@ -3158,23 +3162,27 @@ class CellManipulator:
         details: dict[str, Any] | None = None
         what = ""
         held: _DeleteHeldBack | None = None
-        try:
-            with group:
-                result = self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index)
-                broken = sorted(
-                    _ref_formula_cells(doc) - _surviving_ref_cells(before, name, rows, index, count),
-                    key=lambda t: (t[0], t[2], t[1]),
-                )
-                broken_names = sorted(_ref_named_ranges(doc) - names_before)
-                if broken or broken_names:
-                    details, what = _broken_refs_payload(SheetRefs(broken, broken_names), {"sheet": name})
-                    if not confirm:
-                        raise _DeleteHeldBack(
-                            f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",
-                            details=details,
-                        )
-        except _DeleteHeldBack as exc:
-            held = exc
+        # ScUndoDeleteCells::Undo calls ScSimpleUndo::ShowTable
+        # (sc/source/ui/undo/undobase.cxx), switching the active sheet when a
+        # held-back delete rolls back on another sheet; restore the prior view.
+        with PreserveCalcView(doc, when=lambda: group.rolled_back):
+            try:
+                with group:
+                    result = self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index)
+                    broken = sorted(
+                        _ref_formula_cells(doc) - _surviving_ref_cells(before, name, rows, index, count),
+                        key=lambda t: (t[0], t[2], t[1]),
+                    )
+                    broken_names = sorted(_ref_named_ranges(doc) - names_before)
+                    if broken or broken_names:
+                        details, what = _broken_refs_payload(SheetRefs(broken, broken_names), {"sheet": name})
+                        if not confirm:
+                            raise _DeleteHeldBack(
+                                f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",
+                                details=details,
+                            )
+            except _DeleteHeldBack as exc:
+                held = exc
 
         if details is not None:
             if held is not None and group.rolled_back:

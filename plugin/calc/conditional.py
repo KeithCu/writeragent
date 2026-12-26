@@ -22,8 +22,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from plugin.framework.errors import make_tool_ok, name_miss_details
-from plugin.framework.uno_context import create_property_value
+from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action
+from plugin.framework.errors import make_tool_ok, name_miss_details, uno_read
+from plugin.framework.i18n import _
+from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.calc.address_utils import format_range_address
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcConditionalBase
 from plugin.calc.bridge import CalcBridge
@@ -76,6 +78,101 @@ def _entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
     return result
 
 
+def _format_rule_signature(formats: Any) -> tuple[tuple[int, str, str, str, int, int], ...]:
+    """Comparable tuple of rules in a ``TableConditionalFormat``.
+
+    Captures the legacy view's operator, formulas, style, and ``SourcePosition``.
+    Modes that ``lcl_ConditionModeToOperatorNew`` (``sc/source/ui/unoobj/fmtuno.cxx``)
+    maps to ``NONE`` are distinguished separately by ``_sheet_rule_signature`` via
+    sheet-level ``ConditionFormatOperator``.
+    """
+    out: list[tuple[int, str, str, str, int, int]] = []
+    for idx in range(formats.getCount()):
+        entry = formats.getByIndex(idx)
+        pos = entry.getSourcePosition()
+        out.append((
+            int(entry.getConditionOperator()),
+            str(entry.getFormula1() or ""),
+            str(entry.getFormula2() or ""),
+            str(entry.getStyleName() or ""),
+            int(pos.Column),
+            int(pos.Row),
+        ))
+    return tuple(out)
+
+
+def _sheet_formats_on(cell_range: Any) -> list[Any]:
+    """Return the ``sheet.ConditionalFormats`` entries that touch *cell_range*.
+
+    Unlike the range's ``ConditionalFormat`` property, these include color scales,
+    data bars and icon sets, and every format on a cell covered by several.
+    """
+    addr = cell_range.getRangeAddress()
+    return [
+        fmt
+        for fmt in cell_range.getSpreadsheet().ConditionalFormats.getConditionalFormats()
+        if fmt.getPropertyValue("Range").queryIntersection(addr).getCount()
+    ]
+
+
+def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
+    """Comparable tuple of classic rules in a sheet-level ``ConditionalFormat``.
+
+    Returns ``None`` if any entry is not a classic condition
+    (``ConditionEntryType.CONDITION == 0``), so color scales, data bars, icon
+    sets, and date conditions are never flattened into a single legacy format.
+    """
+    out: list[tuple[int, str, str, str]] = []
+    for idx in range(fmt.getCount()):
+        entry = fmt.getByIndex(idx)
+        if int(entry.getType()) != 0:
+            return None
+        out.append((
+            int(entry.getPropertyValue("Operator")),
+            str(entry.getPropertyValue("Formula1") or ""),
+            str(entry.getPropertyValue("Formula2") or ""),
+            str(entry.getPropertyValue("StyleName") or ""),
+        ))
+    return tuple(out)
+
+
+def _read_conditional_format(cell_range: Any) -> Any:
+    """Read ``ConditionalFormat`` for *cell_range*, recovering split-ID ranges with identical rules.
+
+    After Undo of a partial-overlap edit, LibreOffice can leave cells in a range
+    carrying the exact same rules under distinct ``ATTR_CONDITIONAL`` IDs, which
+    makes ``ScCellRangesBase::GetOnePropertyValue`` return an empty container
+    (``SfxItemState::DONTCARE``). Recover the first format group's container only
+    when every sheet-level format touching *cell_range* holds the same classic
+    rules (distinguishing overlapping formats, non-classic entries, and
+    ``ConditionFormatOperator`` modes the legacy view reports as ``NONE``) and
+    every cell format group shares that rule list and source position.
+    """
+    formats = cell_range.getPropertyValue("ConditionalFormat")
+    if formats is None or formats.getCount() > 0:
+        return formats
+    signatures = {_sheet_rule_signature(fmt) for fmt in _sheet_formats_on(cell_range)}
+    if len(signatures) != 1 or None in signatures:
+        return formats
+    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
+    common: Any = None
+    common_sig: tuple[tuple[int, str, str, str, int, int], ...] | None = None
+    while enum_has_more(grp_enum):
+        group = grp_enum.nextElement()
+        if group.getCount() == 0:
+            continue
+        rep_formats = group.getByIndex(0).getCellByPosition(0, 0).getPropertyValue("ConditionalFormat")
+        if rep_formats is None or rep_formats.getCount() == 0:
+            return formats
+        sig = _format_rule_signature(rep_formats)
+        if common_sig is None:
+            common = rep_formats
+            common_sig = sig
+        elif sig != common_sig:
+            return formats
+    return common if common is not None else formats
+
+
 def _ensure_table_conditional_format(ctx: Any, cell_range: Any) -> Any:
     """Return ``TableConditionalFormat`` for *cell_range*, creating it if missing.
 
@@ -83,12 +180,38 @@ def _ensure_table_conditional_format(ctx: Any, cell_range: Any) -> Any:
     (``SC_WID_UNO_CONDFMT``) returns an entries object whenever the range has
     an attribute pattern, so creation is only the fallback for a range with none.
     """
-    formats = cell_range.getPropertyValue("ConditionalFormat")
+    formats = _read_conditional_format(cell_range)
     if formats is not None:
         return formats
-    created = ctx.ctx.getServiceManager().createInstanceWithContext("com.sun.star.sheet.TableConditionalFormat", ctx.ctx)
-    cell_range.setPropertyValue("ConditionalFormat", created)
-    return created
+    return ctx.ctx.getServiceManager().createInstanceWithContext("com.sun.star.sheet.TableConditionalFormat", ctx.ctx)
+
+
+def _replace_conditional_format(doc: Any, cell_range: Any, title: str, formats: Any) -> None:
+    """Reset and write *formats* to ``ConditionalFormat`` in one undo step.
+
+    ``ScCellRangesBase::SetOnePropertyValue`` (``SC_WID_UNO_CONDFMT``,
+    ``sc/source/ui/unoobj/cellsuno.cxx:2212-2258``) removes existing entries via
+    ``RemoveCondFormatData`` / ``DeleteArea`` without recording undo and skips
+    ``ReplaceConditionalFormat`` when *formats* is empty. Calling
+    ``setPropertyToDefault("ConditionalFormat")`` first runs ``ClearItems`` on
+    ``ATTR_CONDITIONAL``, which records the prior rules so Undo restores them,
+    while the trailing write updates ``sheet.ConditionalFormats`` (including
+    clearing it when *formats* is empty). When *formats* is empty, an extra redo
+    action repeats that empty write because ``ScUndoClearItems::Redo`` clears
+    only cell attributes and leaves the restored sheet-level list entry behind.
+    """
+    with UndoStepOrRollback(doc, title):
+        cell_range.setPropertyToDefault("ConditionalFormat")
+        cell_range.setPropertyValue("ConditionalFormat", formats)
+        if formats.getCount() == 0:
+            um = uno_read(lambda: doc.getUndoManager(), None)
+            if um is not None:
+                add_undo_action(
+                    um,
+                    title,
+                    lambda: None,
+                    lambda: cell_range.setPropertyValue("ConditionalFormat", formats),
+                )
 
 
 class ListConditionalFormats(ToolCalcConditionalBase):
@@ -116,7 +239,7 @@ class ListConditionalFormats(ToolCalcConditionalBase):
             addr = cell_range.getRangeAddress()
             resolved_range_name = format_range_address(addr)
 
-        formats = cell_range.getPropertyValue("ConditionalFormat")
+        formats = _read_conditional_format(cell_range)
         rules = [_entry_to_dict(formats.getByIndex(i), i) for i in range(formats.getCount())] if formats is not None else []
 
         return make_tool_ok(range=resolved_range_name, rules=rules, count=len(rules))
@@ -256,7 +379,7 @@ class AddConditionalFormat(ToolCalcConditionalBase):
 
         formats = _ensure_table_conditional_format(ctx, cell_range)
         formats.addNew(tuple(props))
-        cell_range.setPropertyValue("ConditionalFormat", formats)
+        _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Add conditional format"), formats)
 
         log.info("Conditional format added to %s.", range_str.upper())
         if inline:
@@ -283,17 +406,21 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
 
         cell_range = bridge.resolve_range_or_address(range_str)
         check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
-        formats = cell_range.getPropertyValue("ConditionalFormat")
+        formats = _read_conditional_format(cell_range)
 
         if index is not None:
             if formats is None or formats.getCount() == 0:
                 return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
             if 0 <= index < formats.getCount():
                 formats.removeByIndex(index)
-                cell_range.setPropertyValue("ConditionalFormat", formats)
+                _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
                 return make_tool_ok(range=range_str, removed_index=index)
             return self._tool_error(f"Rule index {index} not found on {range_str}.", code="INVALID_PARAM")
-        if formats is not None:
+        # The guard reads the cell attribute, which every format type sets, color scales
+        # included. sheet.ConditionalFormats keeps a stale row after a partial clear
+        # (handleOneRange, sc/source/core/tool/rangelst.cxx:551), so a guard on that list
+        # would record an empty undo step each time those cells are cleared again.
+        if formats is not None and cell_range.getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE":
             formats.clear()
-            cell_range.setPropertyValue("ConditionalFormat", formats)
+            _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
         return make_tool_ok(range=range_str, cleared=True)

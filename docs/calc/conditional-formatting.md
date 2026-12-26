@@ -88,8 +88,10 @@ File: [`plugin/calc/conditional.py`](../../plugin/calc/conditional.py).
 4. **Missing `ConditionalFormat` container**  
    - If `getPropertyValue("ConditionalFormat")` returns **`None`**, we **`createInstanceWithContext("com.sun.star.sheet.TableConditionalFormat", ctx)`** via the document’s component context (see **`_ensure_table_conditional_format`**). This avoids a rare first-rule failure on some paths.
 
-5. **`conditional_formatting_remove`**  
-   - Safer behavior when the container is missing or empty (clear is a no-op if there is nothing to clear).
+5. **`conditional_formatting_remove` and Undo**  
+   - Clear-all checks the range's `getPropertyState("ConditionalFormat")`, so it also removes color scales, data bars, and icon sets, while remaining a no-op (no undo step) when no cell in the range carries a conditional-format attribute. It does not read `sheet.ConditionalFormats`, which keeps a stale entry over some cleared cells after a partial clear.
+   - Split-ID recovery (`_read_conditional_format`) verifies that every sheet-level format touching the range holds the same classic rules, so a range with overlapping, different rules (or non-classic entries) lists none and refuses `rule_index` with `INVALID_PARAM`.
+   - Both `conditional_formatting_add` and `conditional_formatting_remove` read `ConditionalFormat`, mutate the detached snapshot, then run `setPropertyToDefault("ConditionalFormat")` and write `ConditionalFormat` back inside `UndoStepOrRollback` (`_replace_conditional_format`). Because Calc's `SC_WID_UNO_CONDFMT` setter removes old rules without recording undo (and skips `ReplaceConditionalFormat` when cleared), the `setPropertyToDefault` reset records the prior rules for Ctrl+Z while the trailing write updates `sheet.ConditionalFormats` (and an extra redo action repeats the empty write when all rules are removed so Redo also clears `sheet.ConditionalFormats`).
 
 6. **Tests**  
    - UNO: [`tests/calc/test_calc_uno.py`](../../tests/calc/test_calc_uno.py) — `test_calc_conditional_formatting` covers **BETWEEN** and **DUPLICATE** behavior (operator labels exercised indirectly).

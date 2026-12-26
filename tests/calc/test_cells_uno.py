@@ -1113,6 +1113,35 @@ def test_set_style_border_modes(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_set_style_border_removal_and_replacement_undo_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    def _widths(col: int, row: int) -> tuple[int, int, int, int]:
+        cell = sheet.getCellByPosition(col, row)
+        return tuple(
+            int(cell.getPropertyValue(f"{side}Border2").OuterLineWidth)
+            for side in ("Top", "Bottom", "Left", "Right")
+        )
+
+    def _box_snapshot() -> dict[tuple[int, int], tuple[int, int, int, int]]:
+        return {(c, r): _widths(c, r) for r in (1, 2) for c in (1, 2)}
+
+    res_all = _execute_calc_tool(doc, ctx, "set_style", {"range": ["B2:C3"], "border_mode": "all", "border_color": "black"})
+    assert res_all.get("status") == "ok", res_all
+    all_borders = _box_snapshot()
+    assert all(all(w > 0 for w in sides) for sides in all_borders.values()), all_borders
+
+    for mode in ("none", "outline", "inner"):
+        res = _execute_calc_tool(doc, ctx, "set_style", {"range": ["B2:C3"], "border_mode": mode})
+        assert res.get("status") == "ok", (mode, res)
+        assert _box_snapshot() != all_borders, mode
+
+        doc.getUndoManager().undo()
+        assert _box_snapshot() == all_borders, f"undo after border_mode={mode!r} lost borders: {_box_snapshot()}"
+
+
+@native_test
+@with_native_doc("calc")
 def test_set_style_number_format_presets_and_locale(ctx, doc):
     import uno
 
@@ -1812,3 +1841,33 @@ def test_set_style_clears_theme_colors_xlsx_roundtrip_and_undo_uno(ctx):
                 assert cell.getPropertyValue("CellBackColor") == orig_bg_rgb
         finally:
             TestingFactory.close_doc(xlsx_doc)
+
+
+@native_test
+def test_delete_structure_refused_other_sheet_keeps_active_sheet_and_selection_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        sheets = doc.getSheets()
+        sales = sheets.getByIndex(0)
+        sales.setName("Sales")
+        sheets.insertNewByName("Costs", 1)
+        costs = sheets.getByName("Costs")
+
+        costs.getCellRangeByName("A3").setValue(42)
+        sales.getCellRangeByName("B1").setFormula("=Costs.A3")
+        doc.calculate()
+
+        ctrl = doc.getCurrentController()
+        ctrl.setActiveSheet(sales)
+        ctrl.select(sales.getCellRangeByName("C4"))
+
+        res = _execute_calc_tool(
+            doc,
+            ctx,
+            "delete_structure",
+            {"structure_type": "rows", "start": 3, "sheet": "Costs"},
+        )
+        assert res.get("status") == "error" and res.get("code") == "REFS_WOULD_BREAK", res
+        assert ctrl.getActiveSheet().getName() == "Sales"
+        sel_addr = ctrl.getSelection().getRangeAddress()
+        assert (sel_addr.Sheet, sel_addr.StartColumn, sel_addr.StartRow) == (0, 2, 3)
+        assert costs.getCellRangeByName("A3").getValue() == 42.0

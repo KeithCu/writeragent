@@ -486,10 +486,10 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
 
 def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     records = [
-        # Direct known failure on insert_html_other_sheet.
+        # Direct known failure on pivot_refresh.
         SequenceRecord(
-            names=["insert_html_other_sheet", "write_value"],
-            failures=[{"check": "neighbours", "action": "insert_html_other_sheet", "details": "active_sheet: 'Sales' -> 'Costs'"}],
+            names=["pivot_refresh", "write_value"],
+            failures=[{"check": "undo", "action": "pivot_refresh", "details": "undo list is empty after edit"}],
             seconds=0.5,
             skipped=[],
             app="calc",
@@ -542,7 +542,7 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
     filtered, omitted = filter_known_failures(records)
     assert omitted == 5
     assert filtered[0].failures == [] and filtered[0].omitted_known == 1
-    assert format_record_line(filtered[0]).startswith("KNOWN  insert_html_other_sheet, write_value (1 omitted;")
+    assert format_record_line(filtered[0]).startswith("KNOWN  pivot_refresh, write_value (1 omitted;")
     assert filtered[1].failures == [] and filtered[1].omitted_known == 1
     assert [f["action"] for f in filtered[2].failures] == ["shape_delete"]
     assert len(filtered[3].failures) == 1
@@ -609,10 +609,10 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
 
     # Live run with --known exits 0 when all failures were known, prints KNOWN line and omitted count.
     with patch("tests.edit_checks.run.run_sequences", return_value=(records[:1], 0)):
-        rc_live = main(["--app", "calc", "--actions", "insert_html_other_sheet,write_value", "--known"])
+        rc_live = main(["--app", "calc", "--actions", "pivot_refresh,write_value", "--known"])
     assert rc_live == 0
     live_out = capsys.readouterr().out
-    assert "KNOWN  insert_html_other_sheet, write_value (1 omitted;" in live_out
+    assert "KNOWN  pivot_refresh, write_value (1 omitted;" in live_out
     assert "Known failures omitted: 1" in live_out
 
 
