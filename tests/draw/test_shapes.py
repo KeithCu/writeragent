@@ -2201,8 +2201,8 @@ def test_write_points_draw_writes_points_without_shift():
         written.append([(pt.X, pt.Y) for pt in val[0]])
 
     with (
-        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
-        patch("plugin.draw.shapes.uno_any", side_effect=lambda _t, v: v),
+        patch("plugin.draw.undo_helpers.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.undo_helpers.uno_any", side_effect=lambda _t, v: v),
         patch("plugin.draw.shapes.Point", side_effect=lambda x, y: SimpleNamespace(X=x, Y=y)),
     ):
         _write_points(draw_shape, [[1000, 2500], [5000, 2500], [3000, 5000]], doc=draw_doc)
@@ -2865,3 +2865,17 @@ def test_upsert_create_records_undo_only_for_draw_documents(service, expect_acti
         assert shape.getPropertyValue("ZOrder") == 2
     else:
         um.addUndoAction.assert_not_called()
+
+
+def test_shape_upsert_schema_keys_covered_by_edit_undo() -> None:
+    """Every shape_upsert schema key is accounted for by Draw edit undo or explicitly non-mutating on edit."""
+    from plugin.draw.shapes import _EDIT_KWARG_PROPS, _GEOM_EDIT_KEYS
+
+    schema_keys = set(UpsertShape.parameters["properties"].keys())
+    covered_table = {key for key, _props in _EDIT_KWARG_PROPS}
+    covered_geom = set(_GEOM_EDIT_KEYS)
+    covered_explicit = {"fill_color", "corner_radius", "flip_h", "flip_v", "index", "name"}
+    non_mutating_on_edit = {"action", "page", "shape_type", "closed", "origin", "gradient_angle", "rotation_origin"}
+    accounted = covered_table | covered_geom | covered_explicit | non_mutating_on_edit
+    missing = schema_keys - accounted
+    assert not missing, f"shape_upsert schema keys missing from Draw edit undo coverage: {sorted(missing)}"

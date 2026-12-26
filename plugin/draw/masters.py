@@ -16,7 +16,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action
+from plugin.doc.compound_undo import UndoLock, add_undo_action, unlocked_undo_manager
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideMastersBase
 from plugin.draw.bridge import DrawBridge, write_layout_keeping
 from plugin.draw.layouts import BLANK_LAYOUT_ID
@@ -25,7 +25,6 @@ from plugin.draw.undo_helpers import (
     capture_page_ref,
     resolve_live_master,
     resolve_live_page,
-    unlocked_undo_manager,
 )
 from plugin.framework.errors import available_miss_details, is_disposal, uno_read
 from plugin.framework.i18n import _

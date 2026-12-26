@@ -12,7 +12,7 @@ the Title and Content placeholders that gives.
 
 from typing import Any
 
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 import uno
 
 from plugin.framework.uno_context import enum_has_more
@@ -107,7 +107,7 @@ def test_slide_layout_set_text_creates_placeholders_synchronously(ctx, doc):
 @native_test
 @with_native_doc("impress", reuse=False)
 def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
-    """Replacing body text with bold, a link, and bullets records one step; Undo restores all formatting and Redo reapplies."""
+    """Replacing rich body text (mixed bullets, bold, link, soft break, Asian run, overline/relief, empty para) restores everything on Undo."""
     page = doc.getDrawPages().getByIndex(0)
     page.Layout = 1
     body = next(
@@ -117,6 +117,9 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
     )
     xtext = body.getText()
     cur = xtext.createTextCursor()
+
+    # Paragraph 0: bullet OFF, bold word, URL hyperlink, and soft LINE_BREAK inside same paragraph.
+    p0_start = xtext.createTextCursorByRange(cur)
     xtext.insertString(cur, "Lead ", False)
     cur.collapseToEnd()
     bold_start = xtext.createTextCursorByRange(cur)
@@ -136,20 +139,60 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
     url_field.setPropertyValue("Representation", "Spec")
     xtext.insertTextContent(cur, url_field, False)
     cur.collapseToEnd()
+    xtext.insertControlCharacter(cur, LINE_BREAK, False)
+    cur.collapseToEnd()
+    xtext.insertString(cur, "same para line 2", False)
+    p0_rng = xtext.createTextCursorByRange(p0_start)
+    p0_rng.gotoRange(cur.getEnd(), True)
+    p0_rng.setPropertyValue("NumberingIsNumber", False)
+
+    # Paragraph 1: bullet ON at level 1, italic + Asian run + overline/relief run.
+    cur.collapseToEnd()
     xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
     cur.collapseToEnd()
     sub_start = xtext.createTextCursorByRange(cur)
-    xtext.insertString(cur, "Nested bullet", False)
+    xtext.insertString(cur, "Nested ", False)
     sub_rng = xtext.createTextCursorByRange(sub_start)
     sub_rng.gotoRange(cur.getEnd(), True)
     sub_rng.setPropertyValue("NumberingLevel", 1)
+    sub_rng.setPropertyValue("NumberingIsNumber", True)
     sub_rng.setPropertyValue("CharPosture", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    cur.collapseToEnd()
+    cjk_start = xtext.createTextCursorByRange(cur)
+    xtext.insertString(cur, "日本語", False)
+    cjk_rng = xtext.createTextCursorByRange(cjk_start)
+    cjk_rng.gotoRange(cur.getEnd(), True)
+    cjk_rng.setPropertyValue("CharHeightAsian", 60.0)
+    cjk_rng.setPropertyValue("CharWeightAsian", 150.0)
+    cur.collapseToEnd()
+    ov_start = xtext.createTextCursorByRange(cur)
+    xtext.insertString(cur, " themed", False)
+    ov_rng = xtext.createTextCursorByRange(ov_start)
+    ov_rng.gotoRange(cur.getEnd(), True)
+    ov_rng.setPropertyValue("CharHeightAsian", 32.0)
+    ov_rng.setPropertyValue("CharWeightAsian", 100.0)
+    ov_rng.setPropertyValue("CharOverline", 1)
+    ov_rng.setPropertyValue("CharRelief", 1)
 
-    def _inspect() -> list[tuple[Any, list[tuple[str, str, float, str, str | None]]]]:
+    # Paragraph 2: empty paragraph with custom CharHeight=44.0.
+    cur.collapseToEnd()
+    xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.collapseToEnd()
+    xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.collapseToEnd()
+    xtext.insertString(cur, "Tail", False)
+    penum_setup = body.createEnumeration()
+    paras_setup = []
+    while enum_has_more(penum_setup):
+        paras_setup.append(penum_setup.nextElement())
+    paras_setup[2].setPropertyValue("CharHeight", 44.0)
+
+    def _inspect() -> list[tuple[Any, Any, list[tuple[str, str, float, float, str, float, float, int, int, str | None]]]]:
         out = []
         penum = body.createEnumeration()
         while enum_has_more(penum):
             para = penum.nextElement()
+            is_num = bool(para.getPropertyValue("NumberingIsNumber"))
             level = para.getPropertyValue("NumberingLevel")
             runs = []
             renum = para.createEnumeration()
@@ -160,14 +203,23 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
                 runs.append((
                     ptype,
                     port.getString(),
+                    float(port.getPropertyValue("CharHeight")),
                     float(port.getPropertyValue("CharWeight")),
                     str(port.getPropertyValue("CharPosture").value),
+                    float(port.getPropertyValue("CharHeightAsian")),
+                    float(port.getPropertyValue("CharWeightAsian")),
+                    int(port.getPropertyValue("CharOverline")),
+                    int(port.getPropertyValue("CharRelief")),
                     url,
                 ))
-            out.append((level, runs))
+            out.append((is_num, level, runs))
         return out
 
     before = _inspect()
+    assert len(before) == 4, before
+    assert before[0][0] is False and before[1][0] is True
+    assert any(r[1] == "\n" for r in before[0][2]), before[0][2]
+    assert before[2][2][0][2] == 44.0, before[2]
     um = doc.getUndoManager()
     um.clear()
 

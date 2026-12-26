@@ -31,7 +31,15 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo, add_undo_action
+from plugin.doc.compound_undo import (
+    ControllerLock,
+    MISSING_PROP,
+    UndoStepOrRollback,
+    WriterCompoundUndo,
+    add_shape_insert_undo,
+    add_undo_action,
+    unlocked_undo_manager,
+)
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
@@ -68,7 +76,8 @@ from .undo_helpers import (
     resolve_live_shape,
     restore_edit_text,
     snapshot_edit_text,
-    unlocked_undo_manager,
+    write_custom_shape_geometry,
+    write_poly_polygon,
     write_shape_property,
 )
 
@@ -244,8 +253,7 @@ def _apply_enhanced_custom_shape_type(
         )
     try:
         shape.setPropertyValue("CustomShapeEngine", _ENHANCED_CUSTOM_SHAPE_ENGINE)
-        prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(props))
-        uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
+        write_custom_shape_geometry(shape, props)
         log.debug("shape_upsert enhanced_geometry: ok type=%r engine=%r", custom_shape_type, _ENHANCED_CUSTOM_SHAPE_ENGINE)
         return None
     except Exception as ex:
@@ -394,11 +402,7 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
         pts = (tuple(Point(px + ox, py + oy) for px, py in pairs),)
         # Bare tuples raise IllegalArgumentException through pyuno's Any-typed setPropertyValue,
         # and PyUNO rejects uno.Any outside uno.invoke.
-        uno.invoke(
-            shape,
-            "setPropertyValue",
-            cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", pts))),
-        )
+        write_poly_polygon(shape, pts)
     except Exception:
         if moved_from is not None:
             shape.setPosition(moved_from)
@@ -894,8 +898,7 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     def _apply_flip(key: str, val: bool) -> None:
         geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name != key]
         geom_props.append(PropertyValue(Name=key, Value=val))
-        prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(geom_props))
-        uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
+        write_custom_shape_geometry(shape, geom_props)
 
     if "flip_h" in kwargs or "flip_v" in kwargs:
         if "CustomShape" not in str(shape.getShapeType()):
@@ -1186,7 +1189,6 @@ class UpsertShape(_AnyDocumentShapeTool):
             return _execute_upsert_shape(ctx, create_undo_title=_("WriterAgent: Shape"), **kwargs)
 
 
-_MISSING_UNDO_PROP = object()
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fill_style", ("FillStyle",)),
     ("gradient", ("FillGradient", "FillStyle")),
@@ -1240,8 +1242,8 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any, *, is_line: bool) -> tu
 
 def _read_undo_prop(shape: Any, name: str) -> Any:
     if name == "Name":
-        return uno_read(lambda: str(shape.Name or ""), _MISSING_UNDO_PROP)
-    return uno_read(partial(shape.getPropertyValue, name), _MISSING_UNDO_PROP)
+        return uno_read(lambda: str(shape.Name or ""), MISSING_PROP)
+    return uno_read(partial(shape.getPropertyValue, name), MISSING_PROP)
 
 
 def _complex_color_changed(old: Any, new: Any, base_changed: bool) -> bool:
@@ -1249,6 +1251,8 @@ def _complex_color_changed(old: Any, new: Any, base_changed: bool) -> bool:
         return True
     if old is None and new is None:
         return False
+    # Two non-null XComplexColor values are UNO interface proxies that compare unequal on
+    # every read, so let the companion RGB colour (FillColor / LineColor) decide.
     return base_changed
 
 
@@ -1262,7 +1266,12 @@ def _record_draw_shape_edit_undo(
     before_text: tuple[Any, ...] | None,
     new_addr: int | str,
 ) -> None:
-    """Compare *shape* before/after an edit and record one undo step when anything changed."""
+    """Compare *shape* before/after an edit and record one undo step when anything changed.
+
+    Separate from ``edit_with_property_undo`` because shape edits must re-look up the live
+    shape (never hold a shape proxy), pair rich text with properties, apply the non-comparable
+    complex-colour check, and write geometry (``Transformation`` / ``PolyPolygon``) after text.
+    """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
     changed_names: set[str] = set()
     undo_pairs: list[tuple[str, Any]] = []
@@ -1271,7 +1280,7 @@ def _record_draw_shape_edit_undo(
     for prop in undo_props:
         old = before_props[prop]
         new = after_props[prop]
-        if old is _MISSING_UNDO_PROP or new is _MISSING_UNDO_PROP:
+        if old is MISSING_PROP or new is MISSING_PROP:
             continue
         if prop == "FillComplexColor":
             if not _complex_color_changed(old, new, "FillColor" in changed_names):

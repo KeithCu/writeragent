@@ -3436,3 +3436,132 @@ def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
     _idx, mover, _parent, err = find_shape_on_page(page, name="ToMove")
     assert not err and mover is not None
     assert (mover.getPosition().X, mover.getPosition().Y) == (5000, 2000)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
+    """Shape-level font_size/bold/text_color survive text edit Undo, and font_size/text_color edits round-trip Undo and Redo."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    created = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="StyledBox",
+        x=3000,
+        y=4000,
+        width=9000,
+        height=3000,
+        text="Hello",
+        font_size=40,
+        bold=True,
+    )
+    assert created.get("status") == "ok", created
+    shape_idx = created["index"]
+
+    def _run_fmt() -> tuple[str, float, float, int]:
+        s = settled_shape(page, shape_idx)
+        penum = s.createEnumeration()
+        para = penum.nextElement()
+        port = para.createEnumeration().nextElement()
+        return (
+            port.getString(),
+            float(port.getPropertyValue("CharHeight")),
+            float(port.getPropertyValue("CharWeight")),
+            int(port.getPropertyValue("CharColor")),
+        )
+
+    orig_fmt = _run_fmt()
+    assert orig_fmt[:3] == ("Hello", 40.0, 150.0), orig_fmt
+    um.clear()
+
+    # 1. Text edit on a shape with whole-box font_size=40, bold=True: Undo keeps 40pt bold.
+    res_txt = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text="New")
+    assert res_txt.get("status") == "ok", res_txt
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[0] == "New"
+    um.undo()
+    assert _run_fmt() == orig_fmt
+
+    # 2. font_size edit (40 -> 10): Undo restores 40pt, Redo restores 10pt.
+    um.clear()
+    res_sz = upsert.execute(tctx, action="edit", page=0, name="StyledBox", font_size=10)
+    assert res_sz.get("status") == "ok", res_sz
+    assert _run_fmt()[1] == 10.0
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[:3] == ("Hello", 10.0, 150.0)
+    um.undo()
+
+    # 3. text_color edit: Undo restores original colour, Redo restores blue.
+    um.clear()
+    res_col = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text_color="#0000FF")
+    assert res_col.get("status") == "ok", res_col
+    assert _run_fmt()[3] == 0x0000FF
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[3] == 0x0000FF
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_edit_same_name_and_group_delete_no_cross_slide_uno(ctx, doc):
+    """Editing one of two same-named shapes restores that exact shape; deleting an edited group member never moves a namesake on another slide."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    pages = DrawBridge(doc).get_pages()
+    p0 = pages.getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    # 1. Two rectangles with identical Name "Box" on slide 0; edit the second by index.
+    r1 = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    r2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    p0.add(r1)
+    p0.add(r2)
+    r1.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=1000, Y=2000))
+    r1.setSize(Size(3000, 2000))
+    r1.Name = "Box"
+    r2.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=9000, Y=2000))
+    r2.setSize(Size(3000, 2000))
+    r2.Name = "Box"
+    idx1 = p0.getCount() - 2
+    idx2 = p0.getCount() - 1
+    um.clear()
+
+    moved = upsert.execute(tctx, action="edit", page=0, index=idx2, x=15000)
+    assert moved.get("status") == "ok", moved
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 15000)
+
+    um.undo()
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 9000)
+
+    um.redo()
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 15000)
+
+    # 2. Group member "Logo" on slide 0 edited then deleted; slide 1 also has "Logo". Undo must leave slide 1 alone.
+    add_res = AddSlide().execute(tctx, page=1, activate=False, layout="blank")
+    assert add_res.get("status") == "ok", add_res
+    p1 = pages.getByIndex(1)
+    s1_logo = upsert.execute(tctx, action="create", shape_type="rectangle", page=1, name="Logo", x=2000, y=2000, width=2000, height=1500)
+    assert s1_logo.get("status") == "ok", s1_logo
+
+    g_logo = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="Logo", x=1000, y=6000, width=2000, height=1500)
+    g_other = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="Other", x=5000, y=6000, width=2000, height=1500)
+    assert g_logo.get("status") == "ok" and g_other.get("status") == "ok"
+    grouped = GroupShapes().execute(tctx, page=0, indices=["Logo", "Other"], name="LogoGroup")
+    assert grouped.get("status") == "ok", grouped
+    um.clear()
+
+    assert upsert.execute(tctx, action="edit", page=0, name="Logo", x=1500).get("status") == "ok"
+    assert DeleteShape().execute(tctx, page=0, name="Logo").get("status") == "ok"
+    um.undo()
+    assert settled_shape(p1, s1_logo["index"]).getPosition().X == 2000

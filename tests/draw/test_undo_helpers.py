@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from plugin.doc.compound_undo import unlocked_undo_manager
 from plugin.draw.undo_helpers import (
     capture_master_ref,
     capture_page_ref,
@@ -16,7 +17,6 @@ from plugin.draw.undo_helpers import (
     resolve_live_master,
     resolve_live_page,
     resolve_live_shape,
-    unlocked_undo_manager,
 )
 
 
@@ -115,22 +115,34 @@ def test_resolve_live_page_follows_moved_named_slide_and_returns_none_when_delet
     assert resolve_live_page(doc, ref) is None
 
 
-def test_resolve_live_shape_follows_moved_slide_and_skips_deleted_shape() -> None:
-    box = _FakeShape("HeroBox", text="old")
-    p0 = _FakePage("page1", [box])
-    p1 = _FakePage("page2", [])
+def test_resolve_live_shape_distinguishes_same_name_shapes_and_never_jumps_slides() -> None:
+    box_a = _FakeShape("Box", text="first")
+    box_b = _FakeShape("Box", text="second")
+    other_slide_box = _FakeShape("Box", text="slide 1")
+    p0 = _FakePage("page1", [box_a, box_b])
+    p1 = _FakePage("page2", [other_slide_box])
     doc = _FakeDoc([p0, p1])
 
-    ref = capture_shape_ref(p0, 0, box, 0)
-    assert resolve_live_shape(doc, ref) is box
+    ref_b = capture_shape_ref(p0, 0, box_b, 1)
+    assert ref_b.name_ordinal == 1 and ref_b.name_count == 2
+    assert resolve_live_shape(doc, ref_b) is box_b
 
-    # Slide with default positional name moved to index 1: unique name lookup still finds HeroBox.
-    doc._pages.items[:] = [p1, p0]
-    assert resolve_live_shape(doc, ref) is box
+    # Deleting one same-named shape changes the count; resolve returns None instead of hitting the sibling.
+    p0.shapes.remove(box_b)
+    assert resolve_live_shape(doc, ref_b) is None
 
-    # Deleting the shape returns None.
+    # Deleting all copies on slide 0 never falls back to a same-named shape on slide 1.
     p0.shapes.clear()
-    assert resolve_live_shape(doc, ref) is None
+    assert resolve_live_shape(doc, ref_b) is None
+
+    # A single-named shape deleted on slide 0 also never falls back to slide 1.
+    logo_0 = _FakeShape("Logo")
+    logo_1 = _FakeShape("Logo")
+    p0.shapes[:] = [logo_0]
+    p1.shapes[:] = [logo_1]
+    ref_logo = capture_shape_ref(p0, 0, logo_0, 0)
+    p0.shapes.clear()
+    assert resolve_live_shape(doc, ref_logo) is None
 
 
 def test_resolve_live_shape_unnamed_placeholder_uses_type_ordinal() -> None:
@@ -182,9 +194,10 @@ def test_edit_text_with_undo_records_undo_redo_skips_noop_and_survives_deletion(
     assert shape.getString() == "after"
 
 
-def test_resolve_live_master_matches_by_name_then_index() -> None:
+def test_resolve_live_master_returns_none_when_named_master_is_gone() -> None:
     m0 = _FakePage("Default", [])
     m1 = _FakePage("Beehive", [])
+    m2 = _FakePage("Sunset", [])
     doc = _FakeDoc([], masters=[m0, m1])
 
     ref = capture_master_ref(doc, m1)
@@ -193,3 +206,13 @@ def test_resolve_live_master_matches_by_name_then_index() -> None:
     # Reorder masters: name lookup still finds Beehive.
     doc._masters.items[:] = [m1, m0]
     assert resolve_live_master(doc, ref) is m1
+
+    # Removing Beehive and placing Sunset at its old index must return None, not Sunset.
+    doc._masters.items[:] = [m0, m2]
+    assert resolve_live_master(doc, ref) is None
+
+    # An unnamed master still resolves by its index.
+    unnamed = _FakePage("", [])
+    doc._masters.items[:] = [m0, unnamed]
+    unnamed_ref = capture_master_ref(doc, unnamed)
+    assert resolve_live_master(doc, unnamed_ref) is unnamed

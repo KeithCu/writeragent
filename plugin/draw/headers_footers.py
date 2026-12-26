@@ -22,13 +22,12 @@ from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any, Iterator
 
-from plugin.doc.compound_undo import add_undo_action, edit_with_property_undo
+from plugin.doc.compound_undo import add_undo_action, edit_with_property_undo, unlocked_undo_manager
 from plugin.draw.undo_helpers import (
     capture_master_ref,
     resolve_live_master,
     restore_edit_text,
     snapshot_edit_text,
-    unlocked_undo_manager,
 )
 from plugin.framework.errors import WriterAgentException, is_disposal, uno_read, uno_write
 from plugin.framework.i18n import _

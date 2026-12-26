@@ -8,7 +8,7 @@ LibreOffice records no undo steps when Draw/Impress properties, shape text, note
 table cells, or master assignments are written through UNO. These helpers pair
 ``compound_undo.add_undo_action`` with value snapshots and live re-lookup so Undo
 and Redo never touch deleted shapes or slides and restore mixed formatting, fields
-(hyperlinks), and bullets.
+(hyperlinks), soft line breaks, and bullets.
 """
 
 from __future__ import annotations
@@ -20,45 +20,30 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import uno
 
-from plugin.doc.compound_undo import add_undo_action, is_undo_locked
+from plugin.doc.compound_undo import MISSING_PROP, add_undo_action, unlocked_undo_manager
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.draw.bridge import find_notes_shape, shape_has_text
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_style_kind, read_prop, write_prop
 from plugin.draw.tree import find_shape_on_page, iter_shape_addresses
 from plugin.framework.errors import uno_read, uno_write
-from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import enum_has_more, uno_any, uno_same
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 log = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
-_MISSING = object()
 _PLACEHOLDER_PREFIX = "com.sun.star.presentation."
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
+_LINE_BREAK = 1  # com.sun.star.text.ControlCharacter.LINE_BREAK
+_READONLY_ATTR = 16  # com.sun.star.beans.PropertyAttribute.READONLY
 _DIRECT_VALUE = uno.Enum("com.sun.star.beans.PropertyState", "DIRECT_VALUE")
 
-_PARA_PROPS: tuple[str, ...] = (
-    "ParaAdjust", "ParaLeftMargin", "ParaRightMargin", "ParaTopMargin", "ParaBottomMargin",
-    "ParaFirstLineIndent", "ParaLineSpacing", "ParaTabStops", "NumberingLevel",
-    "NumberingStartValue", "ParaIsNumberingRestart", "WritingMode",
-)
-_CHAR_PROPS: tuple[str, ...] = (
-    "CharFontName", "CharFontStyleName", "CharHeight", "CharWeight", "CharPosture", "CharColor",
-    "CharUnderline", "CharUnderlineColor", "CharUnderlineHasColor", "CharStrikeout",
-    "CharEscapement", "CharEscapementHeight", "CharKerning", "CharShadowed", "CharContoured",
-    "CharCaseMap", "CharBackColor", "CharBackTransparent",
-)
-
-
-def unlocked_undo_manager(doc: Any) -> Any | None:
-    """Return *doc*'s undo manager when present and unlocked, else None."""
-    if doc is None:
-        return None
-    um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None)
-    return None if (um is None or is_undo_locked(um)) else um
+# Complex-colour properties return UNO interface proxies that compare unequal on every read,
+# which would make no-op checks always see a change; exclude them from text snapshots.
+_CHAR_EXCLUDED = frozenset({"CharComplexColor", "CharBackgroundComplexColor"})
+_PARA_EXCLUDED = frozenset({"NumberingRules", "NumberingIsNumber", "ParaUserDefinedAttributes"})
 
 
 @dataclass(frozen=True)
@@ -72,6 +57,8 @@ class PageRef:
 class ShapeRef:
     page: PageRef
     name: str
+    name_ordinal: int | None
+    name_count: int
     addr: int | str
     shape_type: str
     type_ordinal: int | None
@@ -113,23 +100,32 @@ def _shape_type_str(shape: Any) -> str:
 def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -> ShapeRef:
     name = _exact_shape_name(shape)
     stype = _shape_type_str(shape)
-    ordinal: int | None = None
-    if not name and stype.startswith(_PLACEHOLDER_PREFIX):
+    name_ordinal: int | None = None
+    name_count = 0
+    type_ordinal: int | None = None
+    if name:
+        for _a, candidate, _parent in iter_shape_addresses(page):
+            if _exact_shape_name(candidate) == name:
+                if uno_same(candidate, shape):
+                    name_ordinal = name_count
+                name_count += 1
+    elif stype.startswith(_PLACEHOLDER_PREFIX):
         seen = 0
         for _a, candidate, _parent in iter_shape_addresses(page):
             if uno_same(candidate, shape):
-                ordinal = seen
+                type_ordinal = seen
                 break
             if _shape_type_str(candidate) == stype:
                 seen += 1
-    return ShapeRef(page=capture_page_ref(page, page_index), name=name, addr=addr, shape_type=stype, type_ordinal=ordinal)
-
-
-def _find_named_on_page(page: Any, wanted: str) -> Any | None:
-    for _addr, candidate, _parent in iter_shape_addresses(page):
-        if _exact_shape_name(candidate) == wanted:
-            return candidate
-    return None
+    return ShapeRef(
+        page=capture_page_ref(page, page_index),
+        name=name,
+        name_ordinal=name_ordinal,
+        name_count=name_count,
+        addr=addr,
+        shape_type=stype,
+        type_ordinal=type_ordinal,
+    )
 
 
 def resolve_live_shape(
@@ -139,34 +135,32 @@ def resolve_live_shape(
     name_override: str | None = None,
     addr_override: int | str | None = None,
 ) -> Any | None:
-    """Re-locate a shape by page and name (falling back to placeholder ordinal or address).
+    """Re-locate a shape on its slide by name+ordinal (or placeholder ordinal / address).
 
-    Returns None when the slide or shape no longer exists so Undo/Redo never touches
-    a deleted ``SdrObject``.
+    Returns None when the slide or shape no longer exists, or when the number of
+    same-named shapes on the slide changed, so Undo/Redo never touches a deleted
+    or unrelated ``SdrObject``.
     """
-    wanted_name = ref.name if name_override is None else name_override.strip()
     page = resolve_live_page(doc, ref.page)
-    if wanted_name:
-        if page is not None:
-            found = _find_named_on_page(page, wanted_name)
-            if found is not None:
-                return found
-        # Slide may have moved under a default positional name; accept a unique deck-wide match.
-        pages = uno_read(lambda: doc.getDrawPages(), None)
-        if pages is not None:
-            matches: list[Any] = []
-            for i in range(int(pages.getCount())):
-                found = _find_named_on_page(pages.getByIndex(i), wanted_name)
-                if found is not None:
-                    matches.append(found)
-                    if len(matches) > 1:
-                        break
-            if len(matches) == 1:
-                return matches[0]
-        return None
-
     if page is None:
         return None
+
+    wanted_name = ref.name if name_override is None else name_override.strip()
+    if wanted_name:
+        matches = [c for _addr, c, _parent in iter_shape_addresses(page) if _exact_shape_name(c) == wanted_name]
+        if name_override is not None and wanted_name != ref.name:
+            # Post-rename lookup: shape_upsert enforces uniqueness of the new name on the page.
+            if len(matches) != 1:
+                return None
+            candidate = matches[0]
+        else:
+            if len(matches) != ref.name_count or ref.name_ordinal is None or ref.name_ordinal >= len(matches):
+                return None
+            candidate = matches[ref.name_ordinal]
+        if ref.shape_type and _shape_type_str(candidate) != ref.shape_type:
+            return None
+        return candidate
+
     if ref.type_ordinal is not None and ref.shape_type:
         seen = 0
         for _addr, candidate, _parent in iter_shape_addresses(page):
@@ -210,7 +204,20 @@ def resolve_live_master(doc: Any, ref: MasterRef) -> Any | None:
             m = masters.getByIndex(i)
             if str(uno_read(lambda: m.Name, "") or "").strip() == ref.name:
                 return m
+        return None
     return masters.getByIndex(ref.index) if 0 <= ref.index < count else None
+
+
+def write_custom_shape_geometry(shape: Any, props: Sequence[Any]) -> None:
+    """Write ``CustomShapeGeometry`` via ``uno.invoke`` with a typed ``PropertyValue`` sequence."""
+    seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(props))
+    uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", seq)))
+
+
+def write_poly_polygon(shape: Any, poly: Any) -> None:
+    """Write ``PolyPolygon`` via ``uno.invoke`` with a typed ``[][]awt.Point`` sequence."""
+    pts = uno_any("[][]com.sun.star.awt.Point", poly)
+    uno.invoke(shape, "setPropertyValue", cast("Any", ("PolyPolygon", pts)))
 
 
 def write_shape_property(shape: Any, name: str, value: Any) -> None:
@@ -218,9 +225,9 @@ def write_shape_property(shape: Any, name: str, value: Any) -> None:
     if name == "Name":
         shape.Name = value
     elif name == "CustomShapeGeometry":
-        uno.invoke(shape, "setPropertyValue", cast("Any", (name, uno_any("[]com.sun.star.beans.PropertyValue", tuple(value)))))
+        write_custom_shape_geometry(shape, value)
     elif name == "PolyPolygon":
-        uno.invoke(shape, "setPropertyValue", cast("Any", (name, uno_any("[][]com.sun.star.awt.Point", value))))
+        write_poly_polygon(shape, value)
     elif name in ("FillComplexColor", "LineComplexColor") and value is None:
         uno.invoke(shape, "setPropertyValue", cast("Any", (name, uno_any("com.sun.star.util.XComplexColor", None))))
     else:
@@ -229,6 +236,27 @@ def write_shape_property(shape: Any, name: str, value: Any) -> None:
 
 def _xtext_of(target: Any) -> Any:
     return uno_read(lambda: target.getText(), None) or target
+
+
+def _writable_prop_names(
+    obj: Any,
+    prefixes: tuple[str, ...],
+    excluded: frozenset[str],
+    *,
+    extra: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    info = uno_read(lambda: obj.getPropertySetInfo(), None)
+    if info is None:
+        return ()
+    names = [
+        str(prop.Name)
+        for prop in info.getProperties()
+        if not (int(prop.Attributes) & _READONLY_ATTR)
+        and str(prop.Name) not in excluded
+        and (str(prop.Name).startswith(prefixes) or str(prop.Name) in extra)
+    ]
+    names.sort()
+    return tuple(names)
 
 
 def _snapshot_text_field(field: Any) -> tuple[str, tuple[tuple[str, Any], ...]] | None:
@@ -243,7 +271,7 @@ def _snapshot_text_field(field: Any) -> tuple[str, tuple[tuple[str, Any], ...]] 
         (prop.Name, val)
         for prop in info.getProperties()
         if prop.Name not in ("Anchor", "TextFieldType")
-        and (val := uno_read(partial(field.getPropertyValue, prop.Name), _MISSING)) is not _MISSING
+        and (val := uno_read(partial(field.getPropertyValue, prop.Name), MISSING_PROP)) is not MISSING_PROP
     ]
     return (svc, tuple(props))
 
@@ -255,16 +283,23 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
     if penum is None:
         return ("plain", str(xtext.getString() or ""))
 
-    paras: list[tuple[Any, Any, Any]] = []
+    para_names: tuple[str, ...] | None = None
+    char_names: tuple[str, ...] | None = None
+    paras: list[tuple[Any, ...]] = []
     while enum_has_more(penum):
         para = penum.nextElement()
-        p_states = uno_read(lambda: para.getPropertyStates(_PARA_PROPS), None)
-        p_vals = uno_read(lambda: para.getPropertyValues(_PARA_PROPS), None)
-        p_direct = (
-            tuple((n, v) for n, st, v in zip(_PARA_PROPS, p_states, p_vals) if st == _DIRECT_VALUE and v is not None)
-            if p_states is not None and p_vals is not None
-            else ()
-        )
+        if para_names is None:
+            para_names = _writable_prop_names(para, ("Para", "Numbering"), _PARA_EXCLUDED, extra=("WritingMode",))
+        p_direct: tuple[tuple[str, Any], ...] = ()
+        if para_names:
+            p_states = uno_read(lambda: para.getPropertyStates(para_names), None)
+            p_vals = uno_read(lambda: para.getPropertyValues(para_names), None)
+            if p_states is not None and p_vals is not None:
+                p_direct = tuple(
+                    (n, v) for n, st, v in zip(para_names, p_states, p_vals) if st == _DIRECT_VALUE and v is not None
+                )
+        # NumberingIsNumber reports PropertyState.DEFAULT_VALUE even when explicitly toggled off.
+        num_is_number = uno_read(lambda: para.getPropertyValue("NumberingIsNumber"), MISSING_PROP)
         num_rules: tuple[Any, ...] | None = None
         if uno_read(lambda: para.getPropertyState("NumberingRules"), None) == _DIRECT_VALUE:
             nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
@@ -272,36 +307,89 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
                 num_rules = tuple(nr.getByIndex(i) for i in range(int(nr.getCount())))
 
         portions: list[tuple[Any, ...]] = []
+        has_content = False
+        first_empty_cvals: tuple[Any, ...] = ()
         renum = uno_read(lambda: para.createEnumeration(), None)
         if renum is not None:
             while enum_has_more(renum):
                 port = renum.nextElement()
+                if char_names is None:
+                    char_names = _writable_prop_names(port, ("Char",), _CHAR_EXCLUDED)
                 ptype = uno_read(lambda: port.getPropertyValue("TextPortionType"), "Text")
-                c_vals_raw = uno_read(lambda: port.getPropertyValues(_CHAR_PROPS), None)
+                c_vals_raw = uno_read(lambda: port.getPropertyValues(char_names), None) if char_names else None
                 c_vals = tuple(c_vals_raw) if c_vals_raw is not None else ()
                 if ptype == "TextField":
                     tf = uno_read(lambda: port.getPropertyValue("TextField"), None)
                     f_snap = _snapshot_text_field(tf) if tf is not None else None
                     portions.append(("TextField", str(port.getString() or ""), c_vals, f_snap))
+                    has_content = True
                 else:
-                    portions.append(("Text", str(port.getString() or ""), c_vals, None))
+                    text_str = str(port.getString() or "")
+                    if text_str:
+                        has_content = True
+                    elif not first_empty_cvals and c_vals:
+                        first_empty_cvals = c_vals
+                    portions.append(("Text", text_str, c_vals, None))
         else:
-            portions.append(("Text", str(para.getString() or ""), (), None))
-        paras.append((p_direct, num_rules, tuple(portions)))
-    return ("rich", tuple(paras))
+            text_str = str(para.getString() or "")
+            if text_str:
+                has_content = True
+            portions.append(("Text", text_str, (), None))
+
+        empty_c_vals: tuple[Any, ...] = ()
+        if not has_content:
+            if char_names is None:
+                char_names = _writable_prop_names(para, ("Char",), _CHAR_EXCLUDED)
+            if first_empty_cvals:
+                empty_c_vals = first_empty_cvals
+            elif char_names:
+                raw_empty = uno_read(lambda: para.getPropertyValues(char_names), None)
+                empty_c_vals = tuple(raw_empty) if raw_empty is not None else ()
+
+        paras.append((p_direct, num_is_number, num_rules, tuple(portions), empty_c_vals))
+    return ("rich", char_names or (), tuple(paras))
+
+
+def _apply_differing_char_props(target: Any, char_names: tuple[str, ...], want_vals: tuple[Any, ...]) -> None:
+    if not char_names or not want_vals:
+        return
+    cur_vals = uno_read(lambda: target.getPropertyValues(char_names), None)
+    if cur_vals is None:
+        return
+    # SvxUnoTextRangeBase::_setPropertyToDefault passes InvalidateItem to
+    # QuickSetAttribs (editeng/source/uno/unotext.cxx:1293-1299), leaving sticky
+    # char attributes behind; write each differing value directly.
+    for cname, cur_v, want_v in zip(char_names, cur_vals, want_vals):
+        if want_v is not None and cur_v != want_v:
+            uno_write(partial(target.setPropertyValue, cname, want_v))
+
+
+def _shared_para_char_vals(portions: tuple[tuple[Any, ...], ...], empty_c_vals: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return per-property values shared across every portion of a paragraph (None where runs differ)."""
+    non_empty = [c_vals for _kind, text, c_vals, f_snap in portions if c_vals and (text or f_snap is not None)]
+    if not non_empty:
+        return empty_c_vals
+    if len(non_empty) == 1:
+        return non_empty[0]
+    first = non_empty[0]
+    return tuple(val if all(other[i] == val for other in non_empty[1:]) else None for i, val in enumerate(first))
 
 
 def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
-    """Restore a snapshot taken by :func:`snapshot_edit_text` onto *target*."""
+    """Restore a snapshot taken by :func:`snapshot_edit_text` onto *target* in three passes."""
     xtext = _xtext_of(target)
     if snap[0] == "plain":
         xtext.setString(snap[1])
         return
 
-    paras = snap[1]
+    char_names: tuple[str, ...] = snap[1]
+    paras = snap[2]
+
+    # Pass 1: insert paragraphs, text, soft line breaks, and fields without attribute writes.
     xtext.setString("")
     cur = xtext.createTextCursor()
-    for p_idx, (_p_direct, _num_rules, portions) in enumerate(paras):
+    kept_cursors: list[tuple[Any, tuple[Any, ...]]] = []
+    for p_idx, (_p_direct, _num_is_number, _num_rules, portions, _empty_c_vals) in enumerate(paras):
         if p_idx > 0:
             cur.gotoEnd(False)
             xtext.insertControlCharacter(cur, _PARAGRAPH_BREAK, False)
@@ -315,44 +403,55 @@ def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
                     uno_write(partial(field.setPropertyValue, fn, fv))
                 xtext.insertTextContent(cur, field, False)
             elif text:
-                xtext.insertString(cur, text, False)
+                if "\n" in text:
+                    for part_idx, part in enumerate(text.split("\n")):
+                        if part_idx > 0:
+                            cur.gotoEnd(False)
+                            xtext.insertControlCharacter(cur, _LINE_BREAK, False)
+                        if part:
+                            cur.gotoEnd(False)
+                            xtext.insertString(cur, part, False)
+                else:
+                    xtext.insertString(cur, text, False)
             else:
                 continue
-            if c_vals:
+            if char_names and c_vals:
                 cur.gotoEnd(False)
                 seg = xtext.createTextCursorByRange(seg_start)
                 seg.gotoRange(cur, True)
-                cur_vals = uno_read(lambda: seg.getPropertyValues(_CHAR_PROPS), None)
-                if cur_vals is not None:
-                    # SvxUnoTextRangeBase::_setPropertyToDefault passes InvalidateItem to
-                    # QuickSetAttribs (editeng/source/uno/unotext.cxx:1293-1299), leaving sticky
-                    # char attributes behind; write each differing value directly.
-                    for cname, cur_v, want_v in zip(_CHAR_PROPS, cur_vals, c_vals):
-                        if want_v is not None and cur_v != want_v:
-                            seg.setPropertyValue(cname, want_v)
+                kept_cursors.append((seg, c_vals))
 
-    # Apply paragraph attributes on SvxUnoTextContent so SetParaAttribs runs with nPara != -1
-    # (editeng/source/uno/unotext2.cxx:SvxUnoTextContent::setPropertyToDefault).
+    # Pass 2: reset and restore paragraph attributes on SvxUnoTextContent before character runs.
+    # SvxUnoTextRangeBase::_setPropertyToDefault builds a fresh SfxItemSet and calls
+    # SetParaAttribs(nPara, aSet) (editeng/source/uno/unotext.cxx:1273-1301), replacing the
+    # paragraph's whole attribute set, so one call resets the paragraph. Writing character
+    # properties shared by the whole paragraph (and empty paragraphs) at paragraph level keeps
+    # later whole-shape formatting edits (apply_character_properties) from being shadowed by
+    # unnecessary portion-level overrides.
     penum = uno_read(lambda: xtext.createEnumeration(), None)
-    if penum is None:
-        return
-    p_idx = 0
-    while enum_has_more(penum) and p_idx < len(paras):
-        para = penum.nextElement()
-        p_direct, num_rules, _portions = paras[p_idx]
-        for pname in _PARA_PROPS:
-            uno_write(partial(para.setPropertyToDefault, pname))
-        if num_rules is not None:
-            nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
-            if nr is not None:
-                for lvl, rule in enumerate(num_rules):
-                    nr.replaceByIndex(lvl, rule)
-                para.setPropertyValue("NumberingRules", nr)
-        else:
-            uno_write(partial(para.setPropertyToDefault, "NumberingRules"))
-        for pn, pv in p_direct:
-            para.setPropertyValue(pn, pv)
-        p_idx += 1
+    if penum is not None:
+        p_idx = 0
+        while enum_has_more(penum) and p_idx < len(paras):
+            para = penum.nextElement()
+            p_direct, num_is_number, num_rules, portions, empty_c_vals = paras[p_idx]
+            uno_write(partial(para.setPropertyToDefault, "ParaAdjust"))
+            if num_rules is not None:
+                nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
+                if nr is not None:
+                    for lvl, rule in enumerate(num_rules):
+                        nr.replaceByIndex(lvl, rule)
+                    uno_write(partial(para.setPropertyValue, "NumberingRules", nr))
+            for pn, pv in p_direct:
+                uno_write(partial(para.setPropertyValue, pn, pv))
+            if num_is_number is not MISSING_PROP:
+                uno_write(partial(para.setPropertyValue, "NumberingIsNumber", num_is_number))
+            shared_c_vals = _shared_para_char_vals(portions, empty_c_vals)
+            _apply_differing_char_props(para, char_names, shared_c_vals)
+            p_idx += 1
+
+    # Pass 3: restore per-portion character differences on each kept cursor.
+    for seg, c_vals in kept_cursors:
+        _apply_differing_char_props(seg, char_names, c_vals)
 
 
 def edit_text_with_undo(
@@ -385,7 +484,7 @@ def edit_text_with_undo(
 
 
 def _read_props_list(obj: Any, names: tuple[str, ...]) -> list[tuple[str, Any]]:
-    return [(n, v) for n in names if (v := read_prop(obj, n, _MISSING)) is not _MISSING]
+    return [(n, v) for n in names if (v := read_prop(obj, n, MISSING_PROP)) is not MISSING_PROP]
 
 
 def _fill_extra_props(obj: Any, kind: str) -> list[tuple[str, Any]]:
@@ -434,7 +533,7 @@ def snapshot_master_page(master: Any, page_props: tuple[str, ...]) -> dict[str, 
     """Snapshot a cloned master page in memory so Redo can rebuild it without reopening a ``.otp``."""
     bg_props: list[tuple[str, Any]] = []
     bg = read_prop(master, "Background", None)
-    if bg is not None and (style := read_prop(bg, "FillStyle", _MISSING)) is not _MISSING:
+    if bg is not None and (style := read_prop(bg, "FillStyle", MISSING_PROP)) is not MISSING_PROP:
         bg_props.append(("FillStyle", style))
         bg_props.extend(_fill_extra_props(bg, fill_style_kind(style)))
     return {

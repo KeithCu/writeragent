@@ -214,7 +214,7 @@ def _model_or_raise(entry: dict[str, Any]) -> Any:
     return model
 
 
-def _cell_or_raise(entry: dict[str, Any], cell_raw: str) -> Any:
+def _cell_with_coords(entry: dict[str, Any], cell_raw: str) -> tuple[Any, int, int]:
     model = _model_or_raise(entry)
     parsed = parse_a1(cell_raw)
     if parsed is None:
@@ -223,7 +223,7 @@ def _cell_or_raise(entry: dict[str, Any], cell_raw: str) -> Any:
     nrows, ncols = table_dims(model)
     if col >= ncols or row >= nrows:
         raise ValueError("Cell '%s' out of range (%s rows x %s cols)." % (cell_raw, nrows, ncols))
-    return model.getCellByPosition(col, row)
+    return model.getCellByPosition(col, row), col, row
 
 
 def get_draw_cells(entry: dict[str, Any]) -> list[list[str]]:
@@ -246,18 +246,13 @@ def get_draw_cells(entry: dict[str, Any]) -> list[list[str]]:
 
 def get_draw_cell(entry: dict[str, Any], cell_raw: str) -> str:
     """One Draw cell by spreadsheet A1 (``parse_a1``). Shared schema with Writer ``cell=``."""
-    return _cell_string(_cell_or_raise(entry, cell_raw))
+    cell, _col, _row = _cell_with_coords(entry, cell_raw)
+    return _cell_string(cell)
 
 
-def set_draw_cell(entry: dict[str, Any], cell_raw: str, text: str, *, doc: Any = None) -> tuple[str, str]:
-    cell = _cell_or_raise(entry, cell_raw)
+def set_draw_cell(doc: Any, entry: dict[str, Any], cell_raw: str, text: str) -> tuple[str, str]:
+    cell, col, row = _cell_with_coords(entry, cell_raw)
     old = _cell_string(cell)
-    if doc is None:
-        set_cell_string(cell, text)
-        return old, text
-    parsed = parse_a1(cell_raw)
-    assert parsed is not None
-    col, row = parsed
     page = doc.getDrawPages().getByIndex(entry["page"])
     shape_ref = capture_shape_ref(page, entry["page"], entry["shape"], entry["index"])
 

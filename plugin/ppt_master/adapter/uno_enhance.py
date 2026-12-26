@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 
-from plugin.doc.compound_undo import add_undo_action
+from plugin.doc.compound_undo import add_undo_action, unlocked_undo_manager
 from plugin.draw.bridge import DrawBridge, find_notes_shape
 from plugin.draw.undo_helpers import (
     capture_page_ref,
@@ -22,7 +22,6 @@ from plugin.draw.undo_helpers import (
     resolve_live_page,
     restore_edit_text,
     snapshot_edit_text,
-    unlocked_undo_manager,
 )
 from plugin.framework.doc_type import is_impress
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, uno_read

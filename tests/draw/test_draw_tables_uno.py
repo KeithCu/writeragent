@@ -503,9 +503,9 @@ def test_table_set_cell_undo_redo_uno(ctx: Any, doc: Any) -> None:
     assert tuple(um.getAllUndoActionTitles() or ()) == titles
 
     um.undo()
-    read_back = json.loads(exec_tool_json(doc, ctx, "table_get_cell", {"name": tbl["name"], "cell": "A1"}, doc_type="impress"))
-    assert read_back.get("text") == "Old A1", read_back
+    read_back = json.loads(exec_tool_json(doc, ctx, "table_get_cells", {"name": tbl["name"]}, doc_type="impress"))
+    assert read_back.get("status") == "ok" and read_back["matrix"][0][0] == "Old A1", read_back
 
     um.redo()
-    read_redo = json.loads(exec_tool_json(doc, ctx, "table_get_cell", {"name": tbl["name"], "cell": "A1"}, doc_type="impress"))
-    assert read_redo.get("text") == "New A1", read_redo
+    read_redo = json.loads(exec_tool_json(doc, ctx, "table_get_cells", {"name": tbl["name"]}, doc_type="impress"))
+    assert read_redo.get("status") == "ok" and read_redo["matrix"][0][0] == "New A1", read_redo

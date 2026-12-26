@@ -11,6 +11,7 @@ import os
 import tempfile
 from typing import Any, NamedTuple
 
+from plugin.doc.compound_undo import MISSING_PROP
 from plugin.doc.text_helpers import iter_elements
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import best_effort, is_disposal
@@ -97,9 +98,6 @@ def fill_style_kind(val: Any) -> str:
     return "unknown"
 
 
-_MISSING = object()
-
-
 def read_prop(obj: Any, name: str, default: Any = None) -> Any:
     """Read a UNO property via XPropertySet, falling back to attribute access.
 
@@ -143,8 +141,8 @@ def copy_prop(dest: Any, src: Any, name: str) -> str:
     Returns "copied", "missing", or "rejected". Properties in XPropertySet
     use getPropertyValue/setPropertyValue; geometry falls back to getattr/setattr.
     """
-    value = read_prop(src, name, _MISSING)
-    if value is _MISSING:
+    value = read_prop(src, name, MISSING_PROP)
+    if value is MISSING_PROP:
         return "missing"
     if write_prop(dest, name, value):
         return "copied"
