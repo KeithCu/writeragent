@@ -1286,17 +1286,29 @@ class DocSession:
         if plants:
             # Tests add actions that hang or crash LibreOffice; they must exist wherever the chain runs.
             self.by_name.update({act.name: act for act in importlib.import_module(plants).PLANTED_ACTIONS})
+        # open() fills these; ready is False until it has finished.
         self.ready = False
         self.doc_cm: Any = None
-
-    def open(self) -> None:
-        cm: Any = self.target.open_doc(self.ctx)
-        self.doc, self.reset_doc = cm.__enter__()
-        self.doc_cm = cm
+        self.doc: Any = None
+        self.reset_doc: Callable[[], None] | None = None
         self.ran = 0
         self.base_open: Any = None
         self.base_saved: Any = None
         self.squares: SquareSession | None = None
+
+    def open(self) -> None:
+        """Open the app document and, when asked to, take its first snapshots.
+
+        Unlike the step methods this raises: with ``--urp`` a document that cannot be opened
+        ends the worker.
+        """
+        cm: Any = self.target.open_doc(self.ctx)
+        self.doc, self.reset_doc = cm.__enter__()
+        self.doc_cm = cm
+        self.ran = 0
+        self.base_open = None
+        self.base_saved = None
+        self.squares = None
         if self.first_snapshots:
             self.base_open = self.target.app.snapshot(self.doc)
             self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
@@ -1331,6 +1343,7 @@ class DocSession:
                 self.base_open = self.target.app.snapshot(self.doc)
                 self.base_saved = self.target.app.save_snapshots(self.ctx, self.doc)
             elif self.ran:
+                assert self.reset_doc is not None  # open() set it
                 self.reset_doc()
             self.ran += 1
             setup_calls = _collect_setup_calls(names, self.target.setup_before)
@@ -1465,8 +1478,21 @@ class _RemoteSession:
         reply = _reply({}, lambda: raw.append(self._job.execute((NamedValue("request", json.dumps(request)),))))
         return reply if reply["error"] else json.loads(raw[0])
 
-    def __getattr__(self, method: str) -> Callable[..., dict[str, Any]]:
-        return functools.partial(self._call, method)
+    def open(self, path: str) -> dict[str, Any]:
+        return self._call("open", path)
+
+    def snapshot(self, tag: str | None) -> dict[str, Any]:
+        return self._call("snapshot", tag)
+
+    def run(self, names: Sequence[str], seed_or_recipe: int | str | None) -> dict[str, Any]:
+        """``FileSession.run`` takes a seed second, ``DocSession.run`` a recipe."""
+        return self._call("run", names, seed_or_recipe)
+
+    def run_square(self, square_id: str) -> dict[str, Any]:
+        return self._call("run_square", square_id)
+
+    def close(self) -> dict[str, Any]:
+        return self._call("close")
 
 
 def run_files_in_session(
@@ -1484,10 +1510,12 @@ def run_files_in_session(
     arm_watchdog: Callable[[str, float], Any] | None = None,
     open_file: Callable[[Any, Path], tuple[Any | None, str]] = _open_writer_file,
     close_doc: Callable[[Any], None] | None = None,
+    new_session: Callable[[Any], Any] | None = None,
     inproc: bool = False,
 ) -> tuple[list[SequenceRecord], Any]:
     """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles.
 
+    *new_session* builds the session for a LibreOffice context; unit tests pass a fake.
     With *inproc* the documents live inside soffice (*open_file* and *close_doc* are then
     unused), a crash or timeout costs only its own chain, and a document is reused
     whenever Undo gave back the first snapshot, even after other failures.
@@ -1496,7 +1524,9 @@ def run_files_in_session(
     lo_ver = lo_version_getter(ctx)
     records: list[SequenceRecord] = []
 
-    def _new_session() -> Any:
+    def _new_session() -> FileSession | _RemoteSession:
+        if new_session is not None:
+            return new_session(ctx)
         if inproc:
             return _RemoteSession(ctx, "file")
         return FileSession(ctx, open_file=open_file, close_fn=close_doc)
@@ -1517,7 +1547,7 @@ def run_files_in_session(
         if restart_office is not None:
             ctx = restart_office()
             lo_ver = lo_version_getter(ctx)
-        session = _new_session()
+            session = _new_session()
         is_open = False
         have_base = False
 
@@ -1669,6 +1699,7 @@ def run_files_in_session(
 
             # Step 3: run each chosen chain; reuse the open copy while Undo keeps it clean, else reopen a fresh one.
             need_fresh = False
+            # The `if not inproc` branches below keep the older --urp recovery rules on purpose.
             for seq_idx, seq_names in enumerate(sequences):
                 t0 = time.monotonic()
 
@@ -1886,7 +1917,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         lo_ver = libreoffice_version(office.ctx)
         disable_review_mode()
 
-        def _new_session() -> Any:
+        def _new_session() -> DocSession | _RemoteSession:
             init: dict[str, Any] = {
                 "app": app_name,
                 "seed": seed,
@@ -1904,7 +1935,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         try:
             # Inside soffice the session opens its document in the first chain, under that chain's watchdog.
-            if not inproc:
+            if isinstance(session, DocSession):
                 session.open()
             out_path.parent.mkdir(parents=True, exist_ok=True)
             with out_path.open("w", encoding="utf-8") as handle:
@@ -1971,7 +2002,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
             raise
         finally:
             # A document inside soffice goes away with the office.
-            if not inproc:
+            if isinstance(session, DocSession):
                 try:
                     session.close(doc_exc)
                 except Exception:

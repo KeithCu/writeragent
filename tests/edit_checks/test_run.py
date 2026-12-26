@@ -1866,7 +1866,7 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
     sessions: list[int] = []
 
     class FakeSession:
-        def __init__(self, _ctx: Any, _kind: str) -> None:
+        def __init__(self) -> None:
             sessions.append(1)
 
         def open(self, _path: str) -> dict[str, Any]:
@@ -1894,15 +1894,15 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
         restarts.append(1)
         return MagicMock()
 
-    with patch("tests.edit_checks.run._RemoteSession", FakeSession):
-        recs, _ctx = run_files_in_session(
-            MagicMock(),
-            [f_doc, f_second],
-            [["replace a word"], ["add a paragraph after"], ["add a comment"]],
-            lo_version_getter=lambda _c: (26, 8),
-            restart_office=fake_restart,
-            inproc=True,
-        )
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc, f_second],
+        [["replace a word"], ["add a paragraph after"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
 
     assert [[f["check"] for f in r.failures] for r in recs] == [["neighbours"], ["worker"], []] * 2
     assert not any(r.not_run for r in recs)
@@ -1923,9 +1923,6 @@ def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path
     restarts: list[int] = []
 
     class FakeSession:
-        def __init__(self, _ctx: Any, _kind: str) -> None:
-            pass
-
         def open(self, _path: str) -> dict[str, Any]:
             return {"error": "", "disposed": False, "reason": ""}
 
@@ -1936,15 +1933,15 @@ def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path
         restarts.append(1)
         return MagicMock()
 
-    with patch("tests.edit_checks.run._RemoteSession", FakeSession):
-        recs, _ctx = run_files_in_session(
-            MagicMock(),
-            [f_doc],
-            [["replace a word"], ["add a comment"]],
-            lo_version_getter=lambda _c: (26, 8),
-            restart_office=fake_restart,
-            inproc=True,
-        )
+    recs, _ctx = run_files_in_session(
+        MagicMock(),
+        [f_doc],
+        [["replace a word"], ["add a comment"]],
+        lo_version_getter=lambda _c: (26, 8),
+        restart_office=fake_restart,
+        new_session=lambda _ctx: FakeSession(),
+        inproc=True,
+    )
 
     assert [r.not_run for r in recs] == [False, True]
     assert recs[0].failures[0]["check"] == "worker"
