@@ -120,6 +120,17 @@
 - **Flaky failures:** a failing chain runs once more on a fresh document. Only the failures that come up again (same check and edit) are reported. If none does, the record is marked `flaky` (it failed once and did not repeat), counted on its own line, and does not fail the run.
 - **Crashes and timeouts:** these always count as failures. The worker starts LibreOffice again and goes on with the next chain. `--timeout` (default 120 s) covers the whole chain (open, build, baselines, edits, save, Undo and close), so raise it for long chains or many workers.
 
+## Shrinking failing chains
+
+`--shrink` (with `--chains`, `--list`, or `--actions`) takes one chain of every failure group after the run, the shortest one, and makes it as short as it can be. A group is one app, check, edit, and property (`property_kind` in `run.py`).
+
+- **Order:** `shrink()` in [`tests/edit_checks/shrink.py`](../../tests/edit_checks/shrink.py) drops edits (halves first, then one by one until none can go), then recipe parts the same way, then edits again. Without a recipe (`--files`, or another app) only the edits are shrunk.
+- **Same failure:** the same check and the same property, whichever edit is blamed. Other failures seen on the way are not followed, only listed in the record (`shrunk[].others`).
+- **Limit:** at most 40 tries for each group; the shortest chain so far is kept. Each try uses a fresh document and the `--chains` rules for flaky failures, crashes, and timeouts.
+- **Known failures:** with `--known` they are left out before grouping and in every try.
+- **Output:** each shrunk record prints its replay command and is saved to `--out` under `shrunk`. The run ends with one line for each group (check, edit, property, number of chains) and the short replay command under it, at most 20 groups. `--summary` prints the same list for a saved file that has shrink results.
+- **Tests:** [`test_shrink.py`](../../tests/edit_checks/test_shrink.py) uses a made-up `fails`; [`test_shrink_uno.py`](../../tests/edit_checks/test_shrink_uno.py) shrinks a planted two-edit fault.
+
 ## Running Writer edits on external files
 
 Keep real documents outside the repository and point `tests/edit_checks/run.py` at a single file or a folder (searched recursively for `.docx`, `.doc`, `.odt`, and `.rtf`, skipping Word/LibreOffice lock files; an empty folder exits with code 2):
