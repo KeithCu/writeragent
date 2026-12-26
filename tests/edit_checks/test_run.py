@@ -1882,7 +1882,7 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
             failures = []
             if names[0] == "replace a word":
                 failures = [{"check": "neighbours", "action": names[0], "details": "body[0]"}]
-            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "undo_cleared": False}
+            return {"error": "", "disposed": False, "failures": failures, "skipped": [], "not_rolled_back": False}
 
         def close(self) -> dict[str, Any]:
             calls.append("close")
@@ -1944,3 +1944,59 @@ def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path
     assert [r.not_run for r in recs] == [False, True]
     assert recs[0].failures[0]["check"] == "worker"
     assert len(restarts) == 1
+
+
+def test_known_chain_save_failure_and_missing_undo_step_are_left_out() -> None:
+    known: dict[tuple[str, Any], str] = {("import styles", "save"): "lost on save", ("import styles", "undo"): "no undo step"}
+    record = SequenceRecord(
+        names=["import styles", "replace a word"],
+        failures=[
+            {"check": "save", "action": "replace a word", "details": "styles differ", "chain": True},
+            {"check": "undo", "action": "import styles", "details": "expected 1 undo step, got 0"},
+            {"check": "undo", "action": "replace a word", "details": "expected 1 undo step, got 0"},
+        ],
+        seconds=0.1,
+        skipped=[],
+    )
+    [filtered], omitted = filter_known_failures([record], known)
+    assert omitted == 2
+    assert [(f["action"], f["check"]) for f in filtered.failures] == [("replace a word", "undo")]
+
+
+def test_run_files_in_session_reopens_a_copy_that_was_not_undone(tmp_path: Path) -> None:
+    """A Word file with a chart is not undone, so the next chain must not run on the edited copy."""
+    path = tmp_path / "chart.docx"
+    path.write_bytes(b"chart")
+    sample = sample_writer_snapshot()
+    opens: list[Path] = []
+
+    def fake_open(_ctx: Any, work: Path) -> tuple[Any, str]:
+        opens.append(work)
+        return MagicMock(), ""
+
+    def fake_check_edits(_ctx: Any, doc: Any, app: Any, _actions: Any, **_kw: Any) -> list[Failure]:
+        app.can_undo(doc)
+        return []
+
+    fake_target = MagicMock()
+    fake_target.actions = TARGETS["writer"].actions
+    fake_target.app = replace(
+        TARGETS["writer"].app,
+        snapshot=lambda _doc: sample,
+        save_snapshots=lambda _ctx, _doc: {".odt": sample},
+        can_undo=lambda _doc: False,
+    )
+    with (
+        patch.dict("tests.edit_checks.run.TARGETS", {"writer": fake_target}),
+        patch("tests.edit_checks.run.check_edits", side_effect=fake_check_edits),
+    ):
+        run_files_in_session(
+            MagicMock(),
+            [path],
+            [["replace a word"], ["add a comment"]],
+            lo_version_getter=lambda _c: (26, 8),
+            restart_office=MagicMock(),
+            open_file=fake_open,
+            close_doc=lambda _d: None,
+        )
+    assert len(opens) == 2

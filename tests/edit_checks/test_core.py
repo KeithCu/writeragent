@@ -685,3 +685,22 @@ def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
         )
 
     assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]
+
+
+def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        # The step restores other text than the edit replaced, like a broken Undo.
+        d.um.push("Edit", ["broken"])
+        d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    for can_undo, expected in ((True, ["undo"]), (False, [])):
+        doc = _FakeDoc(["a", "b"])
+        end: list[list[str]] = []
+        asked: list[list[str]] = []
+        app = replace(_make_fake_app(), can_undo=lambda d, can=can_undo: asked.append(list(d.lines)) is None and can)
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+            failures = check_edits(None, doc, app, [_edit_line_action(0, "x")], end_snapshot=end)
+        assert [f.check for f in failures] == expected
+        assert end == [doc.lines]
+        assert asked == [["a", "b"]], "asked once, of the unedited document"

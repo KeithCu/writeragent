@@ -1715,7 +1715,8 @@ class FileSession:
         return _reply(out, _snapshot)
 
     def run(self, names: Sequence[str], seed: int) -> dict[str, Any]:
-        out: dict[str, Any] = {"failures": [], "skipped": [], "undo_cleared": False}
+        # ``not_rolled_back``: the chain's edits may still be in the copy, whatever the failures say.
+        out: dict[str, Any] = {"failures": [], "skipped": [], "not_rolled_back": False}
 
         def _chain() -> None:
             # An earlier chain may have left steps on a reused copy's undo stack.
@@ -1727,13 +1728,19 @@ class FileSession:
             def _track_undo_cleared(res: dict[str, Any]) -> bool:
                 cleared = orig_undo_cleared(res)
                 if cleared:
-                    out["undo_cleared"] = True
+                    out["not_rolled_back"] = True
                 return cleared
+
+            def _track_can_undo(doc: Any) -> bool:
+                can_undo = target.app.can_undo(doc)
+                if not can_undo:
+                    out["not_rolled_back"] = True
+                return can_undo
 
             failures = check_edits(
                 self.ctx,
                 self.doc,
-                replace(target.app, undo_cleared=_track_undo_cleared),
+                replace(target.app, undo_cleared=_track_undo_cleared, can_undo=_track_can_undo),
                 [by_name[name] for name in names],
                 seed=seed,
                 initial_snapshot=self.base_open,
@@ -2104,8 +2111,9 @@ def run_files_in_session(
                     failures.append({"check": "worker", "action": seq_names[-1], "details": "LibreOffice exited"})
                     is_open = False
                     return _Attempt(failures, step_skipped, fatal=True, stop=True)
-                # Reusing the copy assumes Undo restored base_open and no cleared undo stack; this holds
-                # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
+                # Reusing the copy assumes Undo restored base_open. The session reports when it did not try
+                # (cleared undo stack, or a Word file with a chart); otherwise this holds for Writer because
+                # WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
                 # A --chains run does not reuse it: a replay starts from a fresh copy, and leftovers that
                 # the snapshot does not see would otherwise look like a flaky failure.
                 if chain_seeds is not None:
@@ -2114,7 +2122,7 @@ def run_files_in_session(
                     dirty = any(f["check"] in ("undo", "refused") for f in failures)
                 else:
                     dirty = bool(failures)
-                need_fresh = dirty or reply["undo_cleared"]
+                need_fresh = dirty or reply["not_rolled_back"]
                 return _Attempt(failures, step_skipped)
 
             def _attempt_and_close(seq_names: list[str], seq_seed: int) -> _Attempt:

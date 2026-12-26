@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import copy
 import random
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
 
+from tests.edit_checks.writer import EMPTY_ANCHORS, writer_differences
 from tests.edit_checks.writer_actions import (
     ACTIONS,
     ACTIONS_BY_NAME,
@@ -106,6 +108,9 @@ def _snap(body: list[dict[str, Any]], **part_overrides: Any) -> dict[str, Any]:
         "header_table_kinds": {},
         "first_page_style": "Standard",
         "parts": parts,
+        "own_color_chars": dict,
+        "before_without_cells": lambda _table_name, _cell_names: None,
+        "before_without_header_bookmarks": lambda _style: None,
     }
 
 
@@ -1101,56 +1106,29 @@ def test_header_actions_expect_refusal_by_header_table_kind() -> None:
             assert call.expect_code == ("OBJECT_IN_REPLACE_RANGE" if refused else "")
 
 
-def test_delete_table_with_footnote_allows_only_tables_footnote() -> None:
-    """Deleting a table holding a footnote permits removing only that footnote and still catches removing outside notes."""
+def test_delete_table_compares_other_parts_without_what_the_table_held() -> None:
     note_outside = ("Footnotes", "", [_para("Outside note", style="Footnote")])
     note_inside = ("Footnotes", "", [_para("Inside table note", style="Footnote")])
-    tbl_with_fn = _table(
-        "T1",
-        1,
-        1,
-        [("A1", [_para("Cell\x00fn\x00", runs=[("text", (), "Cell"), ("Footnote", "Inside table note")])])],
-    )
-    before = _snap([_para("Body."), tbl_with_fn], notes=[note_outside, note_inside])
+    table = _table("T1", 1, 2, [("A1", [_para("Cell")]), ("B1", [_para("Other")])])
+
+    def snap(body: list[dict[str, Any]], notes: list[Any]) -> dict[str, Any]:
+        return {**_snap(body, notes=notes), "anchor_blocks": EMPTY_ANCHORS}
+
+    before = snap([_para("Body."), table], [note_outside, note_inside])
+    asked: list[tuple[str, list[str]]] = []
+
+    def without_cells(name: str, cells: list[str]) -> dict[str, Any]:
+        asked.append((name, cells))
+        return snap([_para("Body."), table], [note_outside])
+
+    before["before_without_cells"] = without_cells
     call = ACTIONS_BY_NAME["delete the table"].make(before, random.Random(0))
-    assert call is not None
-    assert call.allowed == Allowed(removed=1, parts=frozenset({"notes"}))
-
-    # Removing only the table's footnote passes landed.
-    ok_after = _snap([_para("Body.")], notes=[note_outside])
-    assert call.landed(before, ok_after)
-
-    # Planted fault: removing an extra footnote outside the table fails landed.
-    lost_outside = _snap([_para("Body.")], notes=[])
-    assert not call.landed(before, lost_outside)
-
-    # Planted fault: dropping the outside note instead of the table's note fails landed.
-    wrong_note = _snap([_para("Body.")], notes=[note_inside])
-    assert not call.landed(before, wrong_note)
-
-    # The table side reads the note's raw string, the note side joins snapshot paragraphs: a line ending
-    # in a space, or a field replaced by a marker, still matches the dropped note.
-    for raw_text, note_paras in (
-        (" First line \nSecond", [_para("First line"), _para("Second")]),
-        (" See page 1", [_para(" See page \x00field:PageNumber\x00")]),
-    ):
-        tbl = _table("T1", 1, 1, [("A1", [_para("Cell\x00fn\x00", runs=[("Footnote", raw_text)])])])
-        inside = ("Footnotes", "", note_paras)
-        doc = _snap([_para("Body."), tbl], notes=[note_outside, inside])
-        del_call = ACTIONS_BY_NAME["delete the table"].make(doc, random.Random(0))
-        assert del_call is not None
-        assert del_call.landed(doc, _snap([_para("Body.")], notes=[note_outside]))
-        # Planted faults: nothing dropped, both dropped, or (for a plain note) the wrong one dropped.
-        assert not del_call.landed(doc, _snap([_para("Body.")], notes=[note_outside, inside]))
-        assert not del_call.landed(doc, _snap([_para("Body.")], notes=[]))
-        if "\x00" not in note_paras[0]["text"]:
-            assert not del_call.landed(doc, _snap([_para("Body.")], notes=[inside]))
-
-    # A table without footnotes does not include "notes" in allowed.parts.
-    plain_tbl = _table("T2", 1, 1, [("A1", [_para("Plain")])])
-    plain_before = _snap([_para("Body."), plain_tbl], notes=[note_outside])
-    plain_call = ACTIONS_BY_NAME["delete the table"].make(plain_before, random.Random(0))
-    assert plain_call is not None and plain_call.allowed == Allowed(removed=1)
+    assert call is not None and asked == [("T1", ["A1", "B1"])]
+    after = snap([_para("Body.")], [note_outside])
+    assert call.landed(before, after)
+    assert writer_differences(before, after, call.allowed) == []
+    # A footnote outside the table that is gone still fails.
+    assert writer_differences(before, snap([_para("Body.")], []), call.allowed) != []
 
 
 def test_insert_table_in_cell_handles_trailing_empty_paragraphs() -> None:
@@ -1201,3 +1179,100 @@ def test_insert_table_in_cell_handles_trailing_empty_paragraphs() -> None:
     )
     dropped_host = _snap([_table("Host", 1, 1, [("A1", [ne_nested, _para("")])])])
     assert not ne_call.landed(non_empty_before, dropped_host)
+
+
+def test_add_table_before_a_page_break_allows_one_empty_paragraph_behind_it() -> None:
+    break_para = _para("Next page.", break_type="PAGE_BEFORE")
+    doc = _snap([_para("Before the break."), break_para])
+    call = next(
+        call
+        for seed in range(20)
+        if (call := ACTIONS_BY_NAME["add a table"].make(doc, random.Random(seed))) is not None
+        and call.args["old_content"] == "Before the break."
+    )
+    cells = re.findall(r"<td>([^<]+)</td>", call.args["content"])
+    table = _table("T1", 2, 2, [(name, [_para(text)]) for name, text in zip(("A1", "B1", "A2", "B2"), cells)])
+
+    for tail in ([], [_para("")]):
+        assert call.landed(doc, _snap([_para("Before the break."), table, *tail, break_para]))
+    assert not call.landed(doc, _snap([_para("Before the break."), table, _para("Stray"), break_para]))
+
+
+def test_set_cell_leaves_cells_with_fields_out() -> None:
+    merge = [("TextField", ("FieldMaster",), "Name", ())]
+    doc = _snap([_table("T1", 1, 2, [("A1", [_para("«Name»", runs=merge)]), ("B1", [_para("plain")])])])
+    picked = {
+        ACTIONS_BY_NAME["set a cell"].make(doc, random.Random(seed)).args["cell"]  # type: ignore[union-attr]
+        for seed in range(20)
+    }
+    assert picked == {"B1"}
+
+
+def test_formula_cells_are_recalculated_and_take_no_nested_table() -> None:
+    formula = {"ctype": "FORMULA"}
+    cells = [("A1", [_para("1")]), ("B1", [_para("10")]), ("C1", [_para("label")])]
+    doc = _snap([_table("T1", 1, 3, cells, cell_props={"B1": formula})])
+    call = next(
+        call
+        for seed in range(20)
+        if (call := ACTIONS_BY_NAME["set a cell"].make(doc, random.Random(seed))) is not None
+        and call.args["cell"] == "A1"
+    )
+    new_text = call.args["text"]
+
+    def after(total: str, label: str) -> dict[str, Any]:
+        new_cells = [("A1", [_para(new_text)]), ("B1", [_para(total)]), ("C1", [_para(label)])]
+        return _snap([_table("T1", 1, 3, new_cells, cell_props={"B1": formula})])
+
+    assert call.landed(doc, after("24", "label"))
+    assert not call.landed(doc, after("24", "changed"))
+
+    nested_targets = {
+        ACTIONS_BY_NAME["insert a table in a cell"].make(doc, random.Random(seed)).args["cell"]  # type: ignore[union-attr]
+        for seed in range(30)
+    }
+    assert nested_targets == {"A1", "C1"}
+
+
+def test_themed_style_update_lets_text_with_its_own_color_keep_it() -> None:
+    doc = _themed_heading_doc()
+    # Only "linked" (offsets 8-14) has a colour of its own, here the same one the style had.
+    doc["own_color_chars"] = lambda: {0: frozenset(range(8, 15))}
+    themed = (("CharColor", ACCENT1_RGB), ("CharColorTheme", THEME_ACCENT1))
+    doc["body"][0]["runs"][1] = ("text", themed, "linked ")
+    call = ACTIONS_BY_NAME["update a themed style color"].make(doc, random.Random(0))
+    assert call is not None
+
+    kept = copy.deepcopy(doc)
+    kept["parts"]["styles"]["ParagraphStyles"]["Heading 1"].update(CharColor=0xC00000, CharColorTheme=-1)
+    assert not call.landed(doc, kept), "the text without its own colour must take the new one"
+    kept["body"][0]["runs"][0] = ("text", (("CharColor", 0xC00000),), "Charter ")
+    assert call.landed(doc, kept)
+
+    other_change = copy.deepcopy(kept)
+    other_change["body"][0]["runs"][1] = ("text", (("CharColor", 0x123456),), "linked ")
+    assert not call.landed(doc, other_change)
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_deleting_a_band_lets_its_total_follow(axis: str) -> None:
+    names = ("A1", "A2", "A3") if axis == "row" else ("A1", "B1", "C1")
+    formula = {names[2]: {"ctype": "FORMULA"}}
+    shape = (3, 1) if axis == "row" else (1, 3)
+    doc = _snap([_table("T1", *shape, [(n, [_para(t)]) for n, t in zip(names, ("1", "2", "3"))], cell_props=formula)])
+    name = f"delete a {axis}"
+    call = next(
+        call
+        for seed in range(30)
+        if (call := ACTIONS_BY_NAME[name].make(doc, random.Random(seed))) is not None and call.args["index"] == 0
+    )
+
+    def after(first: str, total: str) -> dict[str, Any]:
+        kept = names[:2]
+        cells = [(kept[0], [_para(first)]), (kept[1], [_para(total)])]
+        props = {kept[1]: {"ctype": "FORMULA"}}
+        table = _table("T1", *((2, 1) if axis == "row" else (1, 2)), cells, cell_props=props)
+        return _snap([table])
+
+    assert call.landed(doc, after("2", "2"))
+    assert not call.landed(doc, after("9", "2"))

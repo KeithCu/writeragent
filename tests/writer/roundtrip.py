@@ -506,7 +506,7 @@ _NUM_LEVEL_PROPS = (
     "Adjust",
     "CharStyleName",
 )
-_CHART_CLSID = "12DCAE26-281F-416F-A234-C3086127382E"
+CHART_CLSID = "12DCAE26-281F-416F-A234-C3086127382E"
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
 _HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
 _FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
@@ -1066,7 +1066,9 @@ def is_range_anchor(anchor: Any) -> bool:
     """True when *anchor* spans at least one character or non-collapsed range."""
     if anchor.getString():
         return True
-    return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
+    text = anchor.getText()
+    # A bookmark without a text can lose its text object on a .docx reload; it is a point.
+    return text is not None and not text.createTextCursorByRange(anchor).isCollapsed()
 
 
 def comment_tuple(field: Any, by_name: Mapping[str, Any] | None = None) -> tuple[Any, Any, Any, bool, str, bool]:
@@ -1292,7 +1294,7 @@ def snapshot(
         size = e.getSize()
         clsid = _get(e, "CLSID")
         eprops = _norm_orient_positions({p: _get(e, p) for p in _EMBEDDED_PROPS})
-        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == _CHART_CLSID else None
+        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == CHART_CLSID else None
         embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), eprops, chart))
 
     page = doc.getDrawPage()
