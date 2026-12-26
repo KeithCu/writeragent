@@ -12,14 +12,17 @@ to placeholders by role rather than shape index.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, NamedTuple
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY
 from plugin.draw.bridge import DrawBridge, shape_has_text, shape_text
 from plugin.draw.shapes import set_shape_string
+from plugin.draw.undo_helpers import capture_shape_ref, edit_text_with_undo, resolve_live_shape
 from plugin.framework.constants import DELEGATE_SUBAGENT_TOOL
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE
 from plugin.framework.errors import make_tool_error, suggest_call, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase, ToolContext
 
 # Specific tokens first so matching is not shape-order / substring-any.
@@ -156,8 +159,8 @@ def _locate_placeholder(
     kwargs: dict[str, Any],
     *,
     suggest_layout_call: bool = False,
-) -> tuple[Any, int] | dict[str, Any]:
-    """Resolve page and shape by index or role; return (shape, index) or a tool-error payload (role misses carry the available/hint details).
+) -> tuple[Any, int, Any, int] | dict[str, Any]:
+    """Resolve page and shape by index or role; return (shape, index, page, page_index) or a tool-error payload (role misses carry the available/hint details).
 
     *suggest_layout_call* is set only by ``placeholder_set_text`` so ``placeholder_get_text``'s
     role-miss payload stays unchanged.
@@ -168,7 +171,7 @@ def _locate_placeholder(
     if shape_index is not None:
         if shape_index < 0 or shape_index >= page.getCount():
             return make_tool_error("Shape index out of range.")
-        return page.getByIndex(shape_index), shape_index
+        return page.getByIndex(shape_index), shape_index, page, actual_idx
     if role:
         scan = _scan_shapes(page)
         shape, found_index = find_placeholder(page, role, scan)
@@ -189,7 +192,7 @@ def _locate_placeholder(
                 suggested_call=suggested,
                 **miss_details,
             )
-        return shape, found_index
+        return shape, found_index, page, actual_idx
     return make_tool_error("Specify role or index.")
 
 
@@ -224,7 +227,7 @@ class GetPlaceholderText(ToolBase):
         located = _locate_placeholder(ctx, kwargs)
         if isinstance(located, dict):
             return located
-        shape, shape_index = located
+        shape, shape_index, _page, _page_idx = located
 
         text = shape_text(shape)
         if text is None:
@@ -255,11 +258,17 @@ class SetPlaceholderText(ToolBase):
         located = _locate_placeholder(ctx, kwargs, suggest_layout_call=True)
         if isinstance(located, dict):
             return located
-        shape, shape_index = located
+        shape, shape_index, page, actual_idx = located
 
         if not shape_has_text(shape):
             return self._tool_error("Shape does not support text.")
 
         text = kwargs["text"]
-        set_shape_string(shape, text)
+        shape_ref = capture_shape_ref(page, actual_idx, shape, shape_index)
+        edit_text_with_undo(
+            ctx.doc,
+            _("Edit placeholder text"),
+            partial(resolve_live_shape, ctx.doc, shape_ref),
+            partial(set_shape_string, shape, text),
+        )
         return {"status": "ok", "text": text, "role": kwargs.get("role"), "index": shape_index}

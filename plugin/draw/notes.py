@@ -7,12 +7,15 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSpeakerNotesBase
 from plugin.draw.bridge import DrawBridge, notes_text, set_notes_text
+from plugin.draw.undo_helpers import capture_page_ref, edit_text_with_undo, resolve_live_notes_shape
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.framework.errors import uno_read
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -61,14 +64,17 @@ class SetSpeakerNotes(ToolDrawSpeakerNotesBase):
                 page=actual_idx,
             )
 
+        page_ref = capture_page_ref(page, actual_idx)
+        resolve_notes = partial(resolve_live_notes_shape, ctx.doc, page_ref)
+
         if append:
             existing = notes_text(page)
             if existing is None:
                 return _notes_unavailable_error()
             if existing.strip():
                 text = existing + ("" if existing.endswith("\n") else "\n") + text
-            set_notes_text(page, text)
-        elif not set_notes_text(page, text):
+            edit_text_with_undo(ctx.doc, _("Speaker notes"), resolve_notes, partial(set_notes_text, page, text))
+        elif not edit_text_with_undo(ctx.doc, _("Speaker notes"), resolve_notes, partial(set_notes_text, page, text)):
             return _notes_unavailable_error()
 
         return {"status": "ok", "page": actual_idx, "message": "Speaker notes updated."}

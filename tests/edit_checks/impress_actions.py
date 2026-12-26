@@ -461,27 +461,7 @@ ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS
 
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
-IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
-    ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
-    ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
-    ("design_apply_twice", "undo"): "design_apply reapply undo restores the removed master beside the new one",
-    ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_by_index", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
-    ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
-    ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
-    ("shape_text_color", "save"): "WA-THEME-COLORS",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-}
+IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 
 def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
@@ -509,16 +489,7 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
     return known
 
 
-DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_line", "undo"): "shape_upsert edit line_color records no undo step",
-    ("shape_text_color", "landed"): "WA-THEME-COLORS",
-    ("shape_text_color", "undo"): "shape_upsert edit text_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
-}
+DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 # Precondition tool calls for Impress actions whose target needs a second master or prior design.
 IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {

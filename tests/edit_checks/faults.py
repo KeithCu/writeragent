@@ -544,8 +544,8 @@ SNAPSHOT_PROPERTY_FAULTS: tuple[PlantedFault[WriterSnap, Allowed], ...] = (
 )
 
 
-# Kept outside PLANTED_FAULTS while WA-THEME-COLORS is open: a PlantedFault runs after the real
-# tool, whose clean baseline fails until style_format_text clears CharColorTheme.
+# Not in PLANTED_FAULTS: a PlantedFault runs after the real tool, while these two run in place of
+# it, to show that the checks accept a colour write that clears the theme link and catch one that does not.
 def clean_writer_char_color_clears_theme(doc: Any, word: str, rgb: int) -> None:
     """Set ``CharColor`` on *word* and clear ``CharColorTheme`` inside one undo step."""
     um = doc.getUndoManager()

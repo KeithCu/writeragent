@@ -1129,6 +1129,41 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
         assert invoked == []
 
 
+def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
+    def _prop_obj(props: set[str], *, text_box: bool = False) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        obj.getPropertyValue.side_effect = lambda name: text_box if name == "TextBox" else None
+        return obj
+
+    shape = _prop_obj({"CharColor", "CharColorTheme"})
+    cursor = _prop_obj({"CharColor", "CharColorTheme"})
+    shape.getString.return_value = "Hello"
+    shape.createTextCursor.return_value = cursor
+
+    assert _apply_shape_properties(shape, {"text_color": "#0000FF"}) == []
+    shape.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    shape.setPropertyValue.assert_any_call("CharColorTheme", -1)
+    cursor.gotoStart.assert_called_once_with(False)
+    cursor.gotoEnd.assert_called_once_with(True)
+    cursor.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    cursor.setPropertyValue.assert_any_call("CharColorTheme", -1)
+
+    # Empty shape: do not create a text cursor (preserves IsEmptyPresObj).
+    empty_shape = _prop_obj({"CharColor", "CharColorTheme"})
+    empty_shape.getString.return_value = ""
+    assert _apply_shape_properties(empty_shape, {"text_color": "#0000FF"}) == []
+    empty_shape.createTextCursor.assert_not_called()
+
+    # Writer attached text box (TextBox=True): skip the run pass.
+    textbox_shape = _prop_obj({"CharColor", "CharColorTheme"}, text_box=True)
+    textbox_shape.getString.return_value = "Hello"
+    assert _apply_shape_properties(textbox_shape, {"text_color": "#0000FF"}) == []
+    textbox_shape.createTextCursor.assert_not_called()
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")
@@ -2201,8 +2236,8 @@ def test_write_points_draw_writes_points_without_shift():
         written.append([(pt.X, pt.Y) for pt in val[0]])
 
     with (
-        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
-        patch("plugin.draw.shapes.uno_any", side_effect=lambda _t, v: v),
+        patch("plugin.draw.undo_helpers.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.undo_helpers.uno_any", side_effect=lambda _t, v: v),
         patch("plugin.draw.shapes.Point", side_effect=lambda x, y: SimpleNamespace(X=x, Y=y)),
     ):
         _write_points(draw_shape, [[1000, 2500], [5000, 2500], [3000, 5000]], doc=draw_doc)
@@ -2865,6 +2900,20 @@ def test_upsert_create_records_undo_only_for_draw_documents(service, expect_acti
         assert shape.getPropertyValue("ZOrder") == 2
     else:
         um.addUndoAction.assert_not_called()
+
+
+def test_shape_upsert_schema_keys_covered_by_edit_undo() -> None:
+    """Every shape_upsert schema key is accounted for by Draw edit undo or explicitly non-mutating on edit."""
+    from plugin.draw.shapes import _EDIT_KWARG_PROPS, _GEOM_EDIT_KEYS
+
+    schema_keys = set(UpsertShape.parameters["properties"].keys())
+    covered_table = {key for key, _props in _EDIT_KWARG_PROPS}
+    covered_geom = set(_GEOM_EDIT_KEYS)
+    covered_explicit = {"fill_color", "corner_radius", "flip_h", "flip_v", "index", "name"}
+    non_mutating_on_edit = {"action", "page", "shape_type", "closed", "origin", "gradient_angle", "rotation_origin"}
+    accounted = covered_table | covered_geom | covered_explicit | non_mutating_on_edit
+    missing = schema_keys - accounted
+    assert not missing, f"shape_upsert schema keys missing from Draw edit undo coverage: {sorted(missing)}"
 
 
 def test_resync_writer_connectors_for_only_syncs_attached_connectors():

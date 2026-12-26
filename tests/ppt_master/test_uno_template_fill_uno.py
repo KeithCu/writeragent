@@ -25,6 +25,14 @@ def _exec(doc: Any, ctx: Any, name: str, args: dict[str, Any]) -> dict[str, Any]
     return res if isinstance(res, dict) else json.loads(res)
 
 
+def _add_unrecorded_front_slide(doc: Any, ctx: Any) -> None:
+    """Put a blank slide at index 0 without an undo step, so the fill stays the newest undo entry.
+
+    ``slide_add`` records its own "Insert slide" step; ``create_slide`` records nothing.
+    """
+    DrawBridge(doc, ctx=ctx).create_slide(0, switch=False)
+
+
 @native_test
 def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_undoes_in_one_step(ctx: Any) -> None:
     """apply_ppt_master_template_fill picks matching layouts, fills title/body, lists misses, and undoes in one step."""
@@ -73,8 +81,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             assert len(titles) == 1, f"expected 1 undo step, got {titles!r}"
 
             # Insert an unrecorded front slide before undoing: undo must remove only the filled slides by identity.
-            add_front = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
-            assert add_front.get("status") == "ok", add_front
+            _add_unrecorded_front_slide(doc, ctx)
             pages.getByIndex(0).Name = "UserFrontSlide"
             assert int(pages.getCount()) == 4
 
@@ -86,15 +93,14 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             um.undo()
             assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == ["UserFrontSlide", "Original"]
 
-            # Repeat the front-slide case with fallback forced for slide_add: undo must follow
+            # Repeat the front-slide case with the fallback exchange forced: undo must follow
             # the filled slides' contents to their new page objects rather than deleting UserFrontSlide.
             pages.remove(pages.getByIndex(0))
             um.clear()
             out_fb = _exec(doc, ctx, "apply_ppt_master_template_fill", {"fill_plan_path": str(plan_path)})
             assert out_fb.get("status") == "ok", out_fb
             with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
-                add_front_fb = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
-            assert add_front_fb.get("status") == "ok", add_front_fb
+                _add_unrecorded_front_slide(doc, ctx)
             pages.getByIndex(0).Name = "UserFrontSlide"
             assert int(pages.getCount()) == 4
 
@@ -104,8 +110,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             um.redo()
             assert int(pages.getCount()) == 4
             with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
-                add_front_after_redo = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
-            assert add_front_after_redo.get("status") == "ok", add_front_after_redo
+                _add_unrecorded_front_slide(doc, ctx)
             pages.getByIndex(0).Name = "UserFrontAfterRedo"
             um.undo()
             assert [pages.getByIndex(i).Name for i in range(int(pages.getCount()))] == [
@@ -114,7 +119,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
                 "Original",
             ]
 
-            # Blank-first fill plan + forced-fallback front slide with user content: undo must not delete UserFrontSlide.
+            # Blank-first fill plan + forced-fallback front insert with user content: undo must not delete UserFrontSlide.
             while int(pages.getCount()) > 1:
                 pages.remove(pages.getByIndex(0))
             assert pages.getByIndex(0).Name == "Original"
@@ -132,8 +137,7 @@ def test_apply_ppt_master_template_fill_populates_title_body_reports_misses_and_
             out_blank = _exec(doc, ctx, "apply_ppt_master_template_fill", {"fill_plan_path": str(blank_plan_path)})
             assert out_blank.get("status") == "ok", out_blank
             with guard_draw_page_exchange(ctx), patch.object(DrawBridge, "_try_native_move", return_value=False):
-                add_front_blank = _exec(doc, ctx, "slide_add", {"page": 0, "activate": False, "layout": "blank"})
-            assert add_front_blank.get("status") == "ok", add_front_blank
+                _add_unrecorded_front_slide(doc, ctx)
             user_front = pages.getByIndex(0)
             user_front.Name = "UserFrontSlide"
             with UndoLock(doc):

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from com.sun.star.awt import Point, Size
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
+from plugin.draw.undo_helpers import capture_shape_ref, edit_text_with_undo, resolve_live_shape
 from plugin.framework.errors import ToolExecutionError, is_disposal
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
@@ -212,7 +214,7 @@ def _model_or_raise(entry: dict[str, Any]) -> Any:
     return model
 
 
-def _cell_or_raise(entry: dict[str, Any], cell_raw: str) -> Any:
+def _cell_with_coords(entry: dict[str, Any], cell_raw: str) -> tuple[Any, int, int]:
     model = _model_or_raise(entry)
     parsed = parse_a1(cell_raw)
     if parsed is None:
@@ -221,7 +223,7 @@ def _cell_or_raise(entry: dict[str, Any], cell_raw: str) -> Any:
     nrows, ncols = table_dims(model)
     if col >= ncols or row >= nrows:
         raise ValueError("Cell '%s' out of range (%s rows x %s cols)." % (cell_raw, nrows, ncols))
-    return model.getCellByPosition(col, row)
+    return model.getCellByPosition(col, row), col, row
 
 
 def get_draw_cells(entry: dict[str, Any]) -> list[list[str]]:
@@ -244,13 +246,29 @@ def get_draw_cells(entry: dict[str, Any]) -> list[list[str]]:
 
 def get_draw_cell(entry: dict[str, Any], cell_raw: str) -> str:
     """One Draw cell by spreadsheet A1 (``parse_a1``). Shared schema with Writer ``cell=``."""
-    return _cell_string(_cell_or_raise(entry, cell_raw))
+    cell, _col, _row = _cell_with_coords(entry, cell_raw)
+    return _cell_string(cell)
 
 
-def set_draw_cell(entry: dict[str, Any], cell_raw: str, text: str) -> tuple[str, str]:
-    cell = _cell_or_raise(entry, cell_raw)
+def set_draw_cell(doc: Any, entry: dict[str, Any], cell_raw: str, text: str) -> tuple[str, str]:
+    cell, col, row = _cell_with_coords(entry, cell_raw)
     old = _cell_string(cell)
-    set_cell_string(cell, text)
+    page = doc.getDrawPages().getByIndex(entry["page"])
+    shape_ref = capture_shape_ref(page, entry["page"], entry["shape"], entry["index"])
+
+    def _resolve_cell() -> Any | None:
+        live_shape = resolve_live_shape(doc, shape_ref)
+        if live_shape is None:
+            return None
+        model = _table_model(live_shape)
+        if model is None:
+            return None
+        nrows, ncols = table_dims(model)
+        if col >= ncols or row >= nrows:
+            return None
+        return model.getCellByPosition(col, row)
+
+    edit_text_with_undo(doc, _("Edit table cell"), _resolve_cell, partial(set_cell_string, cell, text))
     return old, text
 
 
