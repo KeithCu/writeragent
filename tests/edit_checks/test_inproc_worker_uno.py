@@ -21,8 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from plugin.testing_runner import native_test
+from tests.edit_checks.chains import Chain
 from tests.edit_checks.core import Action
-from tests.edit_checks.run import SequenceRecord, run_file_sequences, run_sequences
+from tests.edit_checks.recipes import BASIC_RECIPE
+from tests.edit_checks.run import SequenceRecord, run_chains, run_file_sequences, run_sequences
 from tests.writer.corpus_fixture import LETTER, write_word_contract
 
 
@@ -69,6 +71,15 @@ def test_endless_loop_times_out_and_next_chain_runs_uno(ctx: Any) -> None:
 def test_crash_fails_only_its_own_chain_uno(ctx: Any) -> None:
     records = _run_planted("planted crash", timeout=60)
     assert [f["check"] for f in records[1].failures] == ["worker"], records[1].failures
+
+
+@native_test(timeout=240)
+def test_crashing_chain_inside_libreoffice_leaves_the_next_chain_running_uno(ctx: Any) -> None:
+    _linux_only()
+    chains = [Chain(1, ["planted crash"], BASIC_RECIPE), Chain(2, ["replace a word"], BASIC_RECIPE)]
+    records, _rc = run_chains(chains, timeout=60, plants="tests.edit_checks.test_inproc_worker_uno")
+    assert [[f["check"] for f in r.failures] for r in records] == [["worker"], []], records
+    assert [(r.flaky, r.not_run) for r in records] == [(False, False), (False, False)]
 
 
 @native_test(timeout=240)

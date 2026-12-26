@@ -45,7 +45,7 @@ from tests.edit_checks.calc_faults import (
     clean_calc_char_color_clears_theme,
     fault_calc_char_color_leaves_theme,
 )
-from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, edit_rng, run_with_fault
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
@@ -80,16 +80,6 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
         for fmt in (".ods", ".xlsx")
         for addr in ("J3", "K3", "J4", "K4")
-    ),
-    ("set_size_color", "landed"): ("edit did not land for args=",),
-    ("set_style_multi", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_font_color", "save"): ("[.xlsx] by_sheet.Sales.cells.B1.look.CharColor:",),
-    ("set_themed_fill_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_fill_color", "save"): ("[.xlsx] by_sheet.Sales.cells.C1.look.CellBackColor:",),
-    ("set_themed_range_color", "landed"): ("edit did not land for args=",),
-    ("set_themed_range_color", "save"): tuple(
-        f"[.xlsx] by_sheet.Sales.cells.{addr}.look.CharColor:" for addr in ("C3", "D3", "C4", "D4")
     ),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
@@ -156,7 +146,7 @@ def _ensure_baseline(
         else:
             snap_for_make = base_open
             init_saved = base_saved
-        call = action.make(snap_for_make, random.Random(_SEED))
+        call = action.make(snap_for_make, edit_rng(_SEED, action.name))
         assert call is not None, f"{action.name}.make() returned None on the basic document"
         ran_names.append(action.name)
         act_failures = check_edits(
@@ -750,7 +740,7 @@ def test_calc_theme_color_left_behind_fault_uno(ctx: Any) -> None:
         base_saved = CALC_APP.save_snapshots(ctx, doc)
         assert base_saved[".xlsx"].get("file_problems") == []
 
-        call = SET_THEMED_FONT_COLOR.make(base_open, random.Random(_SEED))
+        call = SET_THEMED_FONT_COLOR.make(base_open, edit_rng(_SEED, SET_THEMED_FONT_COLOR.name))
         assert call is not None
         addr = str(call.args["range"][0]).split(".", 1)[-1]
         rgb = 0xCC3300

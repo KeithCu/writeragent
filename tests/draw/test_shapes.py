@@ -1129,6 +1129,41 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
         assert invoked == []
 
 
+def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
+    def _prop_obj(props: set[str], *, text_box: bool = False) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        obj.getPropertyValue.side_effect = lambda name: text_box if name == "TextBox" else None
+        return obj
+
+    shape = _prop_obj({"CharColor", "CharColorTheme"})
+    cursor = _prop_obj({"CharColor", "CharColorTheme"})
+    shape.getString.return_value = "Hello"
+    shape.createTextCursor.return_value = cursor
+
+    assert _apply_shape_properties(shape, {"text_color": "#0000FF"}) == []
+    shape.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    shape.setPropertyValue.assert_any_call("CharColorTheme", -1)
+    cursor.gotoStart.assert_called_once_with(False)
+    cursor.gotoEnd.assert_called_once_with(True)
+    cursor.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
+    cursor.setPropertyValue.assert_any_call("CharColorTheme", -1)
+
+    # Empty shape: do not create a text cursor (preserves IsEmptyPresObj).
+    empty_shape = _prop_obj({"CharColor", "CharColorTheme"})
+    empty_shape.getString.return_value = ""
+    assert _apply_shape_properties(empty_shape, {"text_color": "#0000FF"}) == []
+    empty_shape.createTextCursor.assert_not_called()
+
+    # Writer attached text box (TextBox=True): skip the run pass.
+    textbox_shape = _prop_obj({"CharColor", "CharColorTheme"}, text_box=True)
+    textbox_shape.getString.return_value = "Hello"
+    assert _apply_shape_properties(textbox_shape, {"text_color": "#0000FF"}) == []
+    textbox_shape.createTextCursor.assert_not_called()
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")
@@ -2902,3 +2937,30 @@ def test_resync_writer_connectors_for_only_syncs_attached_connectors():
 
     mock_flush.assert_called_once_with(doc)
     mock_sync.assert_called_once_with(doc, attached_conn, flush=False)
+
+
+def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():
+    frame = MagicMock()
+    frame.Name = "Frame1"
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextFrame"
+    frame.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = frame
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Frame1", width=5000)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_FRAME_OBJECT"
+    assert "frame_set_properties" in res["message"]
+    frame.getPosition.assert_not_called()

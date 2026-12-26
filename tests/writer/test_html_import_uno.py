@@ -4,10 +4,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for HTML import ruby write (apply_content)."""
 
+import http.server
 import os
 import re
 import shutil
 import tempfile
+import zipfile
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +18,14 @@ import uno  # noqa: F401
 
 from plugin.doc.text_helpers import clear_direct_numbering, iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import create_property_value, enum_has_more
+from plugin.framework.worker_pool import run_in_background
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer import host_para_props
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
+    logo_32_path,
     native_writer_tool_context,
     with_native_doc,
     without_edit_review,
@@ -7186,3 +7191,208 @@ def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
         assert p_cur.getPropertyValue("CharWeight") == 150.0
         assert p_cur.getPropertyValue("CharHeight") == 20.0
         assert int(p_cur.getPropertyValue("CharColor")) == 0xFF0000
+
+
+def _temp_picture(name: str = "chart.png") -> str:
+    path = os.path.join(tempfile.mkdtemp(prefix="wa_html_picture_"), name)
+    shutil.copyfile(logo_32_path(), path)
+    return path
+
+
+def _img(path: str) -> str:
+    return f'<img src="{uno.systemPathToFileUrl(path)}" width="32" height="32">'
+
+
+def _pictures(doc: Any) -> list[Any]:
+    graphics = doc.getGraphicObjects()
+    return [graphics.getByName(name) for name in graphics.getElementNames()]
+
+
+def _saved_docx(doc: Any, part: str) -> tuple[list[str], str, str]:
+    """Save as .docx; return its media names, ``word/<part>.xml`` and that part's relationships."""
+    out = os.path.join(tempfile.mkdtemp(prefix="wa_html_picture_docx_"), "out.docx")
+    try:
+        doc.storeToURL(uno.systemPathToFileUrl(out), (create_property_value("FilterName", "MS Word 2007 XML"),))
+        with zipfile.ZipFile(out) as saved:
+            media = [n for n in saved.namelist() if n.startswith("word/media/")]
+            xml = saved.read(f"word/{part}.xml").decode()
+            rels = saved.read(f"word/_rels/{part}.xml.rels").decode()
+    finally:
+        shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+    return media, xml, rels
+
+
+def _turn_header_on(doc: Any, content: str) -> Any:
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString(content)
+    return header
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_stores_temp_pictures_uno(ctx: Any, doc: Any) -> None:
+    """An ``<img>`` from the temp folder is saved in the document, in one undo step with its write."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    path = _temp_picture()
+    try:
+        for place, kwargs in (
+            ("body", {"target": "end", "content": f"<p>{_img(path)}</p>"}),
+            ("cell", {"target": "search", "old_content": "CELLMARK", "content": _img(path)}),
+            ("header", {"target": "search", "old_content": "HEADMARK", "content": f"<p>{_img(path)}</p>"}),
+            ("full_document", {"target": "full_document", "content": f"<p>All {_img(path)}</p>"}),
+        ):
+            reset_body(doc, ctx, "Body")
+            doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").setPropertyValue("HeaderIsOn", False)
+            if place == "cell":
+                table = insert_named_table(doc, "PictureCell", 1, 1)
+                table.getCellByName("A1").setString("CELLMARK")
+            elif place == "header":
+                _turn_header_on(doc, "HEADMARK")
+            undo = doc.getUndoManager()
+            undo.clear()
+
+            res = ApplyDocumentContent().execute(tool_ctx, **kwargs)
+
+            assert res.get("status") == "ok", (place, res)
+            assert "warnings" not in res, (place, res)
+            [picture] = _pictures(doc)
+            assert not picture.Graphic.Linked, place
+            assert abs(picture.Width - 847) <= 2 and abs(picture.Height - 847) <= 2, (place, picture.Width, picture.Height)
+            part = "header1" if place == "header" else "document"
+            media, xml, rels = _saved_docx(doc, part)
+            assert media, place
+            used = set(re.findall(r'r:(?:embed|link)="(\w+)"', xml))
+            assert used and used <= set(re.findall(r'Id="(\w+)"', rels)), (place, used, rels)
+            assert len(undo.getAllUndoActionTitles()) == 1, (place, undo.getAllUndoActionTitles())
+            undo.undo()
+            assert not _pictures(doc), place
+    finally:
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_links_user_pictures_only_in_body_uno(ctx: Any, doc: Any) -> None:
+    """A user's picture stays linked in the body, as with image_insert, and is stored in a header."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    user_path, cleanup = linked_logo_for_test()
+    temp_path = _temp_picture()
+    try:
+        reset_body(doc, ctx, "Body")
+        res = ApplyDocumentContent().execute(tool_ctx, target="end", content=f"<p>{_img(user_path)}</p>")
+        assert res.get("status") == "ok", res
+        [linked] = _pictures(doc)
+        assert linked.Graphic.Linked
+        linked_name = linked.getName()
+
+        # A later write stores its own picture and leaves the linked one that was already there.
+        res = ApplyDocumentContent().execute(tool_ctx, target="end", content=f"<p>{_img(temp_path)}</p>")
+        assert res.get("status") == "ok", res
+        states = {p.getName(): bool(p.Graphic.Linked) for p in _pictures(doc)}
+        assert states.pop(linked_name) is True
+        assert list(states.values()) == [False], states
+
+        reset_body(doc, ctx, "Body")
+        _turn_header_on(doc, "MARK")
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="MARK", content=_img(user_path))
+        assert res.get("status") == "ok", res
+        [stored] = _pictures(doc)
+        assert not stored.Graphic.Linked
+    finally:
+        shutil.rmtree(os.path.dirname(temp_path), ignore_errors=True)
+        if cleanup:
+            shutil.rmtree(cleanup, ignore_errors=True)
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_warns_about_missing_picture_uno(ctx: Any, doc: Any) -> None:
+    missing = os.path.join(tempfile.gettempdir(), "wa no such folder", "nothere.png")
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Body")
+
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=f"<p>Text {_img(missing)}</p>")
+
+    assert res.get("status") == "ok", res
+    [warning] = [w for w in res["warnings"] if w["code"] == "IMAGE_FILE_MISSING"]
+    assert uno.systemPathToFileUrl(missing) in warning["message"], warning
+    assert "Text" in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_keeps_write_for_file_server_picture_uno(ctx: Any, doc: Any) -> None:
+    """A file address with no local path cannot be converted to one; the write stays and warns."""
+    from plugin.writer.page import PageSetHeaderFooterText
+
+    url = "file://server/share/logo.png"
+    img = f'<p>Text <img src="{url}" width="32" height="32"></p>'
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Body")
+    _turn_header_on(doc, "HEADMARK")
+
+    for place, run in (
+        ("body", lambda: ApplyDocumentContent().execute(tool_ctx, target="end", content=img)),
+        ("header", lambda: PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", content=img)),
+    ):
+        res = run()
+        assert res.get("status") == "ok", (place, res)
+        [warning] = [w for w in res["warnings"] if w["code"] == "IMAGE_FILE_MISSING"]
+        assert url in warning["message"], (place, warning)
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_stores_pictures_with_a_repeated_name_uno(ctx: Any, doc: Any) -> None:
+    """LibreOffice keeps a repeated ``name=``, so added pictures cannot be told apart by name."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    path = _temp_picture()
+    try:
+        reset_body(doc, ctx, "LOGO one", "LOGO two", "LOGO three")
+        img = f'<img name="logo" src="{uno.systemPathToFileUrl(path)}" width="32" height="32">'
+
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="LOGO", all_matches=True, content=img)
+
+        assert res.get("status") == "ok", res
+        graphics = doc.getGraphicObjects()
+        linked = [bool(graphics.getByIndex(i).Graphic.Linked) for i in range(graphics.getCount())]
+        assert linked == [False, False, False], linked
+    finally:
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_stores_web_pictures_uno(ctx: Any, doc: Any) -> None:
+    """A loaded web picture is stored; one with nothing to draw stays a link and keeps the write."""
+    served = tempfile.mkdtemp(prefix="wa_html_web_picture_")
+    shutil.copyfile(logo_32_path(), os.path.join(served, "a.png"))
+    Path(served, "zero.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><rect width="4" height="4"/></svg>')
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietHandler, directory=served))
+    thread = run_in_background(server.serve_forever, name="html-picture-server", dedicated=True)
+    try:
+        tool_ctx = native_writer_tool_context(doc, ctx)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        for name, stored in (("a.png", True), ("zero.svg", False)):
+            reset_body(doc, ctx, "Body")
+            res = ApplyDocumentContent().execute(
+                tool_ctx, target="end", content=f'<p><img src="{url}/{name}" width="32" height="32"></p>')
+            assert res.get("status") == "ok", (name, res)
+            [picture] = _pictures(doc)
+            assert bool(picture.Graphic.Linked) is not stored, name
+            assert abs(picture.Width - 847) <= 2 and abs(picture.Height - 847) <= 2, (name, picture.Width, picture.Height)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        shutil.rmtree(served, ignore_errors=True)

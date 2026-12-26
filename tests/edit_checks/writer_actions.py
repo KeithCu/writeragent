@@ -45,10 +45,9 @@ NO_CHANGE = Allowed()
 # Single known-failures table shared by Writer edit-check UNO suites.
 # Any listed entry that starts passing fails classification until removed.
 KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("format a themed word directly", "landed"): "WA-THEME-COLORS",
-    ("format a themed word directly", "save"): "WA-THEME-COLORS",
-    ("update a themed style color", "landed"): "WA-THEME-COLORS",
-    ("update a themed style color", "save"): "WA-THEME-COLORS",
+    ("rewrite one paragraph", "landed"): (
+        "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
+    ),
 }
 
 

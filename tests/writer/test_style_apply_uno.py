@@ -14,13 +14,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import os
+from pathlib import Path
 import tempfile
 from unittest.mock import patch
+import zipfile
 
 import uno
 
 from plugin.doc.text_helpers import writable_char_names
-from plugin.framework.uno_context import create_property_value, enum_has_more
+from plugin.framework.uno_context import create_property_value, enum_has_more, get_desktop
 from plugin.testing_runner import native_test
 from plugin.writer import review_authors
 from plugin.writer.edit_locks import enclosing_index
@@ -1921,3 +1923,158 @@ def test_apply_style_search_skips_table_of_contents_uno(ctx, doc):
     assert miss["status"] == "error", miss
     assert miss["code"] == "OLD_CONTENT_NOT_FOUND", miss
     assert toc_title.getPropertyValue("ParaStyleName") == title_style_before
+
+
+def _write_theme_color_docx(path: Path) -> None:
+    """Minimal .docx with Heading 1 and body run 'TargetWord' both using w:themeColor='accent1'."""
+    files = {
+        "[Content_Types].xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+            "</Types>"
+        ),
+        "_rels/.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>"
+        ),
+        "word/_rels/document.xml.rels": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>'
+            "</Relationships>"
+        ),
+        "word/styles.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+            '<w:style w:type="paragraph" w:styleId="Heading1">'
+            '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+            '<w:rPr><w:color w:val="4472C4" w:themeColor="accent1"/></w:rPr>'
+            "</w:style></w:styles>"
+        ),
+        "word/document.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Heading Title</w:t></w:r></w:p>'
+            '<w:p><w:r><w:rPr><w:color w:val="4472C4" w:themeColor="accent1"/></w:rPr><w:t>TargetWord</w:t></w:r></w:p>'
+            "</w:body></w:document>"
+        ),
+        "word/theme/theme1.xml": (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">'
+            '<a:themeElements><a:clrScheme name="Office">'
+            '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+            '<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+            '<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+            '<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>'
+            '<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>'
+            '<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>'
+            "</a:clrScheme>"
+            '<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont>'
+            '<a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+            '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>"
+            '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+            "</a:themeElements></a:theme>"
+        ),
+    }
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, body in files.items():
+            zf.writestr(name, body)
+
+
+@native_test
+def test_theme_color_cleared_for_word_and_heading_style_docx_uno(ctx):
+    """style_format_text and style_update drop w:themeColor on changed runs/styles and undo in one step."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        src_path = Path(tmp_dir) / "themed.docx"
+        out_path = Path(tmp_dir) / "saved.docx"
+        _write_theme_color_docx(src_path)
+        desktop = get_desktop(ctx)
+        doc = desktop.loadComponentFromURL(
+            src_path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            doc.setPropertyValue("RecordChanges", False)
+            tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+            h1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+            word = find_first(doc, "TargetWord")
+            assert h1.getPropertyValue("CharColorTheme") == 4
+            assert word.getPropertyValue("CharColorTheme") == 4
+
+            res_word = StyleFormatText().execute(
+                tool_ctx,
+                target="search",
+                old_content="TargetWord",
+                properties={"CharColor": "#CC3300"},
+            )
+            assert res_word["status"] == "ok", res_word
+
+            res_style = StyleUpdate().execute(
+                tool_ctx,
+                style="Heading 1",
+                family="ParagraphStyles",
+                property_updates={"CharColor": "#CC3300"},
+            )
+            assert res_style["status"] == "ok", res_style
+
+            doc.storeToURL(
+                out_path.resolve().as_uri(),
+                (create_property_value("FilterName", "MS Word 2007 XML"),),
+            )
+            with zipfile.ZipFile(out_path) as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8")
+                styles_xml = zf.read("word/styles.xml").decode("utf-8")
+            assert "CC3300" in doc_xml.upper(), doc_xml
+            assert "w:themeColor" not in doc_xml, doc_xml
+            assert "CC3300" in styles_xml.upper(), styles_xml
+            assert "w:themeColor" not in styles_xml, styles_xml
+
+            undo_mgr = doc.getUndoManager()
+            undo_mgr.undo()
+            assert h1.getPropertyValue("CharColorTheme") == 4
+            assert h1.getPropertyValue("CharColor") == 0x4472C4
+
+            undo_mgr.undo()
+            word_after = find_first(doc, "TargetWord")
+            assert word_after.getPropertyValue("CharColorTheme") == 4
+            assert word_after.getPropertyValue("CharColor") == 0x4472C4
+        finally:
+            TestingFactory.close_doc(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_format_text_full_document_over_1000_nodes_keeps_color_uno(ctx, doc):
+    """Batching CharColor and CharColorTheme avoids GetCursorAttr's 1000-node black reset."""
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    # SwXText::setString splits on CR into real SwTextNode paragraphs (LF makes line breaks in one node).
+    text.setString("\r".join(f"P{i}" for i in range(1001)))
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = StyleFormatText().execute(
+        tool_ctx,
+        target="full_document",
+        properties={"CharColor": "#CC3300"},
+    )
+    assert res["status"] == "ok", res
+
+    paras = body_paragraphs(text)
+    assert len(paras) == 1001
+    for para in (paras[0], paras[-1]):
+        cur = text.createTextCursorByRange(para)
+        assert cur.getPropertyValue("CharColor") == 0xCC3300
+        assert cur.getPropertyValue("CharColorTheme") == -1

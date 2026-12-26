@@ -750,6 +750,13 @@ class StyleFormatText(ToolWriterStyleBase):
                 for k, v in ({**reset_values, **updates} if char_tracked else updates).items()
                 if k != "ParaBackColor"
             }
+            # style_format_text accepts any cursor property, so an explicit CharColorTheme
+            # must win. Fold CharColorTheme = -1 into the same setPropertyValues batch so
+            # both PutValue calls share one SvxColorItem: a second call on a >=1000-node
+            # range hits SwUnoCursorHelper::GetCursorAttr's ClearItem cutoff
+            # (sw/source/core/unocore/unoobj2.cxx:310-324) and overwrites CharColor with black.
+            if "CharColor" in updates and "CharColorTheme" not in updates:
+                pre_updates["CharColorTheme"] = -1
             set_cursor_properties(cursor, pre_updates)
             if "ParaBackColor" in updates:
                 for para in touched_paragraphs(cursor):

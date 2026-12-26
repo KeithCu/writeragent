@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import random
 from typing import Any
 from unittest.mock import patch
 
@@ -616,3 +617,24 @@ def test_check_edits_expect_code_rejects_mismatched_refusal_code() -> None:
         fails = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False)
     assert [f.check for f in fails] == ["refused"]
     assert "INVALID_PARAM" in fails[0].details and "SEARCH_NOT_FOUND" in fails[0].details
+
+
+def test_check_edits_keeps_the_other_calls_when_one_edit_is_taken_out() -> None:
+    drawn: list[tuple[str, int]] = []
+
+    def _action(name: str) -> Action[list[str], int]:
+        def make(_view: list[str], rng: random.Random) -> None:
+            drawn.append((name, rng.randrange(10**9)))
+
+        return Action(name, name, "text", make)
+
+    first, second, third = _action("first"), _action("second"), _action("third")
+    doc = _FakeDoc(["a"])
+    check_edits(None, doc, _make_fake_app(), [first, second, third, first], seed=4)
+    full = list(drawn)
+    drawn.clear()
+    check_edits(None, doc, _make_fake_app(), [first, third, first], seed=4)
+
+    assert drawn == [full[0], full[2], full[3]]
+    # The same action draws differently the second time it comes up.
+    assert full[0] != full[3]

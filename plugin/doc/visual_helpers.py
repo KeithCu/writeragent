@@ -187,21 +187,51 @@ def has_uno_property(obj: Any, name: str) -> bool:
     return False
 
 
-def clear_complex_color(shape: Any, prop_name: str) -> None:
+def _blank_complex_color(doc: Any) -> Any:
+    """Return an empty ``XComplexColor`` owned by *doc*'s LibreOffice process.
+
+    ``SvxColorItem::PutValue`` (``editeng/source/items/textitem.cxx:1748``) and
+    ``SvxBrushItem::PutValue`` (``editeng/source/items/frmitems.cxx:4733``) ignore a
+    null ``XComplexColor`` reference, and ``model::color::getFromXComplexColor``
+    (``docmodel/source/uno/UnoComplexColor.cxx:40``) ``static_cast``s straight to
+    ``UnoComplexColor``, so a Python-side ``XComplexColor`` crashes LibreOffice.
+    Reading ``FillComplexColor`` from an uninserted ``RectangleShape`` yields a native
+    C++ ``UnoComplexColor`` with ``ColorType::Unused`` without recording undo.
+    """
+    probe = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    try:
+        return probe.getPropertyValue("FillComplexColor")
+    finally:
+        probe.dispose()
+
+
+def clear_complex_color(target: Any, prop_name: str, *, doc: Any = None) -> None:
     """Clear a theme ComplexColor property so OOXML export writes the updated RGB colour.
 
-    Default Impress shapes inherit theme FillComplexColor and LineComplexColor from
-    the default drawing style (sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates);
-    XColorItem::PutValue keeps them when FillColor or LineColor is set, and OOXML export
-    (oox/source/export/drawingml.cxx:DrawingML::WriteSolidFill / WriteOutline) writes
-    the stale theme colour unless the complex colour is cleared.
+    ``XColorItem::PutValue`` (``svx/source/xoutdev/xattr.cxx:365-371``) accepts a typed
+    null ``XComplexColor`` (used for ``FillComplexColor`` and ``LineComplexColor`` on
+    shapes, where default Impress styles inherit theme colours from
+    ``sd/source/core/drawdoc4.cxx:SdDrawDocument::CreateLayoutTemplates``).
+    ``SvxColorItem::PutValue`` (``editeng/source/items/textitem.cxx:1748``) and
+    ``SvxBrushItem::PutValue`` (``editeng/source/items/frmitems.cxx:4733``) ignore a null
+    reference: for ``CharComplexColor``, Writer and Draw/Impress objects expose
+    ``CharColorTheme`` (``MID_COLOR_THEME_INDEX``, ``textitem.cxx:1684``), where ``-1``
+    clears the theme link; Calc cells/ranges lack ``CharColorTheme``
+    (``sc/inc/CommonProperties.hxx``) and require a native blank ``XComplexColor`` via *doc*.
     """
-    if has_uno_property(shape, prop_name):
-        uno.invoke(
-            shape,
-            "setPropertyValue",
-            cast("Any", (prop_name, uno_any("com.sun.star.util.XComplexColor", None))),
-        )
+    if prop_name == "CharComplexColor" and has_uno_property(target, "CharColorTheme"):
+        target.setPropertyValue("CharColorTheme", -1)
+        return
+    if not has_uno_property(target, prop_name):
+        return
+    if doc is not None:
+        target.setPropertyValue(prop_name, _blank_complex_color(doc))
+        return
+    uno.invoke(
+        target,
+        "setPropertyValue",
+        cast("Any", (prop_name, uno_any("com.sun.star.util.XComplexColor", None))),
+    )
 
 
 def safe_set_property(obj: Any, name: str, value: Any) -> bool:
@@ -256,7 +286,10 @@ def apply_character_properties(
         results["CharPosture"] = safe_set_property(target, "CharPosture", _font_slant(italic))
     if color is not None:
         parsed = parse_color_to_uno_int(color)
-        results["CharColor"] = parsed is not None and safe_set_property(target, "CharColor", parsed)
+        ok = parsed is not None and safe_set_property(target, "CharColor", parsed)
+        if ok:
+            clear_complex_color(target, "CharComplexColor")
+        results["CharColor"] = ok
     if underline is not None:
         results["CharUnderline"] = safe_set_property(target, "CharUnderline", underline)
     return results

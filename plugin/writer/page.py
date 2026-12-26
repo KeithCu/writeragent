@@ -23,16 +23,19 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
+from com.sun.star.text.SizeType import MIN as MIN_SIZE, VARIABLE as VARIABLE_SIZE  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
 from plugin.doc.compound_undo import UndoStepOrRollback, commit_or_rollback, next_agent_edit_undo_title, undo_titles
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
     TrackedDeletions,
+    is_text_table,
+    iter_elements,
     iter_elements_limited,
     iter_portions,
     keep_style_alive,
@@ -60,7 +63,7 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
-from .range_copy import copy_flow_into_xtext, is_graphic, region_shapes, shape_name, table_is_struck
+from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
 from .search_find import occurrence_range_or_error
 from .search_normalize import MatchMode, prepare_old_content
 from .search_options import (
@@ -279,6 +282,82 @@ def write_lands_in_shared(style: Any, region: str) -> bool:
     return not _region_is_on(style, REGION_PROPS[region][0]) or region_mirrors_shared(style, region)
 
 
+# MINFLY, 23 twips (sw/inc/swtypes.hxx:59), in 1/100 mm.
+_SMALLEST_FRAME_HEIGHT = 41
+
+
+class RegionShape(NamedTuple):
+    """One shape anchored in a header or footer region."""
+
+    name: str
+    is_picture: bool
+    # (RelativeWidth, RelativeHeight, width, height). Width and height are 0 for an axis that is
+    # relative or follows the other one, because the page margins change its laid-out size.
+    # Height is also 0 for a frame with automatic height and no minimum, which is not saved.
+    size: tuple[int, int, int, int]
+
+
+class RegionContent(NamedTuple):
+    """What one header or footer region holds, to tell whether a page-style load removed any of it."""
+
+    text: str = ""
+    shapes: tuple[RegionShape, ...] = ()
+    table_cells: int = 0
+
+
+def _region_shape(shape: Any) -> RegionShape:
+    rel_width, rel_height = shape.RelativeWidth, shape.RelativeHeight
+    size = shape.getSize()
+    # Drawing shapes have no IsSync properties (aShapeMap_Impl, sw/source/core/unocore/unomap.cxx).
+    width = 0 if rel_width or (rel_height and uno_read(lambda: shape.IsSyncWidthToHeight, False)) else size.Width
+    height = 0 if rel_height or (rel_width and uno_read(lambda: shape.IsSyncHeightToWidth, False)) else size.Height
+    # LibreOffice saves a VARIABLE frame's height as 0 (xmloff/source/text/txtparae.cxx:3050),
+    # and the frame reloads as a MIN frame of the smallest height. Drawing shapes have no SizeType.
+    size_type = uno_read(lambda: shape.SizeType, None)
+    if size_type == VARIABLE_SIZE or (size_type == MIN_SIZE and size.Height <= _SMALLEST_FRAME_HEIGHT):
+        height = 0
+    return RegionShape(shape_name(shape), is_graphic(shape), (rel_width, rel_height, width, height))
+
+
+def snapshot_page_header_footer_content(doc: Any) -> dict[tuple[str, str], RegionContent]:
+    """Return ``{(page_style_name, region): RegionContent}`` for headers/footers that hold anything.
+
+    Covers enabled regions that are not a mirror of the shared one. The text includes table
+    cells, and shapes and tables are read too, because ``getString()`` is empty for a region
+    that holds only a logo or a table. Shapes are told apart by name, kind and size, so a swap
+    between two that share all three is not seen.
+    """
+    families = doc.getStyleFamilies()
+    if not families.hasByName("PageStyles"):
+        return {}
+    page_styles = families.getByName("PageStyles")
+    snap: dict[tuple[str, str], RegionContent] = {}
+    for style_name in page_styles.getElementNames():
+        style = page_styles.getByName(style_name)
+        for region, (is_on_prop, text_prop) in REGION_PROPS.items():
+            if not _region_is_on(style, is_on_prop) or region_mirrors_shared(style, region):
+                continue
+            text_obj = uno_read(lambda: style.getPropertyValue(text_prop), None)
+            if text_obj is None:
+                continue
+            # The region's own XText, then one per table cell in it (getString leaves cells out).
+            texts = uno_read(
+                lambda: list(iter_nested_texts(doc, text_obj, TrackedDeletions(doc).state_at(text_obj))),
+                [text_obj],
+            )
+            strings = [uno_read(text.getString, "").strip() for text in texts]
+            no_shapes: list[tuple[Any, Any]] = []
+            shapes = uno_read(lambda: region_shapes(doc, text_obj)[0], no_shapes)
+            content = RegionContent(
+                text=" ".join(string for string in strings if string),
+                shapes=tuple(_region_shape(shape) for shape, _anchor in shapes),
+                table_cells=len(texts) - 1,
+            )
+            if content != RegionContent():
+                snap[(str(style_name), region)] = content
+    return snap
+
+
 def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) -> str | None:
     """Error text if ``header_is_on=false`` / ``footer_is_on=false`` would wipe content.
 
@@ -457,6 +536,11 @@ PAGE_STYLE_UNDO_CLEARED_WARNING = N_(
 )
 
 
+def page_style_write_cleared_undo(doc: Any, undo_before: tuple[str, ...] | None) -> bool:
+    """True when the undo stack held steps before a page-style write and holds none now."""
+    return bool(undo_before) and undo_titles(doc) == ()
+
+
 def flag_page_style_undo_cleared(
     result: dict[str, Any],
     doc: Any,
@@ -472,7 +556,7 @@ def flag_page_style_undo_cleared(
     or when *cleared* is True (for tools that write text after toggling a region
     on, pushing a new undo step on top of the wiped stack).
     """
-    if cleared or (bool(undo_before) and undo_titles(doc) == ()):
+    if cleared or page_style_write_cleared_undo(doc, undo_before):
         result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
     return result
 
@@ -1658,8 +1742,32 @@ def _page_break_style_request(doc: Any, kwargs: dict[str, Any]) -> tuple[str | N
     return style_name, restart
 
 
+def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
+    """The first live table behind the paragraph of *text* that holds *position*, else None.
+
+    ``gotoNextParagraph`` steps over a table, so only the enumeration of the text
+    shows one there. Tables pending a tracked deletion are skipped: a break on one
+    does not show while changes are hidden, and accepting the deletion moves it only
+    to a paragraph right behind (LibreOffice ``sw/source/core/docnode/ndtbl.cxx``,
+    "Move hard PageBreaks to the succeeding Node"), so a live table there would lose
+    it. A paragraph ends the search. *position* must not be inside a table cell.
+    """
+    elements = iter_elements(text.createEnumeration())
+    for element in elements:
+        # The first paragraph that ends at or after *position* is the one that holds it.
+        if not is_text_table(element) and text.compareRegionEnds(element.getEnd(), position) <= 0:
+            deletions = TrackedDeletions(doc)
+            for behind in elements:
+                if not is_text_table(behind):
+                    return None
+                if not table_is_struck(doc, behind, deletions.state_at(behind)):
+                    return behind
+            return None
+    return None
+
+
 def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
-    """Set BreakType, then PageDescName, then PageNumberOffset in one undo step.
+    """On *para*, a paragraph cursor or a text table, set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
     PageDescName is how Writer switches page style at a break
     (css.style.ParagraphProperties: setting it also requests a page break
@@ -1764,9 +1872,15 @@ class PageInsertBreak(ToolWriterPageBase):
         restart: int | None,
     ) -> dict[str, Any]:
         text = found.getText()
-        # BreakType is a PARAGRAPH property. before_text -> the match's own paragraph;
-        # after_text -> the paragraph that FOLLOWS the match.
+        # BreakType belongs to a paragraph or a table. before_text -> the match's own paragraph;
+        # after_text -> the paragraph or table that FOLLOWS the match's paragraph.
         cursor = text.createTextCursorByRange(found.getStart() if before_text else found.getEnd())
+        if not before_text and not _in_text_table(cursor):
+            table = _table_behind(doc, text, cursor)
+            if table is not None:
+                _apply_page_break(doc, table, page_style, restart)
+                message = "Page break inserted after the anchor; the table that follows it starts the new page."
+                return _page_break_ok(message, page_style, restart)
         if not before_text and not cursor.gotoNextParagraph(False):
             # At the LAST paragraph there is nothing after the anchor; silently breaking
             # on the anchor's own paragraph would push the anchor itself to a new page

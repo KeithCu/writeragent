@@ -13,6 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
 from plugin.draw.layouts import layout_id
 from plugin.draw.transform_schema import (
@@ -311,6 +312,8 @@ def _apply_cursor_uno_format(
     applied_count = 0
     for name, value in pairs:
         if _set_text_prop(cursor, name, value):
+            if name == "CharColor":
+                clear_complex_color(cursor, "CharComplexColor")
             applied_count += 1
         else:
             if applied_count > 0 and warnings is not None:
