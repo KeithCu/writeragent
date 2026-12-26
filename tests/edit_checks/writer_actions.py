@@ -31,6 +31,7 @@ from tests.edit_checks.writer_helpers import (
     field_spans,
     grid_body_tables,
     is_empty_cell,
+    in_locked_section,
     is_index_block,
     marker_spans,
     merge_text_runs,
@@ -110,6 +111,8 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("change the watermark", "save"): ".docx save does not keep the changed watermark",
     ("update the indexes", "save"): ".docx save adds the link character style to a contents row after index_update_all",
     ("bookmark the caret", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
+    ("bookmark a selection", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
+    ("insert a contents row before", "save"): ".docx save drops the new contents row's link character style (depends on the drawn row)",
     ("rewrite one paragraph", "landed"): (
         "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
     ),
@@ -196,14 +199,14 @@ def _make_replace_all_matches(view: WriterSnap, rng: random.Random) -> Call[Writ
     protected = [*comment_anchors(view), *bookmark_texts(view)]
     non_body_texts = [para["text"] for para in paragraphs_outside_body_text(view)]
 
-    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, non-plain blocks, or tables/notes/headers/frames.
+    # Map each 4+ letter word to the body paragraphs containing it; reject words appearing in index/TOC blocks, locked sections, non-plain blocks, or tables/notes/headers/frames.
     word_blocks: dict[str, set[int]] = {}
     disqualified: set[str] = set()
     for idx, block in enumerate(view["body"]):
         if "cells" in block:
             continue
         text = block["text"]
-        if is_index_block(view, idx):
+        if is_index_block(view, idx) or in_locked_section(view, idx):
             for match in WORD_RE.finditer(text):
                 disqualified.add(match.group(0))
             continue

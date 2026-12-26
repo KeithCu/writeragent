@@ -14,7 +14,11 @@ from tests.edit_checks.core import SAMPLE_TEXTS, Action, Call
 from tests.edit_checks.writer_helpers import (
     comparable_block,
     expected_footnote_runs,
+    in_locked_section,
+    is_index_block,
     list_delta,
+    para_items,
+    para_unchanged_except,
     paragraph_gained_field,
     same_except,
     same_paragraph,
@@ -222,6 +226,67 @@ def _count_field_runs(view: WriterSnap) -> int:
     return total
 
 
+def _without_trailing_spaces(items: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    end = len(items)
+    while end and items[end - 1][:2] == ("char", " "):
+        end -= 1
+    return items[:end]
+
+
+def _lost_one_field(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when paragraph *after* is *before* with one field and its text removed."""
+    old, new = para_items(before["runs"]), para_items(after["runs"])
+    for i, item in enumerate(old):
+        # The snapshot drops a space left at the end of a header once no field follows it.
+        if item[0] != "TextField" or _without_trailing_spaces(new) != _without_trailing_spaces([*old[:i], *old[i + 1 :]]):
+            continue
+        shown = f"\x00field:{','.join(item[1])}\x00" if item[2] is None else item[2]
+        text = before["text"]
+        without = {
+            (text[:at] + text[at + len(shown) :]).rstrip(" ") for at in range(len(text) + 1) if text.startswith(shown, at)
+        }
+        return after["text"].rstrip(" ") in without and para_unchanged_except(before, after, frozenset({"text", "runs"}))
+    return False
+
+
+def _fields_removed(before: Sequence[dict[str, Any]], after: Sequence[dict[str, Any]]) -> int | None:
+    """How many paragraphs of *before*, table cells included, lost one field, or None for any other difference."""
+    if len(before) != len(after):
+        return None
+    total = 0
+    for old, new in zip(before, after):
+        if same_paragraph(old, new):
+            continue
+        if "cells" not in old and "cells" not in new:
+            if not _lost_one_field(old, new):
+                return None
+            total += 1
+            continue
+        if "cells" not in old or "cells" not in new or not same_except(old, new, {"cells"}):
+            return None
+        if [cell[:2] for cell in old["cells"]] != [cell[:2] for cell in new["cells"]]:
+            return None
+        for old_cell, new_cell in zip(old["cells"], new["cells"]):
+            inner = _fields_removed(old_cell[2], new_cell[2])
+            if inner is None:
+                return None
+            total += inner
+    return total
+
+
+def _edge_position(view: WriterSnap, target: str) -> tuple[int, int] | None:
+    """``(body index, text offset)`` of the ``beginning`` or ``end`` of the body.
+
+    None when that edge is a table, an index or a locked section, where the tools open a new
+    paragraph outside it instead of writing into the existing block.
+    """
+    idx = 0 if target == "beginning" else len(view["body"]) - 1
+    block = view["body"][idx]
+    if "cells" in block or is_index_block(view, idx) or in_locked_section(view, idx):
+        return None
+    return idx, 0 if target == "beginning" else len(block["text"])
+
+
 def _position_target(view: WriterSnap, rng: random.Random) -> tuple[dict[str, Any], int, int] | None:
     """Draw ``beginning``, ``end`` or ``selection``, placing the caret for the last one.
 
@@ -229,10 +294,9 @@ def _position_target(view: WriterSnap, rng: random.Random) -> tuple[dict[str, An
     """
     target = rng.choice(("beginning", "end", "selection"))
     body = view["body"]
-    if target == "beginning":
-        return {"target": target}, 0, 0
-    if target == "end":
-        return {"target": target}, len(body) - 1, len(body[-1].get("text", ""))
+    if target != "selection":
+        position = _edge_position(view, target)
+        return None if position is None else ({"target": target}, *position)
     words = unique_word_candidates(view)
     if not words:
         return None
@@ -291,7 +355,23 @@ def _make_delete_field(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
     field_id = read["fields"][-1]["id"]
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
-        return _count_field_runs(after) < _count_field_runs(before)
+        removed = _fields_removed(before["body"], after["body"])
+        for part in ("header", "footer"):
+            old, new = before["parts"][part], after["parts"][part]
+            if not same_except(old, new, {"regions"}) or old["regions"].keys() != new["regions"].keys():
+                return False
+            # A page style's first and left regions repeat a shared header or footer, so one
+            # deletion shows in each of them.
+            seen: set[str] = set()
+            for key, blocks in old["regions"].items():
+                inner = _fields_removed(blocks, new["regions"][key])
+                if removed is None or inner is None:
+                    return False
+                change = repr((key.split("/")[0], blocks, new["regions"][key]))
+                if change not in seen:
+                    seen.add(change)
+                    removed += inner
+        return removed == 1
 
     return Call(
         args={"ids": [field_id]},
@@ -380,8 +460,10 @@ def _make_add_mark(kind: str) -> _Maker:
         idx, at = 0, 0
         if kind == "bibliography":
             target = rng.choice(("beginning", "end"))
-            if target == "end":
-                idx, at = len(view["body"]) - 1, len(view["body"][-1].get("text", ""))
+            position = _edge_position(view, target)
+            if position is None:
+                return None
+            idx, at = position
             args.update(target=target, author="Ada", title="On Testing", year=1999)
         else:
             candidates = unique_word_candidates(view)

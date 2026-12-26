@@ -214,10 +214,13 @@ def is_index_block(view: WriterSnap, idx: int) -> bool:
     return view["body_sections"][idx] == "<index>"
 
 
-def in_protected_section(view: WriterSnap, idx: int) -> bool:
-    """True when body block *idx* sits in a protected section, where the tools refuse text edits."""
+def in_locked_section(view: WriterSnap, idx: int) -> bool:
+    """True when body block *idx* sits in a protected or hidden section, where the tools do not edit text."""
     name = view["body_sections"][idx]
-    return bool(name) and name != "<index>" and view["parts"]["section_names"][name]["protected"]
+    if not name or name == "<index>":
+        return False
+    state = view["parts"]["section_names"][name]
+    return state["protected"] or not state["visible"]
 
 
 def _outline_link_targets(view: WriterSnap) -> set[str]:
@@ -253,8 +256,8 @@ def unique_word_candidates(view: WriterSnap, *, skip_form_fields: bool = False) 
             include_form_fields=skip_form_fields,
             initial_form_depth=form_depth,
         )
-        # Skip index blocks (TOC), protected sections, and paragraphs with footnotes/dynamic fields (\x00 markers).
-        if is_index_block(view, idx) or in_protected_section(view, idx) or "\x00" in block["text"]:
+        # Skip index blocks (TOC), locked sections, and paragraphs with footnotes/dynamic fields (\x00 markers).
+        if is_index_block(view, idx) or in_locked_section(view, idx) or "\x00" in block["text"]:
             continue
         # LibreOffice rewrites a heading's outline link when that heading's text changes.
         if block["text"] in linked_headings:
@@ -290,7 +293,7 @@ def plain_unique_paragraphs(
     for idx, block in enumerate(view["body"]):
         if "cells" in block or is_index_block(view, idx) or not block["text"] or "\x00" in block["text"]:
             continue
-        if in_protected_section(view, idx):
+        if in_locked_section(view, idx):
             continue
         if skip_lists and (block["ListLabelString"] or block["NumberingStyleName"]):
             continue

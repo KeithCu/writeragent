@@ -125,3 +125,60 @@ def test_bookmark_edits_prefer_the_bookmark_an_earlier_edit_made() -> None:
     assert pair("rename a bookmark", prep=add)[2].args["old_name"] == "Clause 4"
     assert pair("delete a bookmark", prep=add)[2].args["name"] == "Clause 4"
     assert pair("delete a bookmark")[2].args["name"] == "MarkerAnchor"
+
+
+def _page_field(snap: Any) -> None:
+    block = snap["body"][3]
+    block["text"] += "\x00field:PageNumber\x00"
+    block["runs"] = [*block["runs"], ("TextField", ("PageNumber",), None, ())]
+
+
+def test_field_delete_rejects_damage_and_accepts_the_deletion() -> None:
+    before, after, call = pair("delete a field", prep=_page_field)
+    after["body"][3] = {
+        **before["body"][3],
+        "text": before["body"][3]["text"].replace("\x00field:PageNumber\x00", ""),
+        "runs": before["body"][3]["runs"][:-1],
+    }
+    assert call.landed(before, after)
+    after["parts"]["header"]["regions"] = {}
+    assert not call.landed(before, after)
+    after["parts"]["header"] = before["parts"]["header"]
+    wipe(after, 3)
+    assert not call.landed(before, after)
+
+
+def test_field_delete_counts_a_repeated_footer_once() -> None:
+    def shared_footer_field(snap: Any) -> None:
+        regions = snap["parts"]["footer"]["regions"]
+        block = regions["Standard/FooterText"][0]
+        block["text"] += " \x00field:PageNumber\x00"
+        block["runs"] = [("text", (), block["text"].split("\x00")[0]), ("TextField", ("PageNumber",), None, ())]
+        regions["Standard/FooterTextFirst"] = [dict(block)]
+
+    before, after, call = pair("delete a field", prep=shared_footer_field)
+    block = before["parts"]["footer"]["regions"]["Standard/FooterText"][0]
+    text = block["text"].split(" \x00")[0]
+    gone = {**block, "text": text, "runs": [("text", (), text)]}
+    regions = after["parts"]["footer"]["regions"]
+    regions["Standard/FooterText"] = [gone]
+    regions["Standard/FooterTextFirst"] = [dict(gone)]
+    assert call.landed(before, after)
+
+
+def _leading_table(snap: Any) -> None:
+    idx = next(i for i, block in enumerate(snap["body"]) if "cells" in block)
+    snap["body"] = [snap["body"][idx], *snap["body"][:idx], *snap["body"][idx + 1 :]]
+    sections = snap["body_sections"]
+    snap["body_sections"] = (sections[idx], *sections[:idx], *sections[idx + 1 :])
+
+
+@pytest.mark.parametrize("name", ["insert a field at a position", "add a bibliography index mark"])
+@pytest.mark.parametrize(
+    ("prep", "bad"),
+    [(_leading_table, "beginning"), (lambda snap: snap.update(body_sections=(*snap["body_sections"][:-1], "<index>")), "end")],
+)
+def test_inserts_skip_an_edge_the_tools_write_around(name: str, prep: Any, bad: str) -> None:
+    calls = [pair(name, seed, prep=prep)[2] for seed in range(30)]
+    drawn = {call.args["target"] for call in calls if call is not None}
+    assert drawn and bad not in drawn

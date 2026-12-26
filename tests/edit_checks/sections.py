@@ -80,24 +80,28 @@ def _make_create(*, by_selection: bool) -> _Maker:
     return make
 
 
+def _has_values(section: dict[str, Any], expected: dict[str, Any]) -> bool:
+    """True when the *section* entry holds the *expected* properties."""
+    for key, value in expected.items():
+        got = section.get(key)
+        if key == "TextColumns":
+            if not columns_match(got, *value):
+                return False
+        elif isinstance(value, int) and not isinstance(value, bool):
+            if not isinstance(got, int) or abs(got - value) > 3:
+                return False
+        elif got != value:
+            return False
+    return True
+
+
 def _changed_section(before: WriterSnap, after: WriterSnap, expected: dict[str, Any]) -> bool:
     """True when exactly one section changed, and only in the *expected* properties."""
     removed, added = list_delta(before["parts"]["sections"], after["parts"]["sections"])
     if len(removed) != 1 or len(added) != 1:
         return False
     old, new = removed[0], added[0]
-    for key, value in expected.items():
-        got = new.get(key)
-        if key == "TextColumns":
-            if not columns_match(got, *value):
-                return False
-            continue
-        if isinstance(value, int) and not isinstance(value, bool):
-            if not isinstance(got, int) or abs(got - value) > 3:
-                return False
-        elif got != value:
-            return False
-    return same_except(old, new, set(expected) | _DERIVED)
+    return _has_values(new, expected) and same_except(old, new, set(expected) | _DERIVED)
 
 
 def _setting(
@@ -119,7 +123,12 @@ def _setting(
         args, expected = draw(rng)
 
         def landed(before: WriterSnap, after: WriterSnap) -> bool:
-            return _changed_section(before, after, expected) and after["body_sections"] == before["body_sections"]
+            if after["body_sections"] != before["body_sections"]:
+                return False
+            # A draw can repeat the values a section already has, and then nothing changes.
+            if after["parts"]["sections"] == before["parts"]["sections"]:
+                return any(_has_values(section, expected) for section in before["parts"]["sections"])
+            return _changed_section(before, after, expected)
 
         return Call(args={"name": names[-1], **args}, allowed=Allowed(parts=_SECTION_PARTS), landed=landed)
 

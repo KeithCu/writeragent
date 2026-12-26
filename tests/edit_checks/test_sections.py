@@ -33,10 +33,24 @@ def test_section_edits_skip_a_section_they_cannot_change(name: str, state: dict[
     assert pair(name, prep=_state(**state))[2] is None
 
 
-def test_text_in_a_protected_section_is_no_target() -> None:
-    before = pair("protect a section", prep=_state(protected=True))[0]
+@pytest.mark.parametrize("state", [{"protected": True}, {"visible": False}])
+def test_text_in_a_locked_section_is_no_target(state: dict[str, bool]) -> None:
+    before = pair("protect a section", prep=_state(**state))[0]
     charter = {i for i, name in enumerate(before["body_sections"]) if name == "CharterSection"}
     assert not charter & {idx for idx, _word in unique_word_candidates(before)}
+    section_words = {word for i in charter for word in before["body"][i]["text"].split()}
+    for seed in range(100):
+        call = pair("replace all matches", seed, prep=_state(**state))[2]
+        assert call is None or call.args["old_content"] not in section_words, call.args
+
+
+def test_repeating_the_margins_a_section_has_lands() -> None:
+    before, after, call = pair("set section margins")
+    assert not call.landed(before, after)
+    values = {"SectionLeftMargin": round(call.args["left_mm"] * 100), "SectionRightMargin": round(call.args["right_mm"] * 100)}
+    before["parts"]["sections"][0].update(values)
+    after["parts"]["sections"][0].update(values)
+    assert call.landed(before, after)
 
 
 def test_password_removal_rejects_other_section_changes() -> None:
