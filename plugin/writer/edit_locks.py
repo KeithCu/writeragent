@@ -10,6 +10,9 @@ direct page breaks, and formatted tables that a range holds.
 ``range_replace_lock``, ``section_lock``, and ``plain_text_blockers`` turn that
 inventory into an ``EditLock`` or a refusal before a write starts.
 
+``open_edge_paragraph`` makes room for an insert at the start or end of a body that begins or
+ends with an index or protected section.
+
 This module also holds the hidden/protected-section checks for
 ``full_document``, the value/formula table-cell guard, and the pending
 tracked-change check for untracked rewrites. Here "lock" means a refusal
@@ -41,6 +44,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
 from .math.html_math_segment import html_fragment_contains_mixed_math, math_placeholders
 from .math.math_mml_export import is_math_embed
+from .table_nesting import ensure_beginning_paragraph
 
 
 def sections_at(cursor: Any) -> list[Any]:
@@ -912,6 +916,52 @@ def section_lock(
         replacing=replacing,
         check_enclosed_formatted_sections=check_enclosed_formatted_sections,
     )
+
+
+def blocking_section(rng: Any) -> Any | None:
+    """The outermost index or protected section holding *rng* (a range, paragraph or table), else None."""
+    blocking = [
+        section
+        for section in sections_at(rng)
+        if section.getPropertyValue("DocumentIndex") is not None or section.getPropertyValue("IsProtected")
+    ]
+    return blocking[-1] if blocking else None
+
+
+def edge_blocking_section(doc: Any, target: str) -> Any | None:
+    """The index or protected section the body starts (``beginning``) or ends (``end``) with, else None."""
+    if doc.getTextSections().hasElements() is not True:
+        return None
+    text = doc.getText()
+    if target == "end":
+        return blocking_section(text.getEnd())
+    if target == "beginning":
+        # The first element, not getStart(): gotoStart steps past a leading table.
+        return blocking_section(next(iter_elements(text.createEnumeration())))
+    return None
+
+
+def open_edge_paragraph(doc: Any, target: str) -> bool:
+    """Open an empty paragraph for an insert at ``beginning`` or ``end``; True when one was added.
+
+    One is needed before a leading table (``ensure_beginning_paragraph``), and outside an index
+    or protected section at either edge of the body, where an insert would otherwise land inside
+    it. Nothing is added while changes are recorded. Call inside an undo step so rollback and
+    Ctrl+Z remove the paragraph.
+    """
+    if record_changes.is_recording_changes(doc):
+        return False
+    if target == "beginning" and ensure_beginning_paragraph(doc):
+        return True
+    section = edge_blocking_section(doc, target)
+    if section is None:
+        return False
+    text = doc.getText()
+    insert = text.insertTextContentAfter if target == "end" else text.insertTextContentBefore
+    # SwXText::insertTextContentAfter/Before (sw/source/core/unocore/unotext.cxx) accept only a
+    # section or table as the neighbour, so pass the index's TextSection, not the index object.
+    insert(doc.createInstance("com.sun.star.text.Paragraph"), section)
+    return True
 
 
 _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)

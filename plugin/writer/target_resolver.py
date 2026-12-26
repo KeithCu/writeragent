@@ -15,7 +15,7 @@ from plugin.framework.uno_context import supports_service
 from plugin.writer import replace_refusals, search_find, search_miss, search_normalize
 from plugin.doc.compound_undo import next_agent_edit_undo_title
 from plugin.writer.recorded_edit import commit_recorded_mutation, edit_is_recorded
-from plugin.writer.table_nesting import ensure_beginning_paragraph
+from plugin.writer.edit_locks import edge_blocking_section, open_edge_paragraph
 from plugin.writer.table_protection import edit_lock
 
 if TYPE_CHECKING:
@@ -68,18 +68,17 @@ def leading_tables(text: Any) -> list[Any]:
     )
 
 
-def beginning_before_leading_table(doc: Any, target: str, *, review: bool | None = None) -> bool:
-    """True when *target* will open a paragraph before a leading body table (unrecorded).
+def opens_edge_paragraph(doc: Any, target: str, *, review: bool | None = None) -> bool:
+    """True when an insert at *target* will open a new paragraph (unrecorded).
 
-    Matches ``ensure_beginning_paragraph`` so pre-write protection checks skip the
-    post-table cursor only when the insert will land ahead of the table and outside
-    any leading section.
+    Matches ``open_edge_paragraph`` so pre-write protection checks are skipped only when the
+    insert will land outside the leading table, index or protected section.
     """
-    return (
-        target == "beginning"
-        and not edit_is_recorded(doc, review=review)
-        and bool(leading_tables(doc.getText()))
-    )
+    if target not in ("beginning", "end") or edit_is_recorded(doc, review=review):
+        return False
+    if target == "beginning" and leading_tables(doc.getText()):
+        return True
+    return edge_blocking_section(doc, target) is not None
 
 
 def _span_cursor(rng: Any, fail: str) -> Any:
@@ -252,7 +251,7 @@ def insert_at_target(
         return make_tool_error(str(exc), code="DOCUMENT_INDEX"), False
     except ValueError as ve:
         return make_tool_error(str(ve)), False
-    if not beginning_before_leading_table(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
+    if not opens_edge_paragraph(ctx.doc, target) and (lock := edit_lock(ctx.doc, cursor)) is not None:
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:
@@ -268,9 +267,8 @@ def insert_at_target(
             # would leave the document with missing text.
             cursor.setString("")
         insert_cursor = cursor
-        if target == "beginning" and ensure_beginning_paragraph(ctx.doc):
-            insert_cursor = ctx.doc.getText().createTextCursor()
-            insert_cursor.gotoStart(False)
+        if open_edge_paragraph(ctx.doc, target):
+            insert_cursor = resolve_target_cursor(ctx, target, None)
         # Upstream LibreOffice SwXText::insertTextContent (sw/source/core/unocore/unotext.cxx)
         # attaches content with bAbsorb=False at xRange->getStart(). When the match is deleted
         # untracked, the cursor is collapsed at the insert point; when the deletion is recorded

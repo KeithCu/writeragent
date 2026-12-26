@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import uno  # noqa: F401
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.writer.edit_locks import sections_at
 from plugin.writer.specialized.fields import FieldsInsert
 from plugin.writer.specialized.indexes import IndexesCreate
 from tests.writer.doc_builders import (
@@ -59,3 +61,71 @@ def test_recorded_search_insert_over_note_strikes_note_uno(ctx, doc):
 
         accept_all_changes(doc, ctx)
         assert doc.getFootnotes().getCount() == 0
+
+
+def _body_outline(doc):
+    """(text, outermost section name) for every body paragraph."""
+    rows = []
+    for para in iter_elements(doc.getText().createEnumeration()):
+        sections = sections_at(para)
+        rows.append((para.getString(), sections[-1].getName() if sections else ""))
+    return rows
+
+
+def _assert_edge_inserts(ctx, doc, target, kind):
+    """apply_content then index_create at *target* land outside the index there, each as one undo step."""
+    undo = doc.getUndoManager()
+    reset_body(doc, ctx, "Intro.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    made = IndexesCreate().execute(tool_ctx, kind=kind, create_from_outline=True, target=target)
+    assert made["status"] == "ok", made
+    before = _body_outline(doc)
+    size = len(before)
+    index_name = before[-1 if target == "end" else 0][1]
+    assert index_name, before
+
+    added = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"content": "<p>After</p>", "target": target}, doc_type="writer"
+    )
+    assert added["status"] == "ok", added
+    new_row = [("After", "")]
+    assert _body_outline(doc) == (before + new_row if target == "end" else new_row + before)
+    undo.undo()
+    assert _body_outline(doc) == before, kind
+
+    second = IndexesCreate().execute(tool_ctx, kind="illustration", create_from_outline=True, target=target)
+    assert second["status"] == "ok", second
+    after = _body_outline(doc)
+    kept, new_rows = (after[:size], after[size:]) if target == "end" else (after[-size:], after[:-size])
+    assert kept == before, after
+    # Only the new index's own rows: no empty paragraph stays between the two.
+    assert new_rows and all(name and name != index_name for _text, name in new_rows), after
+    undo.undo()
+    assert _body_outline(doc) == before, kind
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_at_end_after_trailing_index_uno(ctx, doc):
+    """A body ending with an index takes new content and a second index after it."""
+    for kind in ("toc", "alphabetical", "bibliography"):
+        _assert_edge_inserts(ctx, doc, "end", kind)
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_at_beginning_before_leading_index_uno(ctx, doc):
+    """A body starting with a contents list takes new content and a second index before it."""
+    _assert_edge_inserts(ctx, doc, "beginning", "toc")
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_at_end_adds_no_paragraph_without_index_uno(ctx, doc):
+    """A body that ends with plain text gets only the new content."""
+    reset_body(doc, ctx, "Intro.")
+    added = TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"content": "<p>After</p>", "target": "end"}, doc_type="writer"
+    )
+    assert added["status"] == "ok", added
+    assert body_texts(doc.getText()) == ["Intro.", "After"]
