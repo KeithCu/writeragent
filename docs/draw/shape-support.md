@@ -144,9 +144,9 @@ LibreOffice records an undo step when a dialog changes an object, but not when a
 - **New shapes, pictures, charts and form controls** (Draw, Impress, Calc): the object is built under `UndoLock`, then `compound_undo.add_shape_insert_undo` adds the insert.
 - **Property changes** (picture crop, size and graphic; form control place and size; align and distribute): `compound_undo.edit_with_property_undo` remembers the values before and writes them back to the same objects.
 - **Shape edits** (all apps): `_record_shape_edit_undo` in `plugin/draw/shapes.py` also restores rich text, and looks the shape up again by name. Geometry is written as angle, size and position, because writing `Transformation` back re-routes no connector and leaves a Writer shape's anchor offsets where they were.
-- **Chart edits**: `plugin/calc/charts.py` keeps a clone of the chart2 diagram and title, the page background and the data.
+- **Chart edits**: `plugin/calc/charts.py` keeps a clone of the chart2 diagram and title and the page background. The data is saved only when the call passes `headers` and `rows`, because writing data cuts a chart off from its Writer table.
 
-An object removed by hand since the edit is skipped. Two limits remain in Calc: LibreOffice's own Redo of a chart insert brings the chart back as `Object N`, so a later chart edit in the same Redo run is skipped; and `form_create` / `form_generate` batches record no entry for their controls.
+An object removed by hand since the edit is skipped. Two limits remain in Calc: LibreOffice's own Redo of a chart insert brings the chart back as `Object N`, so a later chart edit in the same Redo run is skipped; and `form_create` / `form_generate` batches record no entry for their controls, which both answers say in `warnings`.
 
 ## Styles (`line_style`, Gradient, Transparency)
 - `line_style='none'` removes the outline (`LineStyle=NONE`) even when `line_color` or `line_width` is passed, and `LineWidth` does not pad `BoundRect` when `LineStyle=NONE`. Adjacent fill-only polygons sharing an edge can still show thin light seams under LibreOffice's anti-aliased rendering (two 50%-covered edges composite to 75% opacity over the page background); to close anti-aliasing seams between touching faces, match `line_color` to `fill_color` with a thin `line_width` (e.g. `15–20`, 0.15–0.20 mm).

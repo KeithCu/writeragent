@@ -41,6 +41,7 @@ from plugin.doc.compound_undo import (
     add_shape_insert_undo,
     add_undo_action,
     edit_with_property_undo,
+    read_object_value,
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
@@ -79,6 +80,7 @@ from .tree import (
 
 from .undo_helpers import (
     capture_shape_ref,
+    resolve_live_page,
     resolve_live_shape,
     restore_edit_text,
     snapshot_edit_text,
@@ -1512,11 +1514,7 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
 def _read_undo_prop(shape: Any, name: str) -> Any:
     if name == "Name":
         return uno_read(lambda: str(shape.Name or ""), MISSING_PROP)
-    if name == "Position":
-        return uno_read(shape.getPosition, MISSING_PROP)
-    if name == "Size":
-        return uno_read(shape.getSize, MISSING_PROP)
-    return uno_read(partial(shape.getPropertyValue, name), MISSING_PROP)
+    return read_object_value(shape, name)
 
 
 def _complex_color_changed(old: Any, new: Any, base_changed: bool) -> bool:
@@ -1541,9 +1539,10 @@ def _record_shape_edit_undo(
 ) -> None:
     """Compare *shape* before/after an edit and record one undo step when anything changed.
 
-    Separate from ``edit_with_property_undo`` because shape edits must re-look up the live
-    shape (never hold a shape proxy), pair rich text with properties, apply the non-comparable
-    complex-colour check, and write geometry (``Transformation`` / ``PolyPolygon``) after text.
+    Separate from ``edit_with_property_undo`` because a shape edit also restores rich text,
+    compares complex colours that never compare equal, and writes geometry (points, angle,
+    size, position) after the text. It looks the shape up by page, name and address when it
+    runs, so a shape deleted since the edit, or one that lost its name, is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
     changed_names: set[str] = set()
@@ -1580,7 +1579,6 @@ def _record_shape_edit_undo(
     redo_geo = tuple((k, v) for k, v in redo_pairs if k in geo_props)
 
     renamed = "Name" in changed_names
-    ref_page = after_ref.page.index
     # Undo and Redo look the shape up as it stands when they run: after_ref holds its edited
     # name, address and ordinals, shape_ref the original ones. SvxShape::setName records its
     # own native Rename step inside WriterCompoundUndo, so Name may already have flipped when
@@ -1608,8 +1606,7 @@ def _record_shape_edit_undo(
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
         if geo_pairs:
-            page, _idx = DrawBridge(doc).resolve_page(ref_page)
-            _resync_writer_connectors_for(doc, page, [live])
+            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live])
 
     add_undo_action(
         um,
@@ -2527,20 +2524,18 @@ def _grouped_text_box_refusal(ctx: ToolContext, addr: int | str, shape: Any) -> 
 
 
 def _remove_with_text_boxes(ctx: ToolContext, addr: int | str, shape: Any, parent: Any) -> None:
-    """Remove a non-picture shape, disposing any grouped text-box frames in one undo step."""
+    """Remove a non-picture shape, and its text-box frames, in one undo step."""
     boxes: list[Any] = []
     # SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) already disposes a single top-level box's frame.
     if is_writer(ctx.doc) and is_group(shape):
         page_index = int(str(addr).split(".")[0])
         boxes = [frame for _a, _s, frame in shape_text_boxes(page_index, shape)]
-    if boxes:
-        # SwUndoFlyBase::DelFly clears the group's shared text-box node; collect and
-        # dispose every hidden frame before removing the group in one undo step.
-        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shape")):
-            for frame in boxes:
-                frame.dispose()
-            parent.remove(shape)
-    else:
+    # SwFmDrawPage::remove records a single text box as two steps (frame, then shape).
+    with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shape")):
+        # SwUndoFlyBase::DelFly clears the group's shared text-box node, so every hidden
+        # frame is disposed before the group is removed.
+        for frame in boxes:
+            frame.dispose()
         parent.remove(shape)
 
 

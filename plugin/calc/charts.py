@@ -1498,12 +1498,12 @@ def get_chart_info(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     return info
 
 
-def _read_chart_state(ref: ChartRef, chart_doc: Any) -> dict[str, Any]:
+def _read_chart_state(ref: ChartRef, chart_doc: Any, *, save_data: bool) -> dict[str, Any]:
     """Copy what a chart edit can change, for undo.
 
     A chart's own model records nothing on the document's undo stack. The chart2
     diagram holds the type, series colors, axis titles, subtitle and legend, so a
-    clone of it restores them together.
+    clone of it restores them together. *save_data* is for an edit that writes the data.
     """
     title = chart_doc.getTitleObject()
     background = chart_doc.getPageBackground()
@@ -1514,7 +1514,7 @@ def _read_chart_state(ref: ChartRef, chart_doc: Any) -> dict[str, Any]:
     }
     if ref.kind == "calc_sheet":
         state["headers"] = (ref.host.getHasColumnHeaders(), ref.host.getHasRowHeaders())
-    else:
+    if save_data:
         data = chart_doc.getData()
         state["data"] = (data.getData(), data.getRowDescriptions(), data.getColumnDescriptions())
     return state
@@ -1530,7 +1530,10 @@ def _write_chart_state(doc: Any, name: str, sheet: str | None, page: int | None,
     if "headers" in state:
         ref.host.setHasColumnHeaders(state["headers"][0])
         ref.host.setHasRowHeaders(state["headers"][1])
-    else:
+    # Writing data, even unchanged, moves a chart to its own data and cuts it off from a
+    # Writer table (ChartDataWrapper::applyData,
+    # chart2/source/controller/chartapiwrapper/ChartDataWrapper.cxx).
+    if "data" in state:
         values, rows, columns = state["data"]
         data = chart_doc.getData()
         data.setData(values)
@@ -1554,12 +1557,15 @@ def _edit_chart_with_undo(doc: Any, is_calc: bool, ref: ChartRef, chart_name: st
     if um is None or chart_doc is None:
         return _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
     title = _("WriterAgent: Edit chart")
+    # The same test as _apply_chart_data_arrays; Calc refuses headers and rows.
+    save_data = bool(kwargs.get("headers") and kwargs.get("rows"))
+    read = partial(_read_chart_state, ref, chart_doc, save_data=save_data)
     # A new data_range is recorded by Calc itself, so both go in one group.
     with WriterCompoundUndo(doc, title):
-        before = _read_chart_state(ref, chart_doc)
+        before = read()
         result = _edit_chart(doc, is_calc, ref, chart_name, **kwargs)
         write = partial(_write_chart_state, doc, chart_name, kwargs.get("sheet"), kwargs.get("page"))
-        add_undo_action(um, title, partial(write, before), partial(write, _read_chart_state(ref, chart_doc)))
+        add_undo_action(um, title, partial(write, before), partial(write, read()))
     return result
 
 

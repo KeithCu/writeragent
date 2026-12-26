@@ -14,6 +14,9 @@ import os
 import tempfile
 from typing import Any
 
+from com.sun.star.beans import PropertyValue
+from com.sun.star.chart.ChartDataRowSource import COLUMNS
+
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.draw.bridge import DrawBridge
 from plugin.framework.tool import SelectionPin, ToolContext
@@ -79,6 +82,10 @@ def _chart_state(model: Any) -> Any:
     )
 
 
+class _Place(tuple):
+    """A shape's x, y, width and height, the only values compared with a tolerance."""
+
+
 def _shape_state(shape: Any) -> tuple[Any, ...]:
     # A connector is routed when its bounds are read, as a repaint does.
     _value(shape, "BoundRect")
@@ -89,7 +96,7 @@ def _shape_state(shape: Any) -> tuple[Any, ...]:
     except Exception:
         # A Writer picture or chart in the text has no position of its own.
         x, y = None, None
-    state: list[Any] = [shape.getShapeType(), getattr(shape, "Name", ""), x, y, size.Width, size.Height]
+    state: list[Any] = [shape.getShapeType(), getattr(shape, "Name", ""), _Place((x, y, size.Width, size.Height))]
     state.extend(_value(shape, p) for p in _SHAPE_PROPS)
     state.append(_geometry(shape))
     try:
@@ -98,7 +105,7 @@ def _shape_state(shape: Any) -> tuple[Any, ...]:
         state.append(None)
     try:
         control = shape.getControl()
-        state.append(tuple(_value(control, p) for p in ("Label", "Text")))
+        state.append(tuple(_value(control, p) for p in ("Label", "Text", "State", "StringItemList", "SelectedItems")))
     except Exception:
         state.append(None)
     try:
@@ -149,8 +156,10 @@ def _snapshot(doc: Any, doc_type: str) -> dict[str, Any]:
     result: dict[str, Any] = {"shapes": shapes, "charts": _charts(doc, doc_type)}
     if doc_type == "writer":
         graphics = doc.getGraphicObjects()
+        frames = doc.getTextFrames()
+        result["frames"] = [(name, frames.getByName(name).getString()) for name in frames.getElementNames()]
         result["graphics"] = [
-            (name, _shape_state(graphics.getByName(name))[2:6], _value(graphics.getByName(name), "GraphicCrop"),
+            (name, _shape_state(graphics.getByName(name))[2], _value(graphics.getByName(name), "GraphicCrop"),
              _value(graphics.getByName(name), "Graphic").getPropertyValue("SizePixel").Width)
             for name in graphics.getElementNames()
         ]
@@ -160,13 +169,14 @@ def _snapshot(doc: Any, doc_type: str) -> dict[str, Any]:
 def _differences(a: Any, b: Any, path: str = "") -> list[str]:
     if isinstance(a, dict):
         return [d for k in {**a, **b} for d in _differences(a.get(k), b.get(k), "%s.%s" % (path, k))]
+    if isinstance(a, _Place) and isinstance(b, _Place):
+        # Writer keeps twips, so a routed connector can come back up to a tenth of a millimetre off.
+        close = all(x == y or (x is not None and y is not None and abs(x - y) <= 10) for x, y in zip(a, b))
+        return [] if close else ["%s: %r != %r" % (path, a, b)]
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         if len(a) != len(b):
             return ["%s: %d items != %d items" % (path, len(a), len(b))]
         return [d for i, (x, y) in enumerate(zip(a, b)) for d in _differences(x, y, "%s[%d]" % (path, i))]
-    # Writer keeps twips, so a routed connector can come back up to a tenth of a millimetre off.
-    if isinstance(a, int) and isinstance(b, int) and abs(a - b) <= 10:
-        return []
     return [] if a == b else ["%s: %r != %r" % (path, a, b)]
 
 
@@ -243,6 +253,16 @@ def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str,
     chart = _call(ctx, doc, doc_type, "chart_upsert", {"chart_type": "column", "name": "Ch1", **chart_data})["name"]
     _call(ctx, doc, doc_type, "form_create_control", {"control": "button", "name": "F1", "label": "go"})
 
+    if doc_type == "writer":
+        # A shape with a text box keeps its text in a hidden frame beside it.
+        _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": "TB", "shape_type": "rectangle", "x": 1000, "y": 16000, "width": 3000, "height": 2000})
+        page = doc.getDrawPage()
+        next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if getattr(s, "Name", "") == "TB").setPropertyValue("TextBox", True)
+        _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": "TB", "text": "boxed"})
+    elif doc_type in ("draw", "impress"):
+        for control, name, extra in (("listbox", "List1", {"items": ["x", "y", "z"]}), ("text", "Text1", {}), ("checkbox", "Check1", {})):
+            _call(ctx, doc, doc_type, "form_create_control", {"control": control, "name": name, **extra})
+
     rows: list[tuple[str, str, dict[str, Any]]] = []
 
     def row(label: str, tool: str, /, **args: Any) -> None:
@@ -306,6 +326,14 @@ def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str,
 
     row("form place", "form_edit_control", name="F1", x=12000, y=15000, width=4000, height=900)
     row("form label", "form_edit_control", name="F1", label="stop")
+    if doc_type == "writer":
+        row("delete text box", "shape_delete", name="TB")
+    elif doc_type in ("draw", "impress"):
+        row("form pick", "form_edit_control", name="List1", text="y")
+        row("form items", "form_edit_control", name="List1", items=["p", "q"], text="q")
+        row("form text", "form_edit_control", name="Text1", text="typed")
+        row("form check", "form_edit_control", name="Check1", state=1)
+        row("form create batch", "form_create", fields=[{"control": "button", "name": "B1"}, {"control": "checkbox", "name": "B2"}])
     return rows
 
 
@@ -340,6 +368,36 @@ def test_draw_object_edits_undo_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_chart_edit_undo_keeps_writer_table_link_uno(ctx, doc):
+    """Undo of a chart edit that passed no data leaves the chart reading its Writer table."""
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(3, 3)
+    doc.getText().insertTextContent(doc.getText().getEnd(), table, False)
+    table.setName("Table1")
+    table.setDataArray((("k", "a", "b"), ("x", 1.0, 2.0), ("y", 3.0, 4.0)))
+    _call(ctx, doc, "writer", "chart_upsert", {"chart_type": "column", "name": "Ch1", "headers": ["k", "a", "b"], "rows": [["x", 1, 2], ["y", 3, 4]]})
+    model = doc.getEmbeddedObjects().getByName("Ch1").getEmbeddedObject()
+    model.attachDataProvider(doc.createInstance("com.sun.star.chart2.data.DataProvider"))
+    model.setArguments((
+        PropertyValue("CellRangeRepresentation", 0, "Table1.A1:C3", 0),
+        PropertyValue("DataRowSource", 0, COLUMNS, 0),
+        PropertyValue("FirstCellAsLabel", 0, True, 0),
+        PropertyValue("HasCategories", 0, True, 0),
+    ))
+    assert not model.hasInternalDataProvider()
+
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "chart_upsert", {"name": "Ch1", "chart_type": "line"})
+    um.undo()
+
+    assert not model.hasInternalDataProvider()
+    table.getCellByName("B2").setValue(77.0)
+    assert model.getData().getData()[0][0] == 77.0
+
+
+@native_test
 @with_native_doc("draw", reuse=False)
 def test_undo_leaves_other_objects_alone_after_hand_removal_uno(ctx, doc):
     """Objects removed by hand, with nothing recorded, are skipped by Undo."""
@@ -364,3 +422,21 @@ def test_undo_leaves_other_objects_alone_after_hand_removal_uno(ctx, doc):
         while um.isUndoPossible():
             um.undo()
         assert not _differences(left, _snapshot(doc, "draw"))
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_picture_edit_that_changes_nothing_adds_no_step_uno(ctx, doc):
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        name = _call(ctx, doc, "draw", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15})["image_name"]
+    doc.getUndoManager().clear()
+    _call(ctx, doc, "draw", "image_set_properties", {"name": name, "crop_left_mm": 0})
+    assert not undo_titles(doc)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_batch_says_undo_keeps_the_controls_uno(ctx, doc):
+    result = _call(ctx, doc, "calc", "form_create", {"fields": [{"control": "button", "name": "B1"}]})
+    assert result["warnings"]

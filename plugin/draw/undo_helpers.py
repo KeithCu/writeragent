@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import uno
 
-from plugin.doc.compound_undo import MISSING_PROP, add_undo_action, unlocked_undo_manager
+from plugin.doc.compound_undo import MISSING_PROP, add_undo_action, unlocked_undo_manager, write_object_value
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.draw.bridge import DrawBridge, find_notes_shape, shape_has_text
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_style_kind, read_prop, write_prop
@@ -211,10 +211,6 @@ def write_shape_property(shape: Any, name: str, value: Any) -> None:
     """Write a snapshotted shape property, wrapping UNO sequences and ComplexColor nulls."""
     if name == "Name":
         shape.Name = value
-    elif name == "Position":
-        shape.setPosition(value)
-    elif name == "Size":
-        shape.setSize(value)
     elif name == "CustomShapeGeometry":
         write_custom_shape_geometry(shape, value)
     elif name == "PolyPolygon":
@@ -222,7 +218,7 @@ def write_shape_property(shape: Any, name: str, value: Any) -> None:
     elif name in ("FillComplexColor", "LineComplexColor") and value is None:
         uno.invoke(shape, "setPropertyValue", cast("Any", (name, uno_any("com.sun.star.util.XComplexColor", None))))
     else:
-        shape.setPropertyValue(name, value)
+        write_object_value(shape, name, value)
 
 
 def _xtext_of(target: Any) -> Any:

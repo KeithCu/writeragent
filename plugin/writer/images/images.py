@@ -1071,7 +1071,7 @@ class ImageSetProperties(ToolWriterImageBase):
             return None
 
         title_text = _("WriterAgent: Set image properties")
-        targets = [(graphic, image_tools.picture_undo_names(ctx.doc))]
+        targets = [(graphic, image_tools.picture_undo_names(ctx.doc, new_graphic=False))]
         mutation_err = commit_or_rollback_mutation(
             ctx.doc,
             title_text,
@@ -1204,7 +1204,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             return None
 
         title_text = _("WriterAgent: Crop and highlight image")
-        targets = [(obj, image_tools.picture_undo_names(ctx.doc))]
+        targets = [(obj, image_tools.picture_undo_names(ctx.doc, new_graphic=True))]
         err = commit_or_rollback_mutation(
             ctx.doc,
             title_text,

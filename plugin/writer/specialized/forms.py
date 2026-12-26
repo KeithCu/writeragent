@@ -40,7 +40,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
 from ..write_report import WriteReport, attach_write_report
-from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action, edit_with_property_undo
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_shape_insert_undo, edit_with_property_undo
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
@@ -49,7 +49,7 @@ from plugin.framework.config import get_api_config, get_config
 from plugin.framework.doc_type import is_calc, is_draw
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
 from plugin.framework.html_stripper import HTML_TAG_RE
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import main
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -265,6 +265,9 @@ class _PageCursors:
         self._entries.append((dp, cursor))
         return cursor
 
+    def added_shapes(self) -> list[Any]:
+        return [shape for _page, cursor in self._entries for shape in cursor.added]
+
     def remove_added(self, doc: Any) -> None:
         for page, cursor in self._entries:
             remove_shapes(page, cursor.added, doc=doc)
@@ -292,6 +295,8 @@ def _commit_form_batch(
     ``SvxDrawPage::remove`` records a delete (``svx/source/unodraw/unopage.cxx``),
     and then the group undo removes the default form
     ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text.
+    A Draw/Impress batch that succeeds adds one insert entry per new shape, inside
+    the same step. Calc adds none (see :data:`_CALC_BATCH_UNDO_WARNING`).
     """
     doc = ctx.doc
     if page_cursors is None:
@@ -309,10 +314,18 @@ def _commit_form_batch(
             raise
         if err is not None:
             page_cursors.remove_added(doc)
+        elif is_draw(doc):
+            um = doc.getUndoManager()
+            for shape in page_cursors.added_shapes():
+                add_shape_insert_undo(um, title, shape)
         return err
 
     return commit_or_rollback_mutation(doc, title, all_or_nothing, what, rollback_msg)
 
+
+# A Calc batch records no insert entry for its controls: undoing the group would replay the
+# label cells' undo, which turns recording back on and can crash LibreOffice (_create_control).
+_CALC_BATCH_UNDO_WARNING = N_("Undo does not remove the form controls this call added in Calc. Tell the user.")
 
 # XCell.getType() members that can take setString without dropping a number or formula.
 _CALC_APPENDABLE_KINDS = frozenset({"EMPTY", "TEXT"})
@@ -562,12 +575,9 @@ def _create_control(
         else:
             model.Name = name
             group_name = model.Name
-        if is_draw(doc):
-            # Recorded, the Name would be a second undo step beside the insert.
-            with UndoLock(doc):
-                shape.Name = name
-        elif is_calc(doc):
-            # In Calc the shape name is set with undo recording locked. If the name step
+        if is_calc(doc) or is_draw(doc):
+            # The name is set with undo recording locked. In Draw and Impress a recorded Name
+            # would be a second undo step beside the insert. In Calc, if the name step
             # were recorded, undoing a form_create / form_generate group would run it after
             # the label cell's undo, whose ScSimpleUndo::EndUndo (sc/source/ui/undo/undobase.cxx)
             # turns recording back on via DisableUndoGuard. SdrUndoObjStrAttr::Undo ->
@@ -616,7 +626,7 @@ def _create_control(
                 # sheet already has a form, or only undo the default form creation on the first
                 # control.
                 if undo_title and step is not None and step.entered:
-                    add_undo_action(doc.getUndoManager(), undo_title, partial(dp.remove, shape), partial(dp.add, shape))
+                    add_shape_insert_undo(doc.getUndoManager(), undo_title, shape)
         else:
             # Anchor 'As Character' so it flows with text
             shape.setPropertyValue("AnchorType", AS_CHARACTER)
@@ -707,6 +717,8 @@ class FormCreate(ToolWriterFormBase):
             return batch_err
 
         result: dict[str, Any] = {"status": "ok", "message": f"Processed {len(fields)} form fields", "results": results}
+        if is_calc(doc):
+            result["warnings"] = [_(_CALC_BATCH_UNDO_WARNING)]
         if any(r.get("tracked") for r in results):
             flag_tracked(result)
         return result
@@ -839,6 +851,9 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             return batch_err
 
         result: dict[str, Any] = {"status": "ok", "message": "Form generation completed and inserted."}
+        # A generated form can be text only, with no control to leave behind.
+        if is_calc(doc) and any(r.get("status") == "ok" for r in field_results):
+            result["warnings"] = [_(_CALC_BATCH_UNDO_WARNING)]
         if any(r.get("tracked") for r in field_results):
             flag_tracked(result)
         return attach_write_report(result, WriteReport(missing_pictures=missing_pictures))
