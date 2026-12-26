@@ -188,6 +188,43 @@ def test_sheet_move_and_copy_report_chart_names_and_keep_shape_names_uno(ctx, do
 
 
 @native_test
+def test_sheet_move_undo_keeps_redo_with_reused_shape_name_uno(ctx):
+    """LibreOffice renames "Box3" during the move because Other also uses it.
+
+    The workbook is visible: a hidden one skips the native move on Undo.
+    """
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    doc = desktop.loadComponentFromURL("private:factory/scalc", "_blank", 0, ())
+    try:
+        doc.getCurrentController().getFrame().activate()
+        sheets = doc.getSheets()
+        sheets.insertNewByName("Other", 1)
+        for name in ("Sheet1", "Other"):
+            shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+            sheets.getByName(name).getDrawPage().add(shape)
+            shape.Name = "Box3"
+
+        def state():
+            return (list(sheets.getElementNames()), sheets.getByName("Sheet1").getDrawPage().getByIndex(0).Name)
+
+        um = doc.getUndoManager()
+        um.clear()
+        moved = _execute_calc_tool(doc, ctx, "sheet_move", {"sheet": "Sheet1", "position": 1})
+        assert moved.get("status") == "ok", moved
+
+        um.undo()
+        assert state() == (["Sheet1", "Other"], "Box3")
+        assert undo_titles(doc) == ()
+        assert um.isRedoPossible()
+
+        um.redo()
+        assert state() == (["Other", "Sheet1"], "Box3")
+        assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    finally:
+        doc.close(True)
+
+
+@native_test
 @with_native_doc("calc", reuse=False)
 def test_sheet_copy_is_one_undo_step_uno(ctx, doc):
     """sheet_copy groups Copy Sheet and Rename Sheet into one undo step."""

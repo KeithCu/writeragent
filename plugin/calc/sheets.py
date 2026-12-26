@@ -19,12 +19,13 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any
 
 import uno
 
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, is_disposal, make_tool_ok
 from plugin.framework.i18n import _
@@ -742,13 +743,22 @@ class SheetMove(ToolCalcSheetBase):
         sheet = sheets.getByName(sheet_name)
         names = shape_names(sheet.getDrawPage())
         charts = sheet.getCharts().getElementNames()
-        # The move and each shape rename record their own entry, so group them into one step.
-        with UndoStepOrRollback(doc, _("WriterAgent: Move sheet")):
-            sheets.moveByName(sheet_name, position)
-            moved = sheets.getByName(sheet_name)
-            restore_shape_names(moved.getDrawPage(), names)
+        old_position = sheet.getRangeAddress().Sheet
+
+        def move_to(target: int) -> None:
+            with UndoLock(doc):
+                sheets.moveByName(sheet_name, target)
+            # moveByName can switch undo recording back on, so the restore takes its own lock.
+            with UndoLock(doc):
+                restore_shape_names(sheets.getByName(sheet_name).getDrawPage(), names)
+
+        # The move is not recorded natively: LibreOffice records its own shape rename before the
+        # move, and undoing that rename after the move records a new step, which clears Redo.
+        if position != old_position:
+            move_to(position)
+            add_undo_action(doc.getUndoManager(), _("WriterAgent: Move sheet"), partial(move_to, old_position), partial(move_to, position))
         log.info("Sheet '%s' moved to position %d.", sheet_name, position)
-        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.", **_renamed_charts(charts, moved))
+        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.", **_renamed_charts(charts, sheets.getByName(sheet_name)))
 
 
 class SheetHide(ToolCalcSheetBase):

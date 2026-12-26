@@ -493,6 +493,7 @@ def test_sheet_move_calls_move_by_name():
     ctx = SimpleNamespace(doc=doc)
     with patch("plugin.calc.sheets.CalcBridge") as bridge_cls:
         bridge_cls.return_value.get_sheet.return_value = MagicMock()
+        sheets.getByName("B").getRangeAddress.return_value.Sheet = 1
         res = calc_tool("sheet_move").execute_safe(ctx, sheet="B", position=0)
     assert res["status"] == "ok"
     sheets.moveByName.assert_called_once_with("B", 0)
