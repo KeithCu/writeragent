@@ -106,7 +106,7 @@ def _look_of(props: Any) -> dict[str, Any]:
     return dict(zip(_LOOK_PROPS, props.getPropertyValues(_LOOK_PROPS)))
 
 
-def _apply_cell_look(temp_doc: Any, look: dict[str, Any], table_look: dict[str, Any]) -> None:
+def _apply_cell_look(temp_doc: Any, look: dict[str, Any], other_cells_look: dict[str, Any]) -> None:
     """Give the imported text the cell's look wherever the HTML does not style it.
 
     Without this the paste carries the hidden Writer's look, which replaces the cell's.
@@ -115,16 +115,17 @@ def _apply_cell_look(temp_doc: Any, look: dict[str, Any], table_look: dict[str, 
     differs from the Standard paragraph style: <strong>, <em>, <code>, headings and link
     color come from named styles, which getPropertyStates does not report as direct.
 
-    Text in an HTML table gets *table_look* instead: a table is pasted into other cells
-    than the anchor, so the anchor's look (a header's white bold, say) is not theirs.
+    Only the first paragraph lands in the anchor cell: each later paragraph goes into a row
+    below, and an HTML table into its own cells. Their text gets *other_cells_look*, because
+    the anchor's look (a header's white bold, say) is not theirs.
     """
     standard = temp_doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Standard")
     defaults = standard.getPropertyValues(_LOOK_PROPS)
     paragraphs = iter_xtext_paragraphs(temp_doc.getText(), DeletionState())
     # The guard paragraph outlives this paste, so it must not take the cell's look.
     next(paragraphs, None)
-    for para, _state in paragraphs:
-        wanted = look if para.getPropertyValue("TextTable") is None else table_look
+    for index, (para, _state) in enumerate(paragraphs):
+        wanted = look if index == 0 and para.getPropertyValue("TextTable") is None else other_cells_look
         para_states = para.getPropertyStates(_LOOK_PROPS)
         # A list, because writing attributes can split or merge the portions being walked.
         for portion in list(iter_elements(para.createEnumeration())):
@@ -160,7 +161,7 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], back_color: int) -> None
     """Put the cell's look and fill back after the paste, keeping what the HTML styled.
 
     Pasting rich text drops the cell's direct attributes and leaves the styling in the
-    text runs, so the text would lose its fill (white text on a dark header becomes
+    text runs, so the cell would lose its fill (white text on a dark header becomes
     unreadable) and the next write to the cell would start from the default. Calc's RTF
     import also drops a link's character attributes, so a link gets the look here, except
     its color.
@@ -241,7 +242,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
     look = _look_of(cell)
     back_color = cell.getPropertyValue("CellBackColor")
-    table_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
+    other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
 
     content = normalize_character_references(html)
     prepared = html_import.ensure_html_linebreaks(content)
@@ -260,7 +261,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         step = "insert HTML into hidden Writer"
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
         step = "apply cell look"
-        _apply_cell_look(temp_doc, look, table_look)
+        _apply_cell_look(temp_doc, look, other_cells_look)
 
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text
@@ -293,7 +294,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 # The Calc view (ScTabViewObj) is an XTransferableSupplier.
                 c_ctrl.insertTransferable(transferable)
                 step = "restore cell look"
-                # Only the anchor cell: the paste does not report where else a table went.
+                # Only the anchor cell: the paste does not report which other cells got text.
                 _restore_cell_look(cell, look, back_color)
     except ToolExecutionError:
         raise

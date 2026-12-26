@@ -354,7 +354,7 @@ def test_insert_cell_html_keeps_the_fill_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
-def test_insert_cell_html_table_does_not_take_the_anchor_look_uno(ctx, doc):
+def test_insert_cell_html_other_cells_do_not_take_the_anchor_look_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     anchor = sheet.getCellByPosition(0, 4)
     anchor.setPropertyValue("CharColor", 0xFFFFFF)
@@ -367,6 +367,17 @@ def test_insert_cell_html_table_does_not_take_the_anchor_look_uno(ctx, doc):
     for column, weight in ((0, FontWeight.NORMAL), (1, FontWeight.BOLD)):
         portion = _cell_portions(sheet.getCellByPosition(column, 5))[0]
         assert (portion.getPropertyValue("CharColor"), portion.getPropertyValue("CharWeight")) == (-1, weight), column
+
+    # A second paragraph goes into the cell below the anchor.
+    anchor = sheet.getCellByPosition(2, 4)
+    anchor.setPropertyValue("CharColor", 0xFFFFFF)
+    anchor.setPropertyValue("CharWeight", FontWeight.BOLD)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "C5", "html": "<p>Title</p><p>detail</p>"})
+    assert res.get("status") == "ok", res
+    for row, text, look in ((4, "Title", (0xFFFFFF, FontWeight.BOLD)), (5, "detail", (-1, FontWeight.NORMAL))):
+        portion = _cell_portions(sheet.getCellByPosition(2, row))[0]
+        assert portion.getString() == text
+        assert (portion.getPropertyValue("CharColor"), portion.getPropertyValue("CharWeight")) == look, text
 
 
 @native_test
