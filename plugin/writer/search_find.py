@@ -41,6 +41,7 @@ from plugin.writer import edit_locks, html_import_styles, match_location
 from plugin.writer.math.html_math_segment import html_fragment_contains_mixed_math, segment_html_with_mixed_math
 from plugin.writer.search_miss import AnchorMissKind, build_search_not_found_response
 from plugin.writer.search_normalize import (
+    SOFT_HYPHEN,
     MatchMode,
     escape_for_lo_regex,
     fold_with_spans,
@@ -1113,7 +1114,7 @@ def _grow_over_soft_hyphens(found: Any, deletions: TrackedDeletions, lead: int, 
         for _idx in range(count):
             probe = text.createTextCursorByRange(cursor)
             step = probe.goRight if forward else probe.goLeft
-            if not step(1, True) or probe.getString() != "\u00ad" or deletions.overlaps(probe):
+            if not step(1, True) or probe.getString() != SOFT_HYPHEN or deletions.overlaps(probe):
                 break
             (cursor.goRight if forward else cursor.goLeft)(1, False)
         return cursor
@@ -1138,9 +1139,8 @@ def find_edit_ranges(
 
     Search ignores U+00AD, so a match stops short of the soft hyphens at its edges, and a
     replacement that brings its own would double them. Each match takes in as many as
-    ``old_content`` has at that edge (*lead*, *trail*). With *all_matches*, two neighbours
-    that would then touch or overlap stay as found, because replacing one would take text
-    from the other.
+    ``old_content`` has at that edge (*lead*, *trail*). With *all_matches*, neighbours that
+    would then overlap stay as found, because replacing one would take text from the other.
     """
     hits, mode = find_replaceable_ranges(doc, pattern, regex, cs, limit=limit)
     if not (lead or trail):
@@ -1151,7 +1151,7 @@ def find_edit_ranges(
         grown = _grow_over_soft_hyphens(hit, deletions, lead, trail)
         if all_matches and ranges:
             text = ranges[-1].getText()
-            if uno_same(text, grown.getText()) and text.compareRegionStarts(grown, ranges[-1].getEnd()) >= 0:
+            if uno_same(text, grown.getText()) and text.compareRegionStarts(grown, ranges[-1].getEnd()) > 0:
                 ranges[-1], grown = hits[idx - 1], hit
         ranges.append(grown)
     return ranges, mode

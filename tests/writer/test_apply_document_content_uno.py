@@ -5692,7 +5692,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
             ("Standard", "Pair tail"),
         ],
     )
-    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
 
     all_block_restyle_late = tool.execute(
         tctx,
@@ -5706,7 +5706,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert all_block_restyle_late.get("attempted") == 1, all_block_restyle_late
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
-    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
 
     _clear_body(doc)
     seed_styled_body(
@@ -7709,7 +7709,32 @@ def test_all_matches_keeps_both_replacements_around_a_shared_soft_hyphen_uno(ctx
     )
 
     assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == [f"bar{shy}{shy}bar{shy}{shy}"], res
+    assert body_texts(doc.getText()) == [f"bar{shy}bar{shy}"], res
+
+    # Here the grown ranges would overlap, so both matches stay as found.
+    reset_body(doc, ctx, f"{shy}foo{shy}foo{shy}")
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content=f"{shy}foo{shy}", content=[f"{shy}<b>bar</b>{shy}"], all_matches=True
+    )
+
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [f"{shy}{shy}bar{shy}{shy}{shy}bar{shy}{shy}"], res
+
+
+@native_test
+@with_native_doc("writer")
+def test_all_matches_html_keeps_every_touching_replacement_uno(ctx, doc):
+    tctx = native_writer_tool_context(doc, ctx)
+
+    for body, old, new, expected in (
+        ("Pay [X][X] now", "[X]", "<b>10</b>", "Pay 1010 now"),
+        ("Say foofoofoo bar.", "foo", "<b>qux</b>", "Say quxquxqux bar."),
+    ):
+        reset_body(doc, ctx, body)
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=[new], all_matches=True)
+
+        assert res.get("status") == "ok", res
+        assert body_texts(doc.getText()) == [expected], res
 
 
 @native_test

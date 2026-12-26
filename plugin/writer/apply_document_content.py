@@ -1773,8 +1773,8 @@ class ApplyDocumentContent(ToolBase):
                 return self._invalid_regex(rex_err)
             if not regex:
                 plain_old = search_normalize.plain_old_content_for_diff(old_content)
-                soft_hyphen_lead = len(plain_old) - len(plain_old.lstrip("\u00ad"))
-                soft_hyphen_trail = len(plain_old) - len(plain_old.rstrip("\u00ad"))
+                soft_hyphen_lead = len(plain_old) - len(plain_old.lstrip(search_normalize.SOFT_HYPHEN))
+                soft_hyphen_trail = len(plain_old) - len(plain_old.rstrip(search_normalize.SOFT_HYPHEN))
                 if use_preserve:
                     old_text = plain_old
 
@@ -1866,7 +1866,9 @@ class ApplyDocumentContent(ToolBase):
                 grow_block = params.grows_block_over_edge_space
                 value_cells: list[Any] = []
                 with TableFormulaRefresh(doc) as refresh:
-                    for found in reversed(ranges):
+                    # Matches are edited first to last: an HTML import at the point where two
+                    # matches touch would push the end of an unedited left match over the new text.
+                    for found in ranges:
                         if doomed_names and table_and_name(found)[1] in doomed_names:
                             continue
                         if grow_block:
