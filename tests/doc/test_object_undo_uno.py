@@ -16,6 +16,7 @@ from typing import Any
 
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.draw.bridge import DrawBridge
@@ -180,16 +181,25 @@ def _differences(a: Any, b: Any, path: str = "") -> list[str]:
     return [] if a == b else ["%s: %r != %r" % (path, a, b)]
 
 
-def _call(ctx: Any, doc: Any, doc_type: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+def _execute(ctx: Any, doc: Any, doc_type: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
     from plugin.app import get_tools
 
     tctx = ToolContext(doc, ctx, doc_type, get_tools().services, "test", active_page_index=0)
     if doc_type == "writer":
         # A shape or picture left selected by an earlier row refuses the view cursor, so pin a place.
         tctx.selection_pin = SelectionPin(doc.getText().createTextCursor(), doc)
-    result = get_tools().execute(tool, tctx, **args)
+    return get_tools().execute(tool, tctx, **args)
+
+
+def _call(ctx: Any, doc: Any, doc_type: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    result = _execute(ctx, doc, doc_type, tool, args)
     assert result.get("status") == "ok", "%s %r: %r" % (tool, args, result)
     return result
+
+
+def _refused(ctx: Any, doc: Any, doc_type: str, tool: str, args: dict[str, Any]) -> None:
+    result = _execute(ctx, doc, doc_type, tool, args)
+    assert result.get("status") == "error", "%s %r: %r" % (tool, args, result)
 
 
 def _run_rows(ctx: Any, doc: Any, doc_type: str, rows: list[tuple[str, str, dict[str, Any]]]) -> None:
@@ -435,7 +445,7 @@ def test_picture_edit_that_changes_nothing_adds_no_step_uno(ctx, doc):
         name = _call(ctx, doc, "draw", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15})["image_name"]
     doc.getUndoManager().clear()
     _call(ctx, doc, "draw", "image_set_properties", {"name": name, "crop_left_mm": 0})
-    assert not undo_titles(doc)
+    assert undo_titles(doc) == ()
 
 
 @native_test
@@ -483,3 +493,126 @@ def test_writer_group_undo_keeps_connectors_uno(ctx, doc):
     assert not _differences(after, _snapshot(doc, "writer"))
     um.undo()
     assert not _differences(before, _snapshot(doc, "writer"))
+
+
+def _two_unnamed_boxes(ctx: Any, doc: Any) -> list[Any]:
+    """Return the two shapes, which the caller keeps so an address lookup cannot return a detached one."""
+    for text, x in (("A", 1000), ("B", 7000)):
+        _call(ctx, doc, "draw", "shape_upsert", {"action": "create", "shape_type": "rectangle", "x": x, "y": 2000, "width": 3000, "height": 2000, "text": text})
+    page = doc.getDrawPages().getByIndex(0)
+    shapes = [page.getByIndex(page.getCount() - 2), page.getByIndex(page.getCount() - 1)]
+    for shape in shapes:
+        shape.Name = ""
+    doc.getUndoManager().clear()
+    return shapes
+
+
+_BATCH_CREATE_AT_BACK = {"action": "create", "shape_type": "ellipse", "x": 12000, "y": 12000, "width": 2000, "height": 2000, "z": "back"}
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_shape_batch_undo_runs_in_reverse_order_uno(ctx, doc):
+    shapes = _two_unnamed_boxes(ctx, doc)
+    um = doc.getUndoManager()
+    before = _snapshot(doc, "draw")
+    _call(ctx, doc, "draw", "shape_upsert_many", {"shapes": [_BATCH_CREATE_AT_BACK, {"action": "edit", "index": 1, "text": "A2"}]})
+    after = _snapshot(doc, "draw")
+    um.undo()
+    assert not _differences(before, _snapshot(doc, "draw"))
+    um.redo()
+    assert not _differences(after, _snapshot(doc, "draw"))
+    assert len(shapes) == 2
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_failed_shape_batch_with_an_edit_undoes_to_the_start_uno(ctx, doc):
+    shapes = _two_unnamed_boxes(ctx, doc)
+    before = _snapshot(doc, "draw")
+    _refused(ctx, doc, "draw", "shape_upsert_many", {"shapes": [
+        _BATCH_CREATE_AT_BACK,
+        {"action": "edit", "index": 1, "text": "A2"},
+        {"action": "edit", "name": "Missing", "text": "x"},
+    ]})
+    assert [s.getString() for s in shapes] == ["A2", "B"]
+    doc.getUndoManager().undo()
+    assert not _differences(before, _snapshot(doc, "draw"))
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_failed_shape_batch_without_an_edit_adds_no_step_uno(ctx, doc):
+    _refused(ctx, doc, "draw", "shape_upsert_many", {"shapes": [_BATCH_CREATE_AT_BACK, {"action": "edit", "name": "Missing", "text": "x"}]})
+    assert undo_titles(doc) == ()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_chart_undo_keeps_multi_level_categories_uno(ctx, doc):
+    _call(ctx, doc, "writer", "chart_upsert", {"chart_type": "column", "name": "Ch1", "headers": ["k", "a"], "rows": [["x", 1], ["y", 2]]})
+    data = doc.getEmbeddedObjects().getByName("Ch1").getEmbeddedObject().getData()
+    data.setComplexRowDescriptions((("2025", "Q1"), ("2025", "Q2")))
+    original = data.getComplexRowDescriptions()
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "chart_upsert", {"name": "Ch1", "headers": ["k", "b"], "rows": [["p", 3], ["q", 4]]})
+    um.undo()
+    assert doc.getEmbeddedObjects().getByName("Ch1").getEmbeddedObject().getData().getComplexRowDescriptions() == original
+
+
+def _writer_boxes(ctx: Any, doc: Any, places: tuple[tuple[str, int, int], ...]) -> None:
+    for name, x, y in places:
+        _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": name, "shape_type": "rectangle", "x": x, "y": y, "width": 2000, "height": 1500})
+
+
+def _writer_shape(doc: Any, name: str) -> Any:
+    page = doc.getDrawPage()
+    return next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if getattr(s, "Name", "") == name)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_refused_group_of_hidden_shapes_adds_no_step_uno(ctx, doc):
+    _writer_boxes(ctx, doc, (("R1", 1000, 2000), ("R2", 7000, 2000)))
+    for name in ("R1", "R2"):
+        _writer_shape(doc, name).setPropertyValue("Visible", False)
+    doc.getUndoManager().clear()
+    _refused(ctx, doc, "writer", "shape_group", {"indices": ["R1", "R2"]})
+    assert undo_titles(doc) == ()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_refused_group_of_inline_shapes_adds_no_step_uno(ctx, doc):
+    _writer_boxes(ctx, doc, (("R1", 1000, 2000), ("R2", 7000, 2000)))
+    for name in ("R1", "R2"):
+        _writer_shape(doc, name).setPropertyValue("AnchorType", AS_CHARACTER)
+    doc.getUndoManager().clear()
+    _refused(ctx, doc, "writer", "shape_group", {"indices": ["R1", "R2"]})
+    assert undo_titles(doc) == ()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_undo_restores_connector_spacing_uno(ctx, doc):
+    _writer_boxes(ctx, doc, (("R1", 1000, 2000), ("R2", 9000, 3700)))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    page = doc.getDrawPage()
+    conn = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.getShapeType() == "com.sun.star.drawing.ConnectorShape")
+    props = ("EdgeNode1HorzDist", "EdgeNode2HorzDist", "EdgeNode1VertDist", "EdgeNode2VertDist")
+    um = doc.getUndoManager()
+    for tool, args in (
+        ("shape_align", {"indices": ["R1", "R2"], "alignment": "left"}),
+        ("shape_upsert", {"action": "edit", "name": "R2", "x": 3400}),
+        ("shape_group", {"indices": ["R1", "R2"]}),
+    ):
+        for prop in props:
+            conn.setPropertyValue(prop, 283)
+        um.clear()
+        _call(ctx, doc, "writer", tool, args)
+        after = [conn.getPropertyValue(prop) for prop in props]
+        um.undo()
+        assert [conn.getPropertyValue(prop) for prop in props] == [283] * 4, tool
+        um.redo()
+        assert [conn.getPropertyValue(prop) for prop in props] == after, tool

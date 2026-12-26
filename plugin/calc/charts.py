@@ -1516,7 +1516,7 @@ def _read_chart_state(ref: ChartRef, chart_doc: Any, *, save_data: bool) -> dict
         state["headers"] = (ref.host.getHasColumnHeaders(), ref.host.getHasRowHeaders())
     if save_data:
         data = chart_doc.getData()
-        state["data"] = (data.getData(), data.getRowDescriptions(), data.getColumnDescriptions())
+        state["data"] = (data.getData(), data.getAnyRowDescriptions(), data.getAnyColumnDescriptions())
     return state
 
 
@@ -1537,8 +1537,8 @@ def _write_chart_state(doc: Any, name: str, sheet: str | None, page: int | None,
         values, rows, columns = state["data"]
         data = chart_doc.getData()
         data.setData(values)
-        data.setRowDescriptions(rows)
-        data.setColumnDescriptions(columns)
+        data.setAnyRowDescriptions(rows)
+        data.setAnyColumnDescriptions(columns)
     # A clone each time, so a later edit does not change the saved copy.
     chart_doc.setFirstDiagram(state["diagram"].createClone())
     if chart_doc.hasInternalDataProvider():
