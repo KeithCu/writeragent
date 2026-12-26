@@ -383,7 +383,7 @@ _INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
     "direction": ("WritingMode",),
 }
 # Sides that each value of a margin or padding shorthand sets, by position
-# (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233).
+# (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233; ParseCSS1_padding, :2464-2487).
 _SHORTHAND_SIDES = (("top", "right", "bottom", "left"), ("right", "left"), ("bottom",), ("left",))
 
 

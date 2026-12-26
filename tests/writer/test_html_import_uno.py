@@ -7478,6 +7478,7 @@ def test_first_block_inline_break_combines_with_existing_break_uno(ctx: Any, doc
     for old_break, css, expected_break in (
         (PAGE_BEFORE, "break-after:page", PAGE_BOTH),
         (PAGE_AFTER, "page-break-before:always", PAGE_BOTH),
+        (PAGE_BOTH, "page-break-after:always", PAGE_BOTH),
         (PAGE_BEFORE, "page-break-before:auto", PAGE_BEFORE),
     ):
         label = (old_break.value, css)

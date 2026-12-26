@@ -141,6 +141,7 @@ def strip_export_heading_numbers(html: str) -> str:
 
 
 _OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
+# Matches one whole HTML attribute (quoted or unquoted); shared with html_import._strip_link_anchor_attrs.
 TAG_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 _MODERN_PAGE_BREAK_RE = re.compile(r"""(["'=;]\s*)break-(before|after)\s*:\s*page(?![-\w])""", re.IGNORECASE)
 
@@ -161,6 +162,7 @@ def normalize_css_page_breaks(html: str) -> str:
         if m.group(1).lower() != "style" or not m.group(2):
             return m.group(0)
         return _MODERN_PAGE_BREAK_RE.sub(
+            # No space after ':' because a space would end an unquoted style= attribute value.
             lambda b: f"{b[1]}page-break-{b[2].lower()}:always",
             m.group(0),
         )
