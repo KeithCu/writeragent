@@ -525,3 +525,23 @@ def test_remove_fails_closed_without_disposing_text_watermarks() -> None:
     assert res["status"] == "error"
     assert stale.disposed is False
     assert stale in shapes
+
+
+def test_remove_warns_that_undo_will_not_restore_watermark() -> None:
+    tool_ctx, _, _, _, _ = _make_env(
+        {
+            "Text": "DRAFT",
+            "Font": "Liberation Sans",
+            "Angle": 45,
+            "Transparency": 50,
+            "Color": 0xC0C0C0,
+        }
+    )
+    set_res = PageSetWatermark().execute(tool_ctx, text="CONFIDENTIAL")
+    assert set_res["status"] == "ok"
+    assert "warning" not in set_res
+
+    rem_res = PageSetWatermark().execute(tool_ctx, text="")
+    assert rem_res["status"] == "ok"
+    assert "warning" in rem_res
+    assert "undo" in rem_res["warning"].lower()

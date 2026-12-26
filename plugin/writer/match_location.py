@@ -23,7 +23,7 @@ from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, TrackedDeletions, get_string_without_tracked_deletions
 from plugin.framework.errors import reraise_if_disposed, uno_read
-from plugin.framework.uno_context import uno_same
+from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.writer import edit_locks
 
 log = logging.getLogger("writeragent.writer")
@@ -93,6 +93,72 @@ def _find_page_style_label(doc: Any, text_obj: Any) -> str | None:
             name = _safe_name(st)
             return "%s (page style '%s')" % (region, name) if name else region
     return None
+
+
+class WriterHeaderFooterLookup:
+    """Resolve whether a Writer shape is anchored in a header or footer, caching page-style regions."""
+
+    _doc: Any
+    _regions: list[tuple[str, Any]] | None
+    _table_regions: list[tuple[str, Any, Any]] | None
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+        self._regions = None
+        self._table_regions = None
+
+    def _load_regions(self) -> list[tuple[str, Any]]:
+        if self._regions is None:
+            self._regions = [
+                ("header" if "header" in region else "footer", xtext)
+                for _st, region, xtext in iter_header_footer_texts(self._doc)
+            ]
+        return self._regions
+
+    def region(self, shape: Any, *, _depth: int = 0) -> tuple[str, Any] | None:
+        """Return ``('header' | 'footer' | 'header or footer', xtext)`` for *shape*, or ``None``."""
+        if _depth > 4:
+            return None
+        anchor = uno_read(lambda: shape.getAnchor(), None)
+        if anchor is None:
+            return None
+        anchor_text = uno_read(lambda: anchor.getText(), None)
+        if anchor_text is None:
+            return None
+        impl = uno_read(lambda: anchor_text.getImplementationName(), "")
+        if impl == "SwXHeadFootText":
+            for kind, xtext in self._load_regions():
+                if uno_same(xtext, anchor_text):
+                    return kind, xtext
+            return "header or footer", anchor_text
+        if impl == "SwXCell":
+            table = uno_read(lambda: anchor.getPropertyValue("TextTable"), None)
+            if table is not None:
+                return self._table_region(table)
+        elif impl == "SwXTextFrame":
+            return self.region(anchor_text, _depth=_depth + 1)
+        return None
+
+    def location(self, shape: Any) -> str | None:
+        """Return ``'header'``, ``'footer'``, ``'header or footer'``, or ``None``."""
+        found = self.region(shape)
+        return found[0] if found is not None else None
+
+    def _table_region(self, table: Any) -> tuple[str, Any] | None:
+        if self._table_regions is None:
+            self._table_regions = []
+            for kind, xtext in self._load_regions():
+                enum = uno_read(lambda xt=xtext: xt.createEnumeration(), None)
+                if enum is None:
+                    continue
+                while enum_has_more(enum):
+                    el = enum.nextElement()
+                    if uno_read(lambda e=el: e.supportsService("com.sun.star.text.TextTable"), False):
+                        self._table_regions.append((kind, xtext, el))
+        for kind, xtext, candidate in self._table_regions:
+            if uno_same(candidate, table):
+                return kind, xtext
+        return None
 
 
 def _header_footer_label(

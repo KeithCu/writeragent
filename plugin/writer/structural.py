@@ -40,12 +40,14 @@ from plugin.doc.text_helpers import (
     with_view_cursor_left_body_locked as _with_left_body_locked,
 )
 from plugin.doc.visual_helpers import safe_get_property
-from plugin.draw.tree import ROTATED_GEOMETRY_NOTE, custom_shape_geometry, shape_geometry
+from plugin.draw.tree import ROTATED_GEOMETRY_NOTE, custom_shape_geometry, iter_children, shape_geometry
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, append_warnings, best_effort, reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import uno_same
+from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.recorded_edit import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.record_changes import overlapping_redline_authors
 from plugin.writer.target_resolver import update_selection_pin
@@ -75,6 +77,52 @@ def _at_page_anchor_page(obj: Any) -> Any | None:
     except Exception as exc:
         reraise_if_disposed(exc)
         log.warning("Failed to read AnchorPageNo for object %s: %s", getattr(obj, "Name", type(obj).__name__), exc)
+        return None
+
+
+_PAGE_HF_SPEC: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("HeaderIsOn", "HeaderIsShared", "HeaderText", "HeaderTextFirst", "HeaderTextLeft", "HeaderTextRight"),
+    ("FooterIsOn", "FooterIsShared", "FooterText", "FooterTextFirst", "FooterTextLeft", "FooterTextRight"),
+)
+
+
+def _page_style_name_at(vc: Any, lo_page: int) -> str | None:
+    if lo_page <= 0 or lo_page >= 0x7FFF:
+        return None
+    if not vc.jumpToPage(lo_page):
+        return None
+    if int(vc.getPage()) != lo_page:
+        return None
+    name = vc.getPropertyValue("PageStyleName")
+    return name if isinstance(name, str) and name else None
+
+
+def _page_header_footer_texts(doc: Any, vc: Any, lo_page: int) -> list[Any] | None:
+    """Enabled header/footer ``XText`` objects shown on 1-based *lo_page*, or ``None`` if unavailable."""
+    try:
+        style_name = _page_style_name_at(vc, lo_page)
+        if style_name is None:
+            return None
+        style = doc.getStyleFamilies().getByName("PageStyles").getByName(style_name)
+        first_is_shared = bool(style.getPropertyValue("FirstIsShared"))
+        is_first = lo_page == 1 or (not first_is_shared and _page_style_name_at(vc, lo_page - 1) != style_name)
+        texts: list[Any] = []
+        for on_prop, shared_prop, base_prop, first_prop, left_prop, right_prop in _PAGE_HF_SPEC:
+            if not style.getPropertyValue(on_prop):
+                continue
+            if is_first and not first_is_shared:
+                prop = first_prop
+            elif not style.getPropertyValue(shared_prop):
+                prop = right_prop if lo_page % 2 == 1 else left_prop
+            else:
+                prop = base_prop
+            xtext = style.getPropertyValue(prop)
+            if xtext is not None:
+                texts.append(xtext)
+        return texts
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("Failed to read page %s header/footer texts: %s", lo_page, exc)
         return None
 
 
@@ -247,28 +295,51 @@ class GetPageObjects(ToolBase):
         # AT_PAGE shapes use AnchorPageNo — never _page_at_range (no view hop).
         shapes = []
         draw_page = doc.getDrawPage()
-        for i in range(draw_page.getCount()):
-            shape = draw_page.getByIndex(i)
+        hf_lookup = WriterHeaderFooterLookup(doc)
+        page_hf_texts: list[Any] | None = None
+        page_hf_loaded = False
+        for i, shape in iter_children(draw_page):
             name = shape.Name
             shape_name = name or ("shape_%d" % i)
             include_shape = False
+            hf_location: str | None = None
             try:
                 page_no = _at_page_anchor_page(shape)
                 if page_no is not None:
                     include_shape = page_no == lo_page
                 else:
-                    anchor_type = shape.getPropertyValue("AnchorType")
-                    if anchor_type in (AT_PARAGRAPH, AT_CHARACTER, AS_CHARACTER):
-                        anchor = shape.getAnchor()
-                        if anchor and self._page_at_range(doc, vc, anchor, retry_if_zero=False) == lo_page:
-                            include_shape = True
+                    hf_region = hf_lookup.region(shape)
+                    if hf_region is not None:
+                        hf_location, region_xtext = hf_region
+                        if not page_hf_loaded:
+                            page_hf_texts = _page_header_footer_texts(doc, vc, lo_page)
+                            page_hf_loaded = True
+                        if page_hf_texts is not None:
+                            include_shape = any(uno_same(region_xtext, xt) for xt in page_hf_texts)
+                        else:
+                            anchor = shape.getAnchor()
+                            if anchor and self._page_at_range(doc, vc, anchor, retry_if_zero=False) == lo_page:
+                                include_shape = True
+                    else:
+                        anchor_type = shape.getPropertyValue("AnchorType")
+                        if anchor_type in (AT_PARAGRAPH, AT_CHARACTER, AS_CHARACTER):
+                            anchor = shape.getAnchor()
+                            if anchor and self._page_at_range(doc, vc, anchor, retry_if_zero=False) == lo_page:
+                                include_shape = True
             except Exception as exc:
                 reraise_if_disposed(exc)
                 log.warning("Failed to scan draw shape '%s': %s", shape_name, exc)
 
             if include_shape:
                 shape_type = shape.getShapeType().replace("com.sun.star.drawing.", "")
-                shape_info = {"type": shape_type, "name": name, "text": get_string_without_tracked_deletions(shape).strip() if hasattr(shape, "getString") else ""}
+                shape_info: dict[str, Any] = {
+                    "index": i,
+                    "type": shape_type,
+                    "name": name,
+                    "text": get_string_without_tracked_deletions(shape).strip() if hasattr(shape, "getString") else "",
+                }
+                if hf_location is not None:
+                    shape_info["location"] = hf_location
                 preset = custom_shape_geometry(shape).get("Type")
                 if preset:
                     shape_info["custom_shape_type"] = preset

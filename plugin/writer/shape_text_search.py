@@ -24,7 +24,7 @@ from itertools import islice
 from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, iter_annotations
-from plugin.draw.tree import is_group, iter_shape_addresses, shape_is_as_character
+from plugin.draw.tree import is_group, iter_children, iter_shape_addresses, shape_is_as_character
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
 from plugin.framework.worker_pool import run_in_background
@@ -62,20 +62,15 @@ def shape_sweep_skip_reason(pattern: str, use_regex: bool) -> str | None:
 
 
 def iter_draw_shapes(container: Any) -> Iterator[Any]:
-    n = uno_read(lambda: int(container.getCount()), FAILED)
-    if n is FAILED:
-        return
-    for i in range(n):
-        try:
-            shape = container.getByIndex(i)
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("iter_draw_shapes: getByIndex(%s) failed", i, exc_info=True)
-            continue
-        if is_group(shape):
-            yield from iter_draw_shapes(shape)
-        else:
-            yield shape
+    try:
+        for _i, shape in iter_children(container):
+            if is_group(shape):
+                yield from iter_draw_shapes(shape)
+            else:
+                yield shape
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        raise
 
 
 def shape_is_text_box(shape: Any) -> bool:
@@ -114,9 +109,9 @@ def text_box_shapes(doc: Any) -> list[tuple[int | str, Any, str]]:
     """
     page = doc.getDrawPage()
     boxes: list[tuple[int | str, Any, str]] = []
-    for i in range(page.getCount()):
-        for address, shape, frame in shape_text_boxes(i, page.getByIndex(i)):
-            boxes.append((address, shape, frame.getName()))
+    for i, shape in iter_children(page):
+        for address, box_shape, frame in shape_text_boxes(i, shape):
+            boxes.append((address, box_shape, frame.getName()))
     return boxes
 
 

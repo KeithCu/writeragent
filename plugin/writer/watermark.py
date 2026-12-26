@@ -34,6 +34,7 @@ from plugin.doc.compound_undo import UndoLock
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
 from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
@@ -381,5 +382,9 @@ class PageSetWatermark(ToolWriterPageBase):
             "picture_watermarks_removed": removed_pictures,
             "picture_watermark": bool(_watermark_shapes(ctx.doc, PICTURE_WATERMARK_PREFIX)),
         }
+        if text == "":
+            result["warning"] = _(
+                "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
+            )
         flag_style_unreviewed(result, ctx.doc)
         return result
