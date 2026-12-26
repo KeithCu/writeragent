@@ -41,7 +41,7 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -865,7 +865,7 @@ def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
     """
     shapes, has_struck = region_shapes(doc, tb_frame.getText())
     # A picture is a Writer graphic object or, in some Word files, a drawing shape in the box's text.
-    pictures = [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape) or supports_service(shape, "com.sun.star.drawing.GraphicObjectShape")]
+    pictures = [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape) or supports_service(shape, DRAW_GRAPHIC_SERVICE)]
     return pictures, has_struck
 
 
@@ -2139,10 +2139,14 @@ class GroupShapes(_AnyDocumentShapeTool):
             # A place is None for the body. Two page styles each have their own header text.
             texts = [place[1] if place else None for place in places]
             if not all(uno_same(texts[0], other) for other in texts[1:]):
-                where = ", ".join(
-                    f"{shape_name(shape)} is in the {place[0] if place else 'body'}"
-                    for shape, place in zip(resolved_shapes, places)
-                )
+                names = [f"{shape_name(shape)} ({addr})" for shape, addr in zip(resolved_shapes, addresses)]
+                kinds = [place[0] if place else "body" for place in places]
+                if len(set(kinds)) == 1:
+                    # Such as a first-page header and the header of the other pages.
+                    plural = {"header": "headers", "footer": "footers"}.get(kinds[0], "headers or footers")
+                    where = f"{', '.join(names)} are in different {plural}"
+                else:
+                    where = ", ".join(f"{name} is in the {kind}" for name, kind in zip(names, kinds))
                 return self._tool_error(
                     f"Cannot group these shapes: {where}. They must all be in the body, or all in the same header or footer.",
                     code="INVALID_PARAM",

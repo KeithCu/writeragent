@@ -4859,12 +4859,31 @@ def _shapes_in_places(doc, places):
     style.setPropertyValue("FooterIsOn", True)
     texts = {"body": doc.getText(), "header": style.getPropertyValue("HeaderText"), "footer": style.getPropertyValue("FooterText")}
     for i, (name, place) in enumerate(places):
-        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
-        rect.setSize(Size(2000, 1000))
-        rect.setPosition(Point(3000 * i, 0))
-        rect.Name = name
-        rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
-        texts[place].insertTextContent(texts[place].getStart(), rect, False)
+        _anchored_rectangle(doc, texts[place], name, 3000 * i)
+
+
+def _anchored_rectangle(doc, text, name, x):
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.setSize(Size(2000, 1000))
+    rect.setPosition(Point(x, 0))
+    rect.Name = name
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getStart(), rect, False)
+
+
+def _cell_in_new_table(doc, text):
+    """Add a one-cell table at the end of *text* and return the cell."""
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+    return table.getCellByName("A1")
+
+
+def _header_with_nested_cell(doc):
+    """A header shape "One", a body shape "Body", and a cell of a table nested in a header table."""
+    _shapes_in_places(doc, [("One", "header"), ("Body", "body")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    return _cell_in_new_table(doc, _cell_in_new_table(doc, header))
 
 
 def _group_one_and_two(ctx, doc):
@@ -4881,7 +4900,7 @@ def _assert_group_refused(ctx, doc, first, second):
     res = _group_one_and_two(ctx, doc)
 
     assert res["status"] == "error", res
-    assert f"One is in the {first}, Two is in the {second}" in res["message"], res
+    assert re.search(rf"One \(\d+\) is in the {first}, Two \(\d+\) is in the {second}", res["message"]), res
     assert undo_titles(doc) == undo_before
     page = doc.getDrawPage()
     shapes = [page.getByIndex(i) for i in range(page.getCount())]
@@ -4913,6 +4932,73 @@ def test_writer_shape_group_in_one_header_uno(ctx, doc):
     res = _group_one_and_two(ctx, doc)
     assert res["status"] == "ok", res
     assert WriterHeaderFooterLookup(doc).location(doc.getDrawPage().getByIndex(0)) == "header"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = _group_one_and_two(ctx, doc)
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_body_and_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = GroupShapes().execute(ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test"), indices=["Body", "Two"])
+    assert res["status"] == "error", res
+    assert re.search(r"Body \(\d+\) is in the body, Two \(\d+\) is in the header", res["message"]), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_frame_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(6000, 3000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), frame, False)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, frame.getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_text_box_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    box = doc.createInstance("com.sun.star.drawing.CustomShape")
+    box.setSize(Size(6000, 3000))
+    box.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), box, False)
+    box.setPropertyValue("TextBox", True)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, box.getPropertyValue("TextBoxContent").getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_two_headers_uno(ctx, doc):
+    """A first-page header and the other pages' header are two places of the same kind."""
+    _shapes_in_places(doc, [("One", "header")])
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FirstIsShared", False)
+    _anchored_rectangle(doc, style.getPropertyValue("HeaderTextFirst"), "Two", 3000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "error", res
+    assert re.search(r"One \(\d+\), Two \(\d+\) are in different headers", res["message"]), res
 
 
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
