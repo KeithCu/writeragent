@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import TableFormulaRefresh, band_cell_names, column_grid, get_table, nesting_for, not_nested, row_spanning_cells, text_tables, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -775,6 +775,10 @@ class TableSetCell(ToolWriterTableBase):
             format_guard = FormatChangeGuard(ctx.doc)
 
             def _apply() -> tuple[write_report.FormattingOutcome, bool]:
+                with TableFormulaRefresh(ctx.doc):
+                    return _apply_cell()
+
+            def _apply_cell() -> tuple[write_report.FormattingOutcome, bool]:
                 recording = is_recording_changes(ctx.doc)
                 if nested:
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
@@ -1309,22 +1313,23 @@ class TableInsert(ToolWriterTableBase):
 
             def _apply() -> None:
                 nonlocal written_cells, created_name
-                table = doc.createInstance("com.sun.star.text.TextTable")
-                table.initialize(rows, columns)
-                if host is not None:
-                    # After existing cell text so setString-refuse still applies to the host.
-                    with TablesKeptApart(doc):
-                        host.insertTextContent(host.getEnd(), table, False)
-                else:
-                    text = doc.getText()
-                    target = cursor if cursor is not None else text.getEnd()
-                    with TablesKeptApart(doc):
-                        text.insertTextContent(target, table, False)
+                with TableFormulaRefresh(doc, active=host is not None):
+                    table = doc.createInstance("com.sun.star.text.TextTable")
+                    table.initialize(rows, columns)
+                    if host is not None:
+                        # After existing cell text so setString-refuse still applies to the host.
+                        with TablesKeptApart(doc):
+                            host.insertTextContent(host.getEnd(), table, False)
+                    else:
+                        text = doc.getText()
+                        target = cursor if cursor is not None else text.getEnd()
+                        with TablesKeptApart(doc):
+                            text.insertTextContent(target, table, False)
 
-                if data:
-                    written_cells = fill_table_cells(table, data)
+                    if data:
+                        written_cells = fill_table_cells(table, data)
 
-                created_name = uno_read(lambda: str(table.getName()), "")
+                    created_name = uno_read(lambda: str(table.getName()), "")
 
             uno_ctx = resolve_uno_context(ctx)
             _unused, recording = record_write(doc, uno_ctx, _apply)

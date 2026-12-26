@@ -837,28 +837,38 @@ class StyleCreate(ToolWriterStyleBase):
                 top_level={"failed_properties": failed},
             )
 
-        style_family.insertByName(style_name, new_style)
-
-        if conditional_rules:
+        # SwXStyleFamily::insertByName (sw/source/core/unocore/unostyle.cxx) records both
+        # style creation and replaying its property updates as separate undo actions; group
+        # them (and any conditional rules) into one Ctrl+Z step that removes the new style.
+        cond_failed: Exception | None = None
+        try:
+            with UndoStepOrRollback(doc, _("WriterAgent: Create style")):
+                style_family.insertByName(style_name, new_style)
+                if conditional_rules:
+                    try:
+                        conditions = []
+                        for rule in cast("list[dict[str, str]]", conditional_rules):
+                            nv = cast("Any", uno.createUnoStruct("com.sun.star.beans.NamedValue"))
+                            nv.Name = rule["context"]
+                            nv.Value = rule["target_style"]
+                            conditions.append(nv)
+                        _set_style_property(new_style, "ParaStyleConditions", tuple(conditions))
+                    except Exception as cond_err:
+                        if is_disposal(cond_err):
+                            raise
+                        cond_failed = cond_err
+                        raise
+        except Exception as exc:
+            if exc is not cond_failed:
+                raise
+            log.warning("Failed to set ParaStyleConditions on new style", exc_info=True)
+            # A style with rules that did not apply is not what was asked for: remove it if still present (e.g. undo locked).
             try:
-                conditions = []
-                for rule in cast("list[dict[str, str]]", conditional_rules):
-                    nv = cast("Any", uno.createUnoStruct("com.sun.star.beans.NamedValue"))
-                    nv.Name = rule["context"]
-                    nv.Value = rule["target_style"]
-                    conditions.append(nv)
-                _set_style_property(new_style, "ParaStyleConditions", tuple(conditions))
-            except Exception as cond_err:
-                if is_disposal(cond_err):
-                    raise
-                log.warning("Failed to set ParaStyleConditions on new style", exc_info=True)
-                # A style with rules that did not apply is not what was asked for: remove it and report the failure.
-                try:
-                    if style_family.hasByName(style_name):
-                        style_family.removeByName(style_name)
-                except Exception as rb_err:
-                    log.warning("Failed to rollback created style '%s' after condition failure: %s", style_name, rb_err)
-                return self._tool_error(f"Failed to apply conditional rules to style: {cond_err}", code="TOOL_EXECUTION_ERROR")
+                if style_family.hasByName(style_name):
+                    style_family.removeByName(style_name)
+            except Exception as rb_err:
+                log.warning("Failed to rollback created style '%s' after condition failure: %s", style_name, rb_err)
+            return self._tool_error(f"Failed to apply conditional rules to style: {cond_failed}", code="TOOL_EXECUTION_ERROR")
 
         keep_style_alive(new_style)
 

@@ -8,10 +8,15 @@ Tables by name, cell names from ``getCellNames()``, direct-parent nesting, and t
 of a row or column band. The table tools (``specialized/tables.py``) and the protection
 guard (``table_protection.py``) share these.
 """
+from __future__ import annotations
+
+from functools import partial
 from typing import Any
 
-from plugin.doc.text_helpers import FAILED
+from plugin.doc.compound_undo import add_undo_action, is_undo_locked
+from plugin.doc.text_helpers import FAILED, iter_elements
 from plugin.framework.errors import uno_read
+from plugin.framework.i18n import _
 from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
 
@@ -256,3 +261,111 @@ def wide_box(grid: list[list[_Box]], idx: int) -> tuple[int, int, int, int] | No
     right_max = max(grid[r][c][2] for r, c in band)
     doomed = _column_span(grid, left_min, right_max)
     return row, col, span, doomed
+
+
+def is_table_cell(text_obj: Any) -> bool:
+    """True when *text_obj* is a Writer table cell (``SwXCell``, ``sw/source/core/unocore/unotbl.cxx``)."""
+    return text_obj is not None and uno_read(lambda: text_obj.getImplementationName(), "") == "SwXCell"
+
+
+def document_has_table_formula(doc: Any) -> bool:
+    """True when any Writer table cell or text field holds a table formula.
+
+    Writer stores table formulas either on a cell (``SwTableBoxFormula``, reported as
+    ``FORMULA`` by ``SwXCell::getType`` in ``sw/source/core/unocore/unotbl.cxx``) or as a
+    ``TableFormula`` text field (``SwTableField``, used e.g. for Word ``=SUM(...)`` imports
+    in ``sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx``).
+    """
+    tables = text_tables(doc)
+    for name in tables.getElementNames():
+        table = uno_read(lambda: tables.getByName(name), FAILED)
+        if table is FAILED:
+            continue
+        for cell_name in uno_read(lambda: table.getCellNames(), ()):
+            cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
+            if cell is not FAILED and uno_read(lambda: cell.getType().value, None) == "FORMULA":
+                return True
+    for field in iter_elements(doc.getTextFields().createEnumeration()):
+        if uno_read(lambda: field.supportsService("com.sun.star.text.TextField.TableFormula"), False):
+            return True
+    return False
+
+
+def refresh_table_formulas(doc: Any) -> bool:
+    """Recalculate Writer table formulas when the document has any.
+
+    Writer has no side-effect-free table-only UNO recalculation call
+    (``SwEditShell::UpdateTable`` moves/needs a view cursor in one table and records undo),
+    so ``getTextFields().refresh()`` (``SwXTextFieldTypes::refresh`` ->
+    ``DocumentFieldsManager::UpdateFields`` -> ``UpdateTableFields(nullptr)``) is called
+    only when ``document_has_table_formula`` is True, leaving unfixed date/time fields
+    untouched in documents without table formulas. Returns True if refreshed.
+    """
+    if not document_has_table_formula(doc):
+        return False
+    doc.getTextFields().refresh()
+    return True
+
+
+def _noop() -> None:
+    return None
+
+
+class TableFormulaRefresh:
+    """Recalculate Writer table formulas after a cell edit, and on Undo/Redo of that edit.
+
+    Enter inside the edit's undo group (pass ``active=False`` when the edit does not touch
+    a table cell). Undo of a cell text edit does not synchronously recalculate table formulas
+    because ``SwTableBoxFormat::ChgTextToNum`` (``sw/source/core/table/swtable.cxx``) writes
+    the formula result directly to the cell text node without recording undo.
+
+    When ``document_has_table_formula(doc)`` is True, ``__enter__`` adds an undo-only action
+    before the edit (Undo runs actions in reverse order, so the refresh runs after the cell
+    edit is reverted), and a clean ``__exit__`` refreshes immediately and adds a redo-only
+    action so Redo refreshes after re-applying the edit. When the document has no table
+    formulas, nothing is called or added. Class (not ``@contextmanager``) so PyUNO
+    exceptions propagate unchanged.
+    """
+
+    _doc: Any
+    _active: bool
+    _has_formula: bool
+    _um: Any
+
+    def __init__(self, doc: Any, *, active: bool = True) -> None:
+        self._doc = doc
+        self._active = active
+        self._has_formula = False
+        self._um = None
+
+    def __enter__(self) -> TableFormulaRefresh:
+        if not self._active or not document_has_table_formula(self._doc):
+            return self
+        self._has_formula = True
+        um = uno_read(lambda: self._doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            self._um = um
+            add_undo_action(
+                um,
+                _("WriterAgent: Update table formulas"),
+                partial(refresh_table_formulas, self._doc),
+                _noop,
+            )
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        if exc_type is not None or not self._has_formula:
+            return
+        refresh_table_formulas(self._doc)
+        if self._um is not None:
+            add_undo_action(
+                self._um,
+                _("WriterAgent: Update table formulas"),
+                _noop,
+                partial(refresh_table_formulas, self._doc),
+            )

@@ -9,7 +9,10 @@ import os
 import tempfile
 
 import uno  # noqa: F401
+import unohelper
+from com.sun.star.util import XRefreshListener
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -27,6 +30,7 @@ from plugin.writer.specialized.tables import (
     TableSplitCell,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.table_nesting import host_paragraphs
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -39,6 +43,7 @@ from tests.writer.doc_builders import (
     recording_as,
     reject_all_changes,
     reloaded_as,
+    reloaded_as_docx,
     strike_substring,
 )
 from com.sun.star.awt.FontSlant import ITALIC
@@ -4145,3 +4150,157 @@ def test_table_set_cell_nested_host_blank_line_keeps_formatting_and_idempotence_
         if p.getPropertyValue("TextPortionType") == "Text" and p.getString()
     ] == [("Net ", 100.0), ("30", 150.0), (" days", 100.0)]
     assert TableGetCells().execute(tool_ctx, name="BlankHost")["cells"]["A1"] == "Terms\n\nNet 30 days"
+
+
+class _RefreshSpy(unohelper.Base, XRefreshListener):
+    """Counts XRefreshable.refresh() notifications on TextFields."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def refreshed(self, _event) -> None:
+        self.count += 1
+
+    def disposing(self, _event) -> None:
+        pass
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
+    """Editing a cell updates dependent table formulas in the doc, get_content and .docx, and one Undo restores both."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc,
+        "Totals",
+        5,
+        2,
+        {
+            "A1": "Item", "B1": "Amount",
+            "A2": "Alpha", "B2": "10",
+            "A3": "Beta", "B3": "20",
+            "A4": "Gamma", "B4": "30",
+            "A5": "Total",
+        },
+    )
+    tbl.getCellByName("B5").setFormula("sum <B2:B4>")
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    # 1. table_set_cell updates B5 in the open doc, get_content, and saved .docx; one Undo restores both.
+    res_set = TableSetCell().execute(tool_ctx, name="Totals", cell="B2", text="77")
+    assert res_set["status"] == "ok", res_set
+    assert tbl.getCellByName("B5").getString() == "127"
+    content_after_set = GetDocumentContent().execute(tool_ctx, scope="full")["content"]
+    assert "127" in content_after_set
+    assert "60" not in content_after_set
+    with reloaded_as_docx(ctx, doc) as docx_doc:
+        docx_tbl = docx_doc.getTextTables().getByIndex(0)
+        assert docx_tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    assert (undo_titles(doc) or ()) == ()
+
+    # 2. apply_content(target='search') updates B5 in the open doc, get_content, and saved .docx; one Undo restores both.
+    res_search = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="10", content="77"
+    )
+    assert res_search["status"] == "ok", res_search
+    assert tbl.getCellByName("B5").getString() == "127"
+    content_after_search = GetDocumentContent().execute(tool_ctx, scope="full")["content"]
+    assert "127" in content_after_search
+    assert "60" not in content_after_search
+    with reloaded_as_docx(ctx, doc) as docx_doc:
+        docx_tbl = docx_doc.getTextTables().getByIndex(0)
+        assert docx_tbl.getCellByName("B5").getString() == "127"
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    um.undo()
+    assert tbl.getCellByName("B2").getString() == "10"
+    assert tbl.getCellByName("B5").getString() == "60"
+    assert (undo_titles(doc) or ()) == ()
+
+    # 3. apply_content(target='selection') inside a cell updates B5 and undoes cleanly.
+    vc = doc.getCurrentController().getViewCursor()
+    b3 = tbl.getCellByName("B3")
+    cur_b3 = b3.createTextCursor()
+    cur_b3.gotoStart(False)
+    cur_b3.gotoEnd(True)
+    vc.gotoRange(cur_b3.getStart(), False)
+    vc.gotoRange(cur_b3.getEnd(), True)
+    res_sel = ApplyDocumentContent().execute(tool_ctx, target="selection", content="50")
+    assert res_sel["status"] == "ok", res_sel
+    assert tbl.getCellByName("B5").getString() == "90"
+    um.undo()
+    assert tbl.getCellByName("B3").getString() == "20"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 4. apply_content with start_anchor/end_anchor inside a cell updates B5.
+    res_anchor = ApplyDocumentContent().execute(
+        tool_ctx, target="search", start_anchor="3", end_anchor="0", content="40"
+    )
+    assert res_anchor["status"] == "ok", res_anchor
+    assert tbl.getCellByName("B5").getString() == "70"
+    um.undo()
+    assert tbl.getCellByName("B4").getString() == "30"
+    assert tbl.getCellByName("B5").getString() == "60"
+
+    # 5. table_insert into a cell of a formula table refreshes formulas.
+    fields = doc.getTextFields()
+    spy = _RefreshSpy()
+    fields.addRefreshListener(spy)
+    try:
+        res_nested = TableInsert().execute(
+            tool_ctx, parent="Totals", cell="A2", rows=1, columns=1, data=[["sub"]]
+        )
+        assert res_nested["status"] == "ok", res_nested
+        assert spy.count == 1
+    finally:
+        fields.removeRefreshListener(spy)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_without_formulas_does_not_refresh_unfixed_date_field_uno(ctx, doc):
+    """Editing a formula-free table does not refresh an unfixed DateTime field."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    text = doc.getText()
+
+    dt_field = doc.createInstance("com.sun.star.text.TextField.DateTime")
+    dt_field.setPropertyValue("IsDate", True)
+    dt_field.setPropertyValue("IsFixed", False)
+    text.insertTextContent(text.getEnd(), dt_field, False)
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+
+    tbl = insert_named_table(doc, "PlainTbl", 2, 2, {"A1": "Item", "B1": "10", "A2": "Other", "B2": "20"})
+    date_para = body_paragraphs(text)[0]
+    date_before = date_para.getString()
+    assert date_before, "DateTime field should render a date"
+
+    fields = doc.getTextFields()
+    spy = _RefreshSpy()
+    fields.addRefreshListener(spy)
+    try:
+        res_set = TableSetCell().execute(tool_ctx, name="PlainTbl", cell="B1", text="77")
+        assert res_set["status"] == "ok", res_set
+        res_search = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="77", content="88"
+        )
+        assert res_search["status"] == "ok", res_search
+
+        assert spy.count == 0
+        assert date_para.getString() == date_before
+        assert dt_field.getPropertyValue("IsFixed") is False
+
+        # Once a table formula exists, editing a cell does trigger TextFields.refresh().
+        tbl.getCellByName("B2").setFormula("=<B1>")
+        res_with_formula = TableSetCell().execute(tool_ctx, name="PlainTbl", cell="B1", text="99")
+        assert res_with_formula["status"] == "ok", res_with_formula
+        assert spy.count == 1
+        assert tbl.getCellByName("B2").getString() == "99"
+    finally:
+        fields.removeRefreshListener(spy)

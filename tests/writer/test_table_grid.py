@@ -3,13 +3,22 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for Writer table grid, column-band, and cell-name helpers."""
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from plugin.writer.range_copy import writer_cell_position
-from plugin.writer.table_grid import _column_band_cells, wide_box, writer_named_cells
-from tests.writer.table_fakes import FakeTable
+from plugin.writer.table_grid import (
+    _column_band_cells,
+    document_has_table_formula,
+    is_table_cell,
+    refresh_table_formulas,
+    wide_box,
+    writer_named_cells,
+)
+from tests.testing_utils import FakeUnoEnum
+from tests.writer.table_fakes import FakeTable, FakeTables
 
 
 def test_writer_named_cells_raises_on_a_failed_read() -> None:
@@ -115,3 +124,42 @@ def test_wide_box(seps_per_row, cell_names, idx, expected):
         assert wide is not None
         row, col, span, doomed = wide
         assert (grid[row][col][0], span, doomed) == expected
+
+
+def test_is_table_cell() -> None:
+    assert is_table_cell(SimpleNamespace(getImplementationName=lambda: "SwXCell")) is True
+    assert is_table_cell(SimpleNamespace(getImplementationName=lambda: "SwXBodyText")) is False
+    assert is_table_cell(None) is False
+
+
+def test_refresh_table_formulas_only_when_formula_present() -> None:
+    def _make_doc(cell_type: str, field_services: tuple[str, ...] = ()) -> tuple[SimpleNamespace, MagicMock]:
+        table = FakeTable(1, 1, cells={"A1": "10"})
+        cell = SimpleNamespace(getType=lambda: SimpleNamespace(value=cell_type))
+        table.getCellByName = lambda _name: cell
+        fields = MagicMock()
+        uno_fields = [
+            SimpleNamespace(supportsService=lambda svc, own=own: svc == own)
+            for own in field_services
+        ]
+        fields.createEnumeration.side_effect = lambda: FakeUnoEnum(uno_fields)
+        doc = SimpleNamespace(
+            getTextTables=lambda: FakeTables({"Table1": table}),
+            getTextFields=lambda: fields,
+        )
+        return doc, fields
+
+    plain_doc, plain_fields = _make_doc("TEXT", ("com.sun.star.text.TextField.DateTime",))
+    assert document_has_table_formula(plain_doc) is False
+    assert refresh_table_formulas(plain_doc) is False
+    plain_fields.refresh.assert_not_called()
+
+    box_doc, box_fields = _make_doc("FORMULA")
+    assert document_has_table_formula(box_doc) is True
+    assert refresh_table_formulas(box_doc) is True
+    box_fields.refresh.assert_called_once_with()
+
+    field_doc, field_fields = _make_doc("TEXT", ("com.sun.star.text.TextField.TableFormula",))
+    assert document_has_table_formula(field_doc) is True
+    assert refresh_table_formulas(field_doc) is True
+    field_fields.refresh.assert_called_once_with()

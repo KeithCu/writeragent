@@ -1921,3 +1921,65 @@ def test_apply_style_search_skips_table_of_contents_uno(ctx, doc):
     assert miss["status"] == "error", miss
     assert miss["code"] == "OLD_CONTENT_NOT_FOUND", miss
     assert toc_title.getPropertyValue("ParaStyleName") == title_style_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_format_text_break_type_name_number_and_error_uno(ctx, doc):
+    """style_format_text accepts BreakType by name (any case) and number, and lists valid names on error."""
+    reset_body(doc, ctx, "First paragraph", "Second paragraph")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    second = body_paragraphs(doc.getText())[1]
+
+    res_name = StyleFormatText().execute(
+        tool_ctx,
+        target="search",
+        old_content="Second paragraph",
+        properties={"BreakType": "PAGE_BEFORE"},
+    )
+    assert res_name["status"] == "ok", res_name
+    assert res_name["properties"]["BreakType"] == "PAGE_BEFORE"
+    assert res_name["after"]["BreakType"] == "PAGE_BEFORE"
+    assert second.getPropertyValue("BreakType").value == "PAGE_BEFORE"
+
+    res_lower = StyleFormatText().execute(
+        tool_ctx,
+        target="search",
+        old_content="Second paragraph",
+        properties={"BreakType": "page_after"},
+    )
+    assert res_lower["status"] == "ok", res_lower
+    assert res_lower["after"]["BreakType"] == "PAGE_AFTER"
+    assert second.getPropertyValue("BreakType").value == "PAGE_AFTER"
+
+    res_num = StyleFormatText().execute(
+        tool_ctx,
+        target="search",
+        old_content="Second paragraph",
+        properties={"BreakType": 0},
+    )
+    assert res_num["status"] == "ok", res_num
+    assert res_num["properties"]["BreakType"] == "NONE"
+    assert res_num["after"]["BreakType"] == "NONE"
+    assert second.getPropertyValue("BreakType").value == "NONE"
+
+    res_num_pb = StyleFormatText().execute(
+        tool_ctx,
+        target="search",
+        old_content="Second paragraph",
+        properties={"BreakType": 4},
+    )
+    assert res_num_pb["status"] == "ok", res_num_pb
+    assert res_num_pb["after"]["BreakType"] == "PAGE_BEFORE"
+    assert second.getPropertyValue("BreakType").value == "PAGE_BEFORE"
+
+    res_bad = StyleFormatText().execute(
+        tool_ctx,
+        target="search",
+        old_content="Second paragraph",
+        properties={"BreakType": "SIDEWAYS"},
+    )
+    assert res_bad["status"] == "error", res_bad
+    assert res_bad["code"] == "INVALID_PARAM", res_bad
+    for expected in ("NONE", "COLUMN_BEFORE", "COLUMN_AFTER", "COLUMN_BOTH", "PAGE_BEFORE", "PAGE_AFTER", "PAGE_BOTH"):
+        assert expected in res_bad["message"], res_bad["message"]

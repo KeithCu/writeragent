@@ -5,7 +5,7 @@
 """Shared Writer table fakes for table_grid, table_protection, and specialized/tables unit tests."""
 from types import SimpleNamespace
 
-from plugin.tests.testing_utils import FakeUndoManager
+from plugin.tests.testing_utils import FakeUndoManager, FakeUnoEnum
 from plugin.writer.range_copy import writer_cell_position
 
 
@@ -159,6 +159,9 @@ class FakeWriterDoc:
 
     def getTextTables(self):
         return FakeTables(self._tables_map)
+
+    def getTextFields(self):
+        return SimpleNamespace(createEnumeration=lambda: FakeUnoEnum([]), refresh=lambda: None)
 
     def getTextSections(self):
         return SimpleNamespace(hasElements=lambda: False)
