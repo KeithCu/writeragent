@@ -472,6 +472,10 @@ IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
     ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
+    ("slide_hide_footer", "save"): (
+        "LibreOffice .pptx export omits the footer placeholder when hidden "
+        "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
+    ),
     ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
     ("shape_move", "undo"): "shape_upsert edit position records no undo step",
     ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
@@ -517,6 +521,12 @@ DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
 }
 
+# Precondition tool calls for Impress actions whose target needs a second master or prior design.
+IMPRESS_SETUP_BEFORE: dict[str, tuple[tuple[str, dict[str, Any]], ...]] = {
+    "slide_set_master": (("design_apply", {"design": "beehive"}),),
+    "design_apply_twice": (("design_apply", {"design": "beehive"}),),
+}
+
 IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
     name="impress",
     app=IMPRESS_APP,
@@ -524,6 +534,7 @@ IMPRESS_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
     known_failures=IMPRESS_KNOWN_FAILURES,
     open_doc=open_basic_impress,
     known_failures_for_version=impress_known_failures_for_version,
+    setup_before=IMPRESS_SETUP_BEFORE,
 )
 
 DRAW_TARGET: AppTarget[ImpressSnap, ImpressAllowed] = AppTarget(
