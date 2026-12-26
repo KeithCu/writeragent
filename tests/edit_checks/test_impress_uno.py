@@ -17,7 +17,7 @@ from plugin.draw.layouts import layout_id
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import libreoffice_version
 from tests.edit_checks import impress
-from tests.edit_checks.core import Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Failure, apply_setup, check_edits, classify_known_failures, edit_rng, run_with_fault
 from tests.edit_checks.impress import (
     DRAW_APP,
     IMPRESS_ACTIONS,
@@ -868,7 +868,7 @@ def test_impress_theme_color_left_behind_fault_uno(ctx: Any) -> None:
         base_saved = IMPRESS_APP.save_snapshots(ctx, doc)
         assert base_saved[".pptx"].get("file_problems") == []
 
-        call = SHAPE_TEXT_COLOR.make(base_open, random.Random(_SEED))
+        call = SHAPE_TEXT_COLOR.make(base_open, edit_rng(_SEED, SHAPE_TEXT_COLOR.name))
         assert call is not None
         slide_idx = int(call.args["page"])
         rgb = 0xCC3300

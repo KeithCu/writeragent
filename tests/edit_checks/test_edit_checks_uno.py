@@ -28,7 +28,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
-from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, edit_rng, run_with_fault
 from tests.edit_checks.faults import (
     FAULT_BOOKMARK_LOST,
     FAULT_HEADER_PICTURE_LOST,
@@ -1886,7 +1886,7 @@ def test_theme_color_left_behind_fault_and_saved_reader_uno(ctx: Any) -> None:
         base_saved = WRITER_APP.save_snapshots(ctx, doc)
         assert base_saved[".docx"].get("file_problems") == []
 
-        call = action.make(base_open, random.Random(DEFAULT_SEED))
+        call = action.make(base_open, edit_rng(DEFAULT_SEED, action.name))
         assert call is not None
         word = str(call.args["old_content"])
         rgb = 0xC00000

@@ -45,7 +45,7 @@ from tests.edit_checks.calc_faults import (
     clean_calc_char_color_clears_theme,
     fault_calc_char_color_leaves_theme,
 )
-from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
+from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, edit_rng, run_with_fault
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
@@ -750,7 +750,7 @@ def test_calc_theme_color_left_behind_fault_uno(ctx: Any) -> None:
         base_saved = CALC_APP.save_snapshots(ctx, doc)
         assert base_saved[".xlsx"].get("file_problems") == []
 
-        call = SET_THEMED_FONT_COLOR.make(base_open, random.Random(_SEED))
+        call = SET_THEMED_FONT_COLOR.make(base_open, edit_rng(_SEED, SET_THEMED_FONT_COLOR.name))
         assert call is not None
         addr = str(call.args["range"][0]).split(".", 1)[-1]
         rgb = 0xCC3300

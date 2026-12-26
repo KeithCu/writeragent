@@ -179,12 +179,12 @@ def test_load_jsonl_stops_at_unterminated_last_line_and_rejects_bad_terminated_l
 
 def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) -> None:
     seqs = [["set a cell"], ["insert a row"], ["delete a row"]]
-    jobs = [(seq, None) for seq in seqs]
+    jobs = [(seq, None, 2) for seq in seqs]
     buckets = [jobs]
     done = [SequenceRecord(names=["set a cell"], failures=[], seconds=0.5, skipped=[], seed=2)]
 
     # Dead worker: first unfinished sequence becomes a worker failure, rest are marked not_run.
-    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], seed=2, interrupted=False)
+    reconciled = reconcile_worker_results(jobs, buckets, [done], [1], interrupted=False)
     assert len(reconciled) == 3
     assert reconciled[0].names == ["set a cell"] and not reconciled[0].failures
     assert reconciled[1].names == ["insert a row"]
@@ -207,7 +207,7 @@ def test_dead_worker_reconcile_and_interrupt_preserves_out_file(tmp_path: Path) 
                 seed=2,
             )
         ]
-        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], seed=2, interrupted=False)
+        after_stop = reconcile_worker_results(jobs, buckets, [stopped], [rc], interrupted=False)
         assert len(after_stop) == 3
         assert after_stop[0].failures == [{"check": check_kind, "action": "set a cell", "details": f"{check_kind} detail"}]
         assert after_stop[1].names == ["insert a row"] and not after_stop[1].failures and after_stop[1].not_run is True
@@ -623,7 +623,7 @@ def test_run_worker_tolerates_close_error_after_loop_and_propagates_early_error(
     plan_path = tmp_path / "plan.json"
     out_path = tmp_path / "out.jsonl"
     plan_path.write_text(
-        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None}], "seed": 0, "timeout": 30}),
+        json.dumps({"app": "draw", "jobs": [{"names": ["shape_rename"], "recipe": None, "seed": 0}], "seed": 0, "timeout": 30}),
         encoding="utf-8",
     )
 
@@ -698,8 +698,8 @@ def test_run_worker_retakes_open_and_saved_baselines_for_every_recipe_job(
         json.dumps({
             "app": "writer",
             "jobs": [
-                {"names": ["replace a word"], "recipe": recipe_json},
-                {"names": ["add a comment"], "recipe": recipe_json},
+                {"names": ["replace a word"], "recipe": recipe_json, "seed": 3},
+                {"names": ["add a comment"], "recipe": recipe_json, "seed": 3},
             ],
             "seed": 3,
             "timeout": 30,
@@ -1697,8 +1697,8 @@ def test_collect_setup_calls_and_worker_applies_setup_before_snapshot(
         json.dumps({
             "app": "calc",
             "jobs": [
-                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None},
-                {"names": ["write_value"], "recipe": None},
+                {"names": ["sheet_unhide", "sheet_unprotect"], "recipe": None, "seed": 0},
+                {"names": ["write_value"], "recipe": None, "seed": 0},
             ],
             "seed": 0,
             "timeout": 30,
