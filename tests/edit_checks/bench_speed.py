@@ -1333,20 +1333,23 @@ def format_report(data: dict[str, Any]) -> str:
                 vals.append(f"{'n/a':>9}")
         lines.append(f"{label:<38} | {' | '.join(vals)}")
 
+    def _edit_time_str(rec: dict[str, Any]) -> str:
+        return f"{'' if rec['one_edit_measured'] else '~'}{rec['one_edit_s']:.3f}s"
+
     row("Paragraphs (LO ParagraphCount)", lambda u, _i: str(u["paragraphs"]))
     row("Tables", lambda u, _i: str(u["tables"]))
     row("Baseline URP: 1 snapshot", lambda u, _i: f"{u['orig_snap_s']:.3f}s")
     row("  - styles part", lambda u, _i: f"{u['styles_only_s']:.3f}s")
     row("  - body + tables + rest", lambda u, _i: f"{u['body_rest_s']:.3f}s")
     row("Baseline URP: save+reopen+read (both)", lambda u, _i: f"{u['save_both_orig_s']:.3f}s")
-    row("Baseline URP: 1 edit (reused base)", lambda u, _i: f"{u['one_edit_s']:.3f}s")
+    row("Baseline URP: 1 edit (reused base)", lambda u, _i: _edit_time_str(u))
     row("Idea 1 In-proc: 1 snapshot", lambda _u, i: f"{i['orig_snap_s']:.3f}s")
     row("  - styles part", lambda _u, i: f"{i['styles_only_s']:.3f}s")
     row("  - body + tables + rest", lambda _u, i: f"{i['body_rest_s']:.3f}s")
     row("Idea 1 In-proc: save+reopen+read both", lambda _u, i: f"{i['save_both_orig_s']:.3f}s")
     row("  - .odt I/O vs snap", lambda _u, i: f"{i['odt_io_s']:.2f}/{i['odt_snap_s']:.2f}")
     row("  - .docx I/O vs snap", lambda _u, i: f"{i['docx_io_s']:.2f}/{i['docx_snap_s']:.2f}")
-    row("Idea 1 In-proc: 1 edit (reused base)", lambda _u, i: f"{i['one_edit_s']:.3f}s")
+    row("Idea 1 In-proc: 1 edit (reused base)", lambda _u, i: _edit_time_str(i))
     row("Idea 2 FODT over URP: export+parse", lambda u, _i: f"{u['fodt']['total_s']:.3f}s")
     row("  - export / parse", lambda u, _i: f"{u['fodt']['export_s']:.2f}/{u['fodt']['parse_s']:.2f}")
     row("Idea 2 FODT save+reopen+read (both)", lambda u, _i: f"{u['save_both_fodt_s']:.3f}s")
