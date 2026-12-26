@@ -9,7 +9,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import uno  # noqa: F401
 
@@ -7513,12 +7513,12 @@ _HEADING_LOOK_PROPS = ("CharFontName", "CharHeight", "CharWeight", "CharPosture"
 _ALL_HEADINGS = "".join(f"<h{n}>H{n}</h{n}>" for n in range(1, 7)) + "<p>Text</p>"
 
 
-def _heading_looks(doc: Any) -> list[tuple[Any, ...]]:
-    """The look of the Heading 1 to 6 styles. Reading creates them, so call it only after the edit."""
+def _heading_looks(doc: Any, levels: Sequence[int] = range(1, 7)) -> list[tuple[Any, ...]]:
+    """The look of the heading styles of *levels*. Reading creates a style, so read one before an edit only if the document has it."""
     styles = doc.getStyleFamilies().getByName("ParagraphStyles")
     return [
         tuple(styles.getByName(f"Heading {n}").getPropertyValue(p) for p in _HEADING_LOOK_PROPS)
-        for n in range(1, 7)
+        for n in levels
     ]
 
 
@@ -7573,7 +7573,7 @@ def test_new_heading_keeps_word_files_own_heading_style_uno(ctx: Any) -> None:
         with TestingFactory.native_doc(ctx, reuse=False) as other:
             heading_5 = _heading_looks(other)[4]
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
-            own = _heading_looks(doc)[:2]
+            own = _heading_looks(doc, (1, 2))
             res = ApplyDocumentContent().execute(
                 native_writer_tool_context(doc, ctx), target="end", content="<h1>New</h1><h2>Sub</h2><h5>Deep</h5>"
             )
@@ -7677,25 +7677,34 @@ def test_replaced_heading_keeps_its_own_size_uno(ctx: Any, doc: Any) -> None:
     assert res.get("status") == "ok", res
     assert _run_sizes(body_paragraphs(doc.getText())[0]) == [("New title", 20.0)]
 
-    # Each heading that replaces a heading keeps the size; an added one takes its style's size.
-    seed_styled_body(
-        doc,
-        [("Heading 2", "Old title"), ("Standard", "Body"), ("Heading 2", "Second title"), ("Standard", "Tail")],
-    )
-    cur = doc.getText().createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoEnd(True)
-    cur.setPropertyValue("CharHeight", 12.0)
-    res = ApplyDocumentContent().execute(
-        native_writer_tool_context(doc, ctx),
-        target="search",
-        old_content="Old title\nBody\nSecond title",
-        content="<h2>New title</h2><p>Body2</p><h2>Second new</h2><h2>Third, added</h2>",
-    )
-    assert res.get("status") == "ok", res
+    # As many new headings as were replaced keep the size; a later one takes its style's size.
     size = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 2").getPropertyValue("CharHeight")
-    sizes = {p.getString(): p.getPropertyValue("CharHeight") for p in body_paragraphs(doc.getText())}
-    assert [sizes[t] for t in ("New title", "Second new", "Third, added")] == [12.0, 12.0, size], sizes
+    for content, expected in (
+        (
+            "<h2>New title</h2><p>Body2</p><h2>Second new</h2><h2>Third, added</h2>",
+            {"New title": 12.0, "Second new": 12.0, "Third, added": size},
+        ),
+        # More and fewer paragraphs between the headings than the old text had.
+        ("<h2>New title</h2><p>Body a</p><p>Body b</p><h2>Second new</h2>", {"New title": 12.0, "Second new": 12.0}),
+        ("<h2>New title</h2><h2>Second new</h2>", {"New title": 12.0, "Second new": 12.0}),
+    ):
+        seed_styled_body(
+            doc,
+            [("Heading 2", "Old title"), ("Standard", "Body"), ("Heading 2", "Second title"), ("Standard", "Tail")],
+        )
+        cur = doc.getText().createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("CharHeight", 12.0)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Old title\nBody\nSecond title",
+            content=content,
+        )
+        assert res.get("status") == "ok", (content, res)
+        sizes = {p.getString(): p.getPropertyValue("CharHeight") for p in body_paragraphs(doc.getText())}
+        assert {title: sizes[title] for title in expected} == expected, (content, sizes)
 
 
 @native_test(timeout=120)

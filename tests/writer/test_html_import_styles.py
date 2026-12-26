@@ -1782,6 +1782,10 @@ def test_block_records_hold_margins_headings_and_asked_sizes() -> None:
         ("font:1.5em/14pt Arial", False),
         ("font-family: Arial 12pt", False),
         ("mso-bidi-font-size:12pt", False),
+        ("font-size:larger", False),
+        ("font-size:inherit", False),
+        ("font-size:12", False),
+        ("font-size:x-large", True),
     ],
 )
 def test_block_records_read_the_size_of_the_font_shorthand(style: str, sized: bool) -> None:

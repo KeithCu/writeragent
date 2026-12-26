@@ -399,7 +399,7 @@ _VERTICAL_MARGINS = {"margin-top": "ParaTopMargin", "margin-bottom": "ParaBottom
 # named size, not from em, rem, ex or %. In the font shorthand only a length before any "/" counts,
 # because ParseCSS1_font (:1679-1751) reads a name there as a style, variant or weight.
 _FONT_SIZE_RE = re.compile(
-    r"(?<![-\w])font(?:-size\s*:(?!\s*[\d.]+\s*(?:em|rem|ex|%))"
+    r"(?<![-\w])font(?:-size\s*:\s*(?:[\d.]+(?:pt|px|pc|in|cm|mm)|(?:xx?-)?(?:small|large)|medium)(?![-\w])"
     r"|\s*:[^;/]*?(?<![\w.])[\d.]+(?:pt|px|pc|in|cm|mm)(?!\w))",
     re.IGNORECASE,
 )
@@ -1795,7 +1795,6 @@ def apply_block_lo_styles(
     import started in, which it copies to the new ones. While Track Changes records, restyling the
     first block does not keep its inline paragraph values, which the unguarded import can drop.
     Returns CSS property names that could not be applied.
-    not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then

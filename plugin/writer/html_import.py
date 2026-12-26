@@ -987,12 +987,17 @@ def reset_copied_heading_size(
 
     The import sets the size at the insert point, *copied*, directly on every new paragraph
     (``SwHTMLParser::SetTextCollAttrs``, ``sw/source/filter/html/swhtml.cxx``). A size the content
-    asks for differs from *copied*, or is marked on its record. A block that replaces a heading
-    (``None`` at its position in *host_styles*) keeps the copied size.
+    asks for differs from *copied*, or is marked on its record. Headings are paired in order: as
+    many new ones as were replaced (``None`` in *host_styles*) keep the copied size, and any after
+    those count as added.
     """
+    replaced = sum(host is None for host in host_styles)
     with record_changes.record_changes(model, False):
-        for idx, (rec, walk_cur) in enumerate(zip(records, _paragraph_starts(text_obj, start, end))):
-            if not rec.heading or (idx < len(host_styles) and host_styles[idx] is None):
+        for rec, walk_cur in zip(records, _paragraph_starts(text_obj, start, end)):
+            if not rec.heading:
+                continue
+            if replaced:
+                replaced -= 1
                 continue
             para = paragraph_at(text_obj, walk_cur)
             if para is None:
