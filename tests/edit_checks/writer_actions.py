@@ -763,7 +763,7 @@ def _make_add_paragraph_start(view: WriterSnap, rng: random.Random) -> Call[Writ
             allowed=NO_CHANGE,
             landed=lambda _b, _a: False,
             expect_refused=True,
-            refusal_code="PROTECTED_SECTION",
+            expect_code="PROTECTED_SECTION",
         )
     # apply_content target="beginning" writes into an empty first paragraph rather than inserting a second one.
     reuses_empty = view["body_starts_empty"]
@@ -1472,7 +1472,7 @@ def make_set_header_text(view: WriterSnap, rng: random.Random) -> Call[WriterSna
             allowed=NO_CHANGE,
             landed=lambda _b, _a: False,
             expect_refused=True,
-            refusal_code="OBJECT_IN_REPLACE_RANGE",
+            expect_code="OBJECT_IN_REPLACE_RANGE",
         )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:
@@ -1517,7 +1517,7 @@ def _make_put_table_in_header(view: WriterSnap, rng: random.Random) -> Call[Writ
             allowed=NO_CHANGE,
             landed=lambda _b, _a: False,
             expect_refused=True,
-            refusal_code="OBJECT_IN_REPLACE_RANGE",
+            expect_code="OBJECT_IN_REPLACE_RANGE",
         )
 
     def landed(before: WriterSnap, after: WriterSnap) -> bool:

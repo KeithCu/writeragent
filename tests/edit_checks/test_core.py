@@ -238,23 +238,6 @@ def test_check_edits_refused_validates_code_and_untouched_state() -> None:
         make=lambda _v, _r: Call(args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True),
     )
 
-    # An expected refusal that names its code fails on a refusal for another reason.
-    coded = Action(
-        name="coded_call",
-        tool="set_line",
-        area="lines",
-        make=lambda _v, _r: Call(
-            args={}, allowed=0, landed=lambda _b, _a: False, expect_refused=True, refusal_code="PROTECTED_SECTION"
-        ),
-    )
-    for code, failed in (("PROTECTED_SECTION", []), ("NOT_FOUND", [("landed", "coded_call")])):
-        with patch(
-            "tests.edit_checks.core.TestingFactory.execute_tool",
-            return_value={"status": "error", "code": code, "message": "refused"},
-        ):
-            got = check_edits(None, _FakeDoc(["a", "b"]), app, [coded])
-        assert [(f.check, f.action) for f in got] == failed, (code, got)
-
     # Coded error leaving doc untouched passes when refusal is expected.
     doc_ok = _FakeDoc(["a", "b"])
     with patch(
@@ -602,3 +585,34 @@ def test_check_edits_handles_save_induced_undo_steps() -> None:
             [_edit_line_action(0, "A")],
         )
         assert [f.check for f in fails] == ["undo"]
+
+
+def test_check_edits_expect_code_rejects_mismatched_refusal_code() -> None:
+    """Call.expect_code fails the refused check when a refused tool returns a different error code."""
+    app = _make_fake_app()
+    action = Action(
+        name="refused_with_code",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=0,
+            landed=lambda _b, _a: False,
+            expect_refused=True,
+            expect_code="INVALID_PARAM",
+        ),
+    )
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "INVALID_PARAM", "message": "not supported"},
+    ):
+        assert check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False) == []
+
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "SEARCH_NOT_FOUND", "message": "missing"},
+    ):
+        fails = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False)
+    assert [f.check for f in fails] == ["refused"]
+    assert "INVALID_PARAM" in fails[0].details and "SEARCH_NOT_FOUND" in fails[0].details

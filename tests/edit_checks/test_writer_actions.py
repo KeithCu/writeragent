@@ -986,7 +986,7 @@ def test_toc_index_blocks_are_skipped_or_expect_refusal() -> None:
     # add a paragraph at the start expects refusal when block 0 sits inside an index.
     start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
     assert start_call is not None and start_call.expect_refused is True and start_call.allowed == Allowed()
-    assert start_call.refusal_code == "PROTECTED_SECTION"
+    assert start_call.expect_code == "PROTECTED_SECTION"
 
 
 def test_header_actions_expect_refusal_by_header_table_kind() -> None:
@@ -1014,7 +1014,7 @@ def test_header_actions_expect_refusal_by_header_table_kind() -> None:
         for action, refused in ((set_header, want_set), (put_table, want_put)):
             call = action.make(doc, random.Random(0))
             assert call is not None and call.expect_refused is refused, (kind, rows, cols, action.name)
-            assert call.refusal_code == ("OBJECT_IN_REPLACE_RANGE" if refused else None)
+            assert call.expect_code == ("OBJECT_IN_REPLACE_RANGE" if refused else "")
 
 
 def test_delete_table_with_footnote_allows_only_tables_footnote() -> None:

@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 import traceback
-from typing import Any, TypeVar, cast, get_args
+from typing import Any, Protocol, TypeVar, cast, get_args
 
 import uno
 from com.sun.star.task import PasswordRequest
@@ -51,7 +51,20 @@ from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.core import Action, AppTarget, CheckName, Failure, apply_setup, check_edits  # noqa: E402
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
-from tests.edit_checks.writer import WRITER_TARGET  # noqa: E402
+from tests.edit_checks.squares import (  # noqa: E402
+    Square,
+    SquareRecord,
+    all_squares,
+    classify_square,
+    document_for,
+    edit_for,
+    format_map_report,
+    format_square_record_line,
+    merge_square_records,
+    plan as plan_map_squares,
+    verdict_for_square,
+)
+from tests.edit_checks.writer import WRITER_APP, WRITER_TARGET  # noqa: E402
 from tests.testing_utils import forget_office_documents, libreoffice_version  # noqa: E402
 
 _T = TypeVar("_T")
@@ -770,17 +783,22 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
 
 
 _Job = tuple[list[str], str | None]
+_RecT = TypeVar("_RecT")
 
 
-def _partition_contiguous(items: Sequence[_Job], workers: int) -> list[list[_Job]]:
-    """Split *items* into ``min(workers, len(items))`` contiguous buckets so same-recipe runs stay grouped."""
+class _JsonLineRecord(Protocol):
+    def to_json_line(self) -> str: ...
+
+
+def _partition_contiguous(items: Sequence[_T], workers: int) -> list[list[_T]]:
+    """Split *items* into ``min(workers, len(items))`` contiguous buckets so same-doc runs stay grouped."""
     if workers < 1:
         raise ValueError("--workers must be >= 1")
     if not items:
         return []
     count = min(workers, len(items))
     base, extra = divmod(len(items), count)
-    buckets: list[list[_Job]] = []
+    buckets: list[list[_T]] = []
     start = 0
     for idx in range(count):
         size = base + (1 if idx < extra else 0)
@@ -852,9 +870,9 @@ def reconcile_worker_results(
     return ordered
 
 
-def load_jsonl(path: Path) -> list[SequenceRecord]:
-    """Read complete JSON lines from *path*, stopping before an unterminated trailing line."""
-    records: list[SequenceRecord] = []
+def _load_jsonl_records(path: Path, parse_line: Callable[[str], _RecT]) -> list[_RecT]:
+    """Read complete JSON lines from *path* via *parse_line*, stopping before an unterminated trailing line."""
+    records: list[_RecT] = []
     with path.open("rb") as handle:
         for raw_line in handle:
             if not raw_line.endswith(b"\n"):
@@ -863,16 +881,247 @@ def load_jsonl(path: Path) -> list[SequenceRecord]:
                 break
             stripped = raw_line.decode("utf-8").strip()
             if stripped:
-                records.append(SequenceRecord.from_json_line(stripped))
+                records.append(parse_line(stripped))
     return records
 
 
-def write_jsonl(path: Path, records: Sequence[SequenceRecord]) -> None:
+def _write_jsonl_records(path: Path, records: Sequence[_JsonLineRecord]) -> None:
     """Write *records* as JSON lines to *path*."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
         for rec in records:
             handle.write(rec.to_json_line() + "\n")
+
+
+def load_jsonl(path: Path) -> list[SequenceRecord]:
+    """Read complete JSON lines from *path*, stopping before an unterminated trailing line."""
+    return _load_jsonl_records(path, SequenceRecord.from_json_line)
+
+
+def write_jsonl(path: Path, records: Sequence[SequenceRecord]) -> None:
+    """Write *records* as JSON lines to *path*."""
+    _write_jsonl_records(path, records)
+
+
+def load_square_jsonl(path: Path) -> list[SquareRecord]:
+    """Read complete combination-map JSON lines from *path*, stopping before an unterminated trailing line."""
+    return _load_jsonl_records(path, SquareRecord.from_json_line)
+
+
+def write_square_jsonl(path: Path, records: Sequence[SquareRecord]) -> None:
+    """Write combination-map *records* as JSON lines to *path*."""
+    _write_jsonl_records(path, records)
+
+
+_MAP_STRENGTHS: dict[str, int] = {"pairs": 2, "triples": 3, "all": 4}
+
+
+def plan_map(
+    *,
+    map_mode: str | None = None,
+    square_spec: str | None = None,
+    app: str = DEFAULT_APP,
+    seed: int = 0,
+    limit: int | None = None,
+) -> list[Square]:
+    """Plan the ordered list of Writer combination-map squares for ``--map`` or ``--square``."""
+    if app != "writer":
+        raise ValueError("--map and --square are only supported with --app writer")
+    if limit is not None and limit < 1:
+        raise ValueError("--limit must be >= 1")
+    if square_spec is not None:
+        if limit is not None:
+            raise ValueError("--limit cannot be combined with --square")
+        return [Square.parse(square_spec)]
+    if map_mode not in _MAP_STRENGTHS:
+        raise ValueError(f"unknown --map value {map_mode!r}; expected one of: {', '.join(_MAP_STRENGTHS)}")
+    planned = plan_map_squares(all_squares(), _MAP_STRENGTHS[map_mode], seed)
+    if limit is not None:
+        planned = planned[:limit]
+    return planned
+
+
+def group_squares_by_document(squares: Sequence[Square]) -> list[Square]:
+    """Group *squares* by ``(place, surroundings)`` in first-seen order so shared documents stay contiguous."""
+    buckets: dict[tuple[str, str], list[Square]] = {}
+    for sq in squares:
+        buckets.setdefault((sq.place, sq.surroundings), []).append(sq)
+    return [sq for group in buckets.values() for sq in group]
+
+
+class SquareSession:
+    """Runs squares against one Writer document, reusing builds after clean Undo and re-running failures fresh."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        doc: Any,
+        *,
+        seed: int = 0,
+        lo_version: tuple[int, ...] = (),
+        app: Any = WRITER_APP,
+        check_save: bool = True,
+    ) -> None:
+        self.ctx = ctx
+        self.doc = doc
+        self.seed = seed
+        self.lo_version = lo_version
+        self.app = app
+        self.check_save = check_save
+        self.current_key: tuple[str, str] | None = None
+        self.base_open: Any = None
+        self.base_saved: Any = None
+        self.reused_doc = False
+
+    def _invalidate(self) -> None:
+        self.current_key = None
+        self.base_open = None
+        self.base_saved = None
+        self.reused_doc = False
+
+    def run_one(self, sq: Square) -> SquareRecord:
+        t0 = time.monotonic()
+        rule = classify_square(sq)
+        if rule is not None and rule.verdict == "not_possible":
+            return SquareRecord(
+                square=sq.id,
+                verdict="not_possible",
+                failures=[],
+                seconds=time.monotonic() - t0,
+                seed=self.seed,
+                lo_version=self.lo_version,
+                reason=rule.reason,
+                timestamp=time.time(),
+            )
+
+        doc_key = (sq.place, sq.surroundings)
+        recipe = document_for(sq)
+        if self.current_key != doc_key or self.base_open is None:
+            build_recipe(self.doc, recipe)
+            self.base_open = self.app.snapshot(self.doc)
+            self.base_saved = self.app.save_snapshots(self.ctx, self.doc) if self.check_save else None
+            self.current_key = doc_key
+            self.reused_doc = False
+
+        raw_failures = check_edits(
+            self.ctx,
+            self.doc,
+            self.app,
+            [edit_for(sq)],
+            seed=self.seed,
+            initial_snapshot=self.base_open,
+            initial_saved=self.base_saved,
+            check_save=self.check_save,
+        )
+        fail_dicts = [_failure_to_dict(f) for f in raw_failures]
+        verdict, final_fails, bug_id, reason = verdict_for_square(sq, fail_dicts)
+        fresh_rerun = ""
+
+        # On an unexpected failure against a reused document, re-run on a fresh build to tell
+        # standalone bugs apart from leftover state from an earlier undone edit.
+        if verdict == "failed" and self.reused_doc and fail_dicts:
+            build_recipe(self.doc, recipe)
+            fresh_open = self.app.snapshot(self.doc)
+            fresh_saved = self.app.save_snapshots(self.ctx, self.doc) if self.check_save else None
+            fresh_raw = check_edits(
+                self.ctx,
+                self.doc,
+                self.app,
+                [edit_for(sq)],
+                seed=self.seed,
+                initial_snapshot=fresh_open,
+                initial_saved=fresh_saved,
+                check_save=self.check_save,
+            )
+            if not fresh_raw:
+                fresh_rerun = "passed_fresh"
+                final_fails = [
+                    *final_fails,
+                    {
+                        "check": "undo",
+                        "action": sq.id,
+                        "details": "failed on reused document after earlier undone edit; passed on fresh document",
+                    },
+                ]
+            else:
+                fresh_rerun = "failed_fresh"
+                final_fails = [_failure_to_dict(f) for f in fresh_raw]
+            self._invalidate()
+        elif fail_dicts:
+            self._invalidate()
+        else:
+            # check_edits already verified Undo (or refusal) left the document equal to base_open.
+            self.reused_doc = True
+
+        return SquareRecord(
+            square=sq.id,
+            verdict=verdict,
+            failures=final_fails,
+            seconds=time.monotonic() - t0,
+            seed=self.seed,
+            lo_version=self.lo_version,
+            fresh_rerun=fresh_rerun,
+            bug_id=bug_id,
+            reason=reason,
+            timestamp=time.time(),
+        )
+
+
+def reconcile_square_results(
+    planned: Sequence[Square],
+    buckets: Sequence[Sequence[Square]],
+    worker_records: Sequence[Sequence[SquareRecord]],
+    worker_rcs: Sequence[int],
+    *,
+    seed: int = 0,
+    interrupted: bool = False,
+) -> list[SquareRecord]:
+    """Assemble one :class:`SquareRecord` per planned square, marking dead-worker crashes and unrun tails."""
+    by_id: dict[str, list[SquareRecord]] = {}
+    for bucket, done, rc in zip(buckets, worker_records, worker_rcs):
+        for rec in done:
+            by_id.setdefault(rec.square, []).append(rec)
+        remaining = list(bucket[len(done) :])
+        if not remaining:
+            continue
+        last_recorded_stop = bool(done) and any(
+            fail["check"] in ("timeout", "worker") for fail in done[-1].failures
+        )
+        if not interrupted and not last_recorded_stop:
+            crashed = remaining[0]
+            crash_rec = SquareRecord(
+                square=crashed.id,
+                verdict="failed",
+                failures=[
+                    {
+                        "check": "worker",
+                        "action": crashed.id,
+                        "details": f"worker exited {rc} before completing square",
+                    }
+                ],
+                seconds=0.0,
+                seed=seed,
+                timestamp=time.time(),
+            )
+            by_id.setdefault(crashed.id, []).append(crash_rec)
+            remaining = remaining[1:]
+        for sq in remaining:
+            unrun = SquareRecord(
+                square=sq.id,
+                verdict="not_tried",
+                failures=[],
+                seconds=0.0,
+                seed=seed,
+                not_run=True,
+            )
+            by_id.setdefault(sq.id, []).append(unrun)
+
+    ordered: list[SquareRecord] = []
+    for sq in planned:
+        matches = by_id.get(sq.id)
+        if matches:
+            ordered.append(matches.pop(0))
+    return ordered
 
 
 # --- Isolated LibreOffice worker (runs under LO_PYTHON) ---------------------
@@ -1466,6 +1715,87 @@ def _collect_setup_calls(
     return calls
 
 
+def _run_map_worker_loop(
+    ctx: Any,
+    doc: Any,
+    tr: Any,
+    squares: Sequence[Square],
+    out_path: Path,
+    *,
+    seed: int,
+    lo_ver: tuple[int, ...],
+    timeout_sec: int,
+) -> tuple[bool, bool]:
+    """Execute *squares* in one LibreOffice worker with per-square watchdogs, shared docs, and fresh reruns."""
+    timed_out = False
+    worker_failed = False
+    session = SquareSession(ctx, doc, seed=seed, lo_version=lo_ver)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8") as handle:
+        for sq in squares:
+            t0 = time.monotonic()
+
+            def _write(rec: SquareRecord) -> None:
+                handle.write(rec.to_json_line() + "\n")
+                handle.flush()
+
+            watchdog = tr._NativeTestWatchdog(f"edit-checks-map:{sq.id}", float(timeout_sec))
+            raised: Exception | None = None
+            raised_tb = ""
+            rec_out: SquareRecord | None = None
+            try:
+                rec_out = session.run_one(sq)
+            except Exception as exc:
+                raised = exc
+                raised_tb = traceback.format_exc()
+
+            fired = watchdog.disarm()
+            if fired:
+                timed_out = True
+                _write(
+                    SquareRecord(
+                        square=sq.id,
+                        verdict="failed",
+                        failures=[
+                            {
+                                "check": "timeout",
+                                "action": sq.id,
+                                "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
+                            }
+                        ],
+                        seconds=time.monotonic() - t0,
+                        seed=seed,
+                        lo_version=lo_ver,
+                        timestamp=time.time(),
+                    )
+                )
+                break
+            if raised is not None:
+                _write(
+                    SquareRecord(
+                        square=sq.id,
+                        verdict="failed",
+                        failures=[
+                            {
+                                "check": "worker",
+                                "action": sq.id,
+                                "details": _format_exception_details(raised, raised_tb),
+                            }
+                        ],
+                        seconds=time.monotonic() - t0,
+                        seed=seed,
+                        lo_version=lo_ver,
+                        timestamp=time.time(),
+                    )
+                )
+                worker_failed = True
+                break
+            assert rec_out is not None
+            _write(rec_out)
+    return timed_out, worker_failed
+
+
 def _run_worker(plan_path: Path, out_path: Path) -> int:
     # Worker-only weight: keep testing_runner and worker runtime bootstrap out of the parent CLI.
     from plugin.framework.queue_executor import install_from_environ
@@ -1479,8 +1809,10 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         return _run_files_worker(plan, out_path)
     app_name = str(plan.get("app", DEFAULT_APP))
     target = TARGETS[app_name]
+    is_map_plan = "squares" in plan
     by_name = {act.name: act for act in target.actions}
-    jobs: list[_Job] = [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
+    jobs: list[_Job] = [] if is_map_plan else [([str(n) for n in j["names"]], j.get("recipe")) for j in plan["jobs"]]
+    map_squares: list[Square] = [Square.parse(str(s)) for s in plan["squares"]] if is_map_plan else []
     seed = int(plan["seed"])
     timeout_sec = int(plan.get("timeout", DEFAULT_SEQUENCE_TIMEOUT_SEC))
 
@@ -1502,106 +1834,111 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
         need_fresh_doc = False
         try:
-            is_recipe_plan = bool(jobs) and jobs[0][1] is not None
-            base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
-            base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
+            if is_map_plan:
+                timed_out, worker_failed = _run_map_worker_loop(
+                    ctx, doc, tr, map_squares, out_path, seed=seed, lo_ver=lo_ver, timeout_sec=timeout_sec
+                )
+            else:
+                is_recipe_plan = bool(jobs) and jobs[0][1] is not None
+                base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
+                base_saved: Any = None if is_recipe_plan else target.app.save_snapshots(ctx, doc)
 
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            with out_path.open("w", encoding="utf-8") as handle:
-                for idx, (seq_names, recipe_json) in enumerate(jobs):
-                    seq_actions = [by_name[name] for name in seq_names]
-                    step_skipped: list[str] = []
-                    t0 = time.monotonic()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                with out_path.open("w", encoding="utf-8") as handle:
+                    for idx, (seq_names, recipe_json) in enumerate(jobs):
+                        seq_actions = [by_name[name] for name in seq_names]
+                        step_skipped: list[str] = []
+                        t0 = time.monotonic()
 
-                    def _write_record(rec_failures: list[dict[str, Any]]) -> None:
-                        rec = SequenceRecord(
-                            names=seq_names,
-                            failures=rec_failures,
-                            seconds=time.monotonic() - t0,
-                            skipped=step_skipped,
-                            seed=seed,
-                            app=app_name,
-                            lo_version=lo_ver,
-                            recipe=recipe_json,
-                        )
-                        handle.write(rec.to_json_line() + "\n")
-                        handle.flush()
+                        def _write_record(rec_failures: list[dict[str, Any]]) -> None:
+                            rec = SequenceRecord(
+                                names=seq_names,
+                                failures=rec_failures,
+                                seconds=time.monotonic() - t0,
+                                skipped=step_skipped,
+                                seed=seed,
+                                app=app_name,
+                                lo_version=lo_ver,
+                                recipe=recipe_json,
+                            )
+                            handle.write(rec.to_json_line() + "\n")
+                            handle.flush()
 
-                    watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
-                    raised: Exception | None = None
-                    raised_tb = ""
-                    building_recipe = False
-                    failures: list[Failure] = []
-                    try:
-                        if need_fresh_doc:
-                            try:
-                                doc_cm.__exit__(None, None, None)
-                            except Exception:
-                                log.warning("document close failed after recipe build error", exc_info=True)
-                            # If the reopen fails, the teardown below must not close the old document again.
-                            doc_cm = None
-                            doc_cm = target.open_doc(ctx)
-                            doc, reset_doc = doc_cm.__enter__()
-                            need_fresh_doc = False
-                        if recipe_json is not None:
-                            building_recipe = True
-                            build_recipe(doc, Recipe.from_json(recipe_json))
-                            building_recipe = False
-                            base_open = target.app.snapshot(doc)
-                            base_saved = target.app.save_snapshots(ctx, doc)
-                        elif idx > 0:
-                            reset_doc()
-                        setup_calls = _collect_setup_calls(seq_names, target.setup_before)
-                        if setup_calls:
-                            apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
-                            seq_open = None
-                            seq_saved = None
-                        else:
-                            seq_open = base_open
-                            seq_saved = base_saved
-                        failures = check_edits(
-                            ctx,
-                            doc,
-                            target.app,
-                            seq_actions,
-                            seed=seed,
-                            initial_snapshot=seq_open,
-                            initial_saved=seq_saved,
-                            skipped=step_skipped,
-                        )
-                    except Exception as exc:
-                        raised = exc
-                        raised_tb = traceback.format_exc()
-                    fired = watchdog.disarm()
-                    if fired:
-                        timed_out = True
-                        _write_record(
-                            [
-                                {
-                                    "check": "timeout",
-                                    "action": seq_names[-1],
-                                    "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
-                                }
-                            ]
-                        )
-                        break
-                    if raised is not None:
-                        _write_record(
-                            [
-                                {
-                                    "check": "worker",
-                                    "action": seq_names[-1],
-                                    "details": _format_exception_details(raised, raised_tb),
-                                }
-                            ]
-                        )
-                        if building_recipe and not is_disposal(raised):
-                            # Report the broken recipe build and continue with the next job in a fresh document.
-                            need_fresh_doc = True
-                            continue
-                        worker_failed = True
-                        break
-                    _write_record([_failure_to_dict(f) for f in failures])
+                        watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
+                        raised: Exception | None = None
+                        raised_tb = ""
+                        building_recipe = False
+                        failures: list[Failure] = []
+                        try:
+                            if need_fresh_doc:
+                                try:
+                                    doc_cm.__exit__(None, None, None)
+                                except Exception:
+                                    log.warning("document close failed after recipe build error", exc_info=True)
+                                # If the reopen fails, the teardown below must not close the old document again.
+                                doc_cm = None
+                                doc_cm = target.open_doc(ctx)
+                                doc, reset_doc = doc_cm.__enter__()
+                                need_fresh_doc = False
+                            if recipe_json is not None:
+                                building_recipe = True
+                                build_recipe(doc, Recipe.from_json(recipe_json))
+                                building_recipe = False
+                                base_open = target.app.snapshot(doc)
+                                base_saved = target.app.save_snapshots(ctx, doc)
+                            elif idx > 0:
+                                reset_doc()
+                            setup_calls = _collect_setup_calls(seq_names, target.setup_before)
+                            if setup_calls:
+                                apply_setup(ctx, doc, target.app.doc_type, ",".join(seq_names), setup_calls)
+                                seq_open = None
+                                seq_saved = None
+                            else:
+                                seq_open = base_open
+                                seq_saved = base_saved
+                            failures = check_edits(
+                                ctx,
+                                doc,
+                                target.app,
+                                seq_actions,
+                                seed=seed,
+                                initial_snapshot=seq_open,
+                                initial_saved=seq_saved,
+                                skipped=step_skipped,
+                            )
+                        except Exception as exc:
+                            raised = exc
+                            raised_tb = traceback.format_exc()
+                        fired = watchdog.disarm()
+                        if fired:
+                            timed_out = True
+                            _write_record(
+                                [
+                                    {
+                                        "check": "timeout",
+                                        "action": seq_names[-1],
+                                        "details": f"Timeout ({timeout_sec}s): soffice stopped; worker stopped",
+                                    }
+                                ]
+                            )
+                            break
+                        if raised is not None:
+                            _write_record(
+                                [
+                                    {
+                                        "check": "worker",
+                                        "action": seq_names[-1],
+                                        "details": _format_exception_details(raised, raised_tb),
+                                    }
+                                ]
+                            )
+                            if building_recipe and not is_disposal(raised):
+                                # Report the broken recipe build and continue with the next job in a fresh document.
+                                need_fresh_doc = True
+                                continue
+                            worker_failed = True
+                            break
+                        _write_record([_failure_to_dict(f) for f in failures])
             loop_finished = True
         except BaseException:
             doc_exc = sys.exc_info()
@@ -1640,9 +1977,12 @@ def _execute_worker_plans(
     plans: Sequence[tuple[dict[str, Any], str]],
     *,
     lo_python: str | None,
-    assemble: Callable[[list[list[SequenceRecord]], list[int], bool], list[SequenceRecord]],
+    assemble: Callable[[list[list[_RecT]], list[int], bool], list[_RecT]],
     out_file: Path | None,
-) -> tuple[list[SequenceRecord], int]:
+    load_fn: Callable[[Path], list[_RecT]],
+    write_fn: Callable[[Path, Sequence[_RecT]], None],
+    label: str = "edit-checks",
+) -> tuple[list[_RecT], int]:
     """Spawn one isolated worker per ``(plan_dict, target_label)`` pair and assemble their JSONL outputs."""
     resolved_py = lo_python or (str(p) if (p := lo_paths.find_lo_python()) is not None else "")
     if not resolved_py:
@@ -1685,7 +2025,7 @@ def _execute_worker_plans(
             )
 
         try:
-            worker_results, log_dir = uno_parallel.run_workers(specs, label="edit-checks")
+            worker_results, log_dir = uno_parallel.run_workers(specs, label=label)
         except BaseException:
             interrupted = True
             raise
@@ -1695,19 +2035,19 @@ def _execute_worker_plans(
         if worker_rc == 0 and log_dir is not None:
             shutil.rmtree(log_dir, ignore_errors=True)
         elif worker_rc != 0:
-            uno_parallel.report_worker_results(worker_results, label="edit-checks", log_dir=log_dir)
+            uno_parallel.report_worker_results(worker_results, label=label, log_dir=log_dir)
 
         rc_by_index = {res.index: res.returncode for res in worker_results}
         worker_rcs = [rc_by_index.get(idx, 1) for idx in range(1, len(plans) + 1)]
-        worker_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
+        worker_recs = [load_fn(path) if path.is_file() else [] for path in out_paths]
         ordered = assemble(worker_recs, worker_rcs, False)
         if out_file is not None:
-            write_jsonl(out_file, ordered)
+            write_fn(out_file, ordered)
         return ordered, worker_rc
     finally:
         if interrupted and out_file is not None:
-            partial_recs = [load_jsonl(path) if path.is_file() else [] for path in out_paths]
-            write_jsonl(out_file, assemble(partial_recs, [130] * len(plans), True))
+            partial_recs = [load_fn(path) if path.is_file() else [] for path in out_paths]
+            write_fn(out_file, assemble(partial_recs, [130] * len(plans), True))
         shutil.rmtree(results_dir, ignore_errors=True)
 
 
@@ -1751,6 +2091,8 @@ def run_sequences(
         plans,
         lo_python=lo_python,
         out_file=out_file,
+        load_fn=load_jsonl,
+        write_fn=write_jsonl,
         assemble=lambda recs, rcs, interrupted: reconcile_worker_results(
             jobs, job_buckets, recs, rcs, seed=seed, app=app, interrupted=interrupted
         ),
@@ -1940,8 +2282,51 @@ def run_file_sequences(
         plans,
         lo_python=lo_python,
         out_file=out_file,
+        load_fn=load_jsonl,
+        write_fn=write_jsonl,
         assemble=lambda recs, rcs, interrupted: reconcile_file_worker_results(
             files, sequences, worker_jobs, recs, rcs, seed=seed, interrupted=interrupted
+        ),
+    )
+
+
+def run_map_squares(
+    squares: Sequence[Square],
+    *,
+    seed: int = 0,
+    workers: int = 1,
+    timeout: int = DEFAULT_SEQUENCE_TIMEOUT_SEC,
+    out_file: Path | None = None,
+    lo_python: str | None = None,
+) -> tuple[list[SquareRecord], int]:
+    """Run combination-map *squares* across *workers* isolated LibreOffice processes."""
+    if not squares:
+        if out_file is not None:
+            write_square_jsonl(out_file, [])
+        return [], 0
+    grouped = group_squares_by_document(squares)
+    buckets = _partition_contiguous(grouped, workers)
+    plans = [
+        (
+            {
+                "app": "writer",
+                "squares": [sq.id for sq in bucket],
+                "seed": seed,
+                "timeout": timeout,
+            },
+            f"{len(bucket)} square(s)",
+        )
+        for bucket in buckets
+    ]
+    return _execute_worker_plans(
+        plans,
+        lo_python=lo_python,
+        out_file=out_file,
+        label="edit-checks-map",
+        load_fn=load_square_jsonl,
+        write_fn=write_square_jsonl,
+        assemble=lambda recs, rcs, interrupted: reconcile_square_results(
+            squares, buckets, recs, rcs, seed=seed, interrupted=interrupted
         ),
     )
 
@@ -1949,7 +2334,7 @@ def run_file_sequences(
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for :mod:`tests.edit_checks.run`."""
     parser = argparse.ArgumentParser(
-        description="Run edit-check sequences or summarize JSONL results.",
+        description="Run edit-check sequences, combination-map squares, or summarize JSONL results.",
     )
     parser.add_argument(
         "--app",
@@ -1963,6 +2348,23 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--pairs", action="store_true", help="Run every ordered pair of selected actions.")
     mode.add_argument("--list", dest="list_file", type=Path, help="Run the action chains listed in a JSON file.")
     mode.add_argument("--summary", type=Path, help="Summarize failures from a JSONL file produced by --out.")
+    mode.add_argument(
+        "--map",
+        dest="map_mode",
+        choices=tuple(_MAP_STRENGTHS),
+        help="Run the Writer combination map (pairs, triples, or all).",
+    )
+    mode.add_argument(
+        "--square",
+        help="Run one Writer combination-map square (place/content/action/surroundings).",
+    )
+    mode.add_argument(
+        "--map-report",
+        dest="map_report",
+        nargs="+",
+        type=Path,
+        help="Combine one or more combination-map --out JSONL files and print the map report.",
+    )
 
     parser.add_argument(
         "--files",
@@ -2050,7 +2452,71 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Known failures omitted: {omitted}")
         return 0
 
+    if args.map_report is not None:
+        if args.app is not None:
+            parser.error("--app cannot be combined with --map-report")
+        if args.area is not None:
+            parser.error("--area cannot be combined with --map-report")
+        if args.files is not None or args.tag is not None:
+            parser.error("--files and --tag cannot be combined with --map-report")
+        if args.recipe is not None or args.recipes is not None:
+            parser.error("--recipe and --recipes cannot be combined with --map-report")
+        if args.shuffle or args.limit is not None or args.out is not None:
+            parser.error("--shuffle, --limit, and --out cannot be combined with --map-report")
+        batches = [load_square_jsonl(path) for path in args.map_report]
+        merged = merge_square_records(batches)
+        print(format_map_report(merged))
+        return 0
+
     app_name = args.app or DEFAULT_APP
+    if args.map_mode is not None or args.square is not None:
+        if args.area is not None:
+            parser.error("--area cannot be combined with --map or --square")
+        if args.files is not None or args.tag is not None:
+            parser.error("--files and --tag cannot be combined with --map or --square")
+        if args.recipe is not None or args.recipes is not None:
+            parser.error("--recipe and --recipes cannot be combined with --map or --square")
+        if args.shuffle:
+            parser.error("--shuffle cannot be combined with --map or --square")
+        try:
+            planned_squares = plan_map(
+                map_mode=args.map_mode,
+                square_spec=args.square,
+                app=app_name,
+                seed=args.seed,
+                limit=args.limit,
+            )
+            if args.workers < 1:
+                raise ValueError("--workers must be >= 1")
+            if args.timeout < 1:
+                raise ValueError("--timeout must be >= 1")
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        sq_records, worker_rc = run_map_squares(
+            planned_squares,
+            seed=args.seed,
+            workers=args.workers,
+            timeout=args.timeout,
+            out_file=args.out,
+        )
+        for rec in sq_records:
+            print(format_square_record_line(rec))
+        passed = sum(1 for r in sq_records if r.verdict == "passed" and not r.not_run)
+        refused = sum(1 for r in sq_records if r.verdict == "refused_by_design" and not r.not_run)
+        known = sum(1 for r in sq_records if r.verdict == "known_bug" and not r.not_run)
+        impossible = sum(1 for r in sq_records if r.verdict == "not_possible" and not r.not_run)
+        failed = sum(1 for r in sq_records if r.verdict == "failed")
+        not_run = sum(1 for r in sq_records if r.not_run)
+        print(
+            f"Summary: {passed} passed, {refused} refused by design, {known} known bug, "
+            f"{impossible} not possible, {failed} failed, {not_run} not run ({len(sq_records)} square(s))"
+        )
+        if worker_rc != 0 or failed > 0 or not_run > 0 or len(sq_records) != len(planned_squares):
+            return 1
+        return 0
+
     target = TARGETS[app_name]
     files_list: list[Path] | None = None
     try:

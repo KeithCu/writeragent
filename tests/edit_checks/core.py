@@ -54,8 +54,7 @@ class Call(Generic[SnapT, AllowT]):
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
-    # The error code an expected refusal must carry; ``None`` accepts any specific code.
-    refusal_code: str | None = None
+    expect_code: str = ""
     expect_undo: bool = True
     skip_save_formats: frozenset[str] = frozenset()
 
@@ -271,6 +270,8 @@ def check_edits(
             msg = result.get("message") or result.get("error")
             if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
                 problems.append(f"unexpected error code {code!r}: {msg}")
+            elif call.expect_code and code != call.expect_code:
+                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -282,10 +283,6 @@ def check_edits(
             if not call.expect_refused:
                 failures.append(
                     Failure("landed", action.name, f"unexpected refusal (code={code!r}): {msg}")
-                )
-            elif call.refusal_code is not None and code != call.refusal_code:
-                failures.append(
-                    Failure("landed", action.name, f"expected refusal {call.refusal_code!r}, got {code!r}: {msg}")
                 )
             current = after
             titles_before = titles_after
