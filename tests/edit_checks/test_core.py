@@ -682,6 +682,36 @@ def test_check_edits_history_steps_walk_the_undo_states() -> None:
     assert [(f.check, f.action) for f in wrong] == [("undo", "bad_undo")]
 
 
+def test_check_edits_history_steps_do_not_blame_undo_for_an_earlier_edit() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "undo":
+            if d.um.isUndoPossible():
+                d.um.undo()
+        else:
+            if args["index"] == 0:
+                d.um.push("edit", d.lines)
+            # The edit of line 1 records no step.
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    undo: Action[list[str], int] = Action(
+        name="undo",
+        tool="undo",
+        area="history",
+        make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, _a: True, history_steps=-1),
+    )
+    unrecorded = replace(
+        _edit_line_action(1, "B"),
+        make=lambda _v, _r: Call(args={"index": 1, "value": "B"}, allowed=1, landed=lambda _b, _a: True, expect_undo=False),
+    )
+    for edit in (_edit_line_action(1, "B"), unrecorded):
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+            failures = check_edits(
+                None, _FakeDoc(["a", "b"]), _make_fake_app(), [_edit_line_action(0, "A"), edit, undo], check_save=False
+            )
+        assert [f.action for f in failures if f.action == "undo"] == []
+
+
 def test_check_edits_partial_refusal_checks_what_landed() -> None:
     def fails_after_first(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
         d.um.push("partial", d.lines)

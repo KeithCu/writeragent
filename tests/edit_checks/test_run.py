@@ -15,7 +15,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +31,7 @@ from tests.edit_checks.recipes import RECIPES, Recipe, parse_recipe_spec
 from tests.edit_checks.run import (
     TARGETS,
     VALID_TAGS,
+    DocSession,
     SequenceRecord,
     _collect_setup_calls,
     _format_exception_details,
@@ -2001,6 +2002,28 @@ def test_inproc_files_run_loses_only_the_crashed_chain_and_reuses_an_undone_doc(
         "open", "snapshot", "add a comment", "close",
     ] * 2
     assert "replay: python tests/edit_checks/run.py --files" in format_record_line(recs[1])
+
+
+@pytest.mark.parametrize(("doc_type", "documents"), [("writer", 2), ("calc", 1)])
+def test_session_opens_a_new_writer_object_document_for_each_sequence(doc_type: str, documents: int) -> None:
+    opened: list[int] = []
+
+    @contextmanager
+    def open_doc(_ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
+        opened.append(1)
+        yield MagicMock(), lambda: None
+
+    target = MagicMock()
+    target.actions = []
+    target.setup_before = {}
+    target.open_doc = open_doc
+    target.app.doc_type = doc_type
+    with patch.dict("tests.edit_checks.run.TARGETS", {"x-objects": target}), patch("tests.edit_checks.run.check_edits", return_value=[]):
+        session = DocSession(MagicMock(), app="x-objects")
+        for _idx in range(2):
+            assert not session.run([], None, 0)["error"]
+
+    assert len(opened) == documents
 
 
 def test_inproc_files_run_stops_a_file_whose_first_snapshots_fail(tmp_path: Path) -> None:

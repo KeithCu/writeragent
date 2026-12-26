@@ -4,10 +4,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One object-level snapshot and allowance for Writer, Calc and Impress, used by :mod:`tests.edit_checks.object_actions`.
 
-The snapshot is the app's own snapshot plus ``_objects`` (every draw-page object, per page),
-``_meta`` (document properties) and ``_state`` (undo depth, saved file). The app's own
-``differences`` still check everything that is not an object; objects are compared here, field
-by field, so one :class:`Allow` means the same thing in every app.
+The snapshot is the app's own snapshot plus ``_objects`` (every draw-page object, per page, keyed
+``page/name``), ``_meta`` (document properties) and ``_state`` (undo depth, saved file). The app's
+own ``differences`` still check everything that is not an object; objects are compared here, field
+by field, so one :class:`Allow` means the same thing in every app. Each object also carries the
+app snapshot's own record of it as ``app``, which must stay the same unless the edit names the object.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from plugin.calc.charts import is_chart_clsid
 from tests.edit_checks.core import App
 from tests.edit_checks.impress import read_chart, read_picture
 from tests.writer.roundtrip import differences as roundtrip_differences
+from tests.writer.roundtrip import shape_entry
 
 ObjSnap = dict[str, Any]
 
@@ -77,6 +79,15 @@ def _prop(obj: Any, name: str) -> Any:
         return _value(obj.getPropertyValue(name))
     except UnknownPropertyException:
         return None
+
+
+def _gradient(gradient: Any) -> tuple[int, tuple[int, ...]]:
+    """Angle in 1/10 degrees and stop colours of a ``com.sun.star.awt.Gradient2``."""
+    colors = tuple(
+        (round(s.StopColor.Red * 255) << 16) | (round(s.StopColor.Green * 255) << 8) | round(s.StopColor.Blue * 255)
+        for s in gradient.ColorStops
+    )
+    return int(gradient.Angle), colors
 
 
 def _geometry(shape: Any) -> dict[str, Any]:
@@ -146,6 +157,8 @@ def read_object(shape: Any, *, writer: bool) -> dict[str, Any]:
         out["pos"] = (int(pos.X), int(pos.Y))
     for name in _SHAPE_PROPS:
         out[name] = _prop(shape, name)
+    if out["FillGradient"] is not None:
+        out["FillGradient"] = _gradient(shape.getPropertyValue("FillGradient"))
     out.update(_geometry(shape))
 
     if short == "ControlShape":
@@ -203,6 +216,9 @@ def _page_objects(page: Any, *, writer: bool) -> dict[str, dict[str, Any]]:
         if short in ("AnnotationShape", "CaptionShape"):
             continue
         entry = read_object(shape, writer=writer)
+        if writer and short != "FrameShape":
+            # ZOrder is the stacking order, which object_differences compares itself.
+            entry["app"] = {k: v for k, v in shape_entry(shape).items() if k != "ZOrder"}
         entry["_index"] = idx
         key = entry["name"]
         # A frame or picture in a header or footer is drawn on every page that shows it.
@@ -214,7 +230,7 @@ def _page_objects(page: Any, *, writer: bool) -> dict[str, dict[str, Any]]:
     return out
 
 
-def read_objects(doc: Any, doc_type: str) -> list[dict[str, dict[str, Any]]]:
+def _read_pages(doc: Any, doc_type: str) -> list[dict[str, dict[str, Any]]]:
     """Every object of the document, one mapping per page (Writer has one page, Calc one per sheet)."""
     if doc_type == "writer":
         return [_page_objects(doc.getDrawPage(), writer=True)]
@@ -237,8 +253,32 @@ def read_objects(doc: Any, doc_type: str) -> list[dict[str, dict[str, Any]]]:
     return [_page_objects(draw_pages.getByIndex(i), writer=False) for i in range(draw_pages.getCount())]
 
 
+def read_objects(doc: Any, base: Mapping[str, Any], doc_type: str) -> list[dict[str, dict[str, Any]]]:
+    """Every object of the document, one mapping per page (Writer has one page, Calc one per sheet).
+
+    The keys carry the page, so that an :class:`Allow` names an object of one page only.
+    """
+    pages = _read_pages(doc, doc_type)
+    if doc_type == "writer":
+        for entry in pages[0].values():
+            if entry["type"] == "FrameShape":
+                entry["app"] = base["object_records"].get(entry["name"])
+    elif doc_type == "calc":
+        for objects, sheet in zip(pages, base["by_sheet"].values()):
+            for entry, record in zip(objects.values(), sheet["shapes"], strict=True):
+                entry["app"] = record
+    else:
+        for objects, slide in zip(pages, base["slides"]):
+            records = {record["page_index"]: record for record in slide["shapes"]}
+            for entry in objects.values():
+                # Connector ends are shape indices there; ``start`` and ``end`` compare them by name.
+                record = records[entry["_index"]]
+                entry["app"] = {k: v for k, v in record.items() if k not in ("page_index", "connector")}
+    return [{f"{number}/{key}": entry for key, entry in page.items()} for number, page in enumerate(pages)]
+
+
 def read_properties(doc: Any) -> dict[str, Any]:
-    """Built-in and custom document properties."""
+    """Built-in and custom document properties, without the extension's own ``WriterAgent...`` ones."""
     props = doc.getDocumentProperties()
     custom = props.getUserDefinedProperties()
     return {
@@ -247,7 +287,8 @@ def read_properties(doc: Any) -> dict[str, Any]:
         "author": str(props.Author),
         "description": str(props.Description),
         "keywords": tuple(props.Keywords),
-        "custom": {p.Name: str(p.Value) for p in custom.getPropertyValues()},
+        # The tools write these on their own (session and spill bookkeeping), so no edit asks for them.
+        "custom": {p.Name: str(p.Value) for p in custom.getPropertyValues() if not p.Name.startswith("WriterAgent")},
     }
 
 
@@ -270,7 +311,7 @@ def _state(doc: Any) -> dict[str, Any]:
 
 def object_snapshot(doc: Any, base: Mapping[str, Any], doc_type: str) -> ObjSnap:
     """*base* (the app's snapshot) plus the objects, document properties and undo/save state."""
-    return {**base, "_objects": read_objects(doc, doc_type), "_meta": read_properties(doc), "_state": _state(doc)}
+    return {**base, "_objects": read_objects(doc, base, doc_type), "_meta": read_properties(doc), "_state": _state(doc)}
 
 
 # --- Allowance --------------------------------------------------------------
@@ -282,7 +323,7 @@ class Allow:
 
     new: int = 0
     gone: frozenset[str] = frozenset()
-    # (object key, field) pairs; field "*" allows every field of that object.
+    # (object key, field) pairs. Naming any field of an object also lets its ``app`` record change.
     fields: frozenset[tuple[str, str]] = frozenset()
     reorder: bool = False
     meta: bool = False
@@ -300,7 +341,7 @@ def object_differences(before: ObjSnap, after: ObjSnap, rule: Allow) -> list[str
     for page_no, (old, new) in enumerate(zip(pages_b, pages_a)):
         added += sum(1 for key in new if key not in old)
         for key, entry in old.items():
-            label = f"page{page_no}.{key}"
+            label = f"page{key}"
             if key in rule.gone:
                 if key in new:
                     diffs.append(f"{label}: still there")
@@ -308,9 +349,9 @@ def object_differences(before: ObjSnap, after: ObjSnap, rule: Allow) -> list[str
             if key not in new:
                 diffs.append(f"{label}: object removed")
                 continue
-            if (key, "*") in rule.fields:
-                continue
             skip = {f for k, f in rule.fields if k == key}
+            if skip:
+                skip.add("app")
             left = {k: v for k, v in entry.items() if not k.startswith("_") and k not in skip}
             right = {k: v for k, v in new[key].items() if not k.startswith("_") and k not in skip}
             if left != right:
@@ -375,5 +416,6 @@ def object_app(base: App[Any, Any]) -> App[ObjSnap, Allow]:
         save_differences=save_differences,
         # Undo restores document content, not document properties (document_set_properties records none).
         undo_allowed=Allow(meta=True, base=base.undo_allowed),
+        # The app's prepare_view feeds its text and selection actions; no object edit uses them.
         prepare_view=None,
     )

@@ -5,12 +5,13 @@
 """Edits of shapes, pictures, charts, frames, forms and document properties, in Writer, Calc and Impress.
 
 Each edit is written once; :class:`_Host` says where it goes (the Writer page, the first Calc
-sheet, the fourth Impress slide). Draw shares Impress's tools. The documents are each app's
-basic document plus the objects from :func:`_add_objects`, and the targets ``writer-objects``,
-``calc-objects`` and ``impress-objects`` run them in :mod:`tests.edit_checks.run`.
+sheet, the fourth Impress slide, the second Draw page). Draw shares Impress's tools. The documents
+are each app's basic document plus the objects from :func:`_add_objects`, and the targets
+``writer-objects``, ``calc-objects``, ``impress-objects`` and ``draw-objects`` run them in
+:mod:`tests.edit_checks.run`.
 
-An action takes the last matching object in stacking order, which is the one the edits before
-it made or changed most recently. Draws come from the seed: small, normal and extreme values.
+An action takes the topmost matching object. A new object goes on top, so that is usually what the
+edit before it made. Draws come from the seed: small, normal and extreme values.
 """
 
 from __future__ import annotations
@@ -57,6 +58,21 @@ LEFT_OUT: dict[str, str] = {
 }
 
 
+# com.sun.star.text.TextContentAnchorType, in the order of the tools' anchor_type numbers.
+_ANCHORS = ("AT_PARAGRAPH", "AS_CHARACTER", "AT_PAGE", "AT_FRAME", "AT_CHARACTER")
+# The last part of each form control's service name. A text field keeps the old
+# name "stardiv.one.form.component.Edit" (forms/source/inc/services.hxx:FRM_COMPONENT_EDIT).
+_MODELS = {
+    "checkbox": "CheckBox",
+    "text": "Edit",
+    "radio": "RadioButton",
+    "date": "DateField",
+    "combobox": "ComboBox",
+    "listbox": "ListBox",
+    "button": "CommandButton",
+}
+
+
 def _rgb(color: str) -> int:
     return int(color[1:], 16)
 
@@ -86,12 +102,16 @@ class _Host:
         return view["_objects"][self.page]
 
     def find(self, view: ObjSnap, *kinds: str) -> list[tuple[str, Obj]]:
-        """Objects of *kinds* on the host page, newest (topmost) last."""
+        """Objects of *kinds* on the host page, in stacking order: the topmost is last."""
         return [(k, o) for k, o in self.objects(view).items() if o["kind"] in kinds]
 
     def last(self, view: ObjSnap, *kinds: str) -> tuple[str, Obj] | None:
         found = self.find(view, *kinds)
         return found[-1] if found else None
+
+    def key(self, name: str) -> str:
+        """The snapshot key of the host page's object *name*."""
+        return f"{self.page}/{name}"
 
     def of(self, snap: ObjSnap, key: str) -> Obj:
         return self.objects(snap)[key]
@@ -101,6 +121,40 @@ class _Host:
         if not self.writer:
             return None
         return WriterAllowed(replaced=replaced, added=added, parts=frozenset(parts))
+
+
+def _same_except(old: Obj, new: Obj, *named: str) -> bool:
+    """True when the record *new* is *old* in every key the edit does not name."""
+    skip = {*named, "_index", "app"}
+    return {k: v for k, v in old.items() if k not in skip} == {k: v for k, v in new.items() if k not in skip}
+
+
+def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
+    """True when the new object *obj* has the text, place, size and anchor that *args* asked for."""
+    if "text" in args and obj.get("text", "").replace("\r", "") != args["text"]:
+        return False
+    if "points" in args:
+        xs, ys = [p[0] for p in args["points"]], [p[1] for p in args["points"]]
+        place, size = (min(xs), min(ys)), (max(xs) - min(xs), max(ys) - min(ys))
+    elif "width" in args:
+        place = (min(args["x"], args["x"] + args["width"]), min(args["y"], args["y"] + args["height"]))
+        size = (abs(args["width"]), abs(args["height"]))
+    else:
+        place, size = None, None
+    if size is not None:
+        # A text box grows taller to fit its text. Writer measures a place from the
+        # margins, so only the size is read back as given there.
+        height = max(obj["size"][1], size[1]) if args.get("shape_type") == "text" else size[1]
+        if not (_near(obj["size"], (size[0], height)) and (host.writer or _near(obj["pos"], place))):
+            return False
+    for index, arg in enumerate(("width_mm", "height_mm")):
+        if arg in args and abs(obj["size"][index] - args[arg] * 100) > 20:
+            return False
+    return "anchor_type" not in args or obj["AnchorType"] == _ANCHORS[args["anchor_type"]]
+
+
+def _all_asked(host: _Host, asked: list[dict[str, Any]], new: list[Obj]) -> bool:
+    return all(any(_asked(host, args, obj) for obj in new) for args in asked)
 
 
 _HOSTS = {"writer": _Host("writer", 0), "calc": _Host("calc", 0), "impress": _Host("impress", 3), "draw": _Host("draw", 1)}
@@ -165,7 +219,8 @@ def _make_create(host: _Host, kind: str) -> ObjAction:
         args = host.args(**_create_args(kind, rng))
 
         def check(new: list[Obj]) -> bool:
-            return new[0]["kind"] == kind if kind != "preset" else new[0]["type"] == "CustomShape"
+            right = new[0]["Type"] == args["shape_type"] if kind == "preset" else new[0]["kind"] == kind
+            return right and _asked(host, args, new[0])
 
         return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, check))
 
@@ -184,14 +239,18 @@ def _shape_edit(
     spec: Callable[[random.Random, Obj], EditSpec | None],
     *,
     follows: bool = False,
+    types: tuple[str, ...] = (),
 ) -> ObjAction:
-    """An edit of one property of one shape: *spec* gives the arguments, the changed fields and the check."""
+    """An edit of one property of one shape: *spec* gives the arguments, the changed fields and the check.
+
+    *types* narrows the shapes to these custom shape presets.
+    """
 
     def make(view: ObjSnap, rng: random.Random) -> ObjCall | None:
-        found = host.last(view, *kinds)
-        if found is None:
+        matches = [(k, o) for k, o in host.find(view, *kinds) if not types or o["Type"] in types]
+        if not matches:
             return None
-        key, obj = found
+        key, obj = matches[-1]
         built = spec(rng, obj)
         if built is None:
             return None
@@ -208,26 +267,24 @@ def _shape_edit(
     return _action(name, "shape_upsert", "shapes", make)
 
 
-def _spec_place_size(writer_app: bool) -> Callable[[random.Random, Obj], EditSpec]:
+def _spec_place_size(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
     def spec(rng: random.Random, _obj: Obj) -> EditSpec:
-        x, y = rng.choice((0, 4000, 9000)), rng.choice((0, 3000, 7000))
-        w, h = rng.choice(_LENGTHS), rng.choice(_LENGTHS)
-
-        def check(old: Obj, new: Obj) -> bool:
-            # Writer measures from the margins, so only the size is read back as given.
-            return _near(new["size"], (w, h)) and (writer_app or _near(new["pos"], (x, y)) or old["pos"] == new["pos"] == (x, y))
-
-        return {"x": x, "y": y, "width": w, "height": h}, ("pos", "size", "adjust"), check
+        place = {"x": rng.choice((0, 4000, 9000)), "y": rng.choice((0, 3000, 7000))}
+        args = {**place, "width": rng.choice(_LENGTHS), "height": rng.choice(_LENGTHS)}
+        return args, ("pos", "size", "adjust"), lambda _o, new: _asked(host, args, new)
 
     return spec
 
 
-def _spec_end_points(rng: random.Random, _obj: Obj) -> EditSpec:
-    x, y = rng.randrange(500, 3000), rng.randrange(500, 3000)
-    dx, dy = rng.choice(_LENGTHS), rng.choice((0, 2000, -400))
-    points = [[x, y], [x + dx, y + dy]]
-    # RotateAngle of a line follows its end points.
-    return {"points": points}, ("pos", "size", "RotateAngle"), lambda _o, new: _near(new["size"], (abs(dx), abs(dy)))
+def _spec_end_points(host: _Host) -> Callable[[random.Random, Obj], EditSpec]:
+    def spec(rng: random.Random, _obj: Obj) -> EditSpec:
+        x, y = rng.randrange(500, 3000), rng.randrange(500, 3000)
+        dx, dy = rng.choice(_LENGTHS), rng.choice((0, 2000, -400))
+        args = {"points": [[x, y], [x + dx, y + dy]]}
+        # RotateAngle of a line follows its end points.
+        return args, ("pos", "size", "RotateAngle"), lambda _o, new: _asked(host, args, new)
+
+    return spec
 
 
 def _spec_text(rng: random.Random, obj: Obj) -> EditSpec:
@@ -243,10 +300,11 @@ def _spec_fill(rng: random.Random, _obj: Obj) -> EditSpec:
 
 def _spec_gradient(rng: random.Random, _obj: Obj) -> EditSpec:
     colors = list(_COLORS[: rng.choice((2, 3))])
+    angle = rng.choice((0, 45, 270))
     return (
-        {"gradient": colors, "gradient_angle": rng.choice((0, 45, 270))},
+        {"gradient": colors, "gradient_angle": angle},
         ("FillStyle", "FillGradient", "FillColor"),
-        lambda _o, new: new["FillStyle"] == "GRADIENT",
+        lambda _o, new: (new["FillStyle"], new["FillGradient"]) == ("GRADIENT", (angle * 10 % 3600, tuple(map(_rgb, colors)))),
     )
 
 
@@ -255,7 +313,8 @@ def _spec_outline(rng: random.Random, _obj: Obj) -> EditSpec:
     return (
         {"line_color": color, "line_width": width, "line_style": "solid"},
         ("LineColor", "LineWidth", "LineStyle"),
-        lambda _o, new: new["LineColor"] == _rgb(color) and new["LineWidth"] == width,
+        # Writer keeps a text box's line width in twips, so it can read back 1/100 mm off.
+        lambda _o, new: (new["LineColor"], new["LineStyle"]) == (_rgb(color), "SOLID") and _near((new["LineWidth"],), (width,)),
     )
 
 
@@ -273,7 +332,8 @@ def _spec_font(rng: random.Random, _obj: Obj) -> EditSpec:
     return (
         {"font_name": "Liberation Serif", "font_size": size, "bold": True, "italic": True, "text_color": "#3366CC"},
         ("CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor", "size", "pos"),
-        lambda _o, new: new["CharHeight"] == size and new["CharFontName"] == "Liberation Serif",
+        lambda _o, new: (new["CharHeight"], new["CharFontName"], new["CharWeight"], new["CharPosture"], new["CharColor"])
+        == (size, "Liberation Serif", 150.0, "ITALIC", _rgb("#3366CC")),
     )
 
 
@@ -282,13 +342,22 @@ def _spec_alignment(rng: random.Random, _obj: Obj) -> EditSpec:
     return (
         {"h_align": h, "v_align": v},
         ("TextHorizontalAdjust", "TextVerticalAdjust", "ParaAdjust"),
-        lambda _o, new: new["TextVerticalAdjust"] == v.upper(),
+        # com.sun.star.style.ParagraphAdjust: LEFT 0, RIGHT 1.
+        lambda _o, new: (new["TextVerticalAdjust"], new["ParaAdjust"]) == (v.upper(), ("left", "right").index(h)),
     )
 
 
-def _spec_corner(rng: random.Random, obj: Obj) -> EditSpec:
+def _spec_corner(rng: random.Random, _obj: Obj) -> EditSpec:
     radius = rng.choice((0, 300, 2000))
-    return {"corner_radius": radius}, ("adjust", "CornerRadius"), lambda old, new: new["adjust"] != old["adjust"] or radius == 0
+
+    def check(_old: Obj, new: Obj) -> bool:
+        if not radius:
+            return new["Type"] == "rectangle"
+        # The radius becomes the preset's adjustment (plugin/draw/shapes.py:_apply_corner_radius).
+        want = min(10800, round(21600 * radius / min(new["size"])))
+        return new["Type"] == "round-rectangle" and abs(float(new["adjust"][0]) - want) <= 1
+
+    return {"corner_radius": radius}, ("adjust", "CornerRadius", "Type"), check
 
 
 def _spec_flip(_rng: random.Random, _obj: Obj) -> EditSpec:
@@ -337,12 +406,8 @@ def _make_rename(host: _Host) -> ObjAction:
         glued = {(k, end) for k, c in host.find(view, "connector") for end in ("start", "end") if c[end] == obj["name"]}
 
         def landed(before: ObjSnap, after: ObjSnap) -> bool:
-            got = host.objects(after).get(new_name)
-            if got is None:
-                return False
-            return {k: v for k, v in got.items() if k not in ("name", "_index")} == {
-                k: v for k, v in obj.items() if k not in ("name", "_index")
-            }
+            got = host.objects(after).get(host.key(new_name))
+            return got is not None and _same_except(obj, got, "name")
 
         return Call(
             args=host.args(action="edit", index=obj["_index"], name=new_name),
@@ -363,9 +428,10 @@ def _make_group_child(host: _Host) -> ObjAction:
 
         def landed(_before: ObjSnap, after: ObjSnap) -> bool:
             children = host.of(after, key)["children"]
-            return children[0]["FillColor"] == _rgb(color) and [c["text"] for c in children] == [
-                c["text"] for c in obj["children"]
-            ] and children[1:] == obj["children"][1:]
+            first = obj["children"][0]
+            if children[0]["FillColor"] != _rgb(color) or children[1:] != obj["children"][1:]:
+                return False
+            return _same_except(first, children[0], "FillColor", "FillStyle")
 
         return Call(
             args=host.args(action="edit", index=f"{obj['_index']}.0", fill_color=color),
@@ -397,12 +463,14 @@ def _many(host: _Host, mode: str) -> ObjAction:
             return host.of(after, key)["FillColor"] == _rgb(color)
 
         if mode == "create":
-            return Call(args=host.args(shapes=creates), allowed=Allow(new=count), landed=_added(host, count))
+            check = _added(host, count, lambda new: _all_asked(host, creates, new))
+            return Call(args=host.args(shapes=creates), allowed=Allow(new=count), landed=check)
         if mode == "mixed":
             return Call(
                 args=host.args(shapes=[*creates, edit]),
                 allowed=Allow(new=count, fields=fields),
-                landed=lambda before, after: len(_new_keys(before, after, host)) == count and edited(after),
+                landed=lambda before, after: _added(host, count, lambda new: _all_asked(host, creates, new))(before, after)
+                and edited(after),
             )
         missing = {"action": "edit", "name": "NoSuchShape", "text": "x"}
         return Call(
@@ -443,7 +511,11 @@ def _make_diagram(host: _Host, layout: str) -> ObjAction:
         return Call(
             args=host.args(layout=layout, nodes=nodes, connections=links),
             allowed=Allow(new=total),
-            landed=_added(host, total, lambda new: sum(o["kind"] == "connector" for o in new) == len(links)),
+            landed=_added(
+                host,
+                total,
+                lambda new: sum(o["kind"] == "connector" for o in new) == len(links) and _all_asked(host, nodes, new),
+            ),
         )
 
     return _action(f"shape_diagram_{layout}", "shape_create_diagram", "shapes", make)
@@ -461,7 +533,8 @@ def _same_objects(got: list[Obj], want: list[Obj]) -> bool:
     by_name = {o["name"]: o for o in got}
     for obj in want:
         other = by_name[obj["name"]]
-        for field in (obj.keys() | other.keys()) - {"_index"}:
+        # A group's members have no app record of their own.
+        for field in (obj.keys() | other.keys()) - {"_index", "app"}:
             left, right = obj.get(field), other.get(field)
             if field in ("pos", "size"):
                 if not _near(left, right):
@@ -655,6 +728,18 @@ def _chart_table(rng: random.Random) -> tuple[list[str], list[list[Any]]]:
     return headers, rows
 
 
+# The diagram service each chart_type gives; bar and column differ only in direction.
+_DIAGRAMS = {"bar": "BarDiagram", "column": "BarDiagram", "line": "LineDiagram", "pie": "PieDiagram", "area": "AreaDiagram"}
+
+
+def _chart_holds(chart: Obj, headers: list[str], rows: list[list[Any]]) -> bool:
+    return (
+        chart["row_descriptions"] == tuple(row[0] for row in rows)
+        and chart["col_descriptions"] == tuple(headers[1:])
+        and chart["data"] == tuple(tuple(row[1:]) for row in rows)
+    )
+
+
 def _chart_create(host: _Host) -> ObjAction:
     def make(_view: ObjSnap, rng: random.Random) -> ObjCall:
         chart_type = rng.choice(("bar", "column", "line", "pie"))
@@ -664,80 +749,93 @@ def _chart_create(host: _Host) -> ObjAction:
         else:
             args["headers"], args["rows"] = _chart_table(rng)
 
-        def landed(before: ObjSnap, after: ObjSnap) -> bool:
-            new = [o for _p, k, o in _charts(after) if k not in {k2 for _p2, k2, _o in _charts(before)}]
-            return len(new) == 1 and new[0]["chart"]["titles"]["main"] == args["title"]
+        def check(new: list[Obj]) -> bool:
+            chart = new[0].get("chart")
+            if chart is None or _DIAGRAMS[chart_type] not in chart["diagram_type"]:
+                return False
+            if chart["titles"]["main"] != args["title"]:
+                return False
+            if host.app == "calc":
+                return len(chart["row_descriptions"]) == 3 and len(chart["col_descriptions"]) == 1
+            return _chart_holds(chart, args["headers"], args["rows"])
 
-        return Call(args=host.args(**args), allowed=Allow(new=1, base=host.body(replaced=1, added=1)), landed=landed)
+        allowed = Allow(new=1, base=host.body(replaced=1, added=1))
+        return Call(args=host.args(**args), allowed=allowed, landed=_added(host, 1, check))
 
     return _action("chart_create", "chart_upsert", "charts", make)
 
 
-ChartSpec = tuple[dict[str, Any], Callable[[Obj, Obj], bool]]
+# The arguments, the chart record keys they name, and the check of the new record.
+ChartSpec = tuple[dict[str, Any], tuple[str, ...], Callable[[Obj, Obj], bool]]
 
 
 def _chart_edit(host: _Host, name: str, spec: Callable[[random.Random, Obj], ChartSpec]) -> ObjAction:
-    """An edit of one part of the newest chart; *spec* gives the arguments and the check."""
+    """An edit of one part of the newest chart; *spec* gives the arguments, named keys and the check."""
 
     def make(view: ObjSnap, rng: random.Random) -> ObjCall | None:
         charts = _charts(view)
         if not charts:
             return None
         page, key, obj = charts[-1]
-        extra, check = spec(rng, obj["chart"])
+        extra, named, check = spec(rng, obj["chart"])
         args: dict[str, Any] = {"name": obj["name"], **extra}
         if host.app in _SLIDES:
             args["page"] = page
-        return Call(
-            args=args,
-            allowed=Allow(fields=frozenset({(key, "chart"), (key, "ranges")})),
-            landed=lambda _before, after: check(obj["chart"], after["_objects"][page][key]["chart"]),
-        )
+
+        def landed(_before: ObjSnap, after: ObjSnap) -> bool:
+            chart = after["_objects"][page][key]["chart"]
+            return check(obj["chart"], chart) and _same_except(obj["chart"], chart, *named)
+
+        return Call(args=args, allowed=Allow(fields=frozenset({(key, "chart"), (key, "ranges")})), landed=landed)
 
     return _action(f"chart_{name}", "chart_upsert", "charts", make)
 
 
 def _chart_data(app: str) -> Callable[[random.Random, Obj], ChartSpec]:
+    # A new number of series changes the number of series colours.
+    named = ("data", "row_descriptions", "col_descriptions", "colors")
+
     def spec(rng: random.Random, _chart: Obj) -> ChartSpec:
         if app == "calc":
-            return {"data_range": "Sales.A1:C4"}, lambda old, new: new["data"] != old["data"] or new["col_descriptions"] != old["col_descriptions"]
+            return {"data_range": "Sales.A1:C4"}, named, lambda _old, new: len(new["col_descriptions"]) == 2
         headers, rows = _chart_table(rng)
-        return {"headers": headers, "rows": rows}, lambda _old, new: new["row_descriptions"] == tuple(r[0] for r in rows)
+        return {"headers": headers, "rows": rows}, named, lambda _old, new: _chart_holds(new, headers, rows)
 
     return spec
 
 
 def _chart_type(rng: random.Random, chart: Obj) -> ChartSpec:
-    kinds = {"pie": "PieDiagram", "line": "LineDiagram", "area": "AreaDiagram", "bar": "BarDiagram"}
-    choice = rng.choice([k for k, v in kinds.items() if v not in chart["diagram_type"]])
-    return {"chart_type": choice}, lambda _old, new: kinds[choice] in new["diagram_type"]
+    choice = rng.choice([k for k in ("pie", "line", "area", "bar") if _DIAGRAMS[k] not in chart["diagram_type"]])
+    return {"chart_type": choice}, ("diagram_type",), lambda _old, new: _DIAGRAMS[choice] in new["diagram_type"]
 
 
 def _chart_titles(rng: random.Random, _chart: Obj) -> ChartSpec:
     title, x_title = f"T{rng.randrange(100)}", rng.choice(SAMPLE_TEXTS).splitlines()[0]
     extra = {"title": title, "subtitle": "Sub", "x_axis_title": x_title, "y_axis_title": "Y"}
-    return extra, lambda _old, new: new["titles"] == {"main": title, "sub": "Sub", "x": x_title, "y": "Y"}
+    return extra, ("titles",), lambda _old, new: new["titles"] == {"main": title, "sub": "Sub", "x": x_title, "y": "Y"}
 
 
 def _chart_legend(rng: random.Random, chart: Obj) -> ChartSpec:
-    position = "none" if chart["has_legend"] else rng.choice(("top", "bottom", "left", "right"))
-    return {"legend_position": position}, lambda _old, new: new["has_legend"] == (position != "none")
+    current = chart["legend"] if chart["has_legend"] else "NONE"
+    position = rng.choice([p for p in ("none", "top", "bottom", "left", "right") if p.upper() != current])
+    want = None if position == "none" else position.upper()
+    return {"legend_position": position}, ("has_legend", "legend"), lambda _old, new: new["legend"] == want
 
 
 def _chart_colors(rng: random.Random, _chart: Obj) -> ChartSpec:
     color = rng.choice(_COLORS)
-    return {"colors": [color]}, lambda _old, new: new["colors"][0] == _rgb(color)
+    return {"colors": [color]}, ("colors",), lambda old, new: new["colors"] == (_rgb(color), *old["colors"][1:])
 
 
 def _chart_background(rng: random.Random, _chart: Obj) -> ChartSpec:
     color = rng.choice(_COLORS)
-    return {"bg_color": color}, lambda _old, new: new["background"] == _rgb(color)
+    return {"bg_color": color}, ("background",), lambda _old, new: new["background"] == _rgb(color)
 
 
 def _chart_flag(arg: str, key: str) -> Callable[[random.Random, Obj], ChartSpec]:
     def spec(_rng: random.Random, chart: Obj) -> ChartSpec:
         want = not chart[key]
-        return {arg: want}, lambda _old, new: new[key] == want
+        return {arg: want}, (key,), lambda _old, new: new[key] == want
 
     return spec
 
@@ -783,19 +881,24 @@ def _make_image_insert(host: _Host, where: str) -> ObjAction:
     def make(view: ObjSnap, rng: random.Random) -> ObjCall:
         w, h = rng.choice(((4, 4), (60, 30), (400, 50)))
         args: dict[str, Any] = {"path": _png(w, h), "width_mm": rng.choice(_SIZES_MM[:2])}
-        parts: tuple[str, ...] = ()
+        replaced, parts = 1, ()
         moved: set[tuple[str, str]] = set()
         if where == "paragraph":
             args["paragraph"] = 1
         elif where in ("header", "footer"):
             args["target"] = where
-            parts = ("header", "footer", "page", "styles")
+            # The picture must go to that region and leave the body text alone.
+            replaced, parts = 0, (where, "page")
             # A taller header or footer moves the text, and the connectors laid out with it.
             moved = {(k, "pos") for k, _o in host.find(view, "connector")}
         return Call(
             args=host.args(**args),
-            allowed=Allow(new=1, fields=frozenset(moved), base=host.body(replaced=1, parts=parts)),
-            landed=_added(host, 1, lambda new: new[0]["picture"]["pixel_size"] == (w, h)),
+            allowed=Allow(new=1, fields=frozenset(moved), base=host.body(replaced=replaced, parts=parts)),
+            landed=_added(
+                host,
+                1,
+                lambda new: new[0]["picture"]["pixel_size"] == (w, h) and abs(new[0]["size"][0] - args["width_mm"] * 100) <= 20,
+            ),
         )
 
     return _action(f"image_insert_{where}", "image_insert", "images", make)
@@ -830,7 +933,12 @@ def _image_replace(with_size: bool) -> Callable[[random.Random, Obj], ImageSpec]
         if with_size:
             extra["width_mm"] = rng.choice(_SIZES_MM[:2])
             fields += ["size", "pos"]
-        return extra, tuple(fields), lambda _o, new: new["picture"]["pixel_size"] == (w, h)
+
+        def check(_old: Obj, new: Obj) -> bool:
+            sized = not with_size or abs(new["size"][0] - extra["width_mm"] * 100) <= 20
+            return sized and new["picture"]["pixel_size"] == (w, h)
+
+        return extra, tuple(fields), check
 
     return spec
 
@@ -881,7 +989,9 @@ def _image_align(rng: random.Random, obj: Obj) -> ImageSpec:
         # A picture in a line of text moves only once it is anchored to the paragraph (0).
         args["anchor_type"] = 0
         fields += ("AnchorType", "VertOrient", "pos")
-    return args, fields, lambda old, new: new["HoriOrient"] != old["HoriOrient"]
+    # com.sun.star.text.HoriOrientation RIGHT 1, CENTER 2, LEFT 3 (offapi HoriOrientation.idl).
+    want = {"right": 1, "center": 2, "left": 3}[value]
+    return args, fields, lambda _old, new: new["HoriOrient"] == want
 
 
 def _image_crop_tool(rng: random.Random, _obj: Obj) -> ImageSpec:
@@ -936,10 +1046,11 @@ def _make_frame_insert(host: _Host, where: str) -> ObjAction:
         added = 0
         fields: set[tuple[str, str]] = set()
         if where == "in_frame":
-            if "CaptionFrame" not in host.objects(view):
+            caption = host.key("CaptionFrame")
+            if caption not in host.objects(view):
                 return None
             args.update(target="search", old_content="Frame caption")
-            fields = {("CaptionFrame", "text"), ("CaptionFrame", "size"), ("CaptionFrame", "pos")}
+            fields = {(caption, "text"), (caption, "size"), (caption, "pos")}
         elif where == "found_text":
             args.update(target="search", old_content="Inline logo sits here.")
         elif where not in anchors:
@@ -947,8 +1058,8 @@ def _make_frame_insert(host: _Host, where: str) -> ObjAction:
             added = 1 if where in ("beginning", "end") else 0
 
         def landed(before: ObjSnap, after: ObjSnap) -> bool:
-            frame = host.objects(after).get(name)
-            return frame is not None and frame["text"].replace("\r", "") == args["text"] and name not in host.objects(before)
+            frame = host.objects(after).get(host.key(name))
+            return frame is not None and host.key(name) not in host.objects(before) and _asked(host, args, frame)
 
         allowed = Allow(new=1, fields=frozenset(fields), base=host.body(replaced=1, added=added))
         return Call(args=args, allowed=allowed, landed=landed)
@@ -1014,10 +1125,11 @@ def _make_embedded(host: _Host, mode: str) -> ObjAction:
             args["data"] = rows
 
         def landed(_b: ObjSnap, after: ObjSnap) -> bool:
-            got = host.objects(after).get(name)
+            got = host.objects(after).get(host.key(name))
             return got is not None and (not rows or got["cells"][1][0] == rows[1][0])
 
-        return Call(args=args, allowed=Allow(new=1, base=host.body(added=1)), landed=landed)
+        # The sheet goes into the last paragraph or into a new one after it.
+        return Call(args=args, allowed=Allow(new=1, base=host.body(replaced=1, added=1)), landed=landed)
 
     return _action(f"embedded_insert_{mode}", "embedded_insert", "embedded", make)
 
@@ -1055,27 +1167,31 @@ def _control_args(rng: random.Random, name: str, control: str) -> dict[str, Any]
     return args
 
 
-def _form_landed(host: _Host, names: list[str]) -> Callable[[ObjSnap, ObjSnap], bool]:
-    def landed(before: ObjSnap, after: ObjSnap) -> bool:
-        new = _new_keys(before, after, host)
-        return sorted(host.objects(after)[k]["name"] for k in new) == sorted(names)
-
-    return landed
+def _control_asked(args: dict[str, Any], obj: Obj) -> bool:
+    """True when the new control *obj* has the type, label, items and value that *args* asked for."""
+    control = obj["control"]
+    return (
+        obj["name"] == args["name"]
+        and control["model"] == _MODELS[args["control"]]
+        and control.get("label", args["label"]) == args["label"]
+        and ("items" not in args or control["stringitemlist"] == tuple(args["items"]))
+        and ("default_value" not in args or control["text"] == args["default_value"])
+    )
 
 
 def _form_allow(host: _Host, count: int) -> Allow:
     # Writer anchors each control as a character, so the caret's paragraph changes.
-    return Allow(new=count, base=host.body(replaced=1, added=1, parts=("styles",)))
+    return Allow(new=count, base=host.body(replaced=1, added=1))
 
 
 def _make_form_one(host: _Host) -> ObjAction:
     def make(_view: ObjSnap, rng: random.Random) -> ObjCall:
-        control = rng.choice(("checkbox", "text", "radio", "date", "combobox", "listbox", "button"))
-        name = f"Ctl{rng.randrange(1000)}"
+        control = rng.choice(tuple(_MODELS))
+        args = _control_args(rng, f"Ctl{rng.randrange(1000)}", control)
         return Call(
-            args=host.args(**_control_args(rng, name, control)),
+            args=host.args(**args),
             allowed=_form_allow(host, 1),
-            landed=_form_landed(host, [name]),
+            landed=_added(host, 1, lambda new: _control_asked(args, new[0])),
         )
 
     return _action("form_create_one", "form_create_control", "forms", make)
@@ -1091,16 +1207,17 @@ def _make_form_many(host: _Host) -> ObjAction:
         if host.app in _SLIDES:
             for item in fields:
                 item["page"] = host.page
-        return Call(
-            args={"fields": fields},
-            allowed=_form_allow(host, count),
-            landed=_form_landed(host, [f["name"] for f in fields]),
-        )
+
+        def check(new: list[Obj]) -> bool:
+            return all(any(_control_asked(args, obj) for obj in new) for args in fields)
+
+        return Call(args={"fields": fields}, allowed=_form_allow(host, count), landed=_added(host, count, check))
 
     return _action("form_create_many", "form_create", "forms", make)
 
 
-ControlSpec = tuple[dict[str, Any], tuple[str, ...], Callable[[Obj, Obj], bool]]
+# The arguments, the object fields that may change, the control record keys named, and the check.
+ControlSpec = tuple[dict[str, Any], tuple[str, ...], tuple[str, ...], Callable[[Obj, Obj], bool]]
 
 
 def _control_edit(host: _Host, name: str, models: tuple[str, ...], spec: Callable[[random.Random, Obj], ControlSpec]) -> ObjAction:
@@ -1109,13 +1226,16 @@ def _control_edit(host: _Host, name: str, models: tuple[str, ...], spec: Callabl
         if not found:
             return None
         key, obj = found[-1]
-        extra, fields, check = spec(rng, obj)
+        extra, fields, named, check = spec(rng, obj)
         allowed = {(key, f) for f in fields}
         renamed = "new_name" in extra
 
         def landed(_before: ObjSnap, after: ObjSnap) -> bool:
-            got = host.objects(after).get(extra["new_name"] if renamed else key)
-            return got is not None and check(obj, got)
+            got = host.objects(after).get(host.key(extra["new_name"]) if renamed else key)
+            if got is None or not check(obj, got) or not _same_except(obj["control"], got["control"], *named):
+                return False
+            # A renamed control is a new key, so nothing else compares the rest of it.
+            return not renamed or _same_except(obj, got, "name", "control")
 
         return Call(
             args=host.args(name=obj["name"], **extra),
@@ -1128,28 +1248,37 @@ def _control_edit(host: _Host, name: str, models: tuple[str, ...], spec: Callabl
 
 def _control_rename(rng: random.Random, _obj: Obj) -> ControlSpec:
     new_name = f"Renamed{rng.randrange(1000)}"
-    return {"new_name": new_name}, (), lambda _o, new: new["name"] == new_name
+    return {"new_name": new_name}, (), ("group",), lambda _o, new: new["name"] == new_name
 
 
 def _control_value(rng: random.Random, obj: Obj) -> ControlSpec:
     text = rng.choice(SAMPLE_TEXTS)
     if obj["control"]["model"] == "CheckBox":
         state = 0 if obj["control"]["state"] else 1
-        return {"state": state}, ("control",), lambda _o, new: new["control"]["state"] == state
-    if obj["control"]["model"] == "TextField":
-        return {"text": text}, ("control", "text"), lambda _o, new: new["control"]["text"].replace("\r", "") == text.replace("\n", "")
-    return {"label": "New label"}, ("control",), lambda _o, new: new["control"]["label"] == "New label"
+        return {"state": state}, ("control",), ("state",), lambda _o, new: new["control"]["state"] == state
+    want = text.replace("\n", "")
+    return (
+        {"text": text},
+        ("control", "text"),
+        ("text",),
+        lambda _o, new: new["control"]["text"].replace("\r", "").replace("\n", "") == want,
+    )
 
 
 def _control_items(rng: random.Random, _obj: Obj) -> ControlSpec:
     items = [f"Choice {i}" for i in range(rng.choice((1, 4, 30)))]
-    return {"items": items}, ("control",), lambda _o, new: new["control"]["stringitemlist"] == tuple(items)
+    # A new list drops the selection.
+    named = ("stringitemlist", "selecteditems")
+    return {"items": items}, ("control",), named, lambda _o, new: new["control"]["stringitemlist"] == tuple(items)
 
 
-def _control_place(rng: random.Random, _obj: Obj) -> ControlSpec:
-    x, y = rng.randrange(1000, 8000), rng.randrange(1000, 6000)
-    w, h = rng.choice(_LENGTHS), rng.choice((500, 1500))
-    return {"x": x, "y": y, "width": w, "height": h}, ("pos", "size"), lambda _o, new: _near(new["size"], (w, h))
+def _control_place(host: _Host) -> Callable[[random.Random, Obj], ControlSpec]:
+    def spec(rng: random.Random, _obj: Obj) -> ControlSpec:
+        x, y = rng.randrange(1000, 8000), rng.randrange(1000, 6000)
+        args = {"x": x, "y": y, "width": rng.choice(_LENGTHS), "height": rng.choice((500, 1500))}
+        return args, ("pos", "size"), (), lambda _o, new: _asked(host, args, new)
+
+    return spec
 
 
 def _make_form_delete(host: _Host) -> ObjAction:
@@ -1190,7 +1319,7 @@ def _make_history(direction: int) -> ObjAction:
 
 
 def _make_save(host: _Host, how: str) -> ObjAction:
-    suffixes = {"writer": ".docx", "calc": ".xlsx", "impress": ".pptx", "draw": ".fodg"}
+    suffixes = {"writer": ".docx", "calc": ".xlsx", "impress": ".pptx", "draw": ".otg"}
 
     def make(view: ObjSnap, rng: random.Random) -> ObjCall | None:
         args: dict[str, Any] = {}
@@ -1225,8 +1354,7 @@ def _make_properties(host: _Host, mode: str) -> ObjAction:
             args = {"user_defined": {"Matter": text, "Client": "Acme"}}
             want = {**view["_meta"], "custom": {**view["_meta"]["custom"], **args["user_defined"]}}
         else:
-            # The tool refuses to remove the extension's own "WriterAgent..." properties.
-            names = [n for n in view["_meta"]["custom"] if not n.startswith("WriterAgent")]
+            names = list(view["_meta"]["custom"])
             if not names:
                 return None
             args = {"remove_user_defined": [names[-1]]}
@@ -1248,8 +1376,8 @@ def _make_properties(host: _Host, mode: str) -> ObjAction:
 def _actions_for(host: _Host) -> tuple[ObjAction, ...]:
     shapes: list[ObjAction] = [_make_create(host, kind) for kind in ("preset", "textbox", "line", "connector", "polygon")]
     for name, kinds, spec, follows in (
-        ("place_size", ("preset", "textbox"), _spec_place_size(host.writer), True),
-        ("end_points", ("line",), _spec_end_points, False),
+        ("place_size", ("preset", "textbox"), _spec_place_size(host), True),
+        ("end_points", ("line",), _spec_end_points(host), False),
         ("text", ("preset", "textbox"), _spec_text, False),
         ("fill", ("preset", "textbox"), _spec_fill, False),
         ("gradient", ("preset",), _spec_gradient, False),
@@ -1257,12 +1385,12 @@ def _actions_for(host: _Host) -> tuple[ObjAction, ...]:
         ("arrowheads", ("line",), _spec_arrowheads, False),
         ("font", ("preset", "textbox"), _spec_font, False),
         ("text_alignment", ("preset", "textbox"), _spec_alignment, False),
-        ("corner_radius", ("preset",), _spec_corner, False),
         ("flip", ("preset",), _spec_flip, False),
         ("rotate", ("preset", "textbox", "polygon"), _spec_rotate(False), True),
         ("rotate_about_point", ("preset", "textbox"), _spec_rotate(True), True),
     ):
         shapes.append(_shape_edit(host, f"shape_edit_{name}", kinds, spec, follows=follows))
+    shapes.append(_shape_edit(host, "shape_edit_corner_radius", ("preset",), _spec_corner, types=("rectangle", "round-rectangle")))
     shapes += [
         _make_stack(host, "back"),
         _make_stack(host, "front"),
@@ -1327,9 +1455,9 @@ def _actions_for(host: _Host) -> tuple[ObjAction, ...]:
         _make_form_one(host),
         _make_form_many(host),
         _control_edit(host, "rename", (), _control_rename),
-        _control_edit(host, "value", ("CheckBox", "TextField"), _control_value),
+        _control_edit(host, "value", ("CheckBox", "Edit"), _control_value),
         _control_edit(host, "items", ("ListBox", "ComboBox"), _control_items),
-        _control_edit(host, "place_size", (), _control_place),
+        _control_edit(host, "place_size", (), _control_place(host)),
         _make_form_delete(host),
     ]
     document = [
@@ -1361,6 +1489,9 @@ def _add_objects(ctx: Any, doc: Any, host: _Host) -> None:
     def shape(name: str, **args: Any) -> None:
         run("shape_upsert", host.args(action="create", name=name, **args))
 
+    # A text box added while LibreOffice is still opening the document gets another height.
+    ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.Toolkit", ctx).processEventsToIdle()
+
     shape("ObjRect", shape_type="rectangle", x=1000, y=1000, width=3000, height=1500, text="Alpha")
     shape("ObjOval", shape_type="ellipse", x=6000, y=1000, width=3000, height=1500, text="Beta")
     run("shape_connect", host.args(start="ObjRect", end="ObjOval"))
@@ -1383,7 +1514,16 @@ def _add_objects(ctx: Any, doc: Any, host: _Host) -> None:
         sheet = doc.getSheets().getByIndex(0)
         doc.getCurrentController().setActiveSheet(sheet)
     run("document_set_properties", {"user_defined": {"Existing": "yes"}})
-    doc.getUndoManager().clear()
+
+
+def _clear_properties(doc: Any) -> None:
+    """Blank the document properties, which rebuilding the basic document leaves in place."""
+    props = doc.getDocumentProperties()
+    props.Title = props.Subject = props.Author = props.Description = ""
+    props.Keywords = ()
+    custom = props.getUserDefinedProperties()
+    for prop in custom.getPropertyValues():
+        custom.removeProperty(prop.Name)
 
 
 def _object_opener(host: _Host, base: AppTarget[Any, Any]) -> Callable[[Any], AbstractContextManager[tuple[Any, Callable[[], None]]]]:
@@ -1393,15 +1533,22 @@ def _object_opener(host: _Host, base: AppTarget[Any, Any]) -> Callable[[Any], Ab
     def open_doc(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
         with base.open_doc(ctx) as (doc, reset):
 
+            def build() -> None:
+                _add_objects(ctx, doc, host)
+                # The first save of a document changes it (object sizes, styles), so save before any edit.
+                base.app.save_snapshots(ctx, doc)
+                doc.getUndoManager().clear()
+
             def reset_objects() -> None:
                 if host.writer:
                     # An edit can leave a shape selected. Wiping the page then strands the view with
                     # no text caret, which the control insert needs; Escape goes back to the text.
                     execute_dispatch(ctx, doc.getCurrentController(), ".uno:Escape")
+                _clear_properties(doc)
                 reset()
-                _add_objects(ctx, doc, host)
+                build()
 
-            _add_objects(ctx, doc, host)
+            build()
             yield doc, reset_objects
 
     return open_doc
@@ -1415,32 +1562,50 @@ def _known(groups: dict[tuple[CheckName, str], str]) -> dict[tuple[str, CheckNam
 # Edits that fail a check today. The reasons are sorted elsewhere.
 KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     "writer": _known({
+        ("landed", "a new connector gets no width or height"): (
+            "shape_create_connector"
+        ),
         ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
             "shape_distribute_vertical"
         ),
         ("landed", "the edit does not leave the asked-for result"): (
             "shape_group"
         ),
+        ("neighbours", "re-anchoring moves the picture to the top of the stacking order"): (
+            "image_anchor image_alignment"
+        ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
+        ("save", "the saved file differs after reload"): (
+            "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
+            "shape_create_polygon shape_edit_text shape_edit_arrowheads shape_edit_flip shape_many_create "
+            "shape_many_mixed shape_connect shape_diagram_horizontal_flow shape_diagram_vertical_flow "
+            "shape_diagram_grid shape_diagram_custom shape_group shape_ungroup shape_delete_on_page "
+            "shape_delete_list shape_delete_pattern chart_create chart_delete image_insert_caret "
+            "image_insert_header image_delete frame_insert_page frame_insert_inline frame_insert_in_frame "
+            "embedded_insert_empty embedded_insert_data form_create_one"
+        ),
         ("undo", "the edit records no undo step"): (
             "shape_edit_place_size shape_edit_text shape_edit_fill shape_edit_gradient shape_edit_outline "
-            "shape_edit_arrowheads shape_edit_font shape_edit_text_alignment shape_edit_flip shape_stack_back "
-            "shape_stack_front shape_edit_in_group shape_align_left shape_align_center_horizontal "
-            "shape_align_right shape_align_top shape_align_center_vertical shape_align_bottom "
-            "shape_distribute_horizontal shape_distribute_vertical chart_data chart_type chart_titles "
-            "chart_legend chart_colors chart_background chart_3d chart_stacked chart_percent image_crop_edges"
+            "shape_edit_arrowheads shape_edit_font shape_edit_text_alignment shape_edit_flip "
+            "shape_edit_corner_radius shape_stack_back shape_stack_front shape_edit_in_group shape_align_left "
+            "shape_align_center_horizontal shape_align_right shape_align_center_vertical shape_align_bottom "
+            "shape_distribute_vertical chart_data chart_type chart_titles chart_legend chart_colors "
+            "chart_background chart_3d chart_stacked chart_percent image_crop_edges form_edit_place_size"
         ),
         ("undo", "the edit records two undo steps"): (
             "shape_group"
         ),
         ("undo", "undo does not restore the earlier state"): (
             "shape_edit_end_points shape_edit_rotate shape_edit_rotate_about_point shape_many_mixed "
-            "shape_many_fail image_delete"
+            "shape_many_fail chart_delete image_delete image_anchor image_alignment"
         ),
     }),
     "calc": _known({
+        ("landed", "a new connector gets no width or height"): (
+            "shape_create_connector"
+        ),
         ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
             "shape_distribute_vertical"
         ),
@@ -1455,32 +1620,35 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_stack_back shape_rename shape_many_create shape_many_mixed shape_connect "
             "shape_diagram_horizontal_flow shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom "
             "shape_group shape_ungroup chart_create image_insert_page form_create_one form_create_many "
-            "form_edit_rename form_edit_place_size form_delete document_undo document_redo document_save_in_place"
+            "form_edit_rename form_edit_place_size form_delete"
         ),
         ("undo", "the edit records no undo step"): (
             "shape_edit_place_size shape_edit_end_points shape_edit_text shape_edit_fill shape_edit_gradient "
             "shape_edit_outline shape_edit_arrowheads shape_edit_font shape_edit_text_alignment shape_edit_flip "
-            "shape_edit_rotate shape_edit_rotate_about_point shape_stack_back shape_stack_front "
-            "shape_edit_in_group shape_align_left shape_align_center_horizontal shape_align_right "
-            "shape_align_center_vertical shape_align_bottom shape_distribute_vertical chart_type chart_titles "
-            "chart_legend chart_colors chart_background chart_3d chart_stacked chart_percent image_replace_file "
-            "image_replace_file_and_size image_size image_crop_edges image_crop image_highlight "
-            "form_edit_place_size"
+            "shape_edit_rotate shape_edit_rotate_about_point shape_edit_corner_radius shape_stack_back "
+            "shape_stack_front shape_edit_in_group shape_align_left shape_align_center_horizontal "
+            "shape_align_right shape_align_center_vertical shape_align_bottom shape_distribute_vertical "
+            "chart_type chart_titles chart_legend chart_colors chart_background chart_3d chart_stacked "
+            "chart_percent image_replace_file image_replace_file_and_size image_size image_crop_edges image_crop "
+            "image_highlight form_edit_place_size"
         ),
         ("undo", "the edit records two undo steps"): (
             "shape_group"
         ),
         ("undo", "undo does not restore the earlier state"): (
-            "shape_many_mixed shape_many_fail chart_delete"
+            "shape_many_fail"
         ),
         ("undo", "undo leaves the new objects in place"): (
             "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_many_create shape_connect shape_diagram_horizontal_flow "
-            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom image_insert_page "
-            "form_create_many document_undo document_redo document_save_in_place"
+            "shape_create_polygon shape_many_create shape_many_mixed shape_connect shape_diagram_horizontal_flow "
+            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom chart_delete image_insert_page "
+            "form_create_many"
         ),
     }),
     "impress": _known({
+        ("landed", "a new connector gets no width or height"): (
+            "shape_create_connector"
+        ),
         ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
             "shape_distribute_vertical"
         ),
@@ -1489,12 +1657,11 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
         ("save", "the saved file differs after reload"): (
             "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_edit_text shape_edit_fill shape_edit_outline shape_edit_font "
-            "shape_edit_flip shape_stack_back shape_stack_front shape_edit_in_group shape_many_create "
+            "shape_create_polygon shape_edit_end_points shape_edit_text shape_edit_fill shape_edit_outline "
+            "shape_edit_font shape_edit_flip shape_stack_back shape_stack_front shape_many_create "
             "shape_many_mixed shape_many_fail shape_connect shape_diagram_horizontal_flow "
             "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom shape_group shape_ungroup "
-            "chart_titles image_alt_text math_insert_latex math_insert_mathml document_undo document_redo "
-            "document_save_in_place"
+            "chart_titles image_alt_text math_insert_latex math_insert_mathml"
         ),
         ("undo", "the edit records no undo step"): (
             "shape_align_left shape_align_center_horizontal shape_align_right shape_align_center_vertical "
@@ -1517,6 +1684,9 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
     }),
     "draw": _known({
+        ("landed", "a new connector gets no width or height"): (
+            "shape_create_connector"
+        ),
         ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
             "shape_distribute_vertical"
         ),

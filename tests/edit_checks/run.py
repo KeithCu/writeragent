@@ -1659,6 +1659,10 @@ class DocSession:
                         self.saved_by_fixture[key] = self.target.app.save_snapshots(self.ctx, self.doc)
                     self.base_saved = self.saved_by_fixture[key]
             else:
+                # A rebuilt Writer object document does not save like a new one (styles and
+                # positions carry over), so each of its sequences gets a new document.
+                if self.target.app.doc_type == "writer" and self.ran:
+                    self.ready = False
                 self._open_fresh_if_needed()
                 if recipe_json is not None:
                     out["building_recipe"] = True
@@ -2156,7 +2160,7 @@ def run_files_in_session(
                     is_open = False
                     return _Attempt(failures, step_skipped, fatal=True, stop=True)
                 # Reusing the copy assumes Undo restored base_open and no cleared undo stack; this holds
-                # for Writer because WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
+                # for Writer because WRITER_APP sets no undo_allowed and no action in the Writer catalog (all --files runs) sets expect_undo=False.
                 # A --chains run does not reuse it: a replay starts from a fresh copy, and leftovers that
                 # the snapshot does not see would otherwise look like a flaky failure.
                 if chain_seeds is not None:

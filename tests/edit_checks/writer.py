@@ -812,6 +812,11 @@ def writer_snapshot(doc: Any) -> WriterSnap:
     snap["parts"]["char_styles"] = _collect_char_styles(doc)
     snap["parts"]["formulas"] = _collect_formulas(doc)
     _record_conditional_style_rules(doc, snap)
+    # The frames, pictures and embedded objects by name, for the object checks in object_snapshot.py.
+    snap["object_records"] = {
+        **{name: (anchor, props, _norm_elements(els, visible_elements(els))[0]) for name, anchor, props, els in raw["frames"]},
+        **{entry[0]: entry[1:] for key in ("graphics", "embedded") for entry in raw[key]},
+    }
     return snap
 
 

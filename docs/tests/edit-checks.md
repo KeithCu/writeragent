@@ -179,7 +179,6 @@ Each JSONL line records `file`, `file_size`, and `tags` read once from the untou
 python tests/edit_checks/run.py --app calc-objects --actions "shape_group"
 ```
 
-`object_snapshot.py` reads each draw-page object on top of the app's own snapshot, so `Allow` can name the one property an edit may change. `KNOWN_FAILURES` lists what fails today. `test_object_actions_uno.py` runs only a few edits per app, without the save check.
+`object_snapshot.py` reads each draw-page object on top of the app's own snapshot, so `Allow` can name the one property an edit may change. Each object also keeps the app snapshot's own record of it, which must stay the same unless the edit names the object. `KNOWN_FAILURES` lists what fails today; rebuild it from `run.py --app <app>-objects --each`. A rebuilt Writer object document does not save like a new one, so `run.py` opens a new document for each `writer-objects` sequence. `document_undo`, `document_redo` and `document_save_in_place` need earlier edits and are skipped under `--each`. `test_object_actions_uno.py` runs only a few edits per app, without the save check.
 
 The engine has two `Call` fields for these edits: `history_steps` for `document_undo` and `document_redo` used as edits, and `partial` for a batch that fails after some items landed.
-

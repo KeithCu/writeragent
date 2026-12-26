@@ -254,6 +254,8 @@ def check_edits(
     # Document states by undo depth, and the states Redo can bring back (the next one last).
     undo_states: list[SnapT] = [current]
     redo_states: list[SnapT] = []
+    # An edit changed the document without recording a step, so Undo cannot bring the states back.
+    untracked_change = False
     last_edit_action = ""
     skip_formats: set[str] = set()
 
@@ -313,8 +315,12 @@ def check_edits(
             undoing = call.history_steps < 0
             steps = abs(call.history_steps)
             source, target = (undo_states, redo_states) if undoing else (redo_states, undo_states)
+            if undo_broken or untracked_change:
+                # An earlier edit is to blame for any difference; only check that this one landed.
+                # The recorded states no longer match the stack, so the closing Undo check is off too.
+                undo_broken = True
             # The first undo state is the document before any edit, which no Undo leaves.
-            if steps > len(source) - (1 if undoing else 0):
+            elif steps > len(source) - (1 if undoing else 0):
                 failures.append(Failure("undo", action.name, f"{steps} step(s) asked, fewer were recorded"))
                 undo_broken = True
             else:
@@ -368,7 +374,9 @@ def check_edits(
             undo_states, redo_states = [after], []
             undo_actions = []
             undo_broken = False
+            untracked_change = False
         elif not call.expect_undo:
+            untracked_change = untracked_change or bool(app.differences(before, after, app.undo_allowed))
             if titles_after != titles_before:
                 failures.append(
                     Failure(
