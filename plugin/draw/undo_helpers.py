@@ -27,6 +27,7 @@ from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_st
 from plugin.draw.tree import find_shape_on_page, iter_shape_addresses
 from plugin.framework.errors import uno_read, uno_write
 from plugin.framework.uno_context import enum_has_more, uno_any, uno_same
+from plugin.writer.style_values import typed_property_value
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -262,6 +263,21 @@ def _snapshot_text_field(field: Any) -> tuple[str, tuple[tuple[str, Any], ...]] 
     return (svc, tuple(props))
 
 
+class _NumberingRules:
+    """A paragraph's NumberingRules, compared by content.
+
+    The UNO object is an independent copy of the rules (SvxCreateNumRule, editeng unonrule.cxx).
+    Copying its levels through getByIndex would lose the bullet distance, which
+    getNumberingRuleByIndex reports as FirstLineOffset.
+    """
+
+    def __init__(self, rules: Any) -> None:
+        self.rules: Any = rules
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _NumberingRules) and self.rules.compare(self.rules, other.rules) == 0
+
+
 def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
     """Snapshot an EditEngine ``XText`` with paragraphs, bullets, character runs, and fields."""
     xtext = _xtext_of(target)
@@ -286,11 +302,11 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
                 )
         # NumberingIsNumber reports PropertyState.DEFAULT_VALUE even when explicitly toggled off.
         num_is_number = uno_read(lambda: para.getPropertyValue("NumberingIsNumber"), MISSING_PROP)
-        num_rules: tuple[Any, ...] | None = None
+        num_rules: _NumberingRules | None = None
         if uno_read(lambda: para.getPropertyState("NumberingRules"), None) == _DIRECT_VALUE:
             nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
             if nr is not None:
-                num_rules = tuple(nr.getByIndex(i) for i in range(int(nr.getCount())))
+                num_rules = _NumberingRules(nr)
 
         portions: list[tuple[Any, ...]] = []
         has_content = False
@@ -422,16 +438,11 @@ def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
             p_direct, num_is_number, num_rules, portions, empty_c_vals = paras[p_idx]
             uno_write(partial(para.setPropertyToDefault, "ParaAdjust"))
             if num_rules is not None:
-                nr = uno_read(lambda: para.getPropertyValue("NumberingRules"), None)
-                if nr is not None:
-                    # replaceByIndex rejects a plain tuple with IllegalArgumentException,
-                    # so each level is passed as a typed PropertyValue sequence.
-                    for lvl, rule in enumerate(num_rules):
-                        seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(rule))
-                        uno.invoke(nr, "replaceByIndex", cast("Any", (lvl, seq)))
-                    uno_write(partial(para.setPropertyValue, "NumberingRules", nr))
+                uno_write(partial(para.setPropertyValue, "NumberingRules", num_rules.rules))
             for pn, pv in p_direct:
-                uno_write(partial(para.setPropertyValue, pn, pv))
+                # A plain tuple of structs (ParaTabStops) is stored as an empty list, so it is typed.
+                value = typed_property_value(pn, pv)
+                uno_write(partial(uno.invoke, para, "setPropertyValue", cast("Any", (pn, value))))
             if num_is_number is not MISSING_PROP:
                 uno_write(partial(para.setPropertyValue, "NumberingIsNumber", num_is_number))
             shared_c_vals = _shared_para_char_vals(portions, empty_c_vals)
