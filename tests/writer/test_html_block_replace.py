@@ -172,6 +172,8 @@ def test_replace_whole_paragraphs_works_without_style_helper_modules(recording):
         patch.object(record_changes, "record_changes", return_value=MagicMock()),
         patch.object(record_changes, "redline_spans", return_value=[]),
         patch.object(html_import, "import_and_drop_leftover", return_value=MagicMock()) as imp,
+        # The mock text has no paragraphs; its insert point is the start of the text.
+        patch.object(html_block_replace, "insert_start_anchor", return_value=None),
     ):
         html_block_replace._replace_whole_paragraphs(
             model, MagicMock(), rng, "<p>new</p>", hosts=(None,)
