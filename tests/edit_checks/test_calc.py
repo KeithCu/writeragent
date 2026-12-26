@@ -15,6 +15,7 @@ from tests.edit_checks.calc import (
     calc_differences,
     calc_save_differences,
 )
+from tests.edit_checks.calc_actions import INSERT_COLUMN
 
 
 def _look(**overrides: Any) -> dict[str, Any]:
@@ -613,3 +614,27 @@ def test_calc_save_ods_theme_tolerance_leaves_cells_sharing_a_look_alone() -> No
     saved_cells["A1"]["look"] = saved_cells["A2"]["look"]
 
     assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), saved_1) == []
+
+
+def test_calc_inserting_a_column_moves_the_references_of_a_conditional_format() -> None:
+    rule = {"type": "FORMULA", "operator": 0, "formula1": "B2>3", "formula2": "", "style": "Result"}
+    before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [{"name": "SalesData", "area": ("Sales", 0, 0, 1, 1)}],
+        "by_sheet": {"Sales": _sheet({}, conditional=[{"ranges": ["B2"], "rules": [rule]}])},
+    }
+    call = INSERT_COLUMN.make(before, random.Random(0))
+    assert call is not None
+
+    def after(formula: str) -> list[str]:
+        snap = copy.deepcopy(before)
+        snap["by_sheet"]["Sales"].update(
+            column_widths=[(0, None), *snap["by_sheet"]["Sales"].get("column_widths", [])],
+            conditional=[{"ranges": ["C2"], "rules": [{**rule, "formula1": formula}]}],
+        )
+        snap["databases"] = [{"name": "SalesData", "area": ("Sales", 1, 0, 2, 1)}]
+        return [d for d in calc_differences(before, snap, call.allowed) if "conditional" in d]
+
+    assert after("C2>3") == []
+    assert after("B2>3") != []

@@ -143,6 +143,7 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     """
     orig_move = DrawBridge.move_slide
     orig_create = DrawBridge.create_slide
+    orig_insert = DrawBridge.insert_slide_with_undo
 
     def _move_on_vcl(self: DrawBridge, from_index: int, to_index: int) -> bool:
         return _run_on_vcl_main(ctx, lambda: orig_move(self, from_index, to_index))
@@ -150,9 +151,13 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     def _create_on_vcl(self: DrawBridge, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
         return _run_on_vcl_main(ctx, lambda: orig_create(self, index, switch))
 
+    def _insert_on_vcl(self: DrawBridge, index: int | None, layout: int | None) -> tuple[Any, int] | None:
+        return _run_on_vcl_main(ctx, lambda: orig_insert(self, index, layout))
+
     with (
         patch.object(DrawBridge, "move_slide", _move_on_vcl),
         patch.object(DrawBridge, "create_slide", _create_on_vcl),
+        patch.object(DrawBridge, "insert_slide_with_undo", _insert_on_vcl),
     ):
         yield
 
@@ -570,6 +575,9 @@ def _build_shape_dict(
     }
     if raw_idx is not None:
         entry["page_index"] = raw_idx
+    # The .pptx exporter picks automatic text's color from FillColor under every fill style but NONE.
+    if fill is not None and fill["style"] != "NONE":
+        entry["dark_fill"] = _is_dark_color(_plain(prop_map["FillColor"]))
 
     if short_type == "GroupShape":
         entry["children"] = [_build_shape_dict(child, flat_shapes, is_master=is_master) for child in child_nodes]
@@ -686,6 +694,8 @@ def impress_snapshot(doc: Any, *, hold_proxies: bool = True) -> ImpressSnap:
             "master": master_idx,
             "visible": _plain(pmap["Visible"]),
             "background": _read_background(pmap["Background"]),
+            # The property the .pptx exporter reads to pick a color for automatic text.
+            "dark_background": bool(page.getPropertyValue("IsBackgroundDark")),
             "transition": {k: _plain(pmap[k]) for k in _TRANSITION_KEYS},
             "header_footer": {k: _plain(pmap[k]) for k in _HF_KEYS},
             "comments": _read_comments(page),
@@ -744,7 +754,8 @@ UNDO_VIEW_ONLY = ImpressAllowed(current_slide=True, table_size_tol=2)
 
 
 def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
-    out = {k: v for k, v in shape.items() if k != "page_index"}
+    # ``dark_fill`` follows the fill; only ``_as_written_to_pptx`` reads it.
+    out = {k: v for k, v in shape.items() if k not in ("page_index", "dark_fill")}
     if "children" in out:
         out["children"] = [_strip_shape_index(c) for c in out["children"]]
     return out
@@ -752,6 +763,8 @@ def _strip_shape_index(shape: dict[str, Any]) -> dict[str, Any]:
 
 def _comparable_slide(slide: dict[str, Any]) -> dict[str, Any]:
     out = dict(slide)
+    # Only the .pptx save comparison reads this; an edit that changes it also changes the background or master.
+    out.pop("dark_background", None)
     out["shapes"] = [_strip_shape_index(s) for s in slide["shapes"]]
     return out
 
@@ -805,6 +818,8 @@ def _shape_diff_with_fields(
     table_cell: tuple[int, int] | None,
     label: str,
 ) -> list[str]:
+    if "fill" in allowed_fields:
+        allowed_fields = allowed_fields | {"dark_fill"}
     b_cmp = {k: v for k, v in before_s.items() if k not in allowed_fields}
     a_cmp = {k: v for k, v in after_s.items() if k not in allowed_fields}
     if table_cell is not None and "table" in before_s and "table" in after_s:
@@ -849,6 +864,8 @@ def _diff_slide_shapes(
     slide_label: str,
 ) -> list[str]:
     if rule.shape_op is None:
+        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
+            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         if rule.master_op in ("design", "assign") and len(b_shapes) == len(a_shapes):
             diffs: list[str] = []
             for idx, (bs, as_) in enumerate(zip(b_shapes, a_shapes)):
@@ -859,8 +876,6 @@ def _diff_slide_shapes(
                 elif bs != as_:
                     diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
             return diffs
-        if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
-            b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
 
     if rule.shape_op == "add_top":
@@ -1496,6 +1511,51 @@ def _match_slides(
     return matched
 
 
+def _is_dark_color(color: int) -> bool:
+    """LibreOffice's ``Color::IsDark`` (tools/source/generic/color.cxx)."""
+    if color == 0x729FCF:  # COL_DEFAULT_SHAPE_FILLING is judged by its plain luminance.
+        return ((color & 0xFF) * 29 + ((color >> 8) & 0xFF) * 151 + ((color >> 16) & 0xFF) * 76) >> 8 <= 62
+
+    def linear(channel: int) -> float:
+        value = channel / 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear((color >> shift) & 0xFF) for shift in (16, 8, 0))
+    # ``GetWCAGLuminance`` returns a byte, so the fraction is cut off.
+    return int(255 * (0.2126 * red + 0.7152 * green + 0.0722 * blue)) <= 87
+
+
+def _resolve_auto_text(value: Any, color: int) -> Any:
+    """Copy *value* with every automatic (``-1``) ``CharColor`` run property replaced by *color*."""
+    if isinstance(value, dict):
+        return {key: _resolve_auto_text(item, color) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_auto_text(item, color) for item in value]
+    if isinstance(value, tuple):
+        if value == ("CharColor", -1):
+            return ("CharColor", color)
+        return tuple(_resolve_auto_text(item, color) for item in value)
+    return value
+
+
+def _as_written_to_pptx(slide: dict[str, Any]) -> dict[str, Any]:
+    """*slide* with automatic text colors as the .pptx exporter writes them.
+
+    PowerPoint has no automatic color, so the exporter writes white on a dark fill or page and
+    black otherwise (``DrawingML::WriteRunProperties``, oox/source/export/drawingml.cxx).
+    """
+
+    def written(shape: dict[str, Any]) -> dict[str, Any]:
+        color = 0xFFFFFF if shape.get("dark_fill", slide["dark_background"]) else 0
+        # A group's children each have their own fill.
+        return {
+            key: [written(child) for child in value] if key == "children" else _resolve_auto_text(value, color)
+            for key, value in shape.items()
+        }
+
+    return {**slide, "shapes": [written(shape) for shape in slide["shapes"]]}
+
+
 def impress_save_differences(
     history: list[ImpressSnap],
     initial_saved: ImpressSnap,
@@ -1535,6 +1595,9 @@ def impress_save_differences(
         mapping = [None if prev_idx is None else mapping[prev_idx] for prev_idx in step]
         prev_slides = curr_slides
 
+    if is_pptx:
+        b_slides = [_comparable_slide(_as_written_to_pptx(s)) for s in open_0["slides"]]
+        a_slides = [_comparable_slide(_as_written_to_pptx(s)) for s in open_final["slides"]]
     aligned_ob: list[Any] = [_MISSING if orig_idx is None else b_slides[orig_idx] for orig_idx in mapping]
     aligned_sb: list[Any] = [_MISSING if orig_idx is None else sb_slides[orig_idx] for orig_idx in mapping]
 

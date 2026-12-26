@@ -10,7 +10,7 @@ modules need ``Allowed`` while they load. Keeping the types here lets either sid
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 WriterSnap = dict[str, Any]
@@ -26,6 +26,8 @@ class Allowed:
     added: int = 0
     removed: int = 0
     parts: frozenset[str] = frozenset()
+    # The snapshot before the edit without what it deletes; non-body parts are compared against it.
+    lost_before: WriterSnap | None = field(default=None, compare=False)
 
 
 NO_CHANGE = Allowed()

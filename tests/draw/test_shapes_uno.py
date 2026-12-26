@@ -12,14 +12,15 @@ from unittest.mock import patch
 import zipfile
 
 import uno
-from com.sun.star.awt import Size
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
-from plugin.doc.compound_undo import undo_titles
+from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
+from plugin.doc.undo import Undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
@@ -41,6 +42,7 @@ from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
+from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.testing_runner import native_test
 from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
@@ -3253,7 +3255,8 @@ def test_shape_create_undo_follows_shape_after_fallback_front_slide_insert_uno(c
     )
     assert created.get("status") == "ok", created
 
-    with patch("plugin.draw.bridge._can_pump_for_view_switch", return_value=False):
+    # Lock undo around the fallback front insert so um.undo() exercises the earlier shape-insert action on slide 1.
+    with UndoLock(doc), patch("plugin.draw.bridge._can_pump_for_view_switch", return_value=False):
         added = AddSlide().execute(tctx, page=0, activate=False, layout="blank")
     assert added.get("status") == "ok", added
     assert pages.getCount() == 2
@@ -3325,6 +3328,388 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
         finally:
             close_draw_family_doc(reloaded)
             settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_edit_undo_redo_and_noop_uno(ctx, doc):
+    """shape_upsert(action='edit') records one undo step for geometry, fill, line, text, and rename; no-op leaves none; deleted shape is safe."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    created = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="EditTarget",
+        x=2000,
+        y=3000,
+        width=4000,
+        height=2500,
+        fill_color="#336699",
+        line_color="#112233",
+        text="Initial",
+    )
+    assert created.get("status") == "ok", created
+    shape_idx = created["index"]
+    um.clear()
+
+    # 1. Move + resize + rotate + fill + line + text + rename in one call -> one undo step.
+    edited = upsert.execute(
+        tctx,
+        action="edit",
+        page=0,
+        index=shape_idx,
+        name="RenamedTarget",
+        x=7000,
+        y=6000,
+        width=5500,
+        height=3000,
+        rotation_angle=30,
+        fill_color="#CC3300",
+        line_color="#00AA55",
+        line_width=80,
+        text="Updated",
+        bold=True,
+    )
+    assert edited.get("status") == "ok", edited
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "RenamedTarget"
+    assert s.getString() == "Updated", f"got={s.getString()!r} fill={s.getPropertyValue('FillColor')!r} rot={s.getPropertyValue('RotateAngle')!r}"
+    assert s.getPropertyValue("FillColor") == 0xCC3300
+    assert s.getPropertyValue("LineColor") == 0x00AA55
+    assert s.getPropertyValue("RotateAngle") == 3000
+    after_pos = (s.getPosition().X, s.getPosition().Y)
+    after_size = (s.getSize().Width, s.getSize().Height)
+
+    # 2. No-op edit leaves no extra undo step.
+    noop = upsert.execute(tctx, action="edit", page=0, name="RenamedTarget", fill_color="#CC3300")
+    assert noop.get("status") == "ok", noop
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles
+
+    # 3. Undo restores original geometry, fill, line, text, and name.
+    um.undo()
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "EditTarget"
+    assert s.getString() == "Initial"
+    assert s.getPropertyValue("FillColor") == 0x336699
+    assert s.getPropertyValue("LineColor") == 0x112233
+    assert s.getPropertyValue("RotateAngle") == 0
+    assert (s.getPosition().X, s.getPosition().Y) == (2000, 3000)
+    assert (s.getSize().Width, s.getSize().Height) == (4000, 2500)
+
+    # 4. Redo restores all edited values.
+    um.redo()
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "RenamedTarget"
+    assert s.getString() == "Updated", f"got={s.getString()!r} fill={s.getPropertyValue('FillColor')!r} rot={s.getPropertyValue('RotateAngle')!r}"
+    assert s.getPropertyValue("FillColor") == 0xCC3300
+    assert s.getPropertyValue("LineColor") == 0x00AA55
+    assert s.getPropertyValue("RotateAngle") == 3000
+    assert (s.getPosition().X, s.getPosition().Y) == after_pos
+    assert (s.getSize().Width, s.getSize().Height) == after_size
+
+    # 5. Deleting the shape under UndoLock and then running Undo must do nothing safely (no crash).
+    with UndoLock(doc):
+        page.remove(settled_shape(page, shape_idx))
+    um.undo()
+    assert all(settled_shape(page, i).Name != "EditTarget" for i in range(page.getCount()))
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
+    """After shape_delete then shape_upsert(edit), document_undo undoes the move and keeps the deleted shape gone."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+
+    r1 = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="ToDelete", x=1000, y=1000, width=2000, height=1500)
+    r2 = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="ToMove", x=5000, y=2000, width=3000, height=2000)
+    assert r1.get("status") == "ok" and r2.get("status") == "ok"
+    doc.getUndoManager().clear()
+
+    deleted = DeleteShape().execute(tctx, page=0, name="ToDelete")
+    assert deleted.get("status") == "ok", deleted
+    moved = upsert.execute(tctx, action="edit", page=0, name="ToMove", x=9000, y=6000)
+    assert moved.get("status") == "ok", moved
+
+    undone = Undo().execute(tctx, steps=1)
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+
+    names = [settled_shape(page, i).Name for i in range(page.getCount())]
+    assert "ToDelete" not in names, names
+    assert "ToMove" in names, names
+    _idx, mover, _parent, err = find_shape_on_page(page, name="ToMove")
+    assert not err and mover is not None
+    assert (mover.getPosition().X, mover.getPosition().Y) == (5000, 2000)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
+    """Shape-level font_size/bold/text_color survive text edit Undo, and font_size/text_color edits round-trip Undo and Redo."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    created = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="StyledBox",
+        x=3000,
+        y=4000,
+        width=9000,
+        height=3000,
+        text="Hello",
+        font_size=40,
+        bold=True,
+    )
+    assert created.get("status") == "ok", created
+    shape_idx = created["index"]
+
+    def _run_fmt() -> tuple[str, float, float, int]:
+        s = settled_shape(page, shape_idx)
+        penum = s.createEnumeration()
+        para = penum.nextElement()
+        port = para.createEnumeration().nextElement()
+        return (
+            port.getString(),
+            float(port.getPropertyValue("CharHeight")),
+            float(port.getPropertyValue("CharWeight")),
+            int(port.getPropertyValue("CharColor")),
+        )
+
+    orig_fmt = _run_fmt()
+    assert orig_fmt[:3] == ("Hello", 40.0, 150.0), orig_fmt
+    um.clear()
+
+    # 1. Text edit on a shape with whole-box font_size=40, bold=True: Undo keeps 40pt bold.
+    res_txt = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text="New")
+    assert res_txt.get("status") == "ok", res_txt
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[0] == "New"
+    um.undo()
+    assert _run_fmt() == orig_fmt
+
+    # 2. font_size edit (40 -> 10): Undo restores 40pt, Redo restores 10pt.
+    um.clear()
+    res_sz = upsert.execute(tctx, action="edit", page=0, name="StyledBox", font_size=10)
+    assert res_sz.get("status") == "ok", res_sz
+    assert _run_fmt()[1] == 10.0
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[:3] == ("Hello", 10.0, 150.0)
+    um.undo()
+
+    # 3. text_color edit: Undo restores original colour, Redo restores blue.
+    um.clear()
+    res_col = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text_color="#0000FF")
+    assert res_col.get("status") == "ok", res_col
+    assert _run_fmt()[3] == 0x0000FF
+    um.undo()
+    assert _run_fmt() == orig_fmt
+    um.redo()
+    assert _run_fmt()[3] == 0x0000FF
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_edit_same_name_and_group_delete_no_cross_slide_uno(ctx, doc):
+    """Editing one of two same-named shapes restores that exact shape; deleting an edited group member never moves a namesake on another slide."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    pages = DrawBridge(doc).get_pages()
+    p0 = pages.getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    # 1. Two rectangles with identical Name "Box" on slide 0; edit the second by index.
+    r1 = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    r2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    p0.add(r1)
+    p0.add(r2)
+    r1.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=1000, Y=2000))
+    r1.setSize(Size(3000, 2000))
+    r1.Name = "Box"
+    r2.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=9000, Y=2000))
+    r2.setSize(Size(3000, 2000))
+    r2.Name = "Box"
+    idx1 = p0.getCount() - 2
+    idx2 = p0.getCount() - 1
+    um.clear()
+
+    moved = upsert.execute(tctx, action="edit", page=0, index=idx2, x=15000)
+    assert moved.get("status") == "ok", moved
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 15000)
+
+    um.undo()
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 9000)
+
+    um.redo()
+    assert (settled_shape(p0, idx1).getPosition().X, settled_shape(p0, idx2).getPosition().X) == (1000, 15000)
+
+    # 2. Group member "Logo" on slide 0 edited then deleted; slide 1 also has "Logo". Undo must leave slide 1 alone.
+    add_res = AddSlide().execute(tctx, page=1, activate=False, layout="blank")
+    assert add_res.get("status") == "ok", add_res
+    p1 = pages.getByIndex(1)
+    s1_logo = upsert.execute(tctx, action="create", shape_type="rectangle", page=1, name="Logo", x=2000, y=2000, width=2000, height=1500)
+    assert s1_logo.get("status") == "ok", s1_logo
+
+    g_logo = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="Logo", x=1000, y=6000, width=2000, height=1500)
+    g_other = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="Other", x=5000, y=6000, width=2000, height=1500)
+    assert g_logo.get("status") == "ok" and g_other.get("status") == "ok"
+    grouped = GroupShapes().execute(tctx, page=0, indices=["Logo", "Other"], name="LogoGroup")
+    assert grouped.get("status") == "ok", grouped
+    um.clear()
+
+    assert upsert.execute(tctx, action="edit", page=0, name="Logo", x=1500).get("status") == "ok"
+    assert DeleteShape().execute(tctx, page=0, name="Logo").get("status") == "ok"
+    um.undo()
+    assert settled_shape(p1, s1_logo["index"]).getPosition().X == 2000
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_shape_edit_with_z_order_undoes_the_edited_shape_uno(ctx, doc):
+    """A fill edit that also sends one of two same-named shapes to the back undoes and redoes that shape, renamed or not."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    um = doc.getUndoManager()
+    for x, color in ((1000, 0x111111), (9000, 0x222222)):
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page.add(rect)
+        rect.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", X=x, Y=2000))
+        rect.setSize(Size(3000, 2000))
+        rect.Name = "Box"
+        rect.FillColor = color
+
+    def _state():
+        return [(sh.Name, sh.FillColor, sh.getPosition().X, sh.getPropertyValue("ZOrder")) for sh in settled_shapes(page)]
+
+    before = _state()
+    for rename in ({}, {"name": "Renamed"}):
+        um.clear()
+        res = UpsertShape().execute(tctx, action="edit", page=0, index=1, fill_color="#ABCDEF", z="back", **rename)
+        assert res.get("status") == "ok", res
+        edited = _state()
+        assert edited[0] == (rename.get("name", "Box"), 0xABCDEF, 9000, 0), edited
+
+        um.undo()
+        assert _state() == before, rename
+        um.redo()
+        assert _state() == edited, rename
+        um.undo()
+        assert _state() == before, rename
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_unnamed_placeholder_edit_with_z_order_undoes_the_edited_placeholder_uno(ctx, doc):
+    """Moving one of two unnamed outline placeholders to the back undoes and redoes both placeholders."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    page.Layout = 3
+    um = doc.getUndoManager()
+
+    def _state():
+        return [(sh.getShapeType(), sh.getPosition().X, sh.getSize().Width) for sh in settled_shapes(page)]
+
+    before = _state()
+    assert [row[0].rsplit(".", 1)[-1] for row in before] == ["TitleTextShape", "OutlinerShape", "OutlinerShape"], before
+    um.clear()
+
+    res = UpsertShape().execute(tctx, action="edit", page=0, index=2, x=500, z="back")
+    assert res.get("status") == "ok", res
+    edited = _state()
+    assert edited[0][1] == 500, edited
+
+    um.undo()
+    assert _state() == before
+    um.redo()
+    assert _state() == edited
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_fill_color_edit_on_open_polygon_and_line_is_undoable_uno(ctx, doc):
+    """fill_color on a line or open polygon records one step whether it recolours the line or clears the fill."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+    creations = (
+        {"shape_type": "polygon", "closed": False, "points": [[1000, 1000], [5000, 1000], [5000, 4000]]},
+        {"shape_type": "line", "x": 1000, "y": 6000, "width": 4000, "height": 1000},
+    )
+    for creation in creations:
+        created = upsert.execute(tctx, action="create", page=0, **creation)
+        assert created.get("status") == "ok", created
+        shape = settled_shape(page, created["index"])
+
+        def _paint():
+            return shape.getPropertyValue("LineColor"), shape.getPropertyValue("FillStyle").value
+
+        before = _paint()
+        for fill_color in ("#ABCDEF", "none"):
+            um.clear()
+            res = upsert.execute(tctx, action="edit", page=0, index=created["index"], fill_color=fill_color)
+            assert res.get("status") == "ok", res
+            assert _paint() != before, (creation["shape_type"], fill_color)
+            assert len(tuple(um.getAllUndoActionTitles() or ())) == 1, (creation["shape_type"], fill_color)
+            um.undo()
+            assert _paint() == before, (creation["shape_type"], fill_color)
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_text_color_edit_undo_restores_theme_color_uno(ctx, doc):
+    """Undoing a text_color edit puts back the theme colour link on the shape and its runs, with or without text."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+    for text in ("Themed", ""):
+        created = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, x=1000, y=1000, width=4000, height=2000)
+        assert created.get("status") == "ok", created
+        shape = settled_shape(page, created["index"])
+        shape.setString(text)
+        shape.setPropertyValue("CharColorTheme", 5)
+
+        def _themes():
+            runs = []
+            para_enum = shape.createEnumeration()
+            while enum_has_more(para_enum):
+                por_enum = para_enum.nextElement().createEnumeration()
+                while enum_has_more(por_enum):
+                    por = por_enum.nextElement()
+                    if por.getString():
+                        runs.append(por.getPropertyValue("CharColorTheme"))
+            return shape.getPropertyValue("CharColorTheme"), runs
+
+        before = _themes()
+        assert before == (5, [5] if text else []), before
+        um.clear()
+
+        res = upsert.execute(tctx, action="edit", page=0, index=created["index"], text_color="#0000FF")
+        assert res.get("status") == "ok", res
+        edited = _themes()
+        assert edited == (-1, [-1] if text else []), edited
+
+        um.undo()
+        assert _themes() == before, text
+        um.redo()
+        assert _themes() == edited, text
 
 
 def _write_theme_text_pptx(path: str) -> None:
@@ -4448,6 +4833,172 @@ def _anchor_picture(doc, text, name, anchor):
         pic.setPropertyValue("Width", 500)
         pic.setPropertyValue("Height", 500)
         text.insertTextContent(cursor, pic, False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
+    """A picture that is a drawing shape in the box's text survives new text."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    pic.Name = "DrawingPic"
+    pic.setSize(Size(500, 500))
+    pic.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), pic, False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
+
+
+def _shapes_in_places(doc, places):
+    """Add one rectangle per ``(name, place)``; *place* is "body", "header" or "footer"."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    style.setPropertyValue("FooterIsOn", True)
+    texts = {"body": doc.getText(), "header": style.getPropertyValue("HeaderText"), "footer": style.getPropertyValue("FooterText")}
+    for i, (name, place) in enumerate(places):
+        _anchored_rectangle(doc, texts[place], name, 3000 * i)
+
+
+def _anchored_rectangle(doc, text, name, x):
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.setSize(Size(2000, 1000))
+    rect.setPosition(Point(x, 0))
+    rect.Name = name
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getStart(), rect, False)
+
+
+def _cell_in_new_table(doc, text):
+    """Add a one-cell table at the end of *text* and return the cell."""
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+    return table.getCellByName("A1")
+
+
+def _header_with_nested_cell(doc):
+    """A header shape "One", a body shape "Body", and a cell of a table nested in a header table."""
+    _shapes_in_places(doc, [("One", "header"), ("Body", "body")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    return _cell_in_new_table(doc, _cell_in_new_table(doc, header))
+
+
+def _group_one_and_two(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    return GroupShapes().execute(tctx, indices=["One", "Two"])
+
+
+def _assert_group_refused(ctx, doc, first, second):
+    """Grouping shapes from two places is refused and leaves the document alone."""
+    _shapes_in_places(doc, [("One", first), ("Two", second)])
+    lookup = WriterHeaderFooterLookup(doc)
+    undo_before = undo_titles(doc)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "error", res
+    assert re.search(rf"One \(\d+\) is in the {first}, Two \(\d+\) is in the {second}", res["message"]), res
+    assert undo_titles(doc) == undo_before
+    page = doc.getDrawPage()
+    shapes = [page.getByIndex(i) for i in range(page.getCount())]
+    assert sorted((s.Name, lookup.location(s) or "body") for s in shapes) == [("One", first), ("Two", second)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_header_then_body_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "header", "body")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_body_then_header_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "body", "header")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_header_and_footer_uno(ctx, doc):
+    _assert_group_refused(ctx, doc, "header", "footer")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_one_header_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header"), ("Two", "header")])
+    res = _group_one_and_two(ctx, doc)
+    assert res["status"] == "ok", res
+    assert WriterHeaderFooterLookup(doc).location(doc.getDrawPage().getByIndex(0)) == "header"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = _group_one_and_two(ctx, doc)
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_body_and_nested_header_table_uno(ctx, doc):
+    cell = _header_with_nested_cell(doc)
+    _anchored_rectangle(doc, cell, "Two", 6000)
+    res = GroupShapes().execute(ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test"), indices=["Body", "Two"])
+    assert res["status"] == "error", res
+    assert re.search(r"Body \(\d+\) is in the body, Two \(\d+\) is in the header", res["message"]), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_frame_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setSize(Size(6000, 3000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), frame, False)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, frame.getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_in_header_text_box_table_uno(ctx, doc):
+    _shapes_in_places(doc, [("One", "header")])
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard").getPropertyValue("HeaderText")
+    box = doc.createInstance("com.sun.star.drawing.CustomShape")
+    box.setSize(Size(6000, 3000))
+    box.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), box, False)
+    box.setPropertyValue("TextBox", True)
+    _anchored_rectangle(doc, _cell_in_new_table(doc, box.getPropertyValue("TextBoxContent").getText()), "Two", 6000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "ok", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_two_headers_uno(ctx, doc):
+    """A first-page header and the other pages' header are two places of the same kind."""
+    _shapes_in_places(doc, [("One", "header")])
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("FirstIsShared", False)
+    _anchored_rectangle(doc, style.getPropertyValue("HeaderTextFirst"), "Two", 3000)
+
+    res = _group_one_and_two(ctx, doc)
+
+    assert res["status"] == "error", res
+    assert re.search(r"One \(\d+\), Two \(\d+\) are in different headers", res["message"]), res
 
 
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."

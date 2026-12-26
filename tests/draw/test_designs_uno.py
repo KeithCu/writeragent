@@ -11,9 +11,11 @@ import tempfile
 import uno
 from com.sun.star.awt import Point, Size
 
+from plugin.draw.designs import enumerate_impress_designs
+from plugin.draw.masters import iter_masters
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
-from tests.draw.draw_tool_helpers import settled_shapes
+from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 from tests.edit_checks.impress import open_draw_doc
 try:
     from plugin.tests.testing_utils import (  # ty: ignore[unresolved-import]
@@ -382,8 +384,7 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
 
         def _boxes(page):
             rows = []
-            for i in range(int(page.getCount())):
-                shp = page.getByIndex(i)
+            for shp in settled_shapes(page):
                 pos = shp.getPosition()
                 sz = shp.getSize()
                 rows.append((
@@ -402,7 +403,9 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
 
         out = _exec(doc, ctx, "design_apply", {"design": design_id})
         assert out.get("status") == "ok", out
-        assert tuple(um.getAllUndoActionTitles() or ()) == ()
+        design_titles = tuple(um.getAllUndoActionTitles() or ())
+        assert len(design_titles) == 1, design_titles
+        assert "Apply design" in design_titles[0]
 
         after_s0 = _boxes(pages.getByIndex(0))
         after_s1 = _boxes(pages.getByIndex(1))
@@ -445,8 +448,82 @@ def test_design_apply_and_slide_set_master_relayout_placeholders_and_keep_hand_m
 
         back3 = _exec(doc, ctx, "slide_set_master", {"page": 3, "master": default_master_name})
         assert back3.get("status") == "ok", back3
-        assert tuple(um.getAllUndoActionTitles() or ()) == ()
+        master_titles = tuple(um.getAllUndoActionTitles() or ())
+        assert len(master_titles) == 2, master_titles
+        assert all("Assign slide master" in t for t in master_titles), master_titles
         after_back3 = _boxes(pages.getByIndex(3))
         assert len(after_back3) == 2, after_back3
         assert after_back3[0][1:3] == before_s3[0][1:3], after_back3
         assert after_back3[1] == ("GraphicObjectShape", (3000, 7000), (4000, 3000), ""), after_back3
+
+        # Undo and Redo of slide_set_master restore both master and placeholder placement.
+        um.undo()
+        assert _boxes(pages.getByIndex(3))[0][1:3] == after_s3[0][1:3]
+        assert pages.getByIndex(3).MasterPage.Name == out["applied_master"]
+        um.redo()
+        assert _boxes(pages.getByIndex(3))[0][1:3] == before_s3[0][1:3]
+        assert pages.getByIndex(3).MasterPage.Name == default_master_name
+
+        # No-op slide_set_master leaves no undo step.
+        before_noop = tuple(um.getAllUndoActionTitles() or ())
+        noop = _exec(doc, ctx, "slide_set_master", {"page": 3, "master": default_master_name})
+        assert noop.get("status") == "ok", noop
+        assert tuple(um.getAllUndoActionTitles() or ()) == before_noop
+
+
+def _title_position(page):
+    """Read the title position after URP wrapper releases settle; a raced read returns (0, 0)."""
+    pos = settled_shape(page, 0).getPosition()
+    return pos.X, pos.Y
+
+
+@native_test
+def test_design_apply_and_reapply_undo_redo_uno(ctx):
+    """design_apply and reapplying the same design each record one undo step with full Undo and Redo."""
+    designs = enumerate_impress_designs(ctx, include_look=False)
+    beehive = next((d for d in designs if "beehive" in d["id"].lower()), None)
+    assert beehive is not None, "Shipped Beehive design not found"
+    design_id = beehive["id"]
+
+    with TestingFactory.native_doc(ctx, doc_type="impress") as doc:
+        pages = doc.getDrawPages()
+        p0 = pages.getByIndex(0)
+        p0.Layout = 1
+        um = doc.getUndoManager()
+        um.clear()
+
+        default_master = str(p0.MasterPage.Name or "")
+        title_before = _title_position(p0)
+        masters_before = [m_name for _i, _m, m_name in iter_masters(doc)]
+
+        first = _exec(doc, ctx, "design_apply", {"design": design_id})
+        assert first.get("status") == "ok", first
+        applied_name = first["applied_master"]
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+        assert p0.MasterPage.Name == applied_name
+        title_after = _title_position(p0)
+
+        um.undo()
+        assert [m_name for _i, _m, m_name in iter_masters(doc)] == masters_before
+        assert p0.MasterPage.Name == default_master
+        assert _title_position(p0) == title_before
+
+        um.redo()
+        assert p0.MasterPage.Name == applied_name
+        assert _title_position(p0) == title_after
+
+        # Reapplying the same design replaces the old master in one undo step; Undo/Redo keep master count intact.
+        um.clear()
+        masters_before_second = [m_name for _i, _m, m_name in iter_masters(doc)]
+        second = _exec(doc, ctx, "design_apply", {"design": design_id})
+        assert second.get("status") == "ok", second
+        assert len(tuple(um.getAllUndoActionTitles() or ())) == 1
+        assert [m_name for _i, _m, m_name in iter_masters(doc)] == masters_before_second
+
+        um.undo()
+        assert [m_name for _i, _m, m_name in iter_masters(doc)] == masters_before_second
+        assert p0.MasterPage.Name == applied_name
+
+        um.redo()
+        assert [m_name for _i, _m, m_name in iter_masters(doc)] == masters_before_second
+        assert p0.MasterPage.Name == applied_name

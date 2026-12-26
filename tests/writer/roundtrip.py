@@ -58,6 +58,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -260,7 +261,7 @@ _ROW_PROPS = (
     "IsSplitAllowed",
 )
 _VISIBLE_ROW_PROPS = ("Height", "IsAutoHeight", "SizeType", "BackColor", "BackTransparent")
-_CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
+_CELL_PROPS = ("BackColor", "VertOrient")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
 _PAGE_STYLE_PROPS = (
@@ -505,8 +506,10 @@ _NUM_LEVEL_PROPS = (
     "Adjust",
     "CharStyleName",
 )
-_CHART_CLSID = "12DCAE26-281F-416F-A234-C3086127382E"
+CHART_CLSID = "12DCAE26-281F-416F-A234-C3086127382E"
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
+_HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
+_FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
 _REPLACE_GUARDS = frozenset({
     "DOCUMENT_INDEX",
     "HIDDEN_SECTION",
@@ -620,6 +623,31 @@ def _batch_tolerant(obj: Any, names: tuple[str, ...]) -> list[tuple[Any, bool]]:
         else:
             out.append((None, False))
     return out
+
+
+def _read_look(obj: Any, names: tuple[str, ...], include_direct: bool) -> list[Any]:
+    """Plain values of *names* on a text portion, fetched in one UNO call.
+
+    With *include_direct* they are ``(value, is_direct)`` pairs. Only the tolerant call reports that
+    state, and it costs more than ``getPropertyValues``.
+    """
+    if include_direct:
+        return _batch_tolerant(obj, names)
+    return [_plain(v) for v in obj.getPropertyValues(names)]
+
+
+def _read_paragraph(para: Any, include_direct: bool) -> tuple[list[Any], Any]:
+    """Values of ``_PARA_BATCH`` on *para*, and its text section.
+
+    Without *include_direct* one ``getPropertyValues`` call reads both. With it, the stateful
+    properties are ``(value, is_direct)`` pairs.
+    """
+    if include_direct:
+        pairs = _batch_tolerant(para, _PARA_BATCH)
+        values = [pair if name in _PARA_STATEFUL else pair[0] for name, pair in zip(_PARA_BATCH, pairs)]
+        return values, para.getPropertyValue("TextSection")
+    *raw, section = para.getPropertyValues((*_PARA_BATCH, "TextSection"))
+    return [_plain(v) for v in raw], section
 
 
 def _text_columns(obj: Any) -> dict[str, Any] | None:
@@ -908,12 +936,33 @@ def _field_key_props(field: Any) -> tuple[tuple[str, Any], ...]:
     return tuple((p, v) for p in _FIELD_KEY_PROPS if (v := _get(field, p)) is not None)
 
 
-def _paragraph(
-    para: Any,
-    lists: dict[str, int],
-    named_lists: frozenset[str],
-    include_direct: bool,
-) -> dict[str, Any]:
+@dataclass
+class SnapshotParts:
+    """The UNO objects one :func:`snapshot` walked, for a caller that has to look at them again.
+
+    ``body`` is the body elements in order, ``regions`` the header and footer texts keyed like
+    ``page_regions``, ``shapes`` each snapshotted draw-page shape with its name and unranked entry,
+    and ``comments`` each comment tuple with its annotation field, in the order of ``comments``.
+    Pass a new one to each call.
+    """
+
+    body: list[Any] = field(default_factory=list)
+    regions: dict[str, Any] = field(default_factory=dict)
+    shapes: list[tuple[Any, str, dict[str, Any]]] = field(default_factory=list)
+    comments: list[tuple[tuple[Any, ...], Any]] = field(default_factory=list)
+
+
+@dataclass
+class _SnapshotState:
+    """What one :func:`snapshot` carries from text to text."""
+
+    named_lists: frozenset[str]
+    include_direct: bool
+    cell_content: bool
+    lists: dict[str, int] = field(default_factory=dict)
+
+
+def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
     portions = para.createEnumeration()
@@ -948,43 +997,30 @@ def _paragraph(
             ))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
-        elif portion.getString():
-            text = portion.getString()
+        elif text := portion.getString():
             if open_ruby is not None:
                 open_ruby[-1] += text
-            look = tuple((v, d) if include_direct else v for v, d in _batch_tolerant(portion, _CHAR))
+            look = tuple(_read_look(portion, _CHAR, state.include_direct))
             if runs and runs[-1][:2] == ("text", look):
                 runs[-1] = ("text", look, runs[-1][2] + text)
             else:
                 runs.append(("text", look, text))
 
-    batch = _batch_tolerant(para, _PARA_BATCH)
-    plain_count = len(_PARA_PLAIN)
-    stateful_end = plain_count + len(_PARA_STATEFUL)
+    (*values, list_id), section = _read_paragraph(para, state.include_direct)
 
     out: dict[str, Any] = {"text": para.getString()}
-    for name, (val, _direct) in zip(_PARA_PLAIN, batch[:plain_count]):
-        if name == "NumberingStyleName" and val and val != "Outline" and val not in named_lists:
+    for name, val in zip(_PARA_PLAIN + _PARA_STATEFUL, values):
+        if name == "NumberingStyleName" and val and val != "Outline" and val not in state.named_lists:
             val = "<auto>"
         out[name] = val
-    for name, (val, is_direct) in zip(_PARA_STATEFUL, batch[plain_count:stateful_end]):
-        out[name] = (val, is_direct) if include_direct else val
-
-    list_id = batch[stateful_end][0]
-    sec_raw = para.getPropertyValue("TextSection")
-    out["section"] = sec_raw.getName() if sec_raw is not None else None
-    out["list"] = lists.setdefault(list_id, len(lists)) if list_id else None
+    out["section"] = section.getName() if section is not None else None
+    out["list"] = state.lists.setdefault(list_id, len(state.lists)) if list_id else None
     out["runs"] = runs
     out["anchored"] = _contents(para)
     return out
 
 
-def _table(
-    table: Any,
-    lists: dict[str, int],
-    named_lists: frozenset[str],
-    include_direct: bool,
-) -> dict[str, Any]:
+def _table(table: Any, state: _SnapshotState) -> dict[str, Any]:
     cell_names = tuple(table.getCellNames())
     cells: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
     for name in cell_names:
@@ -993,16 +1029,22 @@ def _table(
         for bname in _CELL_BORDERS:
             bval = cell.getPropertyValue(bname)
             cprops[bname] = _border_line(bval) if bval is not None else None
-        cprops["formula"] = cell.getFormula()
-        cprops["value"] = _plain(cell.getValue())
         cprops["ctype"] = cell.getType().value
-        cells.append((name, cell.getString(), cprops, _elements(cell, lists, named_lists, include_direct)))
+        # Read even without cell content: edit checks follow the references in formulas.
+        cprops["formula"] = cell.getFormula()
+        content = ""
+        if state.cell_content:
+            cprops["NumberFormat"] = _get(cell, "NumberFormat")
+            cprops["value"] = _plain(cell.getValue())
+            content = cell.getString()
+        cells.append((name, content, cprops, _elements(cell, state)))
     seps_raw = table.getPropertyValue("TableColumnSeparators") or ()
     rows = table.getRows()
-    row_props = [{p: _get(rows.getByIndex(i), p) for p in _ROW_PROPS} for i in range(rows.getCount())]
+    row_count = rows.getCount()
+    row_props = [{p: _get(row, p) for p in _ROW_PROPS} for row in map(rows.getByIndex, range(row_count))]
     return {
         "table": table.getName(),
-        "rows": rows.getCount(),
+        "rows": row_count,
         "cols": table.getColumns().getCount(),
         "cell_names": cell_names,
         **{p: _get(table, p) for p in _TABLE_PROPS},
@@ -1013,26 +1055,21 @@ def _table(
     }
 
 
-def _elements(
-    text: Any,
-    lists: dict[str, int],
-    named_lists: frozenset[str],
-    include_direct: bool,
-) -> list[dict[str, Any]]:
-    body: list[dict[str, Any]] = []
-    for item in body_elements(text):
-        if item.supportsService(_TABLE):
-            body.append(_table(item, lists, named_lists, include_direct))
-        else:
-            body.append(_paragraph(item, lists, named_lists, include_direct))
-    return body
+def _element(item: Any, state: _SnapshotState) -> dict[str, Any]:
+    return _table(item, state) if item.supportsService(_TABLE) else _paragraph(item, state)
+
+
+def _elements(text: Any, state: _SnapshotState) -> list[dict[str, Any]]:
+    return [_element(item, state) for item in body_elements(text)]
 
 
 def is_range_anchor(anchor: Any) -> bool:
     """True when *anchor* spans at least one character or non-collapsed range."""
     if anchor.getString():
         return True
-    return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
+    text = anchor.getText()
+    # A bookmark without a text can lose its text object on a .docx reload; it is a point.
+    return text is not None and not text.createTextCursorByRange(anchor).isCollapsed()
 
 
 def comment_tuple(field: Any, by_name: Mapping[str, Any] | None = None) -> tuple[Any, Any, Any, bool, str, bool]:
@@ -1064,13 +1101,13 @@ def shape_entry(shp: Any) -> dict[str, Any]:
             "ZOrder": _get(shp, "ZOrder"),
         }
     size = shp.getSize()
-    info = shp.getPropertySetInfo()
-    present = tuple(p for p in _SHAPE_PROPS if info.hasPropertyByName(p))
+    known = frozenset(prop.Name for prop in shp.getPropertySetInfo().getProperties())
+    present = tuple(p for p in _SHAPE_PROPS if p in known)
     sprops: dict[str, Any] = {p: None for p in _SHAPE_PROPS}
     if present:
         for p, v in zip(present, shp.getPropertyValues(present)):
             sprops[p] = _plain(v)
-    if info.hasPropertyByName("LineComplexColor"):
+    if "LineComplexColor" in known:
         sprops["LineColorTheme"] = complex_color_theme(shp.getPropertyValue("LineComplexColor"))
     else:
         sprops["LineColorTheme"] = None
@@ -1096,14 +1133,37 @@ def rank_shape_zorders(entries: Sequence[dict[str, Any]]) -> tuple[dict[str, Any
     return tuple(sorted(ranked, key=repr))
 
 
+def header_footer_texts(style: Any, name: str, page_props: Mapping[str, Any]) -> dict[str, Any]:
+    """Header and footer texts of page style *style*, keyed ``"<name>/<property>"``.
+
+    *page_props* is the style's snapshot, which says whether each of the two is on.
+    """
+    out: dict[str, Any] = {}
+    for on, props in (("HeaderIsOn", _HEADER_TEXT_PROPS), ("FooterIsOn", _FOOTER_TEXT_PROPS)):
+        if page_props[on] is not True:
+            continue
+        for prop in props:
+            try:
+                region = style.getPropertyValue(prop)
+            except UnknownPropertyException:
+                continue
+            if region is not None:
+                out[f"{name}/{prop}"] = region
+    return out
+
+
 def _page_styles_and_regions(
     doc: Any,
     body: list[dict[str, Any]],
     first_page_style: Any,
-    lists: dict[str, int],
-    named_lists: frozenset[str],
-    include_direct: bool,
+    already_read: Mapping[str, dict[str, Any]],
+    state: _SnapshotState,
+    parts: SnapshotParts,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Snapshot the page styles the body uses, with their headers and footers.
+
+    A style in *already_read* is not read from the document again.
+    """
     page_styles: dict[str, dict[str, Any]] = {}
     regions: dict[str, Any] = {}
     styles = doc.getStyleFamilies().getByName("PageStyles")
@@ -1123,23 +1183,14 @@ def _page_styles_and_regions(
             continue
         seen.add(style_name)
         style = styles.getByName(style_name)
-        page_styles[style_name] = _page_style_snapshot(style)
-        follow = _get(style, "FollowStyle")
+        page_props = already_read.get(style_name) or _page_style_snapshot(style)
+        page_styles[style_name] = page_props
+        follow = page_props["FollowStyle"]
         if isinstance(follow, str) and follow and follow not in seen:
             queue.append(follow)
-        for on, props in (
-            ("HeaderIsOn", ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")),
-            ("FooterIsOn", ("FooterText", "FooterTextFirst", "FooterTextLeft")),
-        ):
-            if _get(style, on) is not True:
-                continue
-            for prop in props:
-                try:
-                    region = style.getPropertyValue(prop)
-                except UnknownPropertyException:
-                    continue
-                if region is not None:
-                    regions[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
+        for key, region in header_footer_texts(style, style_name, page_props).items():
+            parts.regions[key] = region
+            regions[key] = _elements(region, state)
     return page_styles, regions
 
 
@@ -1178,6 +1229,8 @@ def snapshot(
     include_direct: bool = False,
     wide: bool = True,
     styles: bool = False,
+    cell_content: bool = True,
+    parts: SnapshotParts | None = None,
 ) -> dict[str, Any]:
     """Return a normalised structural snapshot of *doc*.
 
@@ -1186,11 +1239,15 @@ def snapshot(
     is detected. Pass ``wide=False`` to project the snapshot down to the lightweight body-only
     contract used by ``@roundtrip`` on existing feature tests outside the identity suite. Pass
     ``styles=True`` to include all style-family definitions (used by edit checks; omitted from the
-    default round-trip snapshot for speed).
+    default round-trip snapshot for speed). Pass ``cell_content=False`` to leave out each table
+    cell's plain text (``""``), formula, value and number format, for a caller that does not compare
+    them. *parts* receives the UNO objects the walk visited.
     """
-    lists: dict[str, int] = {}
+    parts = SnapshotParts() if parts is None else parts
     named_lists = frozenset(doc.getStyleFamilies().getByName("NumberingStyles").getElementNames())
-    body = _elements(doc.getText(), lists, named_lists, include_direct)
+    state = _SnapshotState(named_lists, include_direct, cell_content)
+    parts.body = body_elements(doc.getText())
+    body = [_element(item, state) for item in parts.body]
     if not wide:
         return _project_basic({"body": body, "redlines": doc.getRedlines().getCount()})
 
@@ -1198,7 +1255,7 @@ def snapshot(
     for kind, coll in (("Footnotes", doc.getFootnotes()), ("Endnotes", doc.getEndnotes())):
         for idx in range(coll.getCount()):
             note = coll.getByIndex(idx)
-            notes.append((kind, note.getLabel(), _elements(note.getText(), lists, named_lists, include_direct)))
+            notes.append((kind, note.getLabel(), _elements(note.getText(), state)))
 
     bookmarks: dict[str, tuple[bool, str]] = {}
     bm_coll = doc.getBookmarks()
@@ -1220,7 +1277,7 @@ def snapshot(
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
         fprops = _norm_orient_positions({p: _get(frame, p) for p in _FRAME_PROPS})
-        frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), lists, named_lists, include_direct)))
+        frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), state)))
 
     graphics: list[tuple[str, Any, int, int, dict[str, Any]]] = []
     gfx_coll = doc.getGraphicObjects()
@@ -1238,11 +1295,10 @@ def snapshot(
         size = e.getSize()
         clsid = _get(e, "CLSID")
         eprops = _norm_orient_positions({p: _get(e, p) for p in _EMBEDDED_PROPS})
-        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == _CHART_CLSID else None
+        chart = _chart_snapshot(e) if isinstance(clsid, str) and clsid.upper() == CHART_CLSID else None
         embedded.append((name, _get(e, "AnchorType"), clsid, (size.Width, size.Height), eprops, chart))
 
     page = doc.getDrawPage()
-    shapes_list: list[dict[str, Any]] = []
     frame_names: set[str] = set()
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
@@ -1256,8 +1312,8 @@ def snapshot(
             if name in frame_names:
                 continue
             frame_names.add(name)
-        shapes_list.append(shape_entry(shp))
-    shapes = rank_shape_zorders(shapes_list)
+        parts.shapes.append((shp, name, shape_entry(shp)))
+    shapes = rank_shape_zorders([entry for _shp, _name, entry in parts.shapes])
 
     idx_coll = doc.getDocumentIndexes()
     indexes = tuple((idx_coll.getByIndex(i).getName(), idx_coll.getByIndex(i).getServiceName()) for i in range(idx_coll.getCount()))
@@ -1273,12 +1329,15 @@ def snapshot(
         else:
             fields.append((services, fld.getPresentation(False), _field_key_props(fld)))
     ann_by_name = comment_fields_by_name(ann_fields)
-    comments = [comment_tuple(fld, ann_by_name) for fld in ann_fields]
+    parts.comments = sorted(
+        ((comment_tuple(fld, ann_by_name), fld) for fld in ann_fields), key=lambda pair: repr(pair[0])
+    )
 
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
+    style_defs = _styles_snapshot(doc) if styles else {}
     page_styles, page_regions = _page_styles_and_regions(
-        doc, body, first_page_style, lists, named_lists, include_direct
+        doc, body, first_page_style, style_defs.get("PageStyles", {}), state, parts
     )
 
     return {
@@ -1294,11 +1353,11 @@ def snapshot(
         "shapes": shapes,
         "indexes": indexes,
         "fields": sorted(fields, key=repr),
-        "comments": sorted(comments, key=repr),
+        "comments": [comment for comment, _fld in parts.comments],
         "first_page_style": first_page_style,
         "page_styles": page_styles,
         "page_regions": page_regions,
-        "styles": _styles_snapshot(doc) if styles else {},
+        "styles": style_defs,
         "document": _document_properties(doc),
         "redlines": doc.getRedlines().getCount(),
     }

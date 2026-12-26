@@ -19,10 +19,11 @@ from typing import Any
 
 import uno
 from com.sun.star.awt import Point, Size
-from com.sun.star.beans import PropertyValue, UnknownPropertyException
+from com.sun.star.beans import PropertyValue
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
@@ -47,12 +48,12 @@ from tests.writer.doc_builders import (
 )
 from tests.writer.roundtrip import (
     ACCENT1_RGB,
+    CHART_CLSID,
     THEME_ACCENT1,
-    comment_fields_by_name,
-    comment_tuple,
+    SnapshotParts,
     differences as roundtrip_differences,
+    header_footer_texts,
     rank_shape_zorders,
-    shape_entry,
     snapshot,
     visible,
     visible_elements,
@@ -112,8 +113,6 @@ _FOOTER_PAGE_PROPS = frozenset({
     "FooterIsShared",
 })
 _HEADER_FOOTER_PAGE_PROPS = _HEADER_PAGE_PROPS | _FOOTER_PAGE_PROPS | frozenset({"FirstIsShared"})
-_HEADER_TEXT_PROPS = ("HeaderText", "HeaderTextFirst", "HeaderTextLeft")
-_FOOTER_TEXT_PROPS = ("FooterText", "FooterTextFirst", "FooterTextLeft")
 _DOCX_HELPER_CHAR_STYLE_PREFIX = "ListLabel "
 # STR_POOLCHR_BULLET_LEVEL ("Bullets", sw/inc/strings.hrc:44) is emitted by .docx export for bullet lists.
 _DOCX_HELPER_CHAR_STYLES = frozenset({"Bullets"})
@@ -244,6 +243,77 @@ def _rebuilt_para_text(raw_runs: Sequence[tuple[Any, ...]]) -> str:
     return "".join(chunks).replace("\xa0", " ").rstrip(" \t")
 
 
+def _paragraphs_in(items: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Every paragraph of *items*, including those in table cells."""
+    for item in items:
+        if "table" not in item:
+            yield item
+            continue
+        for _cname, _ctext, _cprops, cell_els in item["cells"]:
+            yield from _paragraphs_in(cell_els)
+
+
+def _mask_field_results(marked: str, blocks: Sequence[dict[str, Any]]) -> str:
+    """*marked*, text a comment or bookmark covers in *blocks*, with each dynamic field result replaced by a marker.
+
+    A page number follows the layout, so the covered text changes when its paragraph moves to another page.
+    """
+    paragraphs: list[tuple[str, set[int], list[tuple[int, int, str]]]] = []
+    for para in _paragraphs_in(blocks):
+        shown = ""
+        # Where a range bookmark or comment starts in *shown*.
+        starts: set[int] = set()
+        fields: list[tuple[int, int, str]] = []
+        for run in para["runs"]:
+            if run[0] == "text":
+                shown += run[2]
+            elif run[0] == "Footnote":
+                shown += run[1]
+            elif run[0] == "Annotation" or (run[0] == "Bookmark" and run[2]):
+                starts.add(len(shown))
+            elif run[0] == "TextField":
+                if _is_dynamic_field(run[1], run[3]):
+                    fields.append((len(shown), len(shown) + len(run[2]), f"\x00field:{','.join(run[1])}\x00"))
+                shown += run[2]
+        paragraphs.append((shown, starts, fields))
+    if not any(fields for _shown, _starts, fields in paragraphs):
+        return marked
+    lines = marked.split("\n")
+    for idx, line in enumerate(lines):
+        if not line:
+            continue
+        hits = [
+            # The same characters can occur twice: the mark's are those where it starts, and every
+            # later line of it starts its paragraph.
+            (match.start() not in (starts if idx == 0 else {0}), not fields, match.start(), fields)
+            for shown, starts, fields in paragraphs
+            for match in re.finditer(f"(?={re.escape(line)})", shown)
+        ]
+        if not hits:
+            continue
+        _elsewhere, _plain, start, fields = min(hits, key=lambda hit: hit[:2])
+        end = start + len(line)
+        # From the right, so the positions of the fields still to replace do not move.
+        for lo, hi, marker in reversed(fields):
+            if lo < end and hi > start:
+                line = line[: max(lo - start, 0)] + marker + line[hi - start :]
+        lines[idx] = line
+    return "\n".join(lines)
+
+
+def _mask_marked_fields(raw: dict[str, Any], anchors: AnchorBlocks) -> None:
+    """Apply ``_mask_field_results`` to the covered text of every bookmark and comment of *raw*."""
+    for name, span in anchors.bookmarks.items():
+        if span is not None:
+            is_range, marked = raw["bookmarks"][name]
+            raw["bookmarks"][name] = (is_range, _mask_field_results(marked, raw["body"][span[0] : span[1] + 1]))
+    for idx, span in enumerate(anchors.comments):
+        if span is not None:
+            author, content, parent, resolved, marked, is_range = raw["comments"][idx]
+            marked = _mask_field_results(marked, raw["body"][span[0] : span[1] + 1])
+            raw["comments"][idx] = (author, content, parent, resolved, marked, is_range)
+
+
 def _norm_runs(
     vis_runs: Sequence[tuple[Any, ...]],
     raw_runs: Sequence[tuple[Any, ...]],
@@ -328,6 +398,11 @@ def _norm_elements(
         if _para_has_dynamic_tokens(raw_item["runs"]):
             para["text"] = _rebuilt_para_text(raw_item["runs"])
         para["runs"] = _norm_runs(vis_item["runs"], raw_item["runs"])
+        # Reading a chart changes its width a little, which ``_absorb_chart_drift`` allows on the embedded entry.
+        para["anchored"] = [
+            (*obj[:2], None, *obj[3:]) if obj[0] == "ole" and obj[-1].upper() == CHART_CLSID else obj
+            for obj in para["anchored"]
+        ]
         if dedup_anchored:
             para["anchored"] = sorted(set(para["anchored"]), key=repr)
         out.append(para)
@@ -343,13 +418,6 @@ def _collect_table_names(elements: Sequence[dict[str, Any]], out: dict[str, Any]
                 _collect_table_names(cell_els, out, value)
 
 
-def _prop_or_none(obj: Any, name: str) -> Any:
-    try:
-        return obj.getPropertyValue(name)
-    except UnknownPropertyException:
-        return None
-
-
 def dedup_hf_shapes(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse per-page unnamed header/footer shape copies ignoring raw ``ZOrder``."""
     unique: list[dict[str, Any]] = []
@@ -362,26 +430,19 @@ def dedup_hf_shapes(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
+def _split_doc_objects(doc: Any, raw: dict[str, Any], parts: SnapshotParts) -> DocObjectSplit:
     """Classify frames, graphics, embedded objects, and draw shapes by their anchor part (header/footer vs body)."""
     styles = doc.getStyleFamilies().getByName("PageStyles")
-    # Check HeaderText/FooterText before First/Left so shared headers map to a single canonical region key.
-    hf_texts: list[tuple[str, str, Any]] = []
-    for idx in range(styles.getCount()):
-        style = styles.getByIndex(idx)
-        sname = style.getName()
-        if sname not in raw["page_styles"] and not style.isInUse():
+    regions = dict(parts.regions)
+    # A style can be in use without being one the snapshot followed from the body.
+    for sname, page_props in raw["styles"]["PageStyles"].items():
+        if sname in raw["page_styles"]:
             continue
-        for part_name, on_prop, props in (
-            ("header", "HeaderIsOn", _HEADER_TEXT_PROPS),
-            ("footer", "FooterIsOn", _FOOTER_TEXT_PROPS),
-        ):
-            if _prop_or_none(style, on_prop) is not True:
-                continue
-            for prop in props:
-                region = _prop_or_none(style, prop)
-                if region is not None:
-                    hf_texts.append((part_name, f"{sname}/{prop}", region))
+        style = styles.getByName(sname)
+        if style.isInUse():
+            regions.update(header_footer_texts(style, sname, page_props))
+    # HeaderText/FooterText come before First/Left, so shared headers map to one region key.
+    hf_texts = [("header" if "/Header" in key else "footer", key, region) for key, region in regions.items()]
 
     table_regions: dict[str, tuple[str, str]] = {}
     for region_key, raw_reg_els in raw["page_regions"].items():
@@ -420,32 +481,20 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
             if (loc := locate(coll.getByName(item[0]).getAnchor())) is not None
         }
 
-    page = doc.getDrawPage()
     body_shapes_list: list[dict[str, Any]] = []
-    body_frame_names: set[str] = set()
     hf_named_shapes: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     hf_unnamed_shapes: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
-    for idx in range(page.getCount()):
-        shp = page.getByIndex(idx)
-        # SvxDrawPage::getByIndex (svx/source/unodraw/unopage.cxx:322) returns getUnoShape(), which can be empty.
-        if shp is None:
-            continue
-        name = shp.getName()
-        shp_type = shp.getShapeType()
+    for shp, name, entry in parts.shapes:
+        shp_type = entry["type"]
         loc = locate(shp.getAnchor())
         if loc is None:
-            if shp_type == "FrameShape":
-                if name in body_frame_names:
-                    continue
-                body_frame_names.add(name)
-            body_shapes_list.append(shape_entry(shp))
+            body_shapes_list.append(entry)
             continue
         # frame_locs, graphic_locs, and embedded_locs already record header/footer frames, pictures,
         # and embedded objects by name; DrawPage only lists FrameShape copies once a page renders that header.
         if shp_type == "FrameShape":
             continue
-        entry = shape_entry(shp)
         if name:
             # LibreOffice lists header/footer draw shapes once per page; SwDrawVirtObj copies
             # return empty text and 0 RotateAngle while the master shape carries the real values.
@@ -476,7 +525,7 @@ def _split_doc_objects(doc: Any, raw: dict[str, Any]) -> DocObjectSplit:
     )
 
 
-def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
+def _collect_anchor_blocks(doc: Any, raw: dict[str, Any], parts: SnapshotParts) -> AnchorBlocks:
     """Map each bookmark and each sorted comment to the inclusive body-block index span it overlaps."""
     if not raw["bookmarks"] and not raw["comments"]:
         return EMPTY_ANCHORS
@@ -487,10 +536,9 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
             _collect_table_names([item], body_table_blocks, idx)
 
     body_text = doc.getText()
-    body_els = body_elements(body_text)
-    block_count = len(body_els)
+    block_count = len(parts.body)
     para_items = [
-        (idx, el) for idx, el in enumerate(body_els) if not el.supportsService("com.sun.star.text.TextTable")
+        (idx, el) for idx, (item, el) in enumerate(zip(raw["body"], parts.body, strict=True)) if "table" not in item
     ]
 
     def point_block(point: Any, *, is_start: bool) -> int | None:
@@ -549,37 +597,21 @@ def _collect_anchor_blocks(doc: Any, raw: dict[str, Any]) -> AnchorBlocks:
         name: anchor_span(bm_coll.getByName(name).getAnchor()) for name in raw["bookmarks"]
     }
 
-    comment_entries: list[tuple[tuple[Any, Any, Any, bool, str, bool], tuple[int, int] | None]] = []
-    if raw["comments"]:
-        ann_fields: list[Any] = []
-        fenum = doc.getTextFields().createEnumeration()
-        while enum_has_more(fenum):
-            fld = fenum.nextElement()
-            if fld.supportsService("com.sun.star.text.textfield.Annotation"):
-                ann_fields.append(fld)
-        ann_by_name = comment_fields_by_name(ann_fields)
-        for fld in ann_fields:
-            comment_entries.append((comment_tuple(fld, ann_by_name), anchor_span(fld.getAnchor())))
-        comment_entries.sort(key=lambda pair: repr(pair[0]))
-
     return AnchorBlocks(
         bookmarks=bm_spans,
-        comments=[span for _entry, span in comment_entries],
+        comments=[anchor_span(fld.getAnchor()) for _comment, fld in parts.comments],
     )
 
 
-def _collect_region_heights(doc: Any, raw: dict[str, Any]) -> dict[str, tuple[int, int]]:
+def _collect_region_heights(raw: dict[str, Any]) -> dict[str, tuple[int, int]]:
     """Record ``(HeaderHeight, FooterHeight)`` for enabled headers/footers on each snapped page style."""
-    styles = doc.getStyleFamilies().getByName("PageStyles")
-    heights: dict[str, tuple[int, int]] = {}
-    for sname, ps in raw["page_styles"].items():
-        if not styles.hasByName(sname):
-            continue
-        style = styles.getByName(sname)
-        h_ht = int(_prop_or_none(style, "HeaderHeight") or 0) if ps["HeaderIsOn"] is True else 0
-        f_ht = int(_prop_or_none(style, "FooterHeight") or 0) if ps["FooterIsOn"] is True else 0
-        heights[sname] = (h_ht, f_ht)
-    return heights
+    return {
+        sname: (
+            int(ps["HeaderHeight"] or 0) if ps["HeaderIsOn"] is True else 0,
+            int(ps["FooterHeight"] or 0) if ps["FooterIsOn"] is True else 0,
+        )
+        for sname, ps in raw["page_styles"].items()
+    }
 
 
 def _starts_empty(item: Mapping[str, Any]) -> bool:
@@ -649,6 +681,7 @@ def normalise_raw_snapshot(
     *,
     anchor_blocks: AnchorBlocks = EMPTY_ANCHORS,
     region_heights: dict[str, tuple[int, int]] | None = None,
+    index_child_sections: frozenset[str] = frozenset(),
 ) -> WriterSnap:
     """Build a Writer edit-check snapshot from ``roundtrip.snapshot`` and ``roundtrip.visible``."""
     body, first_block_desc = _norm_elements(raw["body"], vis["body"], is_body_root=True)
@@ -773,7 +806,7 @@ def normalise_raw_snapshot(
                     break
         else:
             sec_name = item.get("section")
-        if sec_name and sec_name in index_section_names:
+        if sec_name and (sec_name in index_section_names or sec_name in index_child_sections):
             return "<index>"
         return sec_name
 
@@ -799,15 +832,111 @@ def normalise_raw_snapshot(
     }
 
 
-def writer_snapshot(doc: Any) -> WriterSnap:
-    """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms."""
-    raw = snapshot(doc, styles=True)
+def _index_child_sections(doc: Any) -> frozenset[str]:
+    """Names of the sections inside a document index's section.
+
+    After a .docx reload the title of a table of contents sits in such a child section, not in ``<name>_Head``.
+    """
+    index_names = set(doc.getDocumentIndexes().getElementNames())
+    if not index_names:
+        return frozenset()
+    out: set[str] = set()
+    sections = doc.getTextSections()
+    for name in sections.getElementNames():
+        parent = sections.getByName(name).getParentSection()
+        while parent is not None:
+            if parent.getName() in index_names:
+                out.add(name)
+                break
+            parent = parent.getParentSection()
+    return frozenset(out)
+
+
+# Says whether the thing anchored at its first argument is left out of a snapshot.
+_Drop = Callable[[Any, SnapshotParts], bool]
+
+
+def _leave_out(doc: Any, raw: dict[str, Any], parts: SnapshotParts, drop: _Drop) -> None:
+    """Remove from *raw* and *parts* every anchored object that *drop* names."""
+
+    def kept(coll: Any, items: Sequence[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        return [item for item in items if not drop(coll.getByName(item[0]).getAnchor(), parts)]
+
+    raw["frames"] = kept(doc.getTextFrames(), raw["frames"])
+    raw["graphics"] = kept(doc.getGraphicObjects(), raw["graphics"])
+    raw["embedded"] = kept(doc.getEmbeddedObjects(), raw["embedded"])
+    bookmarks = doc.getBookmarks()
+    raw["bookmarks"] = {
+        name: value for name, value in raw["bookmarks"].items() if not drop(bookmarks.getByName(name).getAnchor(), parts)
+    }
+    parts.comments = [(comment, fld) for comment, fld in parts.comments if not drop(fld.getAnchor(), parts)]
+    raw["comments"] = [comment for comment, _fld in parts.comments]
+    # ``snapshot`` lists every footnote, then every endnote.
+    note_objects = [
+        coll.getByIndex(idx) for coll in (doc.getFootnotes(), doc.getEndnotes()) for idx in range(coll.getCount())
+    ]
+    raw["notes"] = [n for n, obj in zip(raw["notes"], note_objects, strict=True) if not drop(obj.getAnchor(), parts)]
+    parts.shapes = [entry for entry in parts.shapes if not drop(entry[0].getAnchor(), parts)]
+
+
+def _anchored_in_cells(doc: Any, table_name: str, cell_names: Sequence[str]) -> _Drop:
+    """A ``_leave_out`` test for what sits in *cell_names* of table *table_name*, nested tables included."""
+    cells: set[tuple[str, str]] = set()
+
+    def add(table: Any, names: Sequence[str]) -> None:
+        for name in names:
+            cells.add((table.getName(), name))
+            for el in iter_elements(table.getCellByName(name).createEnumeration()):
+                if el.supportsService("com.sun.star.text.TextTable"):
+                    add(el, el.getCellNames())
+
+    add(doc.getTextTables().getByName(table_name), cell_names)
+
+    def inside(anchor: Any, parts: SnapshotParts) -> bool:
+        # An object anchored to a page has no anchor range (``SwXFrame::getSwAnchor``, unoframe.cxx).
+        if anchor is None:
+            return False
+        text = anchor.getText()
+        if text is None:
+            return False
+        impl = text.getImplementationName()
+        if impl == "SwXCell":
+            cursor = text.createTextCursorByRange(anchor.getStart())
+            cell = cursor.getPropertyValue("Cell").getPropertyValue("CellName")
+            return (cursor.getPropertyValue("TextTable").getName(), cell) in cells
+        if impl == "SwXTextFrame":
+            frame = text.createTextCursorByRange(anchor.getStart()).getPropertyValue("TextFrame")
+            return frame is not None and inside(frame.getAnchor(), parts)
+        if impl == "SwXFootnote":  # Footnote and endnote texts; the note goes where its anchor goes.
+            return inside(text.getAnchor(), parts)
+        return False
+
+    return inside
+
+
+def writer_snapshot(doc: Any, drop: _Drop | None = None) -> WriterSnap:
+    """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms.
+
+    With *drop*, the anchored objects it names are left out.
+    """
+    # Inside soffice no layout runs between two calls, so an added or deleted picture, formula or
+    # table is not yet on (or off) the draw page. Reading the view's PageCount runs CalcLayout
+    # first (SwXTextView::getPropertyValue, sw/source/uibase/uno/unotxvw.cxx).
+    doc.getCurrentController().getPropertyValue("PageCount")
+    parts = SnapshotParts()
+    # ``visible`` drops each cell's plain content, so it is not read.
+    raw = snapshot(doc, styles=True, cell_content=False, parts=parts)
+    if drop is not None:
+        _leave_out(doc, raw, parts, drop)
+    anchor_blocks = _collect_anchor_blocks(doc, raw, parts)
+    _mask_marked_fields(raw, anchor_blocks)
     snap = normalise_raw_snapshot(
         raw,
         visible(raw),
-        _split_doc_objects(doc, raw),
-        anchor_blocks=_collect_anchor_blocks(doc, raw),
-        region_heights=_collect_region_heights(doc, raw),
+        _split_doc_objects(doc, raw, parts),
+        anchor_blocks=anchor_blocks,
+        region_heights=_collect_region_heights(raw),
+        index_child_sections=_index_child_sections(doc),
     )
     snap["parts"]["char_styles"] = _collect_char_styles(doc)
     snap["parts"]["formulas"] = _collect_formulas(doc)
@@ -987,8 +1116,36 @@ def _cleanup_style_import_source() -> None:
 atexit.register(_cleanup_style_import_source)
 
 
+def _own_color_chars(doc: Any) -> dict[int, frozenset[int]]:
+    """Per body block index, the offsets into its plain text whose colour does not come from the paragraph style.
+
+    Offsets count the characters of ``Text`` portions only, as the snapshot's ``text`` runs do.
+    """
+    out: dict[int, frozenset[int]] = {}
+    for idx, el in enumerate(body_elements(doc.getText())):
+        if not el.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        whole = el.getPropertyState("CharColor").value == "DIRECT_VALUE"
+        own: set[int] = set()
+        offset = 0
+        for portion in iter_elements(el.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text":
+                continue
+            end = offset + len(portion.getString())
+            if whole or portion.getPropertyState("CharColor").value == "DIRECT_VALUE" or portion.getPropertyValue("CharStyleName"):
+                own.update(range(offset, end))
+            offset = end
+        if own:
+            out[idx] = frozenset(own)
+    return out
+
+
 def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
-    """Attach lazy readers and view helpers to a shallow copy of *snap* for action makers."""
+    """Attach lazy readers to a shallow copy of *snap* for action makers.
+
+    ``before_without_cells`` and ``before_without_header_bookmarks`` re-read the unedited document without what an edit
+    is meant to delete, for ``Allowed.lost_before``.
+    """
     cache: list[dict[str, Any]] = []
 
     def _get_content() -> dict[str, Any]:
@@ -1006,6 +1163,23 @@ def writer_prepare_view(ctx: Any, doc: Any, snap: WriterSnap) -> WriterSnap:
     view["select_empty"] = lambda: _select_empty_paragraph(doc)
     view["style_import_path"] = lambda: _ensure_style_import_source(ctx)
     view["logo_url"] = uno.systemPathToFileUrl(logo_32_path())
+    view["own_color_chars"] = lambda: _own_color_chars(doc)
+    view["before_without_cells"] = lambda table_name, cell_names: writer_snapshot(
+        doc, _anchored_in_cells(doc, table_name, cell_names)
+    )
+
+    def _without_header_bookmarks(style: str) -> WriterSnap:
+        page = doc.getStyleFamilies().getByName("PageStyles").getByName(style)
+        header = page.getPropertyValue("HeaderText") if page.getPropertyValue("HeaderIsOn") else None
+        bookmarks = doc.getBookmarks()
+        kept = {
+            name: value
+            for name, value in snap["parts"]["bookmarks"].items()
+            if header is None or not uno_same(bookmarks.getByName(name).getAnchor().getText(), header)
+        }
+        return {**snap, "parts": {**snap["parts"], "bookmarks": kept}}
+
+    view["before_without_header_bookmarks"] = _without_header_bookmarks
     return view
 
 
@@ -1255,10 +1429,40 @@ def _comparable_styles_pair(
     return b_out, a_out
 
 
+def _same_chart(ref: tuple[Any, ...], entry: tuple[Any, ...]) -> bool:
+    """True when *entry* is the chart *ref* after reading it: width off by at most 4, a missing subtitle now empty."""
+    anchor, clsid, size, props, chart = ref
+    b_anchor, b_clsid, b_size, b_props, b_chart = entry
+    return (
+        (anchor, clsid, size[1]) == (b_anchor, b_clsid, b_size[1])
+        and abs(size[0] - b_size[0]) <= 4
+        and abs(props["Width"] - b_props["Width"]) <= 4
+        and {**props, "Width": None} == {**b_props, "Width": None}
+        and {**chart, "titles": {**chart["titles"], "sub": chart["titles"]["sub"] or ""}}
+        == {**b_chart, "titles": {**b_chart["titles"], "sub": b_chart["titles"]["sub"] or ""}}
+    )
+
+
+def _absorb_chart_drift(ref: WriterSnap, snap: WriterSnap) -> WriterSnap:
+    """*snap* with each body chart that only drifted from one in *ref* replaced by that one."""
+    old_charts = [entry for entry in ref["parts"]["embedded"] if entry[-1] is not None]
+    if not old_charts:
+        return snap
+    entries = [
+        next((old for old in old_charts if entry[-1] is not None and _same_chart(old, entry)), entry)
+        for entry in snap["parts"]["embedded"]
+    ]
+    return {**snap, "parts": {**snap["parts"], "embedded": sorted(entries, key=repr)}}
+
+
 def writer_differences(before: WriterSnap, after: WriterSnap, allowed: Allowed | None = None) -> list[str]:
     """Return differences between *before* and *after* outside *allowed*."""
     rule = NO_CHANGE if allowed is None else allowed
     diffs: list[str] = []
+    if rule.lost_before is not None:
+        # The body is compared as it was; the other parts without what the edit deletes.
+        before = {**before, "parts": rule.lost_before["parts"], "anchor_blocks": rule.lost_before["anchor_blocks"]}
+    after = _absorb_chart_drift(before, after)
 
     b_body = [comparable_block(b) for b in before["body"]]
     a_body = [comparable_block(b) for b in after["body"]]
@@ -1576,6 +1780,108 @@ def _region_objects(part: dict[str, Any]) -> list[Any]:
     return sorted((obj for objs in part["objects"].values() for obj in objs), key=repr)
 
 
+def _comparable_save_object(entry: tuple[str, Any]) -> tuple[str, Any]:
+    """Drop table and list names inside a header or footer text frame; a .docx save renames them."""
+    kind, obj = entry
+    if kind != "frame":
+        return entry
+    anchor, props, els = obj
+    return kind, (anchor, props, [comparable_block(b, for_save=True) for b in els])
+
+
+def _absorb_column_drift(ref: Any, value: Any) -> Any:
+    """*value* with text column widths that are within 2 of *ref*'s taken from *ref*.
+
+    A .docx save rounds the relative widths of text columns by 1 or 2.
+    """
+    if isinstance(ref, dict) and isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            old = ref.get(key)
+            if (
+                key == "columns"
+                and isinstance(old, tuple)
+                and len(old) == len(item)
+                and all(abs(a[0] - b[0]) <= 2 and a[1:] == b[1:] for a, b in zip(old, item, strict=True))
+            ):
+                out[key] = old
+            else:
+                out[key] = _absorb_column_drift(old, item)
+        return out
+    if isinstance(ref, list) and isinstance(value, list) and len(ref) == len(value):
+        return [_absorb_column_drift(a, b) for a, b in zip(ref, value, strict=True)]
+    return value
+
+
+_CONVERTED_STYLE_RE = re.compile(r"Converted\d+")
+
+
+def _page_style_content(snap: WriterSnap, style: str) -> str:
+    """What page style *style* holds: its page, header and footer settings and texts, without any style number."""
+    parts = snap["parts"]
+    held: list[Any] = [parts["page"]["styles"][style]]
+    for name in ("header", "footer"):
+        part = parts[name]
+        held.append((part["on"].get(style), part["props"].get(style)))
+        held.append(_comparable_save_regions({
+            key.split("/", 1)[1]: els for key, els in part["regions"].items() if key.split("/", 1)[0] == style
+        }))
+    return _CONVERTED_STYLE_RE.sub("Converted", repr(held))
+
+
+def _renumbered_page_styles(initial: WriterSnap, final: WriterSnap) -> WriterSnap:
+    """*final* with its ``ConvertedN`` page styles renamed to the *initial* style holding the same.
+
+    The .docx import numbers these styles in document order, so a new page break renumbers them.
+    """
+    old_names = [s for s in initial["parts"]["page"]["styles"] if _CONVERTED_STYLE_RE.fullmatch(s)]
+    new_names = [s for s in final["parts"]["page"]["styles"] if _CONVERTED_STYLE_RE.fullmatch(s)]
+    old_content = {s: _page_style_content(initial, s) for s in old_names}
+    renames: dict[str, str] = {}
+    for new in new_names:
+        content = _page_style_content(final, new)
+        # Keep the number when it already fits, so two styles holding the same do not swap.
+        for old in sorted(old_names, key=lambda s: s != new):
+            if old_content[old] == content and old not in renames.values():
+                renames[new] = old
+                break
+    if all(new == old for new, old in renames.items()):
+        return final
+    # A style without a partner must not take a name that a renamed one now has.
+    for new in new_names:
+        if new not in renames and new in renames.values():
+            renames[new] = f"{new} (unmatched)"
+
+    def name_of(style: Any) -> Any:
+        return renames.get(style, style)
+
+    def followed(props: dict[str, Any]) -> dict[str, Any]:
+        # A page style follows itself unless told otherwise, so the name is inside its properties too.
+        return {**props, "FollowStyle": name_of(props["FollowStyle"])} if "FollowStyle" in props else props
+
+    def by_region(entries: Mapping[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in entries.items():
+            style, sep, region = key.partition("/")
+            out[f"{name_of(style)}{sep}{region}"] = value
+        return out
+
+    parts = dict(final["parts"])
+    page = parts["page"]
+    parts["page"] = {
+        "first": (name_of(page["first"][0]), page["first"][1]),
+        "styles": {name_of(s): followed(props) for s, props in page["styles"].items()},
+    }
+    for name in ("header", "footer"):
+        parts[name] = {key: by_region(value) for key, value in parts[name].items()}
+    out = dict(final)
+    out["parts"] = parts
+    out["body"] = [{**b, "PageDescName": name_of(b.get("PageDescName"))} for b in final["body"]]
+    out["first_page_style"] = name_of(final["first_page_style"])
+    out["region_heights"] = by_region(final["region_heights"])
+    return out
+
+
 def _save_normalised_region_part(part: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
     """Treat an enabled header/footer holding only empty paragraphs (and no objects) as off.
 
@@ -1604,7 +1910,8 @@ def _save_normalised_region_part(part: dict[str, Any]) -> tuple[dict[str, Any], 
         style_name: ({} if style_name in collapsed or not on.get(style_name) else p)
         for style_name, p in part.get("props", {}).items()
     }
-    return {"on": on, "props": props, "regions": regions, "objects": {k: v for k, v in objects.items() if v}}, collapsed
+    kept_objects = {k: tuple(_comparable_save_object(o) for o in v) for k, v in objects.items() if v}
+    return {"on": on, "props": props, "regions": regions, "objects": kept_objects}, collapsed
 
 
 def _pair_folded(
@@ -1778,7 +2085,7 @@ def _comparable_save_notes(notes: Sequence[tuple[str, str, Sequence[dict[str, An
     return [(kind, lbl, [comparable_block(b, for_save=True) for b in els]) for kind, lbl, els in notes]
 
 
-def _sections_match_except_footnote_balance(
+def _sections_match_except_balance_flip(
     s_init: Sequence[dict[str, Any]],
     s_final: Sequence[dict[str, Any]],
 ) -> bool:
@@ -1788,7 +2095,8 @@ def _sections_match_except_footnote_balance(
     (``sw/source/writerfilter/dmapper/PropertyMap.cxx:1864-1889``) runs for the footnote stream
     without checking ``!rDM_Impl.IsInFootOrEndnote()`` before calling
     ``pPrevSection->DontBalanceTextColumns()``, flipping ``DontBalanceTextColumns`` to ``True``
-    on a preceding multi-column continuous section whenever a footnote is added after it.
+    on a preceding multi-column continuous section. LibreOffice's own .docx files show the flip
+    after other edits too.
 
     A swap between two otherwise identical sections cannot be seen: ``parts["sections"]`` is sorted, so
     such sections are compared by how many of them have the flag set.
@@ -1861,6 +2169,8 @@ def writer_save_differences(
         and bool(open_0["parts"]["frames"] or open_final["parts"]["frames"])
     )
     frames_as_shapes = docx and not initial_saved["parts"]["frames"] and not final_saved["parts"]["frames"]
+    open_final = _absorb_chart_drift(open_0, open_final)
+    final_saved = _absorb_chart_drift(initial_saved, final_saved)
     # .odt keeps the formula and refreshes the shown value; .docx drops the formula and keeps the open value.
     if _body_has_formula(initial_saved["body"]) or _body_has_formula(final_saved["body"]):
         open_0 = _blank_formula_snap(open_0)
@@ -1868,6 +2178,10 @@ def writer_save_differences(
         initial_saved = _blank_formula_snap(initial_saved)
         final_saved = _blank_formula_snap(final_saved)
     diffs: list[str] = []
+    # Only the .docx copy carries the file check's result.
+    is_docx = "file_problems" in initial_saved
+    if is_docx:
+        final_saved = _renumbered_page_styles(initial_saved, final_saved)
 
     open_removed, open_added, open_anchors = _body_delta(open_0["body"], open_final["body"])
     saved_removed, saved_added, saved_anchors = _body_delta(initial_saved["body"], final_saved["body"])
@@ -1936,6 +2250,8 @@ def writer_save_differences(
                 open_part = _drop_new_styles_missing_from_save(open_part, open_0["parts"]["styles"], s_final)
 
         if open_part == open_init_part:
+            if is_docx:
+                s_final = _absorb_column_drift(s_init, s_final)
             if s_init != s_final:
                 if part_name == "styles":
                     _save_style_diffs(s_init, s_final, "styles", diffs)
@@ -1967,11 +2283,7 @@ def writer_save_differences(
                     right_n = _comparable_save_notes(s_final)
                     if left_n != right_n:
                         diffs.extend(roundtrip_differences({"notes": left_n}, {"notes": right_n}))
-                elif (
-                    part_name == "sections"
-                    and open_final["parts"]["notes"] != open_0["parts"]["notes"]
-                    and _sections_match_except_footnote_balance(s_init, s_final)
-                ):
+                elif part_name == "sections" and is_docx and _sections_match_except_balance_flip(s_init, s_final):
                     continue
                 else:
                     diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
@@ -2016,6 +2328,17 @@ def writer_save_differences(
     return diffs
 
 
+def writer_can_undo(doc: Any) -> bool:
+    """False for a Word file with a chart: reading the chart changes it, and LibreOffice's Undo then fails."""
+    if not doc.getURL().lower().endswith((".docx", ".doc")):
+        return True
+    objects = doc.getEmbeddedObjects()
+    return all(
+        str(objects.getByName(name).getPropertyValue("CLSID")).upper() != CHART_CLSID
+        for name in objects.getElementNames()
+    )
+
+
 def writer_undo_cleared(result: dict[str, Any]) -> bool:
     """True when *result* warns that a Writer page-style mutation cleared the undo stack."""
     return result.get("warning") == _(PAGE_STYLE_UNDO_CLEARED_WARNING)
@@ -2028,6 +2351,7 @@ WRITER_APP: App[WriterSnap, Allowed] = App(
     save_snapshots=writer_save_snapshots,
     save_differences=writer_save_differences,
     undo_cleared=writer_undo_cleared,
+    can_undo=writer_can_undo,
     prepare_view=writer_prepare_view,
 )
 
@@ -2476,6 +2800,9 @@ def sample_writer_snapshot() -> WriterSnap:
         "select_empty": lambda: True,
         "style_import_path": lambda: "/tmp/agent-style-import.odt",
         "logo_url": "file:///tmp/logo-32.png",
+        "own_color_chars": dict,
+        "before_without_cells": lambda _table_name, _cell_names: None,
+        "before_without_header_bookmarks": lambda _style: None,
         "parts": {
             "header": {
                 "on": {"Standard": True},

@@ -72,6 +72,9 @@ def comparable_block(block: dict[str, Any], *, for_save: bool = False) -> dict[s
         # LibreOffice assigns synthetic WWNumN numbering style names on .docx reload, which can shift if lists change.
         if for_save:
             stripped = {k: v for k, v in block.items() if k != "NumberingStyleName"}
+            # A .docx save can drop the tab behind a note's number, which starts the note's text.
+            if any(run[0] == "Footnote" for run in stripped.get("runs", ())):
+                stripped["runs"] = [("Footnote", run[1].lstrip("\t")) if run[0] == "Footnote" else run for run in stripped["runs"]]
             return _fold_save_runs(_without_default_tab_stops(stripped))
         return block
     out = {k: v for k, v in block.items() if k != "table_name"}
@@ -598,9 +601,38 @@ def edited_cell_els(
             a_props = {k: v for k, v in a_cell[1].items() if k != "formula"}
             if b_cell[0] != a_cell[0] or b_props != a_props:
                 return None
-        elif b_cell != a_cell:
+        elif b_cell != a_cell and not (b_cell[0] == a_cell[0] and _is_recalculated_cell(b_cell[1:], a_cell[1:])):
             return None
     return a_cells[cell_pos][2]
+
+
+def is_formula_cell(props: Mapping[str, Any]) -> bool:
+    return props.get("ctype") == "FORMULA"
+
+
+def _is_recalculated_cell(before: tuple[Any, ...], after: tuple[Any, ...]) -> bool:
+    """True when only the shown value of a formula cell changed: a total follows the cells an edit writes.
+
+    *before* and *after* are ``(properties, elements)`` of one cell.
+    """
+    before_props, before_els = before
+    after_props, after_els = after
+    if not is_formula_cell(before_props) or before_props != after_props or len(before_els) != len(after_els):
+        return False
+    return all(
+        para_unchanged_except(b, a, frozenset({"text", "runs"}))
+        and [run[:-1] for run in b["runs"]] == [run[:-1] for run in a["runs"]]
+        for b, a in zip(before_els, after_els, strict=True)
+    )
+
+
+def same_kept_cells(expected: Sequence[Sequence[_GridCell]], grid: Sequence[Sequence[_GridCell]]) -> bool:
+    """True when *grid* holds the *expected* cells; a total may follow the row or column that was deleted."""
+    return [len(row) for row in grid] == [len(row) for row in expected] and all(
+        a == b or _is_recalculated_cell(b, a)
+        for expected_row, row in zip(expected, grid, strict=True)
+        for b, a in zip(expected_row, row, strict=True)
+    )
 
 
 def is_empty_cell(els: Sequence[dict[str, Any]]) -> bool:

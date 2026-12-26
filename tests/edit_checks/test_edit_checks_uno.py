@@ -35,6 +35,7 @@ from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.edit_locks import table_has_formatting
 from plugin.writer.html_replace import _table_has_visible_border
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
+from tests.edit_checks import writer as writer_checks
 from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
 from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, edit_rng, run_with_fault
 from tests.edit_checks.faults import (
@@ -46,6 +47,7 @@ from tests.edit_checks.faults import (
     fault_writer_char_color_leaves_theme,
 )
 from tests.edit_checks.generic_faults import GENERIC_FAULTS, can_attempt_fault
+from tests.edit_checks.recipes import RECIPES_BY_NAME, build
 from tests.edit_checks.runner import (
     DEFAULT_SEED,
     registered_suites,
@@ -78,6 +80,7 @@ from tests.edit_checks.writer import (
     writer_undo_cleared,
 )
 from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME, KNOWN_FAILURES
+from tests.writer import roundtrip
 from tests.writer.corpus_fixture import write_word_contract
 from tests.writer.doc_builders import (
     add_comment,
@@ -2070,3 +2073,67 @@ def test_header_table_kind_matches_production_refusal_uno(ctx: Any) -> None:
             assert (want != "plain") is production, (label, production)
             failures = check_edits(ctx, doc, WRITER_APP, [SET_HEADER_TEXT], check_save=False)
             assert failures == [], (label, failures)
+
+
+def _one_run_at_a_time(obj: Any, names: tuple[str, ...], _include_direct: bool) -> list[Any]:
+    return [value for value, _direct in roundtrip._batch_tolerant(obj, names)]
+
+
+def _one_paragraph_at_a_time(para: Any, _include_direct: bool) -> tuple[list[Any], Any]:
+    return _one_run_at_a_time(para, roundtrip._PARA_BATCH, False), para.getPropertyValue("TextSection")
+
+
+def _old_writer_snapshot(doc: Any) -> Any:
+    """``writer_snapshot`` with tolerant property reads and the whole content of every table cell."""
+
+    def with_cell_content(target: Any, **kwargs: Any) -> dict[str, Any]:
+        return roundtrip.snapshot(target, **{**kwargs, "cell_content": True})
+
+    with (
+        patch.object(roundtrip, "_read_look", _one_run_at_a_time),
+        patch.object(roundtrip, "_read_paragraph", _one_paragraph_at_a_time),
+        patch.object(writer_checks, "snapshot", with_cell_content),
+    ):
+        return writer_snapshot(doc)
+
+
+@native_test(timeout=180)
+def test_writer_snapshot_holds_row_heights_and_header_shapes_uno(ctx: Any) -> None:
+    """Checked against the document itself, which the comparison of two snapshots cannot do."""
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        basic_document(doc)
+        rows = doc.getTextTables().getByName("ScheduleTable").getRows()
+        second = rows.getByIndex(1)
+        second.IsAutoHeight = False
+        second.Height = 2345
+        table = next(item for item in raw_writer_snapshot(doc)["body"] if item.get("table") == "ScheduleTable")
+        heights = [rows.getByIndex(i).Height for i in range(rows.getCount())]
+        assert len(set(heights)) > 1
+        assert [row["Height"] for row in table["row_props"]] == heights
+
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        build(doc, RECIPES_BY_NAME["first_page_header_watermark"])
+        objects = writer_snapshot(doc)["parts"]["header"]["objects"]["Standard/HeaderText"]
+        assert [(kind, entry["type"]) for kind, entry in objects] == [("shape", "com.sun.star.drawing.CustomShape")]
+
+
+@native_test(timeout=180)
+def test_writer_snapshot_matches_one_read_at_a_time_uno(ctx: Any) -> None:
+    """Batched and skipped reads give the same snapshot, on tables, headers, comments and shapes."""
+    recipe = RECIPES_BY_NAME["first_page_header_watermark"]
+    for make in (basic_document, lambda doc: build(doc, recipe)):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            make(doc)
+            # The first snapshot builds the built-in styles, so compare the two after it.
+            writer_snapshot(doc)
+            new = writer_snapshot(doc)
+            assert WRITER_APP.differences(_old_writer_snapshot(doc), new, None) == []
+            assert _old_writer_snapshot(doc) == new
+
+            # shape_entry asks for the property list once; it must name what asking per property finds.
+            page = doc.getDrawPage()
+            for idx in range(page.getCount()):
+                info = page.getByIndex(idx).getPropertySetInfo()
+                listed = {prop.Name for prop in info.getProperties()}
+                for name in (*roundtrip._SHAPE_PROPS, "LineComplexColor"):
+                    assert (name in listed) == info.hasPropertyByName(name), name

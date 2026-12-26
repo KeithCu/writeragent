@@ -23,8 +23,9 @@ from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, TrackedDeletions, get_string_without_tracked_deletions, jump_view_cursor_to_page
 from plugin.framework.errors import reraise_if_disposed, uno_read
-from plugin.framework.uno_context import enum_has_more, uno_same
+from plugin.framework.uno_context import uno_same
 from plugin.writer import edit_locks
+from plugin.writer.shape_text_search import iter_text_frame_names
 
 log = logging.getLogger("writeragent.writer")
 
@@ -149,12 +150,12 @@ class WriterHeaderFooterLookup:
 
     _doc: Any
     _regions: list[tuple[str, Any]] | None
-    _table_regions: list[tuple[str, Any, Any]] | None
+    _frames: list[Any] | None
 
     def __init__(self, doc: Any) -> None:
         self._doc = doc
         self._regions = None
-        self._table_regions = None
+        self._frames = None
 
     def _load_regions(self) -> list[tuple[str, Any]]:
         if self._regions is None:
@@ -176,9 +177,7 @@ class WriterHeaderFooterLookup:
                     return kind, xtext
             return "header or footer", anchor_text
         if impl == "SwXCell":
-            table = uno_read(lambda: anchor.getPropertyValue("TextTable"), None)
-            if table is not None:
-                return self._table_region(table)
+            return self._cell_region(anchor)
         elif impl == "SwXTextFrame":
             return self.region(anchor_text)
         return None
@@ -188,20 +187,23 @@ class WriterHeaderFooterLookup:
         found = self.region(shape)
         return found[0] if found is not None else None
 
-    def _table_region(self, table: Any) -> tuple[str, Any] | None:
-        if self._table_regions is None:
-            self._table_regions = []
-            for kind, xtext in self._load_regions():
-                enum = uno_read(lambda: xtext.createEnumeration(), None)
-                if enum is None:
-                    continue
-                while enum_has_more(enum):
-                    el = enum.nextElement()
-                    if uno_read(lambda: el.supportsService("com.sun.star.text.TextTable"), False):
-                        self._table_regions.append((kind, xtext, el))
-        for kind, xtext, candidate in self._table_regions:
-            if uno_same(candidate, table):
+    def _cell_region(self, anchor: Any) -> tuple[str, Any] | None:
+        """The region of an anchor in a table cell, however deeply the table is nested.
+
+        ``createTextCursorByRange`` returns a cursor only for a range inside that header, footer or frame
+        (``SwXHeadFootText::createXTextCursorByRangeImpl`` in sw/source/core/unocore/unotext.cxx,
+        ``SwXTextFrame::createXTextCursorByRangeImpl`` in sw/source/core/unocore/unoframe.cxx).
+        """
+        for kind, xtext in self._load_regions():
+            if uno_read(lambda: xtext.createTextCursorByRange(anchor), None) is not None:
                 return kind, xtext
+        if self._frames is None:
+            # getTextFrames() does not list the frames of Word text boxes, so go by name.
+            frames = self._doc.getTextFrames()
+            self._frames = [frames.getByName(name) for name in iter_text_frame_names(self._doc)]
+        for frame in self._frames:
+            if uno_read(lambda: frame.createTextCursorByRange(anchor), None) is not None:
+                return self.region(frame)
         return None
 
 

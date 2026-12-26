@@ -91,6 +91,8 @@ New shapes created by `shape_upsert` (and the nodes of `shape_create_diagram`, r
 
 Writer shapes must not use an as-character anchor (`XShapeGrouper` rejects those). `shape_upsert` sets `AnchorType=AT_PAGE` before `page.add`, which grouping accepts, and `shape_group` sets `PAGE_FRAME` orientation on an `AT_PAGE` group so `.docx` export keeps its paper-relative position.
 
+In Writer a group has one anchor, so `shape_group` requires all members to be in the body, or all in the same header or footer (`WriterHeaderFooterLookup`, the source of `shape_list`'s `location`). Mixed places are refused (`INVALID_PARAM`) before anything changes, and the error names each shape and its place.
+
 `shape_group` returns the group's real page `index` (its topmost member's slot), read from `ZOrder`. Each shape may be passed once, whether by index or by Name; `shape_align` and `shape_distribute` enforce the same duplicate check. `FrameShape` members (Writer text frames, inline pictures, and embedded objects) are rejected before grouping (`INVALID_PARAM`), and `shape_group` reports the actual `group.getCount()` with a warning if hidden shapes or locked-layer shapes were left out. `shape_delete` in Writer refuses a group member that is or holds a text box (`TEXT_BOX_IN_GROUP`); deleting the whole group disposes its boxes' hidden frames and removes the group in one undo step. Deleting one group member records no undo step in any app, so the result always carries a `warning` saying so.
 
 ## Edit Selection (Draw and Impress)
@@ -197,7 +199,7 @@ red_mask = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
 - Vertical align/distribute still compares coordinates from mixed anchor frames (inline vs page, and so on) (`FU-GROUPED-SHAPES-3`).
 - `shape_align`, `shape_distribute`, and `_outside_page` use raw `Position` and `Size`; use the unrotated box or the `bbox` for rotated shapes `[3415]`.
 - The partial-group warning should also name mark-protected objects and objects on another page (`FU-GROUPED-SHAPES-3`).
-- Draw and Impress shapes added by batch and connector tools (`shape_upsert_many`, `shape_create_diagram`, `shape_connect`) still record no undo step (`SvxDrawPage::add`); single `shape_upsert` and `table_insert` now record undo `[3393]`. `shape_delete_many` cannot roll back group-member removals; a pre-check could refuse mixed deletes `[3402]`.
+- Draw and Impress shapes added by batch and connector tools (`shape_upsert_many` create items, `shape_create_diagram`, `shape_connect`) still record no undo step (`SvxDrawPage::add`); single `shape_upsert` (both `create` and `edit`, including geometry via `Transformation`/`PolyPolygon`, fill/line/custom properties, rich text, and rename with live re-lookup) and `table_insert`/`table_set_cell` now record undo `[3393]`. `shape_delete_many` cannot roll back group-member removals; a pre-check could refuse mixed deletes `[3402]`.
 - Support non-centre `rotation_origin` on flipped presets `[3416]` and verify the matrix-centre read for rotated children of Writer groups and on right-to-left Calc sheets `[3417]`.
 - The chat snapshot line prints the unrotated position with no rotation marker `[3420]`.
 - Verify `bbox` for Calc cell-anchored and RTL-sheet shapes and Writer `ZOrder` with text boxes `[3395]`. Map integer `z` to real slots in Writer documents with text boxes `[3406]`. Verify group-member coordinates after `shape_group`, seen in a probe `[3476]`.

@@ -19,7 +19,7 @@ from plugin.framework.uno_context import enum_has_more, get_desktop, supports_se
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.html_export import _visible_portions as html_visible_portions
-from tests.writer.doc_builders import accept_all_changes, find_first, reset_body
+from tests.writer.doc_builders import accept_all_changes, find_first, insert_named_table, reset_body
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
@@ -1407,3 +1407,20 @@ def test_enumerable_range_keeps_whole_text_and_rebinds_ranges(ctx, doc):
     section.setName("CellLeadSec")
     cell.insertTextContent(cell.createTextCursorByRange(first_cell_para), section, True)
     assert _element_kinds(cell) == ["Para:body cell", "Para:cell second"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_start_anchor_mid_paragraph_after_nested_table_uno(ctx, doc):
+    """In a cell that starts with a nested table, comparing with a cursor raises IllegalArgumentException."""
+    from plugin.doc.text_helpers import insert_start_anchor
+
+    cell = insert_named_table(doc, "Outer", 1, 1, {"A1": "Cell tail"}).getCellByName("A1")
+    insert_named_table(doc, "Nested", 1, 1, at=cell.getStart())
+    cursor = cell.createTextCursorByRange(find_first(doc, "Cell tail").getStart())
+    cursor.goRight(4, False)
+
+    anchor = insert_start_anchor(cell, cursor)
+
+    anchor.goRight(1, True)
+    assert anchor.getString() == "l", anchor.getString()
