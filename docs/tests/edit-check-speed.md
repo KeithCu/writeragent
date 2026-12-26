@@ -1,6 +1,6 @@
 # Edit-check speed on big Writer documents
 
-**Recommendation:** Run `tests/edit_checks/run.py` inside LibreOffice via a Python `XJob` + `AsyncCallback` (external worker keeps watchdog and JSONL), then batch/deduplicate Writer snapshot calls and drop redundant snapshots in `runner.py`/`core.py`. This cuts a 2,300-paragraph / 150-table edit from ~160–290 s to **~3.9 s** projected (~1.5 s/edit in 5-edit chains, also projected) with **zero lost coverage**. Reject `.fodt` snapshots and style-skip heuristics.
+**Status:** done. `tests/edit_checks/run.py` runs inside LibreOffice through a Python `XJob` + `AsyncCallback` (the external worker keeps watchdog and JSONL), and the Writer snapshot makes fewer UNO calls and is taken fewer times, with **zero lost coverage**. On the 2,300-paragraph / 150-table document one warm snapshot takes 0.66 s and one edit 4.6 s ([measured](#job-2-result)). `.fodt` snapshots and style-skip heuristics are rejected.
 
 ## Measured times
 
@@ -37,19 +37,17 @@ Activating a Python UNO `XJob` (`com.sun.star.loader.Python.activate`) on the VC
 No UNO check is trustworthy: `SwXStyle` (`sw/inc/unoxstyle.hxx:126-160`) and `SwXStyleFamily` (`sw/source/core/unocore/unostyle.cxx:651-661`) listeners are stubs; `SfxHintId::StyleSheetModified` is C++-only; `getElementNames()` misses in-place edits; `UndoManager` titles miss `UndoLock`/compound undo; `allowed.parts` blinds `neighbours`. `IsPhysical`-only skips unused built-ins (except `CharacterStyles/Standard`, hardcoded `false` at `unostyle.cxx:2149-2152` even when mutated, and reads materialize via `PrepareStyleBase`), saving only ~15–36 ms in-process where full styles take 23–44 ms.
 
 ### 4. Fewer snapshots — **Keep zero-loss reuse; chain for bulk sweeps**
-- *Zero-loss:* In `runner.py` (6→4 snaps), pass `initial_snapshot=base_open` **when there are no setup calls** (matching `effective_saved`) and reuse `check_edits`'s `undone` check in `_needs_doc_rebuild`; skip `saved_base` in `core.py` on `expect_refused=True`.
+- *Zero-loss:* In `runner.py` (6→4 snaps), pass `initial_snapshot=base_open` **when there are no setup calls and no rebuild** and reuse `check_edits`'s `undone` check in `_needs_doc_rebuild`; skip `saved_base` in `core.py` on `expect_refused=True`.
 - *Trades:* Skipping `reset_doc()` after clean undo carries unseen state (`blind_spots.py`) and the redo stack into the next sequence, breaking standalone `(actions, seed)` replay — restrict to real files where reload dominates. Chaining $k$ edits amortizes save+undo to $1+3/k$ snaps and $2/k$ I/O per edit, trading per-edit attribution for bisect on failure. Never drop `undone`, `.odt`, or `.docx`.
 
 ### 5. Fewer UNO calls — **Done (~1.4–2.5× warm in-process)**
 Only `SwXParagraph`, `SwXTextPortion`, `SwXTextCursor`, `SwXStyle`/`SwXPageStyle`, and `SwXTextSection` implement `getPropertyValues`; **`SwXTextTable`, `SwXTextTableRow`, `SwXCell`, `SwXFrame`/`Graphic`/`Embedded`, `SwXTextField`, `SwXFootnoteProperties`, and `SwXTextColumns` do not** (`sw/inc/unotbl.hxx`, `sw/inc/unoframe.hxx`). `SwXTextTable::getDataArray()` (`unotbl.cxx:2295`) throws only on nested (split) tables (`SwTable::IsTableComplex()`, `swtable.cxx:1445`), returns the narrowest row's width on column-span merges (silently dropping cells), and returns only `double | str`.
 
-Lossless cuts (1.4× small, 2.5× medium, 2.3× big warm in-process): (1) hoist `rows.getByIndex(i)` (6×→1×/row) and `rows.getCount()` in `_table`; (2) gate the 5 cell calls discarded by `visible_elements` (`getString`, `getFormula`, `getValue`, `getType`, `NumberFormat`) out of `writer_snapshot`; (3) single `portion.getString()` and `getPropertyValues` (+`TextSection`) when `include_direct=False`; (4) `info.getProperties()` once in `shape_entry`; (5) single-pass `writer_snapshot` reusing `PageStyles`, `DrawPage`, body handles, and comments. *Coverage note:* the three benchmark docs do not exercise draw shapes, text frames, embedded objects, sections, indexes, endnotes, ruby, or header/footer objects.
+Lossless cuts (1.4× small, 2.5× medium, 2.3× big warm in-process): (1) hoist `rows.getByIndex(i)` (6×→1×/row) and `rows.getCount()` in `_table`; (2) gate the 4 cell calls discarded by `visible_elements` (`getString`, `getFormula`, `getValue`, `NumberFormat`) out of `writer_snapshot` (`getType` stays, for `header_table_kinds`); (3) single `portion.getString()` and `getPropertyValues` (+`TextSection`) when `include_direct=False`; (4) `info.getProperties()` once in `shape_entry`; (5) single-pass `writer_snapshot` reusing `PageStyles`, `DrawPage`, body handles, and comments. *Coverage note:* the three benchmark docs do not exercise draw shapes, text frames, embedded objects, sections, indexes, endnotes, ruby, or header/footer objects.
 
 ## Plan (two medium jobs, both done)
 
 Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-checks.md#two-ways-to-run)). One "replace a word" on the Big document took 9.2 s with `--files`.
-
-Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-checks.md#two-ways-to-run)). One "replace a word" on the Big document took 9.2 s with `--files`. Job 2 is open.
 
 **Job 1 — Run `tests/edit_checks/run.py` inside LibreOffice (`XJob`):**
 1. Add dataclass-free `tests/edit_checks/inproc_worker.py` (`open`/`run_sequence`/`close` on `AsyncCallback`), calling `install_from_environ(designated=threading.current_thread())` at the start of **every** `notify()`.
@@ -66,5 +64,5 @@ Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-ch
 
 - `snapshot(..., cell_content=False)` leaves out each cell's text, formula, value and number format. The cell type stays, because `header_table_kinds` needs it.
 - `snapshot(..., parts=SnapshotParts())` hands back the body elements, header and footer texts, draw-page shapes and comment fields, so `writer_snapshot` does not walk them again.
-- `runner.py` takes four snapshots for a clean edit: after the edit, the two saved copies and after Undo.
-- A call that is expected to be refused takes no saved base. If it succeeds anyway, `landed` fails and there is no save comparison for it.
+- `runner.py` takes four snapshots for a clean edit: after the edit, the two saved copies and after Undo. After a rebuild or setup calls it also takes the opening one.
+- A call that is expected to be refused takes no saved base. If it succeeds anyway, `landed` fails, and a chain without a base from the start has no save comparison after that.

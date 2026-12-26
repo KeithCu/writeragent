@@ -39,6 +39,26 @@ def _old_writer_snapshot(doc: Any) -> Any:
 
 
 @native_test(timeout=180)
+def test_writer_snapshot_holds_row_heights_and_header_shapes_uno(ctx: Any) -> None:
+    """Checked against the document itself, which the comparison of two snapshots cannot do."""
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        writer_checks.basic_document(doc)
+        rows = doc.getTextTables().getByName("ScheduleTable").getRows()
+        second = rows.getByIndex(1)
+        second.IsAutoHeight = False
+        second.Height = 2345
+        table = next(item for item in roundtrip.snapshot(doc)["body"] if item.get("table") == "ScheduleTable")
+        heights = [rows.getByIndex(i).Height for i in range(rows.getCount())]
+        assert len(set(heights)) > 1
+        assert [row["Height"] for row in table["row_props"]] == heights
+
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        build(doc, RECIPES_BY_NAME["first_page_header_watermark"])
+        objects = writer_checks.writer_snapshot(doc)["parts"]["header"]["objects"]["Standard/HeaderText"]
+        assert [(kind, entry["type"]) for kind, entry in objects] == [("shape", "com.sun.star.drawing.CustomShape")]
+
+
+@native_test(timeout=180)
 def test_writer_snapshot_matches_one_read_at_a_time_uno(ctx: Any) -> None:
     """Batched and skipped reads give the same snapshot, on tables, headers, comments and shapes."""
     recipe = RECIPES_BY_NAME["first_page_header_watermark"]

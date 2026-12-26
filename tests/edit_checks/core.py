@@ -235,8 +235,10 @@ def check_edits(
     actions a suite chooses not to save-check).
 
     A call expected to be refused takes no saved base: the document must not change, so there is
-    nothing to compare a saved copy with. When ``end_snapshot`` is passed, the snapshot of *doc* as
-    it is left is appended, if one was taken: after the final Undo, or with no successful edit.
+    nothing to compare a saved copy with. If it succeeds anyway before a base was taken, the chain
+    has no save comparison. When ``end_snapshot`` is passed, the snapshot of *doc* as it is left is
+    appended after the final Undo. With no successful edit it is the last known snapshot, which can
+    be ``initial_snapshot``.
     """
     uses: Counter[str] = Counter()
     failures: list[Failure] = []
@@ -269,7 +271,8 @@ def check_edits(
                 skipped.append(action.name)
             continue
 
-        if check_save and saved_base is None and not call.expect_refused:
+        # A base taken after a successful edit would not match history[0].
+        if check_save and saved_base is None and not call.expect_refused and len(history) == 1:
             saved_base = app.save_snapshots(ctx, doc)
             # Saving (e.g. a Writer doc with header watermark/pictures) can push LibreOffice's
             # own undo step ("Sort shapes"); refresh titles_before so it is not blamed on the edit.
@@ -367,7 +370,7 @@ def check_edits(
 
     if len(history) > 1:
         save_added_steps = 0
-        # No base means every successful call should have been refused, which "landed" reports.
+        # No base means a call that should have been refused succeeded first, which "landed" reports.
         if check_save and saved_base is not None:
             titles_before_save = undo_titles(um)
             final_saved = app.save_snapshots(ctx, doc)

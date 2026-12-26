@@ -136,8 +136,9 @@ def run_clean_action(
         app,
         [action],
         seed=seed,
-        # Without setup calls *doc* still matches *base_open*.
-        initial_snapshot=None if setup_calls else base_open,
+        # Setup calls change *doc*, and a rebuild need not restore everything (Calc keeps column
+        # widths and row heights). Otherwise *doc* still matches *base_open*.
+        initial_snapshot=None if setup_calls or needs_rebuild else base_open,
         initial_saved=effective_saved,
         check_save=check_save,
         end_snapshot=end_snapshot,

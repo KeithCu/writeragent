@@ -661,3 +661,27 @@ def test_check_edits_takes_no_saved_base_for_an_expected_refusal() -> None:
     ):
         assert check_edits(None, _FakeDoc(["a"]), app, [refused]) == []
     assert saves == []
+
+
+def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
+    """A base taken then would hold the first change, and blame the next edit for it."""
+    should_refuse = Action(
+        name="should_refuse",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"}, allowed=0, landed=lambda _b, _a: False, expect_refused=True
+        ),
+    )
+
+    def apply(doc: _FakeDoc, _ctx: Any, _tool: str, args: dict[str, Any], **_kwargs: Any) -> dict[str, str]:
+        doc.um.push("edit", doc.lines)
+        doc.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=apply):
+        failures = check_edits(
+            None, _FakeDoc(["a", "b"]), _make_fake_app(), [should_refuse, _edit_line_action(1, "B")]
+        )
+
+    assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]

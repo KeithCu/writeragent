@@ -953,7 +953,7 @@ class SnapshotParts:
 
 
 @dataclass
-class _Walk:
+class _SnapshotState:
     """What one :func:`snapshot` carries from text to text."""
 
     named_lists: frozenset[str]
@@ -962,7 +962,7 @@ class _Walk:
     lists: dict[str, int] = field(default_factory=dict)
 
 
-def _paragraph(para: Any, walk: _Walk) -> dict[str, Any]:
+def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
     portions = para.createEnumeration()
@@ -1000,27 +1000,27 @@ def _paragraph(para: Any, walk: _Walk) -> dict[str, Any]:
         elif text := portion.getString():
             if open_ruby is not None:
                 open_ruby[-1] += text
-            look = tuple(_read_look(portion, _CHAR, walk.include_direct))
+            look = tuple(_read_look(portion, _CHAR, state.include_direct))
             if runs and runs[-1][:2] == ("text", look):
                 runs[-1] = ("text", look, runs[-1][2] + text)
             else:
                 runs.append(("text", look, text))
 
-    (*values, list_id), section = _read_paragraph(para, walk.include_direct)
+    (*values, list_id), section = _read_paragraph(para, state.include_direct)
 
     out: dict[str, Any] = {"text": para.getString()}
     for name, val in zip(_PARA_PLAIN + _PARA_STATEFUL, values):
-        if name == "NumberingStyleName" and val and val != "Outline" and val not in walk.named_lists:
+        if name == "NumberingStyleName" and val and val != "Outline" and val not in state.named_lists:
             val = "<auto>"
         out[name] = val
     out["section"] = section.getName() if section is not None else None
-    out["list"] = walk.lists.setdefault(list_id, len(walk.lists)) if list_id else None
+    out["list"] = state.lists.setdefault(list_id, len(state.lists)) if list_id else None
     out["runs"] = runs
     out["anchored"] = _contents(para)
     return out
 
 
-def _table(table: Any, walk: _Walk) -> dict[str, Any]:
+def _table(table: Any, state: _SnapshotState) -> dict[str, Any]:
     cell_names = tuple(table.getCellNames())
     cells: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
     for name in cell_names:
@@ -1031,12 +1031,12 @@ def _table(table: Any, walk: _Walk) -> dict[str, Any]:
             cprops[bname] = _border_line(bval) if bval is not None else None
         cprops["ctype"] = cell.getType().value
         content = ""
-        if walk.cell_content:
+        if state.cell_content:
             cprops["NumberFormat"] = _get(cell, "NumberFormat")
             cprops["formula"] = cell.getFormula()
             cprops["value"] = _plain(cell.getValue())
             content = cell.getString()
-        cells.append((name, content, cprops, _elements(cell, walk)))
+        cells.append((name, content, cprops, _elements(cell, state)))
     seps_raw = table.getPropertyValue("TableColumnSeparators") or ()
     rows = table.getRows()
     row_count = rows.getCount()
@@ -1054,12 +1054,12 @@ def _table(table: Any, walk: _Walk) -> dict[str, Any]:
     }
 
 
-def _element(item: Any, walk: _Walk) -> dict[str, Any]:
-    return _table(item, walk) if item.supportsService(_TABLE) else _paragraph(item, walk)
+def _element(item: Any, state: _SnapshotState) -> dict[str, Any]:
+    return _table(item, state) if item.supportsService(_TABLE) else _paragraph(item, state)
 
 
-def _elements(text: Any, walk: _Walk) -> list[dict[str, Any]]:
-    return [_element(item, walk) for item in body_elements(text)]
+def _elements(text: Any, state: _SnapshotState) -> list[dict[str, Any]]:
+    return [_element(item, state) for item in body_elements(text)]
 
 
 def is_range_anchor(anchor: Any) -> bool:
@@ -1154,7 +1154,7 @@ def _page_styles_and_regions(
     body: list[dict[str, Any]],
     first_page_style: Any,
     already_read: Mapping[str, dict[str, Any]],
-    walk: _Walk,
+    state: _SnapshotState,
     parts: SnapshotParts,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Snapshot the page styles the body uses, with their headers and footers.
@@ -1187,7 +1187,7 @@ def _page_styles_and_regions(
             queue.append(follow)
         for key, region in header_footer_texts(style, style_name, page_props).items():
             parts.regions[key] = region
-            regions[key] = _elements(region, walk)
+            regions[key] = _elements(region, state)
     return page_styles, regions
 
 
@@ -1242,9 +1242,9 @@ def snapshot(
     """
     parts = SnapshotParts() if parts is None else parts
     named_lists = frozenset(doc.getStyleFamilies().getByName("NumberingStyles").getElementNames())
-    walk = _Walk(named_lists, include_direct, cell_content)
+    state = _SnapshotState(named_lists, include_direct, cell_content)
     parts.body = body_elements(doc.getText())
-    body = [_element(item, walk) for item in parts.body]
+    body = [_element(item, state) for item in parts.body]
     if not wide:
         return _project_basic({"body": body, "redlines": doc.getRedlines().getCount()})
 
@@ -1252,7 +1252,7 @@ def snapshot(
     for kind, coll in (("Footnotes", doc.getFootnotes()), ("Endnotes", doc.getEndnotes())):
         for idx in range(coll.getCount()):
             note = coll.getByIndex(idx)
-            notes.append((kind, note.getLabel(), _elements(note.getText(), walk)))
+            notes.append((kind, note.getLabel(), _elements(note.getText(), state)))
 
     bookmarks: dict[str, tuple[bool, str]] = {}
     bm_coll = doc.getBookmarks()
@@ -1274,7 +1274,7 @@ def snapshot(
     for name in sorted(frame_coll.getElementNames()):
         frame = frame_coll.getByName(name)
         fprops = _norm_orient_positions({p: _get(frame, p) for p in _FRAME_PROPS})
-        frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), walk)))
+        frames.append((name, _get(frame, "AnchorType"), fprops, _elements(frame.getText(), state)))
 
     graphics: list[tuple[str, Any, int, int, dict[str, Any]]] = []
     gfx_coll = doc.getGraphicObjects()
@@ -1334,7 +1334,7 @@ def snapshot(
     first_page_style = _get(cur, "PageStyleName")
     style_defs = _styles_snapshot(doc) if styles else {}
     page_styles, page_regions = _page_styles_and_regions(
-        doc, body, first_page_style, style_defs.get("PageStyles", {}), walk, parts
+        doc, body, first_page_style, style_defs.get("PageStyles", {}), state, parts
     )
 
     return {

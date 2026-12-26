@@ -50,3 +50,33 @@ def test_run_clean_action_takes_four_snapshots_for_a_clean_edit() -> None:
 
     assert (failures, needs_rebuild) == ([], False)
     assert taken == ["live", ".odt", ".docx", "live"]
+
+
+def test_run_clean_action_snapshots_a_rebuilt_document_again() -> None:
+    """A rebuild that leaves something behind does not fail the edit that follows it."""
+    app = _make_fake_app()
+    doc = _FakeDoc(["a", "b"])
+
+    def edit(target: _FakeDoc, *_args: Any, **_kwargs: Any) -> dict[str, str]:
+        target.um.push("edit", target.lines)
+        target.lines[0] = "A"
+        return {"status": "ok"}
+
+    def prepare() -> None:
+        doc.lines[:] = ["a", "b", "left over"]
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=edit):
+        failures, _needs_rebuild = run_clean_action(
+            None,
+            doc,
+            app,
+            _edit_line_action(0, "A"),
+            seed=0,
+            initial_saved=None,
+            base_open=["a", "b"],
+            prepare=prepare,
+            needs_rebuild=True,
+            check_save=False,
+        )
+
+    assert failures == []
