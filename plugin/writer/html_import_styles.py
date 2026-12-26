@@ -21,8 +21,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Sequence, final
 
 from plugin.doc.text_helpers import (
     clear_direct_numbering,
+    direct_para_values,
     iter_elements,
     normalize_linebreaks,
+    paragraph_at,
+    set_para_props,
     set_paragraph_background,
 )
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
@@ -38,7 +41,7 @@ from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
 from .html_import_prep import INLINE_TAB_RE
 from .math.html_math_segment import math_placeholders, segment_html_with_mixed_math
 from .range_copy import is_list_rule
-from .record_changes import record_changes
+from .record_changes import is_recording_changes, record_changes
 from .write_report import StyleTokenMiss
 
 if TYPE_CHECKING:
@@ -250,6 +253,9 @@ class BlockRecord:
     filled: bool = False
     # A tag that names no paragraph style of its own, as <h1> or <pre> does.
     plain: bool = False
+    # UNO paragraph property names declared in inline style="..." on this block (unioned from
+    # shared wrappers in merge_from and copied to continuation <pre> lines).
+    inline_para_props: frozenset[str] = frozenset()
 
     def has_list_attrs(self) -> bool:
         """True when this block carries any ``data-lo-list*`` attribute."""
@@ -293,6 +299,8 @@ class BlockRecord:
             self.in_list = True
             self.list_no = other.list_no
         self.plain = self.plain and other.plain
+        if other.inline_para_props:
+            self.inline_para_props = self.inline_para_props | other.inline_para_props
 
 
 # Slot tag of the paragraph that text directly in a transparent <div> makes.
@@ -327,6 +335,109 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 
 _ALIGN_VALUES = frozenset({"left", "right", "center", "justify"})
 _TEXT_ALIGN_RE = re.compile(r"(?:^|;)\s*text-align\s*:\s*(left|right|center|justify|start|end)(?![-\w])", re.IGNORECASE)
+
+# Paragraph-level CSS properties parsed by StarWriter's CSS1 parser
+# (aCSS1PropFnTab in sw/source/filter/html/svxcss1.cxx:3080-3137), mapped to the UNO
+# paragraph properties they set. Used to keep inline block layout across ParaStyleName
+# changes (where lcl_RstAttr resets direct Para* items) and let inline overrides win over
+# restored host paragraph layout on whole-paragraph replaces.
+_ALL_BORDER_PROPS = (
+    "LeftBorder",
+    "RightBorder",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorderDistance",
+    "RightBorderDistance",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+)
+_INLINE_CSS_PARA_PROPS: dict[str, tuple[str, ...]] = {
+    "margin-top": ("ParaTopMargin",),
+    "margin-bottom": ("ParaBottomMargin",),
+    "margin-left": ("ParaLeftMargin",),
+    "margin-right": ("ParaRightMargin",),
+    "text-indent": ("ParaFirstLineIndent",),
+    "line-height": ("ParaLineSpacing",),
+    "border": _ALL_BORDER_PROPS,
+    "border-left": ("LeftBorder", "LeftBorderDistance"),
+    "border-right": ("RightBorder", "RightBorderDistance"),
+    "border-top": ("TopBorder", "TopBorderDistance"),
+    "border-bottom": ("BottomBorder", "BottomBorderDistance"),
+    "padding-left": ("LeftBorderDistance",),
+    "padding-right": ("RightBorderDistance",),
+    "padding-top": ("TopBorderDistance",),
+    "padding-bottom": ("BottomBorderDistance",),
+    "background": ("ParaBackColor",),
+    "background-color": ("ParaBackColor",),
+    "page-break-before": ("BreakType", "PageDescName"),
+    "page-break-inside": ("ParaSplit",),
+    "widows": ("ParaWidows",),
+    "orphans": ("ParaOrphans",),
+    "direction": ("WritingMode",),
+}
+# Sides that each value of a margin or padding shorthand sets, by position
+# (ParseCSS1_margin, sw/source/filter/html/svxcss1.cxx:2233; ParseCSS1_padding, :2464-2487).
+_SHORTHAND_SIDES = (("top", "right", "bottom", "left"), ("right", "left"), ("bottom",), ("left",))
+
+
+def inline_style_para_props(css: str) -> frozenset[str]:
+    """Return UNO paragraph property names declared in an inline ``style`` attribute.
+
+    ``text-align`` is excluded because ``BlockRecord.align`` already owns alignment.
+    ``break-before`` and ``break-after`` count only for value ``page`` (the only value
+    rewritten to LibreOffice's legacy ``page-break-*`` names), and ``page-break-after``
+    follows ``SwCSS1Parser::SetFormatBreak`` (``sw/source/filter/html/htmlcss1.cxx:151-168``).
+    A length or line height LibreOffice cannot read (such as ``em``, ``rem``, ``%``, or
+    ``auto`` for margins, padding, and indents; see ``ParseCSS1_margin_left`` in
+    ``sw/source/filter/html/svxcss1.cxx:1998``) is not counted, so the replaced paragraph
+    keeps its own value.
+    ``border-width`` or ``border-<side>-width`` counts only together with ``border-style``, and
+    padding only for a side with a counted border: ``SvxCSS1BorderInfo::SetBorderLine`` draws no
+    line without both a style and a width, and ``SvxCSS1PropertyInfo::SetBoxItem`` sets the
+    distance to 0 on a side with no line (both in ``sw/source/filter/html/svxcss1.cxx``).
+    """
+    if not css:
+        return frozenset()
+    found: set[str] = set()
+    seen: set[str] = set()
+    for part in css.split(";"):
+        prop, sep, val = part.partition(":")
+        val_low = re.sub(r"\s*!\s*important$", "", val.strip().lower())
+        if not sep or not val_low:
+            continue
+        prop_low = prop.strip().lower()
+        seen.add(prop_low)
+        if prop_low in ("break-before", "break-after"):
+            if val_low == "page":
+                found.add("BreakType")
+            continue
+        if prop_low == "page-break-after":
+            if val_low == "avoid":
+                found.add("ParaKeepTogether")
+            elif val_low == "auto":
+                found.update(("BreakType", "ParaKeepTogether", "PageDescName"))
+            elif val_low in ("always", "left", "right"):
+                found.add("BreakType")
+            continue
+        if prop_low in ("margin", "padding"):
+            for sides, token in zip(_SHORTHAND_SIDES, val_low.split()):
+                if _parse_length_to_unit(token) is not None:
+                    for side in sides:
+                        found.update(_INLINE_CSS_PARA_PROPS[f"{prop_low}-{side}"])
+            continue
+        if prop_low == "text-indent" or prop_low.startswith(("margin-", "padding-")):
+            if _parse_length_to_unit(val_low) is None:
+                continue
+        elif prop_low == "line-height":
+            if _line_height_fields(val_low) is None and not re.fullmatch(r"\d*\.?\d+", val_low):
+                continue
+        found.update(_INLINE_CSS_PARA_PROPS.get(prop_low, ()))
+    for side in ("Left", "Right", "Top", "Bottom"):
+        if "border-style" in seen and seen & {"border-width", f"border-{side.lower()}-width"}:
+            found.update((f"{side}Border", f"{side}BorderDistance"))
+        if f"{side}Border" not in found:
+            found.discard(f"{side}BorderDistance")
+    return frozenset(found)
 
 
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
@@ -377,6 +488,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 in_list=base.in_list,
                 list_no=base.list_no,
                 filled=True,
+                inline_para_props=base.inline_para_props,
             )
         )
         self._on_slot_created(len(self.records) - 1, _PRE_LINE_SLOT, None)
@@ -456,6 +568,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             return align
         css = _TEXT_ALIGN_RE.findall(own.get("style") or "")
         return css[-1].lower() if css and tag != "hr" else None
+
+    @staticmethod
+    def _inline_para_props_of(tag: str, attrs: list[tuple[str, str | None]]) -> frozenset[str]:
+        if tag == "hr":
+            return frozenset()
+        return inline_style_para_props(dict(attrs).get("style") or "")
 
     @staticmethod
     def _list_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -547,6 +665,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             in_list=in_list,
             list_no=self._list_count if in_list else 0,
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
+            inline_para_props=frozenset() if self.loose_content else self._inline_para_props_of(tag, attrs),
         )
         parent = self._open[-1] if self._open else None
         if (
@@ -1189,16 +1308,15 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
-    Short-circuits when *track_lists* is False and none of ``data-lo-style``,
-    ``data-lo-para``, ``data-lo-list*``, or ``align`` is present in the markup."""
-    if not html or (
-        not track_lists
-        and "data-lo-style" not in html
-        and "data-lo-para" not in html
-        and "data-lo-list" not in html
-        and "align" not in html.lower()
-    ):
+    Short-circuits when *track_lists* is False and none of ``data-lo-para``,
+    ``data-lo-list*``, ``align``, or ``style`` (which also covers ``data-lo-style``)
+    is present in the markup."""
+    if not html:
         return ExtractedBlockStyles(html, [], [])
+    if not track_lists and "data-lo-para" not in html and "data-lo-list" not in html:
+        low = html.lower()
+        if "align" not in low and "style" not in low:
+            return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(escape_prose_angle_brackets(html))
     ex.close()
@@ -1486,14 +1604,15 @@ def _same_style_run(
 ) -> tuple[int, Any]:
     """Return ``(count, last_start)`` for consecutive slots needing *resolved*.
 
-    A run is the walk's next slots that carry no ``data-lo-list*``, resolve to
-    *resolved* and are not in it yet, stopping at *end*. A list slot is a run
-    of its own so that its list writes still follow only its own style write.
+    A run is the walk's next slots that carry no ``data-lo-list*`` and no inline paragraph
+    layout properties, resolve to *resolved* and are not in it yet, stopping at *end*. A list
+    or inline-styled slot is a run of its own so list writes follow only its own style write
+    and inline paragraph properties can be captured and restored around the style change.
     A run stops at *limit* paragraphs because ``apply_paragraph_style_preserving_direct_char``
     captures direct character formatting only for that many paragraphs.
     Misses are not recorded here.
     """
-    if records[idx].has_list_attrs():
+    if records[idx].has_list_attrs() or records[idx].inline_para_props:
         return 1, first
     count = 1
     last = first
@@ -1502,7 +1621,7 @@ def _same_style_run(
         if count >= limit:
             break
         rec = records[j]
-        if not rec.style or rec.has_list_attrs():
+        if not rec.style or rec.has_list_attrs() or rec.inline_para_props:
             break
         if resolve(rec.style)[0] != resolved:
             break
@@ -1610,7 +1729,9 @@ def apply_block_lo_styles(
     overwrite them. Consecutive slots that need the same style change, and carry no list
     attributes, are restyled with one call per run, split at tables. *inherited_names* are the
     character properties set directly on the paragraph the import started in, which it copies to
-    the new ones. Returns CSS property names that could not be applied.
+    the new ones. While Track Changes records, restyling the first block does not keep its inline
+    paragraph values, which the unguarded import can drop. Returns CSS property names that could
+    not be applied.
     """
     # LibrePy ships this module without paragraph_style_apply.py (scripts/librepy_bundle_paths.py),
     # so the import fails there and no paragraph formatting is applied; every declaration is then
@@ -1667,6 +1788,8 @@ def apply_block_lo_styles(
     # are walked: partial edge slots are masked by ExtractedBlockStyles.masked,
     # and recorded whole-paragraph and region replaces import into fresh
     # paragraphs bounded by *end*.
+    # Read before the block below turns recording off.
+    recording = is_recording_changes(model)
     with record_changes(model, False):
         while step_limit is None or idx < step_limit:
             # Stop at the first paragraph that does not start before the parked end cursor.
@@ -1708,10 +1831,25 @@ def apply_block_lo_styles(
                             text_obj, first, records, idx, end, resolved, resolve, CAPTURE_PARA_LIMIT,
                         )
                         restyled_until = idx + count
+                        inline_para_obj = (
+                            paragraph_at(text_obj, first)
+                            if rec.inline_para_props and not (idx == 0 and recording)
+                            else None
+                        )
+                        kept_inline = (
+                            direct_para_values(inline_para_obj, tuple(sorted(rec.inline_para_props)))
+                            if inline_para_obj is not None
+                            else {}
+                        )
                         _restyle_run(
                             model, text_obj, first, last, count, resolved, style_cache,
                             functools.partial(apply_paragraph_style_preserving_direct_char, inherited_names=inherited_names),
                         )
+                        if kept_inline:
+                            bg = kept_inline.pop("ParaBackColor", None)
+                            set_para_props(inline_para_obj, kept_inline)
+                            if bg is not None:
+                                set_paragraph_background(inline_para_obj, bg)
                     except Exception as exc:
                         reraise_if_disposed(exc)
                         log.debug("data-lo-style: failed to apply %r", style, exc_info=True)

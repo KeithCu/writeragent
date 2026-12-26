@@ -536,3 +536,33 @@ def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_pu
     )
     for ch in "\u20ac\u2122\u2116":
         assert hold_run_starts(f"<b>{ch}5</b>", "n1") == (f"<b>{tok}{ch}5</b>", True), ch
+
+
+def test_normalize_css_page_breaks():
+    from plugin.writer.html_import_prep import normalize_css_page_breaks
+
+    assert normalize_css_page_breaks('<p style="break-before: page">A</p>') == (
+        '<p style="page-break-before:always">A</p>'
+    )
+    assert normalize_css_page_breaks('<h2 style="margin-left:2cm; break-after:page">B</h2>') == (
+        '<h2 style="margin-left:2cm; page-break-after:always">B</h2>'
+    )
+    assert normalize_css_page_breaks("<p style='BREAK-BEFORE : PAGE'>C</p>") == (
+        "<p style='page-break-before:always'>C</p>"
+    )
+    assert normalize_css_page_breaks('<p style = "break-before:page">S</p>') == (
+        '<p style = "page-break-before:always">S</p>'
+    )
+    assert normalize_css_page_breaks("<p style=break-before:page>A</p>") == (
+        "<p style=page-break-before:always>A</p>"
+    )
+    # Prose text, non-style attributes, URLs inside style, legacy syntax, and non-page values stay untouched.
+    prose = "<p>Use break-before: page and break-after: page in CSS.</p>"
+    assert normalize_css_page_breaks(prose) == prose
+    alt_attr = """<img alt="Use style='break-before:page'" src="x">"""
+    assert normalize_css_page_breaks(alt_attr) == alt_attr
+    assert normalize_css_page_breaks(
+        """<p style="background-image:url('https://e.invalid/break-before:page');break-after:page">x</p>"""
+    ) == """<p style="background-image:url('https://e.invalid/break-before:page');page-break-after:always">x</p>"""
+    legacy = '<p style="page-break-before: always; break-before: avoid-page">D</p>'
+    assert normalize_css_page_breaks(legacy) == legacy

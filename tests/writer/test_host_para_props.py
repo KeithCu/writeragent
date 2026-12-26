@@ -4,17 +4,20 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.doc import text_helpers
 from plugin.writer import host_para_props, record_changes
 
 
-def _run_restore(paras, hosts, content, *, stamped, first_host_kept):
+def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=False):
+    model = MagicMock()
+    model.getPropertyValue.return_value = recording  # RecordChanges
     # conftest's uno mock swallows uno.invoke, so forward calls straight to the fake paragraph.
     with (
         patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()),
-        patch.object(host_para_props.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
+        patch.object(text_helpers.uno, "invoke", side_effect=lambda obj, method, args: getattr(obj, method)(*args)),
     ):
         host_para_props.restore_host_para_props(
-            MagicMock(),
+            model,
             paras,
             hosts,
             content,
@@ -346,6 +349,93 @@ def test_restore_host_para_props_clears_stamped_values():
     assert e0.direct == {"ParaWidows": 4, "ParaLeftMargin": 900}
     assert e0.reset == []
     assert e1.direct == {"ParaLeftMargin": 400}
+
+    # 2e. Inline style="..." paragraph overrides win over kept host layout while unmentioned host props survive.
+    i0 = _FakePara(
+        "Standard",
+        {"ParaLeftMargin": 2000, "ParaTopMargin": 1000, "ParaBottomMargin": 0},
+    )
+    _run_restore(
+        [i0],
+        (host_para_props.HostPara("Standard", {"ParaLeftMargin": 500, "ParaTopMargin": 0, "ParaBottomMargin": 499}),),
+        '<p style="margin-left:2cm; margin-top:1cm">New</p>',
+        stamped={"ParaLeftMargin": 500, "ParaTopMargin": 0, "ParaBottomMargin": 499},
+        first_host_kept=True,
+    )
+    assert i0.direct["ParaLeftMargin"] == 2000
+    assert i0.direct["ParaTopMargin"] == 1000
+    assert i0.direct["ParaBottomMargin"] == 499
+
+    # While Track Changes records, the first block's inline value does not count, so the old
+    # margin comes back over the stamp; a later block's inline value still wins.
+    r0 = _FakePara("Standard", {"ParaBottomMargin": 247})
+    r1 = _FakePara("Standard", {"ParaBottomMargin": 1000})
+    old = host_para_props.HostPara("Standard", {"ParaBottomMargin": 500})
+    _run_restore(
+        [r0, r1],
+        (old, old),
+        '<p style="margin-bottom:1cm">A</p><p style="margin-bottom:1cm">B</p>',
+        stamped={"ParaBottomMargin": 247},
+        first_host_kept=True,
+        recording=True,
+    )
+    assert r0.direct["ParaBottomMargin"] == 500
+    assert r1.direct["ParaBottomMargin"] == 1000
+
+    # 2f. Inline page-break CSS never drops a replaced paragraph's existing page style or direct break,
+    # and ignored break-after:avoid does not drop a replaced paragraph's direct keep-with-next.
+    page_before = SimpleNamespace(value="PAGE_BEFORE")
+    for css_break in ("page-break-before:always", "break-before:page"):
+        b0 = _FakePara("Standard", {})
+        b1 = _FakePara("Standard", {"BreakType": page_before})
+        hosts_landscape = (
+            host_para_props.HostPara("Standard", {}),
+            host_para_props.HostPara("Standard", {"PageDescName": "Landscape"}),
+        )
+        _run_restore(
+            [b0, b1],
+            hosts_landscape,
+            f'<p>A</p><p style="{css_break}">B</p>',
+            stamped={},
+            first_host_kept=True,
+        )
+        assert b1.direct["PageDescName"] == "Landscape", css_break
+        assert b1.direct["BreakType"] == page_before, css_break
+        host_para_props.raise_if_direct_breaks_lost(hosts_landscape, [b0, b1])
+
+    for css_avoid, imported_b1 in (
+        ("page-break-after:avoid", {"ParaKeepTogether": True}),
+        ("break-after:avoid", {}),
+    ):
+        a0 = _FakePara("Standard", {})
+        a1 = _FakePara("Standard", imported_b1)
+        hosts_break = (
+            host_para_props.HostPara("Standard", {}),
+            host_para_props.HostPara("Standard", {"BreakType": page_before}),
+        )
+        _run_restore(
+            [a0, a1],
+            hosts_break,
+            f'<p>A</p><p style="{css_avoid}">B</p>',
+            stamped={},
+            first_host_kept=True,
+        )
+        assert a1.direct["BreakType"] == page_before, css_avoid
+        host_para_props.raise_if_direct_breaks_lost(hosts_break, [a0, a1])
+
+    k0 = _FakePara("Standard", {})
+    k1 = _FakePara("Standard", {})
+    _run_restore(
+        [k0, k1],
+        (
+            host_para_props.HostPara("Standard", {}),
+            host_para_props.HostPara("Standard", {"ParaKeepTogether": True}),
+        ),
+        '<p>A</p><p style="break-after:avoid">B</p>',
+        stamped={},
+        first_host_kept=True,
+    )
+    assert k1.direct["ParaKeepTogether"] is True
 
 
 def test_hosts_have_props_ignores_style_only_hosts():
