@@ -3485,23 +3485,25 @@ def test_object_selected_in_protected_section_refuses_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 @roundtrip
-def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
+def test_insert_at_end_and_beginning_land_outside_protected_section_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
+    from plugin.writer.edit_locks import sections_at
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
 
-    # Trailing protected section refuses target='end'.
+    # A trailing protected section gets the text after it.
     tail_sec = _insert_section_between(doc, "Lead", "TailSec", "Tail locked", "")
     try:
         res_end = tool.execute(tctx, target="end", content="Appended")
-        assert res_end.get("code") == "PROTECTED_SECTION", res_end
-        assert body_texts(text) == ["Lead", "Tail locked"]
+        assert res_end.get("status") == "ok", res_end
+        assert body_texts(text) == ["Lead", "Tail locked", "Appended"]
+        assert sections_at(list(iter_elements(text.createEnumeration()))[-1]) == []
     finally:
         tail_sec.setPropertyValue("IsProtected", False)
 
-    # Leading protected section refuses target='beginning'.
+    # A leading protected section gets the text before it.
     reset_body(doc, ctx, "")
     cur = text.createTextCursor()
     text.insertString(cur, "Head locked", False)
@@ -3516,8 +3518,9 @@ def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
     head_sec.setPropertyValue("IsProtected", True)
     try:
         res_beg = tool.execute(tctx, target="beginning", content="Prepended")
-        assert res_beg.get("code") == "PROTECTED_SECTION", res_beg
-        assert body_texts(text) == ["Head locked", "Tail"]
+        assert res_beg.get("status") == "ok", res_beg
+        assert body_texts(text) == ["Prepended", "Head locked", "Tail"]
+        assert sections_at(next(iter_elements(text.createEnumeration()))) == []
     finally:
         head_sec.setPropertyValue("IsProtected", False)
 

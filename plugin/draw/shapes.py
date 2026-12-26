@@ -31,6 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
+from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
@@ -38,8 +39,9 @@ from plugin.framework.errors import ToolExecutionError, WriterAgentException, av
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
+from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
-from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes
+from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
@@ -832,6 +834,78 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
+    """``(picture_names, has_struck)`` for a Writer text box, pictures in its table cells included.
+
+    *has_struck* is True when a picture is left out of the names because its deletion is pending.
+    """
+    shapes, has_struck = region_shapes(doc, tb_frame.getText())
+    return [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape)], has_struck
+
+
+def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
+    """True when a table cell inside the Writer text box holds text."""
+    tb_text = tb_frame.getText()
+    texts = iter_nested_texts(doc, tb_text, TrackedDeletions(doc).state_at(tb_text))
+    next(texts)  # the box's own XText comes first; the rest are cells
+    return any(cell.getString().strip() for cell in texts)
+
+
+def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
+    """Replace the text of a Writer text box without deleting the pictures in it.
+
+    ``setString`` on the whole box removes paragraph-anchored pictures, so the new text goes
+    into the first non-blank run, or the last run of blanks when no run has visible text,
+    keeping that run's formatting, and every other run is cleared.
+    """
+    tb_text = tb_frame.getText()
+    # A text box can also hold a table, which has no portions of its own.
+    elements = list(iter_elements(tb_text.createEnumeration()))
+    paras = [p for p in elements if p.supportsService("com.sun.star.text.Paragraph")]
+    portions = [
+        (portion, kind)
+        for para in paras
+        for portion, kind in iter_portions(para.createEnumeration())
+        if portion is not None and kind != "Frame"
+    ]
+    texts = [p for p, kind in portions if kind == "Text" and p.getString()]
+    target = next((p for p in texts if p.getString().strip()), texts[-1] if texts else None)
+    # A box with a table keeps its last paragraph: LibreOffice loses a table that ends a text box
+    # when it saves to ODT. A box with no characters in any run keeps it too, to take the new text.
+    droppable = paras if target is not None and len(paras) == len(elements) else paras[:-1]
+    text_paras = [para for para in droppable if para.getString()]
+    # Clear the other runs first, last to first, while the target still holds only old text.
+    # An empty text run is left alone: in a box with one empty paragraph, setString("") on it
+    # selects the whole paragraph, which deletes the pictures anchored to it
+    # (IsSelectFrameAnchoredAtPara, sw/source/core/undo/undobj.cxx).
+    for portion, kind in reversed(portions):
+        if portion is not target and (kind != "Text" or portion.getString()):
+            portion.setString("")
+    # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
+    # before the insert so blank lines inside the new text stay.
+    for para in text_paras:
+        if (
+            not para.getString()
+            and not anchors_paragraph_objects(para)
+            and not any(kind == "Frame" for _portion, kind in iter_portions(para.createEnumeration()))
+        ):
+            para.dispose()
+    if target is None:
+        if text:
+            tb_text.insertString(tb_text.getEnd(), text, False)
+        return
+    # Insert at the target's end, then delete the old characters in front of it. Text inserted at
+    # the target's start takes the formatting of the run on its left, and clearing that run
+    # afterwards deletes the new text (SwContentIndexReg::Update, sw/source/core/bastyp/index.cxx,
+    # moves that run's end past the insert).
+    owner = target.getText()
+    old = owner.createTextCursorByRange(target.getStart())
+    length = len(target.getString())
+    owner.insertString(target.getEnd(), text, False)
+    go_right(old, length, True)
+    old.setString("")
+
+
 def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> None:
     """Apply the character properties in *char_props* to existing runs in *shape*.
 
@@ -853,7 +927,12 @@ def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> N
     apply_character_properties(cursor, **char_props)
 
 
-def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
+def _apply_shape_properties(
+    shape: Any,
+    kwargs: dict[str, Any],
+    *,
+    preserve_tb_frame: Any = None,
+) -> list[str]:
     """Helper to apply rich formatting properties to a shape. Returns list of failed property names."""
     failed_props: list[str] = []
 
@@ -868,7 +947,10 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
             else:
                 apply_autofit = "font_size" not in kwargs
             _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
-            set_shape_string(shape, text_str)
+            if preserve_tb_frame is not None:
+                _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
+            else:
+                set_shape_string(shape, text_str)
 
         _try(failed_props, "text", _apply_text)
 
@@ -1534,6 +1616,23 @@ def _execute_upsert_shape(
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
 
+        if (
+            (has_pos or has_size or kwargs.get("rotation_angle") is not None)
+            and shape.getShapeType() == "FrameShape"
+            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
+        ):
+            # SwXFrame::getPosition throws "position cannot be determined with this method"
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); Writer text frames are resized
+            # and positioned through frame_set_properties rather than draw-shape geometry.
+            frame_label = old_name or str(shape_idx)
+            return make_tool_error(
+                f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
+                "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
+                "Its position is set only through its anchor and orientation, and it cannot be rotated.",
+                code="TEXT_FRAME_OBJECT",
+                frame_name=old_name or None,
+            )
+
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
         turned = shape_geometry(shape) if cur_pos is not None else None
         if turned is not None and "rotation_angle" not in turned:
@@ -1583,7 +1682,19 @@ def _execute_upsert_shape(
         elif has_pos:
             shape.setPosition(Point(box_x, box_y))
 
-        failed_props = _apply_shape_properties(shape, kwargs)
+        writer = is_writer(ctx.doc)
+        tb_frame = (
+            text_box_frame(shape)
+            if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
+            else None
+        )
+        tb_pictures, tb_struck = _text_box_pictures(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
+        keeping_frame = tb_frame if (tb_pictures or tb_struck) else None
+        failed_props = _apply_shape_properties(shape, kwargs, preserve_tb_frame=keeping_frame)
+        removed_tb_pictures: list[str] = []
+        if tb_pictures:
+            kept = set(_text_box_pictures(ctx.doc, tb_frame)[0])
+            removed_tb_pictures = [n for n in tb_pictures if n not in kept]
         # Keep old_name in taken_names: another shape on a Word-origin page may
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
@@ -1603,7 +1714,6 @@ def _execute_upsert_shape(
             new_slot = _apply_z(shape, kwargs["z"])
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
-        writer = is_writer(ctx.doc)
         if writer and (has_pos or has_size or "points" in kwargs or kwargs.get("rotation_angle") is not None):
             _resync_writer_connectors_for(ctx.doc, page, [shape])
 
@@ -1613,6 +1723,13 @@ def _execute_upsert_shape(
             result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+        if removed_tb_pictures:
+            result["warnings"] = result.get("warnings", []) + [
+                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
+            ]
+        # The keeping path replaces the box's paragraphs only, so a caption in a cell stays.
+        if keeping_frame is not None and _box_table_holds_text(ctx.doc, keeping_frame):
+            result["warnings"] = result.get("warnings", []) + [_("Text in the table inside the box was not changed.")]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 

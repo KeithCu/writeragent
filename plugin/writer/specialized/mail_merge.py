@@ -31,7 +31,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterMailMergeBase, enum_param, target_params
 from ..target_resolver import insert_at_target
 from plugin.doc.text_helpers import iter_elements
-from plugin.framework.errors import reraise_if_disposed
+from plugin.framework.errors import make_tool_error, reraise_if_disposed
 from plugin.framework.uno_context import get_service_manager, resolve_uno_context
 from plugin.framework.url_utils import normalize_file_url, path_to_file_url
 
@@ -88,6 +88,36 @@ def _create_global_service(ctx: Any, service_name: str) -> Any:
     return smgr.createInstanceWithContext(service_name, comp_ctx)
 
 
+class _DataSourceConnection:
+    """``with _DataSourceConnection(db_ctx, name) as conn:`` opens a registered data source and closes it.
+
+    Class, not generator (docs/framework/exception-policy.md): a generator context manager
+    turns a UNO error raised in the block into a traceback-conversion error.
+    """
+
+    _db_ctx: Any
+    _name: str
+    _conn: Any
+
+    def __init__(self, db_ctx: Any, name: str) -> None:
+        self._db_ctx = db_ctx
+        self._name = name
+        self._conn = None
+
+    def __enter__(self) -> Any:
+        self._conn = self._db_ctx.getByName(self._name).getConnection("", "")
+        return self._conn
+
+    def __exit__(self, exc_type: Any, exc: BaseException | None, traceback: Any) -> None:
+        try:
+            self._conn.close()
+        except Exception as close_exc:
+            # The block's own error is the one to report.
+            if exc is None:
+                reraise_if_disposed(close_exc)
+            log.debug("mail merge: closing data-source connection failed", exc_info=True)
+
+
 class ListDataSources(ToolWriterMailMergeBase):
     """List all registered LibreOffice data sources and inspect tables and columns."""
 
@@ -141,9 +171,7 @@ class ListDataSources(ToolWriterMailMergeBase):
             source_entry["location"] = str(location or "")
             if include_tables:
                 try:
-                    ds = db_ctx.getByName(name)
-                    conn = ds.getConnection("", "")
-                    try:
+                    with _DataSourceConnection(db_ctx, name) as conn:
                         tables_container = conn.getTables()
                         table_names = list(tables_container.getElementNames())
 
@@ -158,12 +186,6 @@ class ListDataSources(ToolWriterMailMergeBase):
                                 tables_info.append({"table": t_name, "columns": []})
 
                         source_entry["tables"] = tables_info
-                    finally:
-                        try:
-                            conn.close()
-                        except Exception as exc:
-                            reraise_if_disposed(exc)
-                            log.debug("mail merge: closing data-source connection failed", exc_info=True)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     source_entry["tables_error"] = str(exc)
@@ -279,6 +301,74 @@ class RegisterDataSource(ToolWriterMailMergeBase):
         }
 
 
+def _verify_merge_column(
+    ctx: Any,
+    data_source_name: str,
+    table_name: str,
+    column_name: str,
+    command_type: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Check *column_name* against a registered source's table/query when readable.
+
+    Returns ``(error_payload, warning_text)``: an error listing available columns (or tables)
+    when the source is readable and does not contain the target, or a warning when the
+    source is unregistered or unreadable so the caller can still insert the field.
+    """
+    if not data_source_name or not table_name or command_type not in ("table", "query"):
+        return None, None
+
+    try:
+        db_ctx = _create_global_service(ctx, "com.sun.star.sdb.DatabaseContext")
+        if not db_ctx.hasByName(data_source_name):
+            return None, (
+                f"Data source '{data_source_name}' is not registered; "
+                f"inserted field without verifying column '{column_name}'."
+            )
+        with _DataSourceConnection(db_ctx, data_source_name) as conn:
+            container = conn.getTables() if command_type == "table" else conn.getQueries()
+            if not container.hasByName(table_name):
+                available_tables = list(container.getElementNames())
+                kind_label = "Table" if command_type == "table" else "Query"
+                message = (
+                    f"{kind_label} '{table_name}' was not found in data source '{data_source_name}'. "
+                    f"Available: {', '.join(available_tables) or '(none)'}."
+                )
+                if command_type == "table" and conn.getQueries().hasByName(table_name):
+                    message += f" '{table_name}' is a query: pass command_type=\"query\"."
+                return (
+                    make_tool_error(message, code="UNKNOWN_TABLE", available_tables=available_tables),
+                    None,
+                )
+            # The column container decides, because it matches names the way the merge does
+            # (a Calc table ignores case).
+            columns = container.getByName(table_name).getColumns()
+            if not columns.hasByName(column_name):
+                available_columns = list(columns.getElementNames())
+                if not available_columns:
+                    # A query whose SQL cannot run has no columns and raises nothing
+                    # (OQuery::rebuildColumns, dbaccess/source/core/api/query.cxx).
+                    return None, (
+                        f"Could not read the columns of '{data_source_name}.{table_name}'; "
+                        f"inserted field without verifying column '{column_name}'."
+                    )
+                return (
+                    make_tool_error(
+                        f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
+                        f"Available columns: {', '.join(available_columns)}.",
+                        code="UNKNOWN_COLUMN",
+                        available_columns=available_columns,
+                    ),
+                    None,
+                )
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return None, (
+            f"Could not read data source '{data_source_name}' ({exc}); "
+            f"inserted field without verifying column '{column_name}'."
+        )
+    return None, None
+
+
 class InsertField(ToolWriterMailMergeBase):
     """Insert a database mail merge field at the specified document location."""
 
@@ -325,6 +415,12 @@ class InsertField(ToolWriterMailMergeBase):
         if not column_name:
             return self._tool_error("column_name is required.")
 
+        col_err, col_warning = _verify_merge_column(
+            ctx, data_source_name, table_name, column_name, command_type_str
+        )
+        if col_err is not None:
+            return col_err
+
         doc = ctx.doc
 
         cmd_type_val = _COMMAND_TYPES[command_type_str]
@@ -346,6 +442,13 @@ class InsertField(ToolWriterMailMergeBase):
 
         field = doc.createInstance("com.sun.star.text.textfield.Database")
         field.attachTextFieldMaster(master)
+        # SwXTextField::attach (sw/source/core/unocore/unofield.cxx:1737) calls
+        # SwDBField::InitContent(sPar1); leaving sPar1 empty renders the field invisible
+        # until a merge runs, whereas LibreOffice's dialog sets "<Column>". Both Content
+        # and CurrentPresentation map to FIELD_PROP_PAR1 (unomap.cxx:1117-1118).
+        placeholder = f"<{column_name}>"
+        field.setPropertyValue("Content", placeholder)
+        field.setPropertyValue("CurrentPresentation", placeholder)
 
         def insert(cursor: Any) -> None:
             insert_recorded_content(doc, cursor.getText(), cursor, field)
@@ -369,6 +472,8 @@ class InsertField(ToolWriterMailMergeBase):
                 "command_type": command_type_str,
             },
         }
+        if col_warning:
+            result["warning"] = col_warning
         if recorded:
             flag_tracked(result)
         return result

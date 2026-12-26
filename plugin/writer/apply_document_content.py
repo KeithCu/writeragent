@@ -45,7 +45,7 @@ from plugin.writer.surgical_replace import (
     record_preserve_replace,
 )
 from plugin.writer.target_resolver import (
-    beginning_before_leading_table,
+    will_open_edge_paragraph,
     covering_cursors,
     leading_tables,
     request_insert_range,
@@ -476,7 +476,7 @@ def _search_match_lock(
     place, strikes a note whose number the new text drops, and refuses at write
     time one whose number it keeps but would strike. ``_edit_search`` and the
     dry_run preview share it, so the preview tags exactly the matches the edit
-    refuses, except write-time note refusals in ``replace_preserving_format``.
+    refuses, except write-time refusals (notes, other objects and dropped page breaks).
     """
     replacing = params.position == "replace"
     lock = edit_lock(
@@ -621,7 +621,7 @@ def _edit_insert_at(
     plain = params.plain
     has_table = params.has_table
     target = params.target
-    if not beginning_before_leading_table(ctx.doc, target, review=params.track_reviewable):
+    if not will_open_edge_paragraph(ctx.doc, target, review=params.track_reviewable):
         edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         if (lock := edit_lock(ctx.doc, edge)) is not None:
             return lock.error()

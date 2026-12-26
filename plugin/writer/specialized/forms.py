@@ -39,6 +39,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
+from ..write_report import WriteReport, attach_write_report
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
@@ -469,13 +470,25 @@ def _create_control(
     **kwargs: Any,
 ) -> dict[str, Any]:
     doc = ctx.doc
-    control_type = str(kwargs.get("control", ""))
+    raw_control = kwargs.get("control")
     name = kwargs.get("name", "Field")
     label = kwargs.get("label", "")
 
+    legal = ", ".join(CONTROL_TYPE_MAP.keys())
+    if raw_control is None or (isinstance(raw_control, str) and not raw_control.strip()):
+        return make_tool_error(
+            f"Missing required key 'control'. Allowed values: {legal}",
+            code="INVALID_PARAM",
+            parameter="control",
+        )
+    control_type = str(raw_control)
+
     if control_type not in CONTROL_TYPE_MAP:
-        legal = ", ".join(CONTROL_TYPE_MAP.keys())
-        return make_tool_error(f"Unknown control type '{control_type}'. Allowed types: {legal}")
+        return make_tool_error(
+            f"Unknown control type '{control_type}'. Allowed values: {legal}",
+            code="INVALID_PARAM",
+            parameter="control",
+        )
 
     date_val = None
     if control_type == "date" and kwargs.get("default_value"):
@@ -778,6 +791,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
         field_results: list[Any] = []
         field_names: list[str] = []
         batch_names: set[str] = set()
+        missing_pictures: list[str] = []
 
         page_cursors = _form_page_cursors(doc)
 
@@ -803,7 +817,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
                         field_names.append("")
                 elif part:
                     # Errors propagate: retrying after a partial insert would insert the text twice and hide the error.
-                    self._insert_text(ctx, part, page_cursors=page_cursors)
+                    missing_pictures.extend(self._insert_text(ctx, part, page_cursors=page_cursors))
 
             return _field_failure_result(
                 field_results, action="form_generate", names=field_names,
@@ -823,17 +837,17 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
         result: dict[str, Any] = {"status": "ok", "message": "Form generation completed and inserted."}
         if any(r.get("tracked") for r in field_results):
             flag_tracked(result)
-        return result
+        return attach_write_report(result, WriteReport(missing_pictures=missing_pictures))
 
-    def _insert_text(self, ctx: Any, text: str, page_cursors: _PageCursors | None) -> None:
+    def _insert_text(self, ctx: Any, text: str, page_cursors: _PageCursors | None) -> list[str]:
         doc = ctx.doc
         if is_calc(doc) or is_draw(doc):
             plain = _plain_text_for_calc_html_fragment(text)
             if not plain:
-                return
+                return []
             if is_calc(doc):
                 _append_text_to_calc_active_area(doc, plain + " ")
-                return
+                return []
             # Lazy: cross-app; the Draw bridge and shape helpers load only when the target is a Draw/Impress document.
             from plugin.draw.bridge import DrawBridge
             from plugin.draw.shapes import create_shape
@@ -850,10 +864,10 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             )
             cursor.added.append(shape)
             shape.setString(plain)
-            return
+            return []
 
         cursor_range = clone_text_range(require_selection_range(ctx))
-        insert_html_fragment_at_cursor(cursor_range, text, wrap=False)
+        return insert_html_fragment_at_cursor(cursor_range, text, wrap=False, model=doc)
 
     def _parse_field_tag(self, tag: str) -> dict[str, Any] | None:
         matches = re.findall(r"(\w+)[:=](['\"])(.*?)\2", tag)

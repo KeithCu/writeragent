@@ -10,6 +10,9 @@ direct page breaks, and formatted tables that a range holds.
 ``range_replace_lock``, ``section_lock``, and ``plain_text_blockers`` turn that
 inventory into an ``EditLock`` or a refusal before a write starts.
 
+``open_edge_paragraph`` makes room for an insert at the start or end of a body that begins or
+ends with an index or protected section.
+
 This module also holds the hidden/protected-section checks for
 ``full_document``, the value/formula table-cell guard, and the pending
 tracked-change check for untracked rewrites. Here "lock" means a refusal
@@ -41,6 +44,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes
 from .math.html_math_segment import html_fragment_contains_mixed_math, math_placeholders
 from .math.math_mml_export import is_math_embed
+from .table_nesting import ensure_beginning_paragraph
 
 
 def sections_at(cursor: Any) -> list[Any]:
@@ -308,6 +312,17 @@ def direct_page_break(elem: Any) -> tuple[str, str] | None:
     return None
 
 
+def raise_if_breaks_dropped(paragraphs: Sequence[Any]) -> None:
+    """Refuse a write that loses the direct break or page style of any of *paragraphs*."""
+    labels = [direct_break_label(*brk) for para in paragraphs if (brk := direct_page_break(para)) is not None]
+    if labels:
+        code = "OBJECT_IN_REPLACE_RANGE"
+        raise ToolExecutionError(
+            object_lock_message(", ".join(dict.fromkeys(labels)), code=code, dropped_break=True),
+            code=code,
+        )
+
+
 def _has_border_line(line: Any) -> bool:
     if line is None:
         return False
@@ -507,6 +522,14 @@ def portion_only_at_char_frames(portion: Any) -> bool:
     return saw_any
 
 
+def _is_linked(sec: Any) -> bool:
+    """True when *sec* is a file or DDE link, so a link update overwrites its content."""
+    return bool(
+        uno_read(lambda: sec.getPropertyValue("FileLink").FileURL, "")
+        or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
+    )
+
+
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
 
@@ -528,12 +551,6 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         if key not in seen:
             seen.add(key)
             out.append(obj)
-
-    def _is_linked(sec: Any) -> bool:
-        return bool(
-            uno_read(lambda: sec.getPropertyValue("FileLink").FileURL, "")
-            or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
-        )
 
     def _index_name(doc_idx: Any, fallback: str) -> str:
         return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
@@ -914,6 +931,58 @@ def section_lock(
     )
 
 
+def blocking_section(rng: Any) -> Any | None:
+    """The section an insert must go outside of to leave the index or protected section at *rng*.
+
+    None when no index or protected section holds *rng* (a range, paragraph or table). Otherwise
+    the outermost one that is an index, protected or linked: text beside an inner section but
+    still inside a linked one is lost at the next link update. A section that is only linked
+    gives None, so ``edit_lock`` still refuses the insert.
+    """
+    chain = sections_at(rng)
+    blocking = [
+        section
+        for section in chain
+        if section.getPropertyValue("DocumentIndex") is not None or section.getPropertyValue("IsProtected")
+    ]
+    if not blocking:
+        return None
+    return [section for section in chain if section in blocking or _is_linked(section)][-1]
+
+
+def edge_blocking_section(doc: Any, target: str) -> Any | None:
+    """``blocking_section`` for the start (``beginning``) or end (``end``) of the body, else None."""
+    if doc.getTextSections().hasElements() is not True:
+        return None
+    text = doc.getText()
+    if target == "end":
+        return blocking_section(text.getEnd())
+    if target == "beginning":
+        # The first element, not getStart(): gotoStart steps past a leading table.
+        return blocking_section(next(iter_elements(text.createEnumeration())))
+    return None
+
+
+def open_edge_paragraph(doc: Any, target: str) -> bool:
+    """Open an empty paragraph for an insert at ``beginning`` or ``end``; True when one was added.
+
+    One is needed before a leading table, and outside an index or protected section at either
+    edge of the body, where an insert would otherwise land inside it. Nothing is added while
+    changes are recorded. Call inside an undo step so rollback and Ctrl+Z remove the paragraph.
+    """
+    if record_changes.is_recording_changes(doc):
+        return False
+    section = edge_blocking_section(doc, target)
+    if target == "beginning":
+        return ensure_beginning_paragraph(doc, section)
+    if section is None:
+        return False
+    # SwXText::insertTextContentAfter (sw/source/core/unocore/unotext.cxx) accepts only a
+    # section or table as the neighbour, so pass the index's TextSection, not the index object.
+    doc.getText().insertTextContentAfter(doc.createInstance("com.sun.star.text.Paragraph"), section)
+    return True
+
+
 _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 # The XHTML read writes each footnote or endnote as a link id="body_ftnN" href="#ftnN"
 # and its body as id="ftnN" href="#body_ftnN" (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
@@ -950,7 +1019,16 @@ def object_lock_message(
     code: str,
     full_document: bool = False,
     has_footnote: bool = False,
+    dropped_break: bool = False,
 ) -> str:
+    """The refusal text for *subject*; *dropped_break* adds how to delete a paragraph without losing a break."""
+    break_advice = (
+        " If a paragraph you are deleting has the break, replace it together with the paragraph "
+        "after it; if the paragraph you are keeping has it, replace the deleted one together with "
+        "the paragraph before it. Send only the kept paragraph's text, as plain text."
+        if dropped_break
+        else ""
+    )
     tail = (
         ", or edit the note with footnote_edit or delete it with footnote_delete; "
         "a search replace that does not cover the note anchor also works."
@@ -962,17 +1040,18 @@ def object_lock_message(
             f"The range from start_anchor through end_anchor contains {subject}; "
             "with Track Changes off, replacing the range would delete it. "
             f"Choose anchors that leave that object outside the range, use its dedicated tool{tail}"
+            f"{break_advice}"
         )
     if full_document:
         return (
             f"Cannot replace the document with target='full_document' because it contains {subject}, "
             "which full_document would delete or corrupt; nothing was changed. Edit the surrounding "
-            f"text with target='search', use the dedicated tool{tail}"
+            f"text with target='search', use the dedicated tool{tail}{break_advice}"
         )
     return (
         f"Cannot replace this range because it contains {subject}, which replacing would "
         "delete or corrupt; nothing was changed. Narrow the edit so it stays on one side "
-        f"of that object, use the dedicated tool{tail}"
+        f"of that object, use the dedicated tool{tail}{break_advice}"
     )
 
 
@@ -1115,7 +1194,13 @@ def range_replace_lock(
     return EditLock(
         code,
         subject,
-        object_lock_message(subject, code=code, full_document=full_document, has_footnote=has_footnote),
+        object_lock_message(
+            subject,
+            code=code,
+            full_document=full_document,
+            has_footnote=has_footnote,
+            dropped_break=any(obj.kind == "page_break" for obj in blocked),
+        ),
     )
 
 
