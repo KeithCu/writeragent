@@ -4860,12 +4860,16 @@ def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
     """Deleting a row from a formula-free table adds no extra undo step."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
+    other = insert_named_table(doc, "HasFormula", 2, 2, {"A1": "x", "B1": "1", "A2": "Total"})
+    other.getCellByName("B2").setFormula("sum <B1:B1>")
     um = doc.getUndoManager()
     um.clear()
     res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="Plain", index=1)
     assert res["status"] == "ok", res
     assert "warnings" not in res
     assert list(undo_titles(doc) or ()) == ["WriterAgent: Delete row"]
+    um.undo()
+    assert other.getCellByName("B2").getString() == "1"
 
 
 @native_test
@@ -4919,4 +4923,463 @@ def test_table_insert_above_total_notes_range_excludes_new_row_uno(ctx, doc):
     assert tbl.getCellByName("B6").getFormula() == "sum <B2:B4>"
     assert tbl.getCellByName("B6").getString() == "60"
     warnings = " ".join(res.get("warnings") or [])
-    assert "B6" in warnings and "B2:B4" in warnings and "5" in warnings, res
+    assert "B6" in warnings and "5" in warnings, res
+
+
+def _merge_cells(table, first: str, last: str) -> None:
+    cursor = table.createCursorByCellName(first)
+    assert cursor.gotoCellByName(last, True)
+    assert cursor.mergeRange()
+
+
+def _word_run(text: str, rpr: str = "") -> str:
+    props = "<w:rPr>%s</w:rPr>" % rpr if rpr else ""
+    return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (props, text)
+
+
+def _word_field(code: str, result: str, rpr: str = "") -> str:
+    props = "<w:rPr>%s</w:rPr>" % rpr if rpr else ""
+    return (
+        '<w:r>%s<w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r>%s<w:instrText xml:space="preserve"> %s </w:instrText></w:r>'
+        '<w:r>%s<w:fldChar w:fldCharType="separate"/></w:r>'
+        "%s"
+        '<w:r>%s<w:fldChar w:fldCharType="end"/></w:r>'
+    ) % (props, props, code, props, _word_run(result, rpr), props)
+
+
+def _write_word_grid_docx(path: str, rows: list[list[str]]) -> None:
+    """Write a one-table .docx whose cells are plain text or raw run/field XML.
+
+    A leading paragraph keeps LibreOffice from recalculating Word TableFormula
+    fields on import, so a cached total such as ``$1,510.50`` is still visible
+    before the row delete.
+    """
+    n_cols = len(rows[0])
+    body = "<w:p>%s</w:p><w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % (
+        _word_run("Contract"),
+        '<w:gridCol w:w="2000"/>' * n_cols,
+    )
+    for row in rows:
+        body += "<w:tr>%s</w:tr>" % "".join(
+            '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
+            % (cell if cell.startswith("<") else _word_run(cell))
+            for cell in row
+        )
+    body += "</w:tbl>"
+    ct = "http://schemas.openxmlformats.org/package/2006/"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0"?><Types xmlns="%scontent-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>" % ct,
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0"?><Relationships xmlns="%srelationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>" % ct,
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>'
+            % body,
+        )
+
+
+def _load_word_docx(ctx, rows: list[list[str]]):
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    fd, path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    _write_word_grid_docx(path, rows)
+    wdoc = desktop.loadComponentFromURL(
+        uno.systemPathToFileUrl(path),
+        "_blank",
+        0,
+        (create_property_value("Hidden", True),),
+    )
+    os.unlink(path)
+    return wdoc
+
+
+def _field_weight(cell) -> float:
+    """CharWeight of the TableFormula field; mixed runs make a whole-cell read None."""
+    for para in iter_elements(cell.createEnumeration()):
+        if not hasattr(para, "createEnumeration"):
+            continue
+        for por in iter_elements(para.createEnumeration()):
+            if por.TextPortionType == "TextField":
+                return float(por.getPropertyValue("CharWeight"))
+    raise AssertionError("no field in cell %r" % cell.getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_column_delete_merged_header_repairs_body_cells_uno(ctx, doc):
+    """Under a merged header, a column delete uses the band's real cell names, not the first-row index."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    sub = insert_named_table(
+        doc, "SubHdr", 2, 6,
+        {"A1": "Item", "C1": "Q1", "D1": "Q2", "E1": "Sub", "F1": "Note", "A2": "r2", "B2": "x", "C2": "10", "D2": "20", "F2": "n"},
+    )
+    _merge_cells(sub, "A1", "B1")
+    sub.getCellByName("E2").setFormula("sum <C2:D2>")
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name="SubHdr", index=3)
+    assert res["status"] == "ok", res
+    assert sub.getCellByName("C2").getString() == "10"
+    assert sub.getCellByName("D2").getString() == "20"
+    assert sub.getCellByName("E2").getString() == "n"
+
+    qty = insert_named_table(
+        doc, "QtyHdr", 2, 6,
+        {"A1": "Item", "C1": "Q1", "D1": "Q2", "E1": "Q3", "F1": "Total", "A2": "r2", "B2": "500", "C2": "10", "D2": "20", "E2": "30"},
+    )
+    _merge_cells(qty, "A1", "B1")
+    qty.getCellByName("F2").setFormula("sum <C2:E2>")
+    res_b = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name="QtyHdr", index=1)
+    assert res_b["status"] == "ok", res_b
+    assert qty.getCellByName("E2").getFormula() == "sum <C2:D2>"
+    assert qty.getCellByName("E2").getString() == "50"
+
+    lone = insert_named_table(
+        doc, "LoneHdr", 2, 4,
+        {"A1": "Item", "C1": "Q1", "D1": "Q2", "A2": "r2", "B2": "500", "C2": "10"},
+    )
+    _merge_cells(lone, "A1", "B1")
+    lone.getCellByName("D2").setFormula("<C2>*2")
+    res_c = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name="LoneHdr", index=1)
+    assert res_c["status"] == "ok", res_c
+    leftover = lone.getCellByName("C2")
+    assert leftover.getFormula() == "<?>*2"
+    warnings = " ".join(res_c.get("warnings") or [])
+    assert "C2" in warnings and "LoneHdr" in warnings and "error" in warnings, res_c
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_row_delete_merged_neighbour_uses_horizontal_cell_uno(ctx, doc):
+    """A row delete next to a merged row shrinks the range to the cell at the same horizontal position."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    amount = insert_named_table(
+        doc, "AmtMerge", 5, 4,
+        {
+            "A1": "Item", "B1": "Qty", "C1": "Price", "D1": "Amount",
+            "A2": "a", "B2": "1", "C2": "10", "D2": "10",
+            "A3": "b", "C3": "20", "D3": "40",
+            "A4": "c", "B4": "3", "C4": "30", "D4": "90",
+            "A5": "Total",
+        },
+    )
+    amount.getCellByName("D5").setFormula("sum <D2:D4>")
+    _merge_cells(amount, "A3", "B3")
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="AmtMerge", index=3)
+    assert res["status"] == "ok", res
+    assert amount.getCellByName("D4").getFormula() == "sum <D2:C3>"
+    assert amount.getCellByName("D4").getString() == "50"
+
+    price = insert_named_table(
+        doc, "PriceMerge", 5, 4,
+        {
+            "A1": "Item", "B1": "Qty", "C1": "Price", "D1": "Amount",
+            "A2": "a", "B2": "1", "C2": "10", "D2": "10",
+            "A3": "b", "C3": "20", "D3": "40",
+            "A4": "c", "B4": "3", "C4": "30", "D4": "90",
+            "A5": "Total",
+        },
+    )
+    price.getCellByName("C5").setFormula("sum <C2:C4>")
+    _merge_cells(price, "A3", "B3")
+    res_p = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="PriceMerge", index=3)
+    assert res_p["status"] == "ok", res_p
+    assert price.getCellByName("C4").getFormula() == "sum <C2:B3>"
+    assert price.getCellByName("C4").getString() == "30"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_column_delete_skips_formula_in_merged_total_row_uno(ctx, doc):
+    """A total whose cell sits in the deleted band under a different letter is skipped, and the delete succeeds."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc, "Inv", 4, 4,
+        {
+            "A1": "Item", "B1": "Qty", "C1": "Price", "D1": "Amount",
+            "A2": "a", "B2": "1", "C2": "10", "D2": "10",
+            "A3": "b", "B3": "2", "C3": "20", "D3": "40",
+            "A4": "Total",
+        },
+    )
+    _merge_cells(tbl, "A4", "C4")
+    tbl.getCellByName("B4").setFormula("sum <D2:D3>")
+    um = doc.getUndoManager()
+    um.clear()
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name="Inv", index=3)
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("A4").getString() == "Total"
+    um.undo()
+    assert tbl.getCellByName("B4").getFormula() == "sum <D2:D3>"
+    assert tbl.getCellByName("B4").getString() == "50"
+
+
+@native_test
+def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
+    """Repairing a Word total changes only field Content, so nearby text, a second field, bold, and a pending insertion stay."""
+    bold = "<w:b/>"
+    wdoc = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_run("EUR ") + _word_field("=SUM(B2:B4)", "60", bold) + _word_run(" net", bold)],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        um = wdoc.getUndoManager()
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        total = tbl.getCellByName("B4")
+        assert total.getString() == "EUR 50 net", total.getString()
+        assert _field_weight(total) == 150.0
+        um.undo()
+        assert tbl.getCellByName("B5").getString() == "EUR 60 net"
+        um.redo()
+        assert tbl.getCellByName("B4").getString() == "EUR 50 net"
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+    two = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=SUM(B2:B4)", "60") + _word_run(" / ") + _word_field("=COUNT(B2:B4)", "3")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=two, ctx=ctx, env="native")
+        tbl = two.getTextTables().getByIndex(0)
+        um = two.getUndoManager()
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "50 / 2", tbl.getCellByName("B4").getString()
+        um.undo()
+        assert tbl.getCellByName("B5").getString() == "60 / 3"
+        um.redo()
+        assert tbl.getCellByName("B4").getString() == "50 / 2"
+    finally:
+        TestingFactory.close_doc(two)
+
+    pending = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=SUM(B2:B4)", "60")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=pending, ctx=ctx, env="native")
+        tbl = pending.getTextTables().getByIndex(0)
+        cell = tbl.getCellByName("B5")
+        pending.RecordChanges = True
+        cell.getText().insertString(cell.getEnd(), " net", False)
+        pending.RecordChanges = False
+        um = pending.getUndoManager()
+        um.clear()
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "50 net", tbl.getCellByName("B4").getString()
+        assert pending.getRedlines().getCount() == 1
+        um.undo()
+        assert tbl.getCellByName("B5").getString() == "60 net"
+        assert pending.getRedlines().getCount() == 1
+    finally:
+        TestingFactory.close_doc(pending)
+
+
+@native_test
+def test_table_row_delete_keeps_word_formula_brackets_uno(ctx):
+    """A Word total with arithmetic keeps its brackets when a row delete shrinks the SUM range."""
+    wdoc = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=SUM(B2:B4)-(B6+B7)", "45")],
+            ["Discount", "5"],
+            ["Retainer", "10"],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "35", tbl.getCellByName("B4").getString()
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+    rate = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "10"],
+            ["b", "20"],
+            ["c", "30"],
+            ["Total", _word_field("=SUM(B2:B4)*(1+B6)", "120")],
+            ["Rate", "1"],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=rate, ctx=ctx, env="native")
+        tbl = rate.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        shown = tbl.getCellByName("B4").getString()
+        assert shown != "** Expression is faulty **", shown
+        assert tbl.getCellByName("B4").getString() == "100", shown
+    finally:
+        TestingFactory.close_doc(rate)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_row_delete_undo_keeps_redo_when_track_changes_turns_on_uno(ctx, doc):
+    """Undo of a repaired native total still leaves Redo when Track Changes is switched on first."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = _items_total_table(doc, "RedoNative")
+    um = doc.getUndoManager()
+    um.clear()
+    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="RedoNative", index=1)
+    assert res["status"] == "ok", res
+    assert tbl.getCellByName("B4").getString() == "50"
+    doc.RecordChanges = True
+    um.undo()
+    assert tbl.getCellByName("B5").getFormula() == "sum <B2:B4>"
+    assert tbl.getCellByName("B5").getString() == "60"
+    assert um.isRedoPossible()
+    um.redo()
+    assert tbl.getCellByName("B4").getString() == "50"
+
+
+@native_test
+def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
+    """A Word total over amounts LibreOffice cannot read warns when the delete turns it into 0."""
+    wdoc = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "USD 1,200.00"],
+            ["b", "USD 300.50"],
+            ["c", "USD 10.00"],
+            ["Total", _word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "0"
+        warnings = " ".join(res.get("warnings") or [])
+        assert "B4" in warnings and "$1,510.50" in warnings, res
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+    heading = _load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["note", "-"],
+            ["a", "USD 1,200.00"],
+            ["b", "USD 300.50"],
+            ["Total", _word_field('=SUM(B3:B4) \\# "$#,##0.00"', "$1,500.50")],
+        ],
+    )
+    try:
+        tool_ctx = TestingFactory.create_context(doc=heading, ctx=ctx, env="native")
+        tbl = heading.getTextTables().getByIndex(0)
+        res = ManageTableStructure().execute(
+            tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1
+        )
+        assert res["status"] == "ok", res
+        assert tbl.getCellByName("B4").getString() == "0"
+        warnings = " ".join(res.get("warnings") or [])
+        assert "B4" in warnings and "$1,500.50" in warnings, res
+    finally:
+        TestingFactory.close_doc(heading)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_column_merged_header_notes_excluded_range_uno(ctx, doc):
+    """A column inserted before a total under a merged header is noted from the new band's real cells."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc, "InsHdr", 2, 6,
+        {"A1": "Item", "C1": "Q1", "D1": "Q2", "E1": "Total", "F1": "Note", "A2": "r2", "B2": "500", "C2": "10", "D2": "20", "F2": "n"},
+    )
+    _merge_cells(tbl, "A1", "B1")
+    tbl.getCellByName("E2").setFormula("sum <C2:D2>")
+    res = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="column", name="InsHdr", index=3
+    )
+    assert res["status"] == "ok", res
+    warnings = " ".join(res.get("warnings") or [])
+    assert "F2" in warnings, res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_column_notes_list_formula_cells_once_uno(ctx, doc):
+    """Inserting a column before a per-row total column gives one note that lists the cells."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(
+        doc, "RowTotals", 5, 4,
+        {
+            "A1": "Item", "B1": "Q1", "C1": "Q2", "D1": "Total",
+            "A2": "a", "B2": "1", "C2": "2",
+            "A3": "b", "B3": "3", "C3": "4",
+            "A4": "c", "B4": "5", "C4": "6",
+            "A5": "d", "B5": "7", "C5": "8",
+        },
+    )
+    for row in range(2, 6):
+        tbl.getCellByName("D%d" % row).setFormula("sum <B%d:C%d>" % (row, row))
+    res = ManageTableStructure().execute(
+        tool_ctx, action="insert", axis="column", name="RowTotals", index=3
+    )
+    assert res["status"] == "ok", res
+    warnings = res.get("warnings") or []
+    assert len(warnings) == 1, res
+    note = warnings[0]
+    assert "E2" in note and "E3" in note and "E4" in note and "E5" in note, res

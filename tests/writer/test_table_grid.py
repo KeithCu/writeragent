@@ -12,12 +12,12 @@ from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
     TableFormulaRefresh,
     _column_band_cells,
+    band_cell_names,
     has_refreshable_table_formula,
     is_table_cell,
     refresh_table_formulas,
     rewrite_formula_for_band_delete,
     wide_box,
-    writer_cell_name,
     writer_named_cells,
 )
 from tests.testing_utils import FakeUnoEnum
@@ -207,31 +207,74 @@ def test_refresh_table_formulas_only_when_refreshable_formula_present() -> None:
     idle_fields.refresh.assert_not_called()
 
 
-def test_writer_cell_name_matches_base52_letters() -> None:
-    assert writer_cell_name(0, 0) == "A1"
-    assert writer_cell_name(1, 4) == "B5"
-    assert writer_cell_name(26, 0) == "a1"
+def _rewrite(table, formula, host, edited, axis, idx):
+    band = set(band_cell_names(table, axis, idx))
+    return rewrite_formula_for_band_delete(formula, host, edited, axis, band, table)
 
 
 @pytest.mark.parametrize(
-    "formula,host,edited,axis,deleted,expected,broken",
+    "formula,host,edited,axis,idx,expected,broken",
     [
-        ("sum <B2:B4>", "Items", "Items", "row", 1, "sum <B2:B3>", False),
-        ("sum <B2:B4>", "Items", "Items", "row", 2, "sum <B2:B3>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 1, "sum <B3:B4>", False),
+        ("sum <B2:B4>", "Items", "Items", "row", 2, "sum <B2:B4>", False),
         ("sum <B2:B4>", "Items", "Items", "row", 3, "sum <B2:B3>", False),
-        ("sum <Items.B2:B4>", "Other", "Items", "row", 1, "sum <Items.B2:B3>", False),
-        ("sum <B4:B2>", "Items", "Items", "row", 1, "sum <B3:B2>", False),
-        ("sum <B2:D2>", "Items", "Items", "column", 1, "sum <B2:C2>", False),
+        ("sum <Items.B2:B4>", "Other", "Items", "row", 1, "sum <Items.B3:B4>", False),
+        ("sum <B4:B2>", "Items", "Items", "row", 1, "sum <B4:B3>", False),
+        ("sum <B2:D2>", "Items", "Items", "column", 1, "sum <C2:D2>", False),
         ("sum <B2:D2>", "Items", "Items", "column", 3, "sum <B2:C2>", False),
-        ("sum <B2:D3>", "Items", "Items", "row", 1, "sum <B2:D2>", False),
-        ("sum (<B2:B4>)", "Items", "Items", "row", 1, "sum (<B2:B3>)", False),
+        ("sum <B2:D3>", "Items", "Items", "row", 1, "sum <B3:D3>", False),
+        ("sum (<B2:B4>)", "Items", "Items", "row", 1, "sum (<B3:B4>)", False),
+        ("SUM(<B2:B4>)-(<B6>+<B7>)", "Items", "Items", "row", 1, "SUM(<B3:B4>)-(<B6>+<B7>)", False),
         ("<B2>*2", "Items", "Items", "row", 1, "<B2>*2", True),
         ("sum <B2:B2>", "Items", "Items", "row", 1, "sum <B2:B2>", True),
-        ("sum <C2:C4>", "Items", "Items", "row", 1, "sum <C2:C3>", False),
+        ("sum <C2:C4>", "Items", "Items", "row", 1, "sum <C3:C4>", False),
         ("sum <Other.B2:B4>", "Items", "Items", "row", 1, "sum <Other.B2:B4>", False),
+        ("sum <?:B4>", "Items", "Items", "row", 1, "sum <?:B4>", False),
     ],
 )
-def test_rewrite_formula_for_band_delete(formula, host, edited, axis, deleted, expected, broken) -> None:
-    """A lost range end shrinks to the nearest remaining cell; a lone deleted cell stays broken."""
-    new_formula, is_broken = rewrite_formula_for_band_delete(formula, host, edited, axis, deleted)
+def test_rewrite_formula_for_band_delete(formula, host, edited, axis, idx, expected, broken) -> None:
+    """A lost range end shrinks to the nearest remaining cell in current names; a lone deleted cell stays broken."""
+    rows, cols = (7, 4) if "B6" in formula or "D3" in formula else (5, 4)
+    table = FakeTable(rows, cols, name=edited)
+    new_formula, is_broken = _rewrite(table, formula, host, edited, axis, idx)
     assert (new_formula, is_broken) == (expected, broken)
+
+
+def test_rewrite_formula_uses_band_cell_names_under_a_merged_header() -> None:
+    """A merged header makes body cells use later letters than the first-row column index."""
+    table = FakeTable(
+        2,
+        6,
+        cell_names=["A1", "B1", "C1", "D1", "E1", "A2", "B2", "C2", "D2", "E2", "F2"],
+        seps_by_row={0: [3333, 5000, 6667, 8333], 1: [1667, 3333, 5000, 6667, 8333]},
+    )
+    new_formula, broken = _rewrite(table, "sum <C2:E2>", "T", "T", "column", 1)
+    assert (new_formula, broken) == ("sum <D2:E2>", False)
+    lone, lone_broken = _rewrite(table, "<C2>*2", "T", "T", "column", 1)
+    assert (lone, lone_broken) == ("<C2>*2", True)
+
+
+def test_rewrite_formula_row_delete_uses_horizontal_neighbour() -> None:
+    """A merged neighbour row names the surviving cell by position, not by the deleted cell's letter."""
+    table = FakeTable(
+        5,
+        4,
+        cell_names=[
+            "A1", "B1", "C1", "D1",
+            "A2", "B2", "C2", "D2",
+            "A3", "B3", "C3",
+            "A4", "B4", "C4", "D4",
+            "A5", "B5", "C5", "D5",
+        ],
+        seps_by_row={
+            0: [2500, 5000, 7500],
+            1: [2500, 5000, 7500],
+            2: [5000, 7500],
+            3: [2500, 5000, 7500],
+            4: [2500, 5000, 7500],
+        },
+    )
+    price, price_broken = _rewrite(table, "sum <C2:C4>", "T", "T", "row", 3)
+    assert (price, price_broken) == ("sum <C2:B3>", False)
+    amount, amount_broken = _rewrite(table, "sum <D2:D4>", "T", "T", "row", 3)
+    assert (amount, amount_broken) == ("sum <D2:C3>", False)

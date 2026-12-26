@@ -8,7 +8,7 @@ Tables by name, cell names from ``getCellNames()``, direct-parent nesting, the c
 row or column band, ``TableFormulaRefresh`` / ``refresh_table_formulas`` for keeping
 Writer cell formulas current across cell edits and Undo/Redo (skipped when the document
 holds a Word ``TableFormula`` text field, or while Track Changes is recording), and
-snapshot / repair of formula ranges after an untracked row or column delete. The table
+repair of formula ranges that would lose an end on an untracked row or column delete. The table
 tools (``specialized/tables.py``), ``apply_content`` (``apply_document_content.py``), and
 the protection guard (``table_protection.py``) share these.
 """
@@ -19,7 +19,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from plugin.doc.compound_undo import add_undo_action, is_undo_locked
-from plugin.doc.text_helpers import FAILED, cell_paragraphs, iter_elements
+from plugin.doc.text_helpers import FAILED, iter_elements
 from plugin.framework.errors import uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
@@ -31,6 +31,12 @@ from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_te
 _UNO_TABLE_COLUMN_SUM = 10000
 # (cell name or None for a box covered by a vertical merge, left edge, right edge)
 _Box = tuple[str | None, int, int]
+_TABLE_FORMULA_SERVICE = "com.sun.star.text.TextField.TableFormula"
+# ``<B2>``, ``<B2:B4>``, ``<Table1.B2:B4>``. Word TableFormula Content wraps the same
+# refs as ``sum (<B2:B4>)`` (SwTableFormula, sw/source/core/fields/cellfml.cxx).
+_FORMULA_REF_RE = re.compile(r"<([^<>]+)>")
+_CELL_NAME_RE = re.compile(r"^([A-Za-z]+[0-9]+(?:\.[0-9]+\.[0-9]+)*)$")
+_INSERT_NOTE_CELL_CAP = 8
 
 
 def text_tables(doc: Any) -> Any:
@@ -143,18 +149,11 @@ def _column_edges(table: Any) -> list[list[int]]:
     return edges
 
 
-def column_grid(table: Any) -> list[list[_Box]]:
+def _table_boxes(table: Any) -> list[list[_Box]]:
     """Per-row boxes ``(cell_name_or_None, left, right)`` from ``getCellNames()`` and separators."""
-    names = writer_named_cells(table)
-    if any("." in name for name in names):
-        # Untracked removeByIndex refuses too: unotbl.cxx:SwXTableColumns::removeByIndex / lcl_EnsureTableNotComplex.
-        raise ValueError(
-            "LibreOffice cannot delete a column from this table because it has split cells; "
-            "empty that column's cells with table_set_cell instead (addresses from table_get_cells)."
-        )
     by_pos = {
         pos: name
-        for name in names
+        for name in writer_named_cells(table)
         if (pos := writer_cell_position(name)) is not None
     }
     return [
@@ -164,6 +163,18 @@ def column_grid(table: Any) -> list[list[_Box]]:
         ]
         for r_idx, row_edges in enumerate(_column_edges(table))
     ]
+
+
+def column_grid(table: Any) -> list[list[_Box]]:
+    """Per-row boxes ``(cell_name_or_None, left, right)`` from ``getCellNames()`` and separators."""
+    names = writer_named_cells(table)
+    if any("." in name for name in names):
+        # Untracked removeByIndex refuses too: unotbl.cxx:SwXTableColumns::removeByIndex / lcl_EnsureTableNotComplex.
+        raise ValueError(
+            "LibreOffice cannot delete a column from this table because it has split cells; "
+            "empty that column's cells with table_set_cell instead (addresses from table_get_cells)."
+        )
+    return _table_boxes(table)
 
 
 def _column_band(grid: list[list[_Box]], idx: int) -> list[tuple[int, int]]:
@@ -285,19 +296,10 @@ def has_refreshable_table_formula(doc: Any) -> bool:
     as 0. Because ``getTextFields().refresh()`` recalculates every field in the document,
     any ``TextField.TableFormula`` disqualifies refresh so Word totals stay intact.
     """
-    for field in iter_elements(doc.getTextFields().createEnumeration()):
-        if uno_read(lambda: field.supportsService("com.sun.star.text.TextField.TableFormula"), False):
-            return False
-    tables = text_tables(doc)
-    for name in tables.getElementNames():
-        table = uno_read(lambda: tables.getByName(name), FAILED)
-        cell_names = FAILED if table is FAILED else uno_read(lambda: table.getCellNames(), FAILED)
-        if cell_names is FAILED:
-            continue
-        for cell_name in cell_names:
-            cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
-            if cell is not FAILED and uno_read(lambda: cell.getType().value, None) == "FORMULA":
-                return True
+    for _field in _iter_table_formula_fields(doc):
+        return False
+    for _table_name, _cell_name, _cell in _iter_native_formula_cells(doc):
+        return True
     return False
 
 
@@ -390,60 +392,15 @@ class TableFormulaRefresh:
             )
 
 
-# ``<B2>``, ``<B2:B4>``, ``<Table1.B2:B4>``. Word TableFormula Content wraps the same
-# refs as ``sum (<B2:B4>)`` (SwTableFormula, sw/source/core/fields/cellfml.cxx).
-_FORMULA_REF_RE = re.compile(r"<([^<>]+)>")
-_CELL_NAME_RE = re.compile(r"^([A-Za-z]+[0-9]+(?:\.[0-9]+\.[0-9]+)*)$")
-_TABLE_FORMULA_SERVICE = "com.sun.star.text.TextField.TableFormula"
+def _iter_table_formula_fields(doc: Any) -> Any:
+    """Word ``TableFormula`` fields in *doc*, from one ``getTextFields()`` pass."""
+    for field in iter_elements(doc.getTextFields().createEnumeration()):
+        if supports_service(field, _TABLE_FORMULA_SERVICE):
+            yield field
 
 
-class TableFormulaSnap(NamedTuple):
-    """One formula cell or Word TableFormula field captured before a band delete."""
-
-    table: str
-    cell: str
-    text: str
-    word_field: bool
-    display: str
-
-
-def writer_cell_name(col: int, row: int) -> str:
-    """Writer A1 name for 0-based *col*/*row* (``sw_GetCellName``, ``unotbl.cxx``).
-
-    Column letters are base 52 (``sw_GetTableBoxColStr``, ``sw/source/core/table/swtable.cxx``):
-    A–Z, then a–z, then AA….
-    """
-    letters: list[str] = []
-    n_col = col
-    while True:
-        n_calc = n_col % 52
-        letters.append(chr(ord("a") - 26 + n_calc) if n_calc >= 26 else chr(ord("A") + n_calc))
-        n_col -= n_calc
-        if n_col == 0:
-            break
-        n_col = n_col // 52 - 1
-    return "".join(reversed(letters)) + str(row + 1)
-
-
-def _cell_table_formula_field(cell: Any) -> Any | None:
-    """The Word ``TableFormula`` field in *cell*, or None."""
-    for para in cell_paragraphs(cell):
-        for portion in iter_elements(para.createEnumeration()):
-            if uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") != "TextField":
-                continue
-            field = uno_read(lambda: portion.getPropertyValue("TextField"), None)
-            if field is not None and supports_service(field, _TABLE_FORMULA_SERVICE):
-                return field
-    return None
-
-
-def snapshot_table_formulas(doc: Any) -> list[TableFormulaSnap]:
-    """Capture every Writer cell formula and Word TableFormula field in *doc*.
-
-    An empty list means a later band delete has no formula work: LibreOffice
-    already shifts intact refs, and a table with no formulas needs no extra undo.
-    """
-    snaps: list[TableFormulaSnap] = []
+def _iter_native_formula_cells(doc: Any) -> Any:
+    """``(table_name, cell_name, cell)`` for every Writer FORMULA cell in *doc*."""
     tables = text_tables(doc)
     for table_name in tables.getElementNames():
         table = uno_read(lambda: tables.getByName(table_name), FAILED)
@@ -452,19 +409,18 @@ def snapshot_table_formulas(doc: Any) -> list[TableFormulaSnap]:
             continue
         for cell_name in cell_names:
             cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
-            if cell is FAILED:
-                continue
-            if uno_read(lambda: cell.getType().value, None) == "FORMULA":
-                snaps.append(
-                    TableFormulaSnap(table_name, cell_name, str(cell.getFormula()), False, str(cell.getString()))
-                )
-                continue
-            field = uno_read(lambda: _cell_table_formula_field(cell), None)
-            if field is not None:
-                snaps.append(
-                    TableFormulaSnap(table_name, cell_name, str(field.Content), True, str(cell.getString()))
-                )
-    return snaps
+            if cell is not FAILED and uno_read(lambda: cell.getType().value, None) == "FORMULA":
+                yield table_name, cell_name, cell
+
+
+def _word_field_host(field: Any) -> tuple[str, str, Any] | None:
+    """``(table name, cell name, cell)`` for a TableFormula field anchored in a table cell."""
+    anchor = field.getAnchor()
+    cell = uno_read(lambda: anchor.getPropertyValue("Cell"), None)
+    table = uno_read(lambda: anchor.getPropertyValue("TextTable"), None)
+    if cell is None or table is None:
+        return None
+    return str(table.getName()), str(cell.CellName), cell
 
 
 def _split_table_cell(token: str) -> tuple[str, str] | None:
@@ -481,59 +437,125 @@ def _split_table_cell(token: str) -> tuple[str, str] | None:
     return table, cell
 
 
-def _shift_coord(col: int, row: int, axis: str, deleted: int) -> tuple[int, int] | None:
-    """Cell coordinates after deleting *deleted* on *axis*, or None when that cell is gone."""
-    if axis == "row":
-        if row == deleted:
+def _parse_formula_ref(raw: str) -> tuple[tuple[str, str], tuple[str, str] | None] | None:
+    """``((table, cell), None)`` or ``((table, start), (table, end))``; None when *raw* is not a cell ref."""
+    if ":" in raw:
+        left, right = raw.split(":", 1)
+        start_parts = _split_table_cell(left)
+        end_parts = _split_table_cell(right)
+        if start_parts is None or end_parts is None:
             return None
-        return col, row - 1 if row > deleted else row
-    if col == deleted:
+        return start_parts, end_parts
+    parts = _split_table_cell(raw)
+    if parts is None:
         return None
-    return (col - 1 if col > deleted else col), row
+    return parts, None
 
 
-def _shrink_range(
-    start: tuple[int, int],
-    end: tuple[int, int],
+def _ref_table(parts: tuple[str, str], host_table: str) -> str:
+    return parts[0] or host_table
+
+
+def _formula_refers_to(formula: str, host_table: str, edited_table: str) -> bool:
+    """True when *formula* has a cell ref whose table is *edited_table*."""
+    for match in _FORMULA_REF_RE.finditer(formula):
+        parsed = _parse_formula_ref(match.group(1))
+        if parsed is None:
+            continue
+        start_parts, end_parts = parsed
+        if _ref_table(start_parts, host_table) == edited_table:
+            return True
+        if end_parts is not None and _ref_table(end_parts, host_table) == edited_table:
+            return True
+    return False
+
+
+class _TableGeom(NamedTuple):
+    """Named-cell boxes and the full per-row grid of the edited table."""
+
+    by_name: dict[str, tuple[int, int, int]]
+    rows: list[list[tuple[str, int, int]]]
+    grid: list[list[_Box]]
+
+
+def _table_geom(table: Any) -> _TableGeom:
+    grid = _table_boxes(table)
+    by_name: dict[str, tuple[int, int, int]] = {}
+    rows: list[list[tuple[str, int, int]]] = []
+    for r_idx, row in enumerate(grid):
+        named: list[tuple[str, int, int]] = []
+        for name, left, right in row:
+            if name is None:
+                continue
+            by_name[name] = (r_idx, left, right)
+            named.append((name, left, right))
+        rows.append(named)
+    return _TableGeom(by_name, rows, grid)
+
+
+def _box_mid(left: int, right: int) -> int:
+    return (left + right) // 2
+
+
+def _named_at(grid: list[list[_Box]], row: int, mid: int) -> str | None:
+    """Named cell covering *mid* in *row*, walking up through a vertical-merge cover."""
+    r_idx = row
+    while r_idx >= 0:
+        for name, left, right in grid[r_idx]:
+            if left <= mid < right or (mid == right == _UNO_TABLE_COLUMN_SUM):
+                if name is not None:
+                    return name
+                break
+        r_idx -= 1
+    return None
+
+
+def _cell_toward(
+    lost: str,
+    other: str,
     axis: str,
-    deleted: int,
-) -> tuple[tuple[int, int], tuple[int, int]] | None:
-    """Move a range end that sat on the deleted band to the nearest cell still in the range."""
-    s_col, s_row = start
-    e_col, e_row = end
-    if axis == "row":
-        lo, hi = min(s_row, e_row), max(s_row, e_row)
-        if deleted < lo or deleted > hi:
-            return start, end
-        if lo == hi:
-            return None
-        if deleted == lo:
-            if s_row == lo:
-                s_row += 1
-            if e_row == lo:
-                e_row += 1
-        elif deleted == hi:
-            if s_row == hi:
-                s_row -= 1
-            if e_row == hi:
-                e_row -= 1
-        return (s_col, s_row), (e_col, e_row)
-    lo, hi = min(s_col, e_col), max(s_col, e_col)
-    if deleted < lo or deleted > hi:
-        return start, end
-    if lo == hi:
+    band: set[str],
+    geom: _TableGeom,
+) -> str | None:
+    """Nearest cell from *lost* toward *other* that is still in the range and not in *band*."""
+    if lost not in geom.by_name or other not in geom.by_name:
         return None
-    if deleted == lo:
-        if s_col == lo:
-            s_col += 1
-        if e_col == lo:
-            e_col += 1
-    elif deleted == hi:
-        if s_col == hi:
-            s_col -= 1
-        if e_col == hi:
-            e_col -= 1
-    return (s_col, s_row), (e_col, e_row)
+    lost_row, lost_left, lost_right = geom.by_name[lost]
+    other_row, other_left, other_right = geom.by_name[other]
+    lost_mid = _box_mid(lost_left, lost_right)
+    other_mid = _box_mid(other_left, other_right)
+    if axis == "row":
+        if lost_row == other_row:
+            return None
+        step = 1 if other_row > lost_row else -1
+        neighbor = lost_row + step
+        if (step > 0 and neighbor > other_row) or (step < 0 and neighbor < other_row):
+            return None
+        if neighbor < 0 or neighbor >= len(geom.grid):
+            return None
+        found = _named_at(geom.grid, neighbor, lost_mid)
+        if found is None or found in band:
+            return None
+        found_row = geom.by_name[found][0]
+        if (step > 0 and found_row > other_row) or (step < 0 and found_row < other_row):
+            return None
+        return found
+    row_cells = geom.rows[lost_row]
+    names = [name for name, _left, _right in row_cells]
+    if lost not in names:
+        return None
+    idx = names.index(lost)
+    step = 1 if other_mid > lost_mid else -1
+    walk = idx + step
+    while 0 <= walk < len(row_cells):
+        name, left, right = row_cells[walk]
+        mid = _box_mid(left, right)
+        if (step > 0 and mid > other_mid) or (step < 0 and mid < other_mid):
+            return None
+        if name not in band:
+            return name
+        walk += step
+    return None
 
 
 def rewrite_formula_for_band_delete(
@@ -541,205 +563,207 @@ def rewrite_formula_for_band_delete(
     host_table: str,
     edited_table: str,
     axis: str,
-    deleted: int,
+    band_names: set[str],
+    table: Any,
 ) -> tuple[str, bool]:
-    """Rewrite *formula* after deleting *deleted* on *axis* of *edited_table*.
+    """Rewrite range ends that sit in *band_names*, in the table's current cell names.
 
-    Returns ``(new_formula, broken)``. *broken* is True when a ref named the
-    deleted cell alone or a range with nothing left; the caller then keeps
-    LibreOffice's ``?`` formula (``SwTableFormula::PtrToBoxNms``, cellfml.cxx).
+    Returns ``(new_formula, broken)``. *broken* is True when a ref named a band
+    cell alone or a range with nothing left; the caller then leaves the formula
+    so LibreOffice can write ``?`` (``SwTableFormula::PtrToBoxNms``,
+    ``sw/source/core/fields/cellfml.cxx``).
     """
+    geom = _table_geom(table)
     broken = False
 
     def _replace(match: re.Match[str]) -> str:
         nonlocal broken
-        raw = match.group(1)
-        if ":" in raw:
-            left, right = raw.split(":", 1)
-            start_parts = _split_table_cell(left)
-            end_parts = _split_table_cell(right)
-            if start_parts is None or end_parts is None:
+        parsed = _parse_formula_ref(match.group(1))
+        if parsed is None:
+            return match.group(0)
+        start_parts, end_parts = parsed
+        if end_parts is None:
+            ref_table, cell = start_parts
+            if (ref_table or host_table) != edited_table:
                 return match.group(0)
-            start_table, start_cell = start_parts
-            end_table, end_cell = end_parts
-            ref_table = start_table or end_table or host_table
-            if ref_table != edited_table:
-                return match.group(0)
-            start_pos = writer_cell_position(start_cell)
-            end_pos = writer_cell_position(end_cell)
-            if start_pos is None or end_pos is None:
-                return match.group(0)
-            shrunk = _shrink_range(start_pos, end_pos, axis, deleted)
-            if shrunk is None:
+            if cell in band_names:
+                broken = True
+            return match.group(0)
+        start_table, start_cell = start_parts
+        end_table, end_cell = end_parts
+        if (start_table or end_table or host_table) != edited_table:
+            return match.group(0)
+        new_start, new_end = start_cell, end_cell
+        if start_cell in band_names:
+            moved = _cell_toward(start_cell, end_cell, axis, band_names, geom)
+            if moved is None:
                 broken = True
                 return match.group(0)
-            new_start = _shift_coord(shrunk[0][0], shrunk[0][1], axis, deleted)
-            new_end = _shift_coord(shrunk[1][0], shrunk[1][1], axis, deleted)
-            if new_start is None or new_end is None:
+            new_start = moved
+        if end_cell in band_names:
+            moved = _cell_toward(end_cell, new_start, axis, band_names, geom)
+            if moved is None:
                 broken = True
                 return match.group(0)
-            start_name = writer_cell_name(*new_start)
-            end_name = writer_cell_name(*new_end)
-            start_txt = "%s.%s" % (start_table, start_name) if start_table else start_name
-            end_txt = "%s.%s" % (end_table, end_name) if end_table else end_name
-            return "<%s:%s>" % (start_txt, end_txt)
-        parts = _split_table_cell(raw)
-        if parts is None:
-            return match.group(0)
-        ref_table, cell = parts
-        if (ref_table or host_table) != edited_table:
-            return match.group(0)
-        pos = writer_cell_position(cell)
-        if pos is None:
-            return match.group(0)
-        shifted = _shift_coord(pos[0], pos[1], axis, deleted)
-        if shifted is None:
-            broken = True
-            return match.group(0)
-        name = writer_cell_name(*shifted)
-        return "<%s.%s>" % (ref_table, name) if ref_table else "<%s>" % name
+            new_end = moved
+        start_txt = "%s.%s" % (start_table, new_start) if start_table else new_start
+        end_txt = "%s.%s" % (end_table, new_end) if end_table else new_end
+        return "<%s:%s>" % (start_txt, end_txt)
 
     return _FORMULA_REF_RE.sub(_replace, formula), broken
 
 
-def _word_formula_to_cell(content: str) -> str:
-    """Word TableFormula Content ``sum (<B2:B3>)`` as a Writer cell formula ``sum <B2:B3>``."""
-    return content.replace("(<", "<").replace(">)", ">")
+class BandDeleteFormulaState(NamedTuple):
+    """Formulas that referred to the edited table, captured around an untracked band delete."""
+
+    native_originals: list[tuple[str, str, str]]
+    broken: list[tuple[Any, str, bool]]
+    word_displays: list[tuple[Any, Any, str]]
 
 
-def _shifted_host_cell(cell: str, axis: str, deleted: int) -> str | None:
-    pos = writer_cell_position(cell)
-    if pos is None:
-        return cell
-    shifted = _shift_coord(pos[0], pos[1], axis, deleted)
-    if shifted is None:
-        return None
-    return writer_cell_name(*shifted)
+def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
+    """Native formula cells and Word TableFormula fields whose refs name *edited_table*."""
+    for table_name, cell_name, cell in _iter_native_formula_cells(doc):
+        formula = str(cell.getFormula())
+        if _formula_refers_to(formula, table_name, edited_table):
+            yield table_name, cell_name, cell, formula, False, None
+    for field in _iter_table_formula_fields(doc):
+        host = _word_field_host(field)
+        if host is None:
+            continue
+        table_name, cell_name, cell = host
+        formula = str(field.Content)
+        if _formula_refers_to(formula, table_name, edited_table):
+            yield table_name, cell_name, cell, formula, True, field
 
 
-def _current_formula_text(cell: Any, word_field: bool) -> str:
-    if word_field:
-        field = _cell_table_formula_field(cell)
-        return str(field.Content) if field is not None else str(cell.getString())
-    return str(cell.getFormula())
+def restore_table_formulas(doc: Any, originals: list[tuple[str, str, str]]) -> None:
+    """Write pre-delete native formulas back after Undo has restored the deleted band.
 
-
-def _drop_text_after_table_formula(cell: Any) -> None:
-    """Remove text runs that sit after a Word TableFormula field in *cell*."""
-    doomed: list[Any] = []
-    for para in cell_paragraphs(cell):
-        seen_field = False
-        for portion in iter_elements(para.createEnumeration()):
-            kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), "")
-            if kind == "TextField":
-                field = uno_read(lambda: portion.getPropertyValue("TextField"), None)
-                if field is not None and supports_service(field, _TABLE_FORMULA_SERVICE):
-                    seen_field = True
-                continue
-            if seen_field and kind == "Text" and str(portion.getString()):
-                doomed.append(portion)
-    for portion in reversed(doomed):
-        cell.createTextCursorByRange(portion).setString("")
-
-
-def restore_table_formulas(doc: Any, snaps: list[TableFormulaSnap]) -> None:
-    """Write snapshotted formulas back after Undo has restored the deleted band.
-
-    Undo of the delete group first reverts the post-delete ``setFormula`` calls, which
-    puts ``?`` back into a cross-table range, and only then restores the row or column.
-    LibreOffice does not rebuild that ``?`` into the original cell name. Undo of a Word
-    ``setString("")`` / ``setFormula`` repair puts the TableFormula field back and leaves
-    the repaired total as a trailing text run, so this runs as the undo of an action
-    recorded before the delete.
+    Undo of the delete puts ``?`` into a range whose end cell came back
+    (``SwTableFormula::PtrToBoxNms``, ``sw/source/core/fields/cellfml.cxx``), so
+    this runs as the undo of an action recorded before the rewrite and the delete.
+    Recording stays off: a later Undo with Track Changes on would otherwise lose Redo.
     """
     tables = text_tables(doc)
-    for snap in snaps:
-        table = uno_read(lambda: tables.getByName(snap.table), FAILED)
-        if table is FAILED:
-            continue
-        cell = uno_read(lambda: table.getCellByName(snap.cell), FAILED)
-        if cell is FAILED:
-            continue
-        if snap.word_field:
-            field = uno_read(lambda: _cell_table_formula_field(cell), None)
-            if field is not None and str(field.Content) != snap.text:
-                field.Content = snap.text
-            if field is not None and str(cell.getString()) != snap.display:
-                _drop_text_after_table_formula(cell)
-            continue
-        if uno_read(lambda: cell.getType().value, None) == "FORMULA" and str(cell.getFormula()) != snap.text:
-            cell.setFormula(snap.text)
-    refresh_table_formulas(doc)
+    with record_changes(doc, False):
+        for table_name, cell_name, formula in originals:
+            table = uno_read(lambda: tables.getByName(table_name), FAILED)
+            if table is FAILED:
+                continue
+            cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
+            if cell is FAILED:
+                continue
+            if uno_read(lambda: cell.getType().value, None) == "FORMULA" and str(cell.getFormula()) != formula:
+                cell.setFormula(formula)
+        refresh_table_formulas(doc)
 
 
-def begin_formula_band_delete_undo(doc: Any, snaps: list[TableFormulaSnap]) -> None:
-    """Record an undo-only restore of *snaps*, to be added before the band delete."""
-    if not snaps:
-        return
-    um = uno_read(lambda: doc.getUndoManager(), None)
-    if um is None or is_undo_locked(um):
-        return
-    add_undo_action(
-        um,
-        _("WriterAgent: Update table formulas"),
-        on_undo=partial(restore_table_formulas, doc, snaps),
-    )
-
-
-def repair_table_formulas_after_band_delete(
+def prepare_formulas_for_band_delete(
     doc: Any,
+    table: Any,
     edited_table: str,
     axis: str,
-    deleted: int,
-    snaps: list[TableFormulaSnap],
-) -> list[str]:
-    """Rewrite formula ranges whose first or last cell went with the deleted band.
+    band_names: list[str],
+) -> BandDeleteFormulaState | None:
+    """Shrink ranges that will lose an end, then record native restore for Undo.
 
-    LibreOffice writes ``?`` when that end box is gone, so a total ``sum <B2:B4>``
-    becomes ``sum <?:B3>`` or ``sum <B2:?>``. The snapshot is taken before the
-    delete; this runs after it, still inside the delete's undo group. A Word
-    TableFormula field is rewritten by clearing the cell and writing a native
-    formula so the displayed total updates without ``getTextFields().refresh()``,
-    which would recalculate every field. Unrepairable refs keep LibreOffice's
-    result and produce a warning that names the cell and its formula.
+    Runs inside the delete's undo group, in the current cell names. LibreOffice
+    then deletes the band and renames the surviving refs. Word totals keep their
+    TableFormula field: only ``Content`` changes, on every field in the cell.
     """
-    if not snaps:
+    band = set(band_names)
+    native_rewrites: list[tuple[str, str, str, str]] = []
+    word_rewrites: list[tuple[Any, str]] = []
+    broken: list[tuple[Any, str, bool]] = []
+    word_displays: list[tuple[Any, Any, str]] = []
+    found = False
+    for table_name, cell_name, cell, formula, word_field, field in _iter_formulas_referring_to(doc, edited_table):
+        found = True
+        if word_field:
+            word_displays.append((field, cell, str(cell.getString())))
+        if table_name == edited_table and cell_name in band:
+            continue
+        new_text, is_broken = rewrite_formula_for_band_delete(
+            formula, table_name, edited_table, axis, band, table
+        )
+        if is_broken:
+            broken.append((field if word_field else cell, table_name, word_field))
+            continue
+        if new_text == formula:
+            continue
+        if word_field:
+            word_rewrites.append((field, new_text))
+            continue
+        native_rewrites.append((table_name, cell_name, formula, new_text))
+    if not found:
+        return None
+    native_originals = [(table_name, cell_name, formula) for table_name, cell_name, formula, _new in native_rewrites]
+    if native_originals:
+        um = uno_read(lambda: doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            add_undo_action(
+                um,
+                _("WriterAgent: Update table formulas"),
+                on_undo=partial(restore_table_formulas, doc, native_originals),
+            )
+    tables = text_tables(doc)
+    for table_name, cell_name, _formula, new_text in native_rewrites:
+        tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
+    for field, new_text in word_rewrites:
+        field.Content = new_text
+    return BandDeleteFormulaState(native_originals, broken, word_displays)
+
+
+def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) -> list[str]:
+    """Warnings for totals that lost their only cell, or Word totals that became 0."""
+    if state is None:
         return []
     warnings: list[str] = []
-    tables = text_tables(doc)
     axis_word = "row" if axis == "row" else "column"
-    for snap in snaps:
-        host_cell = snap.cell
-        if snap.table == edited_table:
-            shifted = _shifted_host_cell(snap.cell, axis, deleted)
-            if shifted is None:
-                continue
-            host_cell = shifted
-        new_text, broken = rewrite_formula_for_band_delete(
-            snap.text, snap.table, edited_table, axis, deleted
+    for host, table_name, word_field in state.broken:
+        if word_field:
+            loc = _word_field_host(host)
+            cell_name = loc[1] if loc is not None else ""
+            leftover = str(host.Content)
+        else:
+            cell_name = str(host.CellName)
+            leftover = str(host.getFormula())
+        warnings.append(
+            _(
+                "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
+            )
+            % (cell_name, table_name, leftover, axis_word)
         )
-        table = tables.getByName(snap.table)
-        cell = table.getCellByName(host_cell)
-        if broken:
-            leftover = _current_formula_text(cell, snap.word_field)
+    for field, cell, old_display in state.word_displays:
+        new_display = str(cell.getString()).strip()
+        if new_display == "0" and old_display.strip() != "0":
+            loc = _word_field_host(field)
+            cell_name = loc[1] if loc is not None else str(cell.CellName)
+            table_name = loc[0] if loc is not None else ""
             warnings.append(
                 _(
-                    "Cell %s of table '%s' still has formula '%s' after deleting that %s."
+                    "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
                 )
-                % (host_cell, snap.table, leftover, axis_word)
+                % (cell_name, table_name, old_display, str(field.Content))
             )
-            continue
-        if snap.word_field:
-            native = _word_formula_to_cell(new_text)
-            current = _current_formula_text(cell, True)
-            if _word_formula_to_cell(current) == native and "?" not in current:
-                continue
-            cell.setString("")
-            cell.setFormula(native)
-            continue
-        if str(cell.getFormula()) != new_text:
-            cell.setFormula(new_text)
     return warnings
+
+
+def _next_cell_along_axis(cell: str, axis: str, geom: _TableGeom) -> str | None:
+    """The cell immediately after *cell* on *axis* (below for a row, right for a column)."""
+    if cell not in geom.by_name:
+        return None
+    row, left, right = geom.by_name[cell]
+    if axis == "column":
+        names = [name for name, _left, _right in geom.rows[row]]
+        idx = names.index(cell)
+        if idx + 1 < len(names):
+            return names[idx + 1]
+        return None
+    if row + 1 >= len(geom.grid):
+        return None
+    return _named_at(geom.grid, row + 1, _box_mid(left, right))
 
 
 def _range_excludes_inserted_band(
@@ -747,60 +771,59 @@ def _range_excludes_inserted_band(
     host_table: str,
     edited_table: str,
     axis: str,
-    inserted: int,
-) -> str | None:
-    """A range in *formula* that ends immediately before the inserted band, or None."""
+    band: set[str],
+    geom: _TableGeom,
+) -> bool:
+    """True when a range in *formula* ends on the cell immediately before the new band."""
     for match in _FORMULA_REF_RE.finditer(formula):
-        raw = match.group(1)
-        if ":" not in raw:
+        parsed = _parse_formula_ref(match.group(1))
+        if parsed is None:
             continue
-        left, right = raw.split(":", 1)
-        start_parts = _split_table_cell(left)
-        end_parts = _split_table_cell(right)
-        if start_parts is None or end_parts is None:
+        start_parts, end_parts = parsed
+        if end_parts is None:
             continue
-        start_table, start_cell = start_parts
-        end_table, end_cell = end_parts
-        if (start_table or end_table or host_table) != edited_table:
+        if (start_parts[0] or end_parts[0] or host_table) != edited_table:
             continue
-        start_pos = writer_cell_position(start_cell)
-        end_pos = writer_cell_position(end_cell)
-        if start_pos is None or end_pos is None:
-            continue
-        if axis == "row":
-            hi = max(start_pos[1], end_pos[1])
-        else:
-            hi = max(start_pos[0], end_pos[0])
-        if hi == inserted - 1:
-            return match.group(0)
-    return None
+        for cell in (start_parts[1], end_parts[1]):
+            nxt = _next_cell_along_axis(cell, axis, geom)
+            if nxt is not None and nxt in band:
+                return True
+    return False
 
 
-def band_insert_formula_notes(doc: Any, edited_table: str, axis: str, inserted: int) -> list[str]:
+def band_insert_formula_notes(doc: Any, table: Any, edited_table: str, axis: str, inserted: int) -> list[str]:
     """Notes when a band inserted just past a formula range is not part of that range.
 
     LibreOffice leaves ``sum <B2:B4>`` unchanged when a row is inserted immediately
     above the total, which is the usual way to add an item. The note lets the
-    model widen the range.
+    model widen the range. One note lists the cells, capped.
     """
-    notes: list[str] = []
-    band_word = "row" if axis == "row" else "column"
-    band_label = str(inserted + 1) if axis == "row" else writer_cell_name(inserted, 0)[:-1]
-    for snap in snapshot_table_formulas(doc):
-        host_pos = writer_cell_position(snap.cell)
-        if snap.table == edited_table and host_pos is not None:
+    band_names = band_cell_names(table, axis, inserted)
+    if not band_names:
+        return []
+    band = set(band_names)
+    geom = _table_geom(table)
+    cells: list[str] = []
+    for table_name, cell_name, _cell, formula, _word, _field in _iter_formulas_referring_to(doc, edited_table):
+        host_pos = writer_cell_position(cell_name)
+        if table_name == edited_table and host_pos is not None:
             host_idx = host_pos[1] if axis == "row" else host_pos[0]
             if host_idx <= inserted:
                 continue
-        range_txt = _range_excludes_inserted_band(
-            snap.text, snap.table, edited_table, axis, inserted
+        if _range_excludes_inserted_band(formula, table_name, edited_table, axis, band, geom):
+            cells.append("%s (%s)" % (cell_name, table_name) if table_name != edited_table else cell_name)
+    if not cells:
+        return []
+    shown = cells[:_INSERT_NOTE_CELL_CAP]
+    extra = len(cells) - len(shown)
+    listing = ", ".join(shown)
+    if extra:
+        listing = _("%s, and %d more") % (listing, extra)
+    band_word = "row" if axis == "row" else "column"
+    band_label = str(inserted + 1) if axis == "row" else band_names[0]
+    return [
+        _(
+            "Cells %s of table '%s' use ranges that don't include the new %s %s."
         )
-        if range_txt is None:
-            continue
-        notes.append(
-            _(
-                "Cell %s of table '%s' uses %s and doesn't include the new %s %s."
-            )
-            % (snap.cell, snap.table, range_txt, band_word, band_label)
-        )
-    return notes
+        % (listing, edited_table, band_word, band_label)
+    ]

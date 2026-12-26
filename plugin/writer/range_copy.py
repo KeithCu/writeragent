@@ -1560,7 +1560,7 @@ def _writer_table_copy_layout(table: Any) -> tuple[int, int, list[str]]:
     return max_row + 1, max_col + 1, names
 
 
-def _writer_cell_name(col_idx: int, row_idx: int) -> str:
+def writer_cell_name(col_idx: int, row_idx: int) -> str:
     """Format a 0-based ``(col_idx, row_idx)`` as a Writer base-52 cell name (inverse of ``writer_cell_position``)."""
     chars: list[str] = []
     n = col_idx
@@ -1681,8 +1681,8 @@ def _apply_table_merges(
         try:
             b0 = row_box_starts[r0].index(c0)
             b1 = row_box_starts[r1].index(c1)
-            cur = dest_table.createCursorByCellName(_writer_cell_name(b0, r0))
-            if cur.gotoCellByName(_writer_cell_name(b1, r1), True) and cur.mergeRange():
+            cur = dest_table.createCursorByCellName(writer_cell_name(b0, r0))
+            if cur.gotoCellByName(writer_cell_name(b1, r1), True) and cur.mergeRange():
                 for r in range(r0, r1 + 1):
                     row_box_starts[r] = [c for c in row_box_starts[r] if not (c0 < c <= c1)]
         except Exception as exc:
