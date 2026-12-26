@@ -462,25 +462,10 @@ ALL_DRAW_ACTIONS: tuple[Action[ImpressSnap, ImpressAllowed], ...] = DRAW_ACTIONS
 # Known product or LibreOffice failures keyed by (action, check) -> one-line reason.
 # Shared by the native UNO suite and run.py; any listed entry that starts passing fails classification (XPASS) until removed.
 IMPRESS_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
-    ("slide_set_master", "undo"): "slide_set_master assigns page.MasterPage without recording an undo step",
-    ("design_apply", "undo"): "design_apply imports and assigns master without recording an undo step",
-    ("design_apply_twice", "undo"): "design_apply reapply undo restores the removed master beside the new one",
-    ("placeholder_set_title", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_body", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("placeholder_set_by_index", "undo"): "placeholder_set_text writes shape text without recording an undo step",
-    ("slide_set_notes", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_notes_append", "undo"): "slide_set_notes writes NotesShape text without recording an undo step",
-    ("slide_set_master_hf", "undo"): "slide_set_header_footer on master updates placeholder visibility without recording an undo step",
     ("slide_hide_footer", "save"): (
         "LibreOffice .pptx export omits the footer placeholder when hidden "
         "(sd/source/filter/eppt/pptx-epptooxml.cxx WritePlaceholderReferenceShapes), dropping saved footer text"
     ),
-    ("ppt_master_native_enhance", "undo"): "apply_ppt_master_native_enhance writes NotesShape text without recording an undo step",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (21000 -> 20999)",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (21000 -> 20999)",
 }
@@ -512,11 +497,6 @@ def impress_known_failures_for_version(lo_ver: tuple[int, ...]) -> dict[tuple[st
 
 
 DRAW_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    ("slide_add_start", "undo"): "slide_add page=0 uses insertNewByIndex without recording an undo step",
-    ("shape_move", "undo"): "shape_upsert edit position records no undo step",
-    ("shape_fill", "undo"): "shape_upsert edit fill_color records no undo step",
-    ("shape_text", "undo"): "shape_upsert edit text records no undo step",
-    ("table_set_cell", "undo"): "table_set_cell writes Draw table cell text without recording an undo step",
     ("table_insert_row", "undo"): "table_manage_structure row-insert undo rounds TableShape width by 1 unit (15000 -> 14999)",
     ("table_delete_col", "undo"): "table_manage_structure column-delete undo rounds TableShape width by 1 unit (15000 -> 14999)",
 }

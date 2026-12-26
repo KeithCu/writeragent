@@ -15,7 +15,8 @@ from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
-from plugin.doc.compound_undo import undo_titles
+from plugin.doc.compound_undo import UndoLock, undo_titles
+from plugin.doc.undo import Undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
 from plugin.draw.shapes import (
@@ -3241,7 +3242,8 @@ def test_shape_create_undo_follows_shape_after_fallback_front_slide_insert_uno(c
     )
     assert created.get("status") == "ok", created
 
-    with patch("plugin.draw.bridge._can_pump_for_view_switch", return_value=False):
+    # Lock undo around the fallback front insert so um.undo() exercises the earlier shape-insert action on slide 1.
+    with UndoLock(doc), patch("plugin.draw.bridge._can_pump_for_view_switch", return_value=False):
         added = AddSlide().execute(tctx, page=0, activate=False, layout="blank")
     assert added.get("status") == "ok", added
     assert pages.getCount() == 2
@@ -3313,3 +3315,124 @@ def test_shape_fill_color_survives_pptx_roundtrip_uno(ctx, doc):
         finally:
             close_draw_family_doc(reloaded)
             settle_after_draw_family_close()
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_edit_undo_redo_and_noop_uno(ctx, doc):
+    """shape_upsert(action='edit') records one undo step for geometry, fill, line, text, and rename; no-op leaves none; deleted shape is safe."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+    um = doc.getUndoManager()
+
+    created = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        name="EditTarget",
+        x=2000,
+        y=3000,
+        width=4000,
+        height=2500,
+        fill_color="#336699",
+        line_color="#112233",
+        text="Initial",
+    )
+    assert created.get("status") == "ok", created
+    shape_idx = created["index"]
+    um.clear()
+
+    # 1. Move + resize + rotate + fill + line + text + rename in one call -> one undo step.
+    edited = upsert.execute(
+        tctx,
+        action="edit",
+        page=0,
+        index=shape_idx,
+        name="RenamedTarget",
+        x=7000,
+        y=6000,
+        width=5500,
+        height=3000,
+        rotation_angle=30,
+        fill_color="#CC3300",
+        line_color="#00AA55",
+        line_width=80,
+        text="Updated",
+        bold=True,
+    )
+    assert edited.get("status") == "ok", edited
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "RenamedTarget"
+    assert s.getString() == "Updated", f"got={s.getString()!r} fill={s.getPropertyValue('FillColor')!r} rot={s.getPropertyValue('RotateAngle')!r}"
+    assert s.getPropertyValue("FillColor") == 0xCC3300
+    assert s.getPropertyValue("LineColor") == 0x00AA55
+    assert s.getPropertyValue("RotateAngle") == 3000
+    after_pos = (s.getPosition().X, s.getPosition().Y)
+    after_size = (s.getSize().Width, s.getSize().Height)
+
+    # 2. No-op edit leaves no extra undo step.
+    noop = upsert.execute(tctx, action="edit", page=0, name="RenamedTarget", fill_color="#CC3300")
+    assert noop.get("status") == "ok", noop
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles
+
+    # 3. Undo restores original geometry, fill, line, text, and name.
+    um.undo()
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "EditTarget"
+    assert s.getString() == "Initial"
+    assert s.getPropertyValue("FillColor") == 0x336699
+    assert s.getPropertyValue("LineColor") == 0x112233
+    assert s.getPropertyValue("RotateAngle") == 0
+    assert (s.getPosition().X, s.getPosition().Y) == (2000, 3000)
+    assert (s.getSize().Width, s.getSize().Height) == (4000, 2500)
+
+    # 4. Redo restores all edited values.
+    um.redo()
+    s = settled_shape(page, shape_idx)
+    assert s.Name == "RenamedTarget"
+    assert s.getString() == "Updated", f"got={s.getString()!r} fill={s.getPropertyValue('FillColor')!r} rot={s.getPropertyValue('RotateAngle')!r}"
+    assert s.getPropertyValue("FillColor") == 0xCC3300
+    assert s.getPropertyValue("LineColor") == 0x00AA55
+    assert s.getPropertyValue("RotateAngle") == 3000
+    assert (s.getPosition().X, s.getPosition().Y) == after_pos
+    assert (s.getSize().Width, s.getSize().Height) == after_size
+
+    # 5. Deleting the shape under UndoLock and then running Undo must do nothing safely (no crash).
+    with UndoLock(doc):
+        page.remove(settled_shape(page, shape_idx))
+    um.undo()
+    assert all(settled_shape(page, i).Name != "EditTarget" for i in range(page.getCount()))
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
+    """After shape_delete then shape_upsert(edit), document_undo undoes the move and keeps the deleted shape gone."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+
+    r1 = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="ToDelete", x=1000, y=1000, width=2000, height=1500)
+    r2 = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, name="ToMove", x=5000, y=2000, width=3000, height=2000)
+    assert r1.get("status") == "ok" and r2.get("status") == "ok"
+    doc.getUndoManager().clear()
+
+    deleted = DeleteShape().execute(tctx, page=0, name="ToDelete")
+    assert deleted.get("status") == "ok", deleted
+    moved = upsert.execute(tctx, action="edit", page=0, name="ToMove", x=9000, y=6000)
+    assert moved.get("status") == "ok", moved
+
+    undone = Undo().execute(tctx, steps=1)
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+
+    names = [settled_shape(page, i).Name for i in range(page.getCount())]
+    assert "ToDelete" not in names, names
+    assert "ToMove" in names, names
+    _idx, mover, _parent, err = find_shape_on_page(page, name="ToMove")
+    assert not err and mover is not None
+    assert (mover.getPosition().X, mover.getPosition().Y) == (5000, 2000)

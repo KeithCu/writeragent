@@ -23,7 +23,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 
-from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_undo_action, is_undo_locked
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, is_undo_locked
 from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
@@ -840,13 +840,44 @@ class DrawBridge:
         On Impress, those copied slide and notes settings are reset to fresh-slide defaults so
         the result matches ``InsertSdPage``. Because ``SID_INSERTPAGE`` inserts after the
         current slide (``sd/source/ui/view/drviews2.cxx:DrawViewShell::FuTemporary``),
-        index 0 returns None so callers fall back to ``create_slide``.
+        index 0 inserts after slide 0 and moves the new slide to index 0 (via native move or
+        fallback exchange with undo) inside one ``UndoStepOrRollback`` step.
         """
         count = int(self.get_pages().getCount())
         landed = count if index is None else max(0, min(int(index), count))
-        if landed == 0:
-            return None
         args = (create_property_value("WhatLayout", BLANK_LAYOUT_ID if layout is None else int(layout)),)
+        if landed == 0:
+            if count == 0:
+                return None
+            target = self._dispatch_target()
+            if target is None or not _shows_slides(target[1]):
+                return None
+            previous = self._controller_page()
+            with UndoStepOrRollback(self.doc, _("Insert slide")) as undo_group:
+                new_page = self._dispatch_new_page(0, ".uno:InsertPage", args)
+                if new_page is None:
+                    return None
+                if is_impress(self.doc):
+                    _reset_inserted_slide_props(new_page)
+                if self._try_native_move(1, 0):
+                    return new_page, 0
+                pages = self.get_pages()
+                try:
+                    self._check_fallback_movable(pages, 1, 0)
+                except SlideMoveUnsupportedError:
+                    if not undo_group.entered:
+                        self._remove_page_quietly(pages, new_page)
+                    raise
+                with UndoLock(self.doc):
+                    self._bubble_page(pages, 1, 0)
+                    # Update the view inside UndoLock so switching to page 1 (which now holds page 0's
+                    # moved comments) lets AnnotationManagerImpl::UpdateTags create its AnnotationShape
+                    # without recording a stray "Insert Comment" undo step (annotationmanager.cxx:1047).
+                    if previous is not None and uno_same(previous, pages.getByIndex(0)):
+                        self.set_current_page_index(1)
+                self._record_fallback_move_undo(1, 0)
+            return pages.getByIndex(0), 0
+
         new_page = self._dispatch_new_page(landed - 1, ".uno:InsertPage", args)
         if new_page is None:
             return None

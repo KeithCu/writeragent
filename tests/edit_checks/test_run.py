@@ -487,9 +487,9 @@ def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.Capture
         ),
         # Per-step undo bug on step 2 (shape_delete) must NOT be hidden by step 1's known undo failure.
         SequenceRecord(
-            names=["slide_set_notes", "shape_delete"],
+            names=["table_insert_row", "shape_delete"],
             failures=[
-                {"check": "undo", "action": "slide_set_notes", "details": "undo list is empty after edit"},
+                {"check": "undo", "action": "table_insert_row", "details": "width rounded by 1 unit"},
                 {"check": "undo", "action": "shape_delete", "details": "expected 1 undo step, got 2"},
             ],
             seconds=0.5,

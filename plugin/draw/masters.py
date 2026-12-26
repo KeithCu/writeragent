@@ -13,13 +13,23 @@ master chrome in ``headers_footers.py``.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideMastersBase
 from plugin.draw.bridge import DrawBridge, write_layout_keeping
 from plugin.draw.layouts import BLANK_LAYOUT_ID
+from plugin.draw.undo_helpers import (
+    capture_master_ref,
+    capture_page_ref,
+    resolve_live_master,
+    resolve_live_page,
+    unlocked_undo_manager,
+)
 from plugin.framework.errors import available_miss_details, is_disposal, uno_read
+from plugin.framework.i18n import _
+from plugin.framework.uno_context import uno_same
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -163,5 +173,28 @@ class SetSlideMaster(ToolDrawSlideMastersBase):
                 **available_miss_details(master_name, available),
             )
 
+        old_master = uno_read(lambda: page.MasterPage, None)
+        changed = old_master is None or not uno_same(old_master, target)
+        um = unlocked_undo_manager(ctx.doc) if changed else None
+        page_ref = capture_page_ref(page, actual_idx) if um is not None else None
+        old_ref = capture_master_ref(ctx.doc, old_master) if (um is not None and old_master is not None) else None
+        new_ref = capture_master_ref(ctx.doc, target) if um is not None else None
+
         assign_master_page(ctx.doc, page, target)
+
+        if um is not None and page_ref is not None and old_ref is not None and new_ref is not None:
+            doc = ctx.doc
+
+            def _apply_master(m_ref: Any) -> None:
+                live_page = resolve_live_page(doc, page_ref)
+                live_master = resolve_live_master(doc, m_ref)
+                if live_page is not None and live_master is not None:
+                    assign_master_page(doc, live_page, live_master)
+
+            add_undo_action(
+                um,
+                _("Assign slide master"),
+                partial(_apply_master, old_ref),
+                partial(_apply_master, new_ref),
+            )
         return {"status": "ok", "page": actual_idx, "master": target.Name}

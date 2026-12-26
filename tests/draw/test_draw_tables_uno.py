@@ -457,3 +457,55 @@ def test_impress_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any)
 @with_native_doc("draw", reuse=False)
 def test_draw_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any) -> None:
     _assert_table_structure_matches_saved_size(ctx, doc, "draw", ((".odg", "draw8"),))
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_table_set_cell_undo_redo_uno(ctx: Any, doc: Any) -> None:
+    """table_set_cell on a slide table records one undo step, round-trips undo/redo, and skips no-ops."""
+    tbl = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_insert",
+            {"rows": 2, "columns": 2, "data": [["Old A1", "B1"], ["A2", "B2"]]},
+            doc_type="impress",
+        )
+    )
+    assert tbl.get("status") == "ok", tbl
+    um = doc.getUndoManager()
+    um.clear()
+
+    edited = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_set_cell",
+            {"name": tbl["name"], "cell": "A1", "text": "New A1"},
+            doc_type="impress",
+        )
+    )
+    assert edited.get("status") == "ok", edited
+    titles = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles) == 1, titles
+
+    # No-op edit leaves no extra undo step.
+    noop = json.loads(
+        exec_tool_json(
+            doc,
+            ctx,
+            "table_set_cell",
+            {"name": tbl["name"], "cell": "A1", "text": "New A1"},
+            doc_type="impress",
+        )
+    )
+    assert noop.get("status") == "ok", noop
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles
+
+    um.undo()
+    read_back = json.loads(exec_tool_json(doc, ctx, "table_get_cell", {"name": tbl["name"], "cell": "A1"}, doc_type="impress"))
+    assert read_back.get("text") == "Old A1", read_back
+
+    um.redo()
+    read_redo = json.loads(exec_tool_json(doc, ctx, "table_get_cell", {"name": tbl["name"], "cell": "A1"}, doc_type="impress"))
+    assert read_redo.get("text") == "New A1", read_redo

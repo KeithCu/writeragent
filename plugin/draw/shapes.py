@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import fnmatch
 import logging
 import math
@@ -30,7 +31,7 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo
+from plugin.doc.compound_undo import ControllerLock, UndoStepOrRollback, WriterCompoundUndo, add_shape_insert_undo, add_undo_action
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_draw, is_writer
@@ -60,6 +61,15 @@ from .tree import (
     shape_bbox,
     shape_geometry,
     shape_is_as_character,
+)
+
+from .undo_helpers import (
+    capture_shape_ref,
+    resolve_live_shape,
+    restore_edit_text,
+    snapshot_edit_text,
+    unlocked_undo_manager,
+    write_shape_property,
 )
 
 if TYPE_CHECKING:
@@ -1176,6 +1186,156 @@ class UpsertShape(_AnyDocumentShapeTool):
             return _execute_upsert_shape(ctx, create_undo_title=_("WriterAgent: Shape"), **kwargs)
 
 
+_MISSING_UNDO_PROP = object()
+_EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("fill_style", ("FillStyle",)),
+    ("gradient", ("FillGradient", "FillStyle")),
+    ("transparency", ("FillTransparence",)),
+    ("line_color", ("LineColor", "LineComplexColor", "LineStyle")),
+    ("line_width", ("LineWidth", "LineStyle")),
+    ("line_style", ("LineStyle",)),
+    ("line_transparency", ("LineTransparence",)),
+    ("line_start", ("LineStartName", "LineStart", "LineStartWidth")),
+    ("line_end", ("LineEndName", "LineEnd", "LineEndWidth")),
+    ("text", ("TextAutoGrowHeight", "TextAutoGrowWidth", "TextFitToSize")),
+    ("text_color", ("CharColor",)),
+    ("font_size", ("CharHeight",)),
+    ("font_name", ("CharFontName",)),
+    ("bold", ("CharWeight",)),
+    ("italic", ("CharPosture",)),
+    ("h_align", ("TextHorizontalAdjust", "ParaAdjust")),
+    ("v_align", ("TextVerticalAdjust",)),
+    ("wrap_text", ("TextWordWrap",)),
+    ("z", ("ZOrder",)),
+)
+_GEOM_EDIT_KEYS = ("x", "y", "width", "height", "rotation_angle", "points")
+
+
+def _edit_undo_props(kwargs: dict[str, Any], shape: Any, *, is_line: bool) -> tuple[str, ...]:
+    """Return the UNO property names that an ``action='edit'`` call may mutate on *shape*."""
+    props: list[str] = []
+
+    def add(*names: str) -> None:
+        for n in names:
+            if n not in props:
+                props.append(n)
+
+    if "index" in kwargs and _wanted_name(kwargs):
+        add("Name")
+    if kwargs.get("fill_color") not in (None, ""):
+        add(*(("LineColor", "LineComplexColor") if is_line else ("FillColor", "FillComplexColor", "FillStyle")))
+    for key, names in _EDIT_KWARG_PROPS:
+        if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
+            add(*names)
+    if kwargs.get("corner_radius") is not None:
+        add("CustomShapeGeometry" if custom_shape_geometry(shape).get("Type") in ("rectangle", "round-rectangle") else "CornerRadius")
+    if "flip_h" in kwargs or "flip_v" in kwargs:
+        add("CustomShapeGeometry")
+    if any(k in kwargs for k in (*_GEOM_EDIT_KEYS, "text")):
+        add("Transformation")
+        if _is_point_shape(shape.getShapeType()) and any(k in kwargs for k in _GEOM_EDIT_KEYS):
+            add("PolyPolygon")
+    return tuple(props)
+
+
+def _read_undo_prop(shape: Any, name: str) -> Any:
+    if name == "Name":
+        return uno_read(lambda: str(shape.Name or ""), _MISSING_UNDO_PROP)
+    return uno_read(partial(shape.getPropertyValue, name), _MISSING_UNDO_PROP)
+
+
+def _complex_color_changed(old: Any, new: Any, base_changed: bool) -> bool:
+    if (old is None) != (new is None):
+        return True
+    if old is None and new is None:
+        return False
+    return base_changed
+
+
+def _record_draw_shape_edit_undo(
+    doc: Any,
+    um: Any,
+    shape_ref: Any,
+    shape: Any,
+    undo_props: tuple[str, ...],
+    before_props: dict[str, Any],
+    before_text: tuple[Any, ...] | None,
+    new_addr: int | str,
+) -> None:
+    """Compare *shape* before/after an edit and record one undo step when anything changed."""
+    after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
+    changed_names: set[str] = set()
+    undo_pairs: list[tuple[str, Any]] = []
+    redo_pairs: list[tuple[str, Any]] = []
+
+    for prop in undo_props:
+        old = before_props[prop]
+        new = after_props[prop]
+        if old is _MISSING_UNDO_PROP or new is _MISSING_UNDO_PROP:
+            continue
+        if prop == "FillComplexColor":
+            if not _complex_color_changed(old, new, "FillColor" in changed_names):
+                continue
+        elif prop == "LineComplexColor":
+            if not _complex_color_changed(old, new, "LineColor" in changed_names):
+                continue
+        elif new == old:
+            continue
+        changed_names.add(prop)
+        undo_pairs.append((prop, old))
+        redo_pairs.append((prop, new))
+
+    after_text = snapshot_edit_text(shape) if before_text is not None else None
+    text_changed = before_text is not None and after_text != before_text
+    if not undo_pairs and not text_changed:
+        return
+
+    # Write geometry (Transformation / PolyPolygon) after text restore so text layout does not shift bounds.
+    geo_props = frozenset({"Transformation", "PolyPolygon"})
+    undo_pre = tuple((k, v) for k, v in undo_pairs if k not in geo_props)
+    undo_geo = tuple((k, v) for k, v in undo_pairs if k in geo_props)
+    redo_pre = tuple((k, v) for k, v in redo_pairs if k not in geo_props)
+    redo_geo = tuple((k, v) for k, v in redo_pairs if k in geo_props)
+
+    renamed = "Name" in changed_names
+    undo_name = str(after_props["Name"]).strip() if renamed else shape_ref.name
+    redo_name = shape_ref.name
+    # SvxShape::setName records its own native Rename step inside WriterCompoundUndo,
+    # so Redo can flip Name before this custom action runs; try primary then alternate name.
+    undo_names = (undo_name, redo_name) if renamed and undo_name != redo_name else (undo_name,)
+    redo_names = (redo_name, undo_name) if renamed and undo_name != redo_name else (redo_name,)
+    undo_addr = new_addr if (not undo_name and "ZOrder" in changed_names) else None
+    redo_addr = shape_ref.addr if (not redo_name and "ZOrder" in changed_names) else None
+
+    def _apply(
+        lookup_names: tuple[str, ...],
+        lookup_addr: int | str | None,
+        pre_pairs: tuple[tuple[str, Any], ...],
+        text_snap: tuple[Any, ...] | None,
+        geo_pairs: tuple[tuple[str, Any], ...],
+    ) -> None:
+        live = None
+        for candidate_name in lookup_names:
+            live = resolve_live_shape(doc, shape_ref, name_override=candidate_name, addr_override=lookup_addr)
+            if live is not None:
+                break
+        if live is None:
+            return
+        for pname, pval in pre_pairs:
+            write_shape_property(live, pname, pval)
+        if text_snap is not None:
+            restore_edit_text(doc, live, text_snap)
+        for pname, pval in geo_pairs:
+            write_shape_property(live, pname, pval)
+
+    add_undo_action(
+        um,
+        _("Edit shape"),
+        partial(_apply, undo_names, undo_addr, undo_pre, before_text if text_changed else None, undo_geo),
+        partial(_apply, redo_names, redo_addr, redo_pre, after_text if text_changed else None, redo_geo),
+    )
+
+
 def _execute_upsert_shape(
     ctx: ToolContext,
     *,
@@ -1383,13 +1543,28 @@ def _execute_upsert_shape(
         if err is not None:
             return err
 
+        if "points" in kwargs and not _is_point_shape(shape.getShapeType()):
+            return make_tool_error(
+                f"Parameter 'points' is only supported on polygon and line shapes, not {shape.getShapeType()!r}.",
+                code="INVALID_PARAM",
+                parameter="points",
+            )
+
+        draw_um = unlocked_undo_manager(ctx.doc) if is_draw(ctx.doc) else None
+        undo_props: tuple[str, ...] = ()
+        before_props: dict[str, Any] = {}
+        before_text: tuple[Any, ...] | None = None
+        shape_ref: Any = None
+        if draw_um is not None:
+            shape_ref = capture_shape_ref(page, actual_idx, shape, shape_idx)
+            undo_props = _edit_undo_props(kwargs, shape, is_line=is_line)
+            before_props = {p: _read_undo_prop(shape, p) for p in undo_props}
+            if shape_has_text(shape) and any(
+                k in kwargs for k in ("text", "text_color", "font_size", "font_name", "bold", "italic", "h_align")
+            ):
+                before_text = snapshot_edit_text(shape)
+
         if "points" in kwargs:
-            if not _is_point_shape(shape.getShapeType()):
-                return make_tool_error(
-                    f"Parameter 'points' is only supported on polygon and line shapes, not {shape.getShapeType()!r}.",
-                    code="INVALID_PARAM",
-                    parameter="points",
-                )
             _write_points(shape, kwargs["points"], doc=ctx.doc)
         cur_size = shape.getSize() if has_size else None
         target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
@@ -1430,6 +1605,18 @@ def _execute_upsert_shape(
         if "z" in kwargs:
             new_slot = _apply_z(shape, kwargs["z"])
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
+
+        if draw_um is not None:
+            _record_draw_shape_edit_undo(
+                ctx.doc,
+                draw_um,
+                shape_ref,
+                shape,
+                undo_props,
+                before_props,
+                before_text,
+                shape_idx,
+            )
 
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}
         bbox = shape_bbox(shape, writer=is_writer(ctx.doc))

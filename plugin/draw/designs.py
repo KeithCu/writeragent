@@ -37,6 +37,7 @@ handled via ``otp_zip``. No Desktop open, no vision images.
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 import os
 import re
@@ -47,14 +48,25 @@ import zipfile
 from typing import Any, NamedTuple
 
 from plugin.framework.doc_type import IMPRESS_DOCUMENT_SERVICE, is_impress
+from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_undo_action
 from plugin.doc.document_research import path_settings_from_ctx, resolve_lo_directory_path, should_skip_filename
 from plugin.draw.bridge import page_size
 from plugin.draw.design_look import derive_otp_look
 from plugin.draw.masters import assign_master_page, find_master, iter_masters
 from plugin.draw.otp_zip import extract_member, norm_zip_name, read_member
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, clone_shape, copy_prop, fill_style_kind, read_prop
+from plugin.draw.undo_helpers import (
+    capture_master_ref,
+    capture_page_ref,
+    recreate_master_page,
+    resolve_live_master,
+    resolve_live_page,
+    snapshot_master_page,
+    unlocked_undo_manager,
+)
+from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.errors import available_miss_details, best_effort, is_disposal
+from plugin.framework.errors import available_miss_details, best_effort, is_disposal, uno_read
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
 from plugin.framework.thread_guard import guard_uno
 from plugin.framework.uno_context import create_property_value, get_desktop, uno_same
@@ -685,44 +697,105 @@ def apply_design_to_current_doc(uno_ctx: Any, dest_doc: Any, design: dict[str, s
 
     try:
         src = open_design_source_hidden(uno_ctx, design)
-        cloned = clone_master_into_doc(dest_doc, src, design, uno_ctx)
+        with UndoLock(dest_doc):
+            cloned = clone_master_into_doc(dest_doc, src, design, uno_ctx)
         master_name = cloned.name
         clone_warnings_list = list(cloned.warnings)
 
         # Snapshot each page's MasterPage before assign
         snapshot: list[tuple[Any, Any]] = []
+        old_slide_refs: list[tuple[Any, Any]] = []
+        um = unlocked_undo_manager(dest_doc)
         try:
             pages = dest_doc.getDrawPages()
             for i in range(pages.getCount()):
                 p = pages.getByIndex(i)
-                snapshot.append((p, getattr(p, "MasterPage", None)))
+                old_m = uno_read(lambda: p.MasterPage, None)
+                snapshot.append((p, old_m))
+                if um is not None and old_m is not None:
+                    old_slide_refs.append((capture_page_ref(p, i), capture_master_ref(dest_doc, old_m)))
 
-            slides_updated = assign_master_to_all_slides(dest_doc, cloned.master)
-            slide_count = int(dest_doc.getDrawPages().getCount())
-            if slides_updated != slide_count:
-                raise RuntimeError("Partial slide assignment")
+            temp_name = cloned.name
+            master_snap = snapshot_master_page(cloned.master, _CLONE_MASTER_PAGE_PROPS) if um is not None else None
 
-            # Replace previous unreferenced master of the same design name
-            _cleanup_previous_same_named_masters(dest_doc, cloned.master, target_design_name)
-            try:
-                cloned.master.Name = target_design_name
-                master_name = target_design_name
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-                master_name = str(getattr(cloned.master, "Name", "") or "") or target_design_name
+            def _apply_and_cleanup() -> None:
+                nonlocal slides_updated, master_name
+                with UndoLock(dest_doc):
+                    slides_updated = assign_master_to_all_slides(dest_doc, cloned.master)
+                slide_count_inner = int(dest_doc.getDrawPages().getCount())
+                if slides_updated != slide_count_inner:
+                    raise RuntimeError("Partial slide assignment")
+
+                holder: list[Any] = [cloned.master]
+                if um is not None and master_snap is not None:
+                    snap_for_redo = master_snap
+
+                    def _undo_assign() -> None:
+                        with UndoLock(dest_doc):
+                            for page_ref, old_m_ref in old_slide_refs:
+                                live_page = resolve_live_page(dest_doc, page_ref)
+                                live_old = resolve_live_master(dest_doc, old_m_ref)
+                                if live_page is not None and live_old is not None:
+                                    assign_master_page(dest_doc, live_page, live_old)
+                            if holder[0] is not None:
+                                if not _is_master_referenced(dest_doc, holder[0]):
+                                    dest_doc.getMasterPages().remove(holder[0])
+                                holder[0] = None
+
+                    def _redo_assign() -> None:
+                        with UndoLock(dest_doc):
+                            rebuilt = recreate_master_page(dest_doc, snap_for_redo, _clear_master_shapes)
+                            if temp_name:
+                                rebuilt.Name = temp_name
+                            holder[0] = rebuilt
+                            assign_master_to_all_slides(dest_doc, rebuilt)
+
+                    add_undo_action(um, _("Assign design master"), _undo_assign, _redo_assign)
+
+                # Replace previous unreferenced master of the same design name. Without UndoLock,
+                # SdMasterPagesAccess::remove records SdrUndoDeletePage inside the compound group,
+                # so Undo restores the replaced master before _undo_assign reassigns slides to it.
+                _cleanup_previous_same_named_masters(dest_doc, cloned.master, target_design_name)
+                try:
+                    cloned.master.Name = target_design_name
+                    master_name = target_design_name
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
+                    master_name = str(uno_read(lambda: cloned.master.Name, "") or "") or target_design_name
+
+                if um is not None and master_name != temp_name:
+
+                    def _set_holder_name(wanted: str) -> None:
+                        if holder[0] is not None:
+                            holder[0].Name = wanted
+
+                    add_undo_action(
+                        um,
+                        _("Rename design master"),
+                        partial(_set_holder_name, temp_name),
+                        partial(_set_holder_name, master_name),
+                    )
+
+            if um is not None:
+                with WriterCompoundUndo(dest_doc, _("Apply design")):
+                    _apply_and_cleanup()
+            else:
+                with UndoLock(dest_doc):
+                    _apply_and_cleanup()
         except Exception as post_exc:
             if is_disposal(post_exc):
                 _restore_slide_masters(dest_doc, snapshot, swallow_disposal=True)
                 raise
-            slides_restored = _restore_slide_masters(dest_doc, snapshot)
-            if not _is_master_referenced(dest_doc, cloned.master):
-                try:
-                    dest_doc.getMasterPages().remove(cloned.master)
-                except Exception as rem_exc:
-                    if is_disposal(rem_exc):
-                        raise
-                    log.debug("remove rolled-back master failed", exc_info=True)
+            with UndoLock(dest_doc):
+                slides_restored = _restore_slide_masters(dest_doc, snapshot)
+                if not _is_master_referenced(dest_doc, cloned.master):
+                    try:
+                        dest_doc.getMasterPages().remove(cloned.master)
+                    except Exception as rem_exc:
+                        if is_disposal(rem_exc):
+                            raise
+                        log.debug("remove rolled-back master failed", exc_info=True)
             try:
                 # Re-read rather than trusting len(snapshot) in case the snapshot loop failed part-way.
                 slide_count = int(dest_doc.getDrawPages().getCount())

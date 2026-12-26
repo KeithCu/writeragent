@@ -124,6 +124,7 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     """
     orig_move = DrawBridge.move_slide
     orig_create = DrawBridge.create_slide
+    orig_insert = DrawBridge.insert_slide_with_undo
 
     def _move_on_vcl(self: DrawBridge, from_index: int, to_index: int) -> bool:
         return _run_on_vcl_main(ctx, lambda: orig_move(self, from_index, to_index))
@@ -131,9 +132,13 @@ def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
     def _create_on_vcl(self: DrawBridge, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
         return _run_on_vcl_main(ctx, lambda: orig_create(self, index, switch))
 
+    def _insert_on_vcl(self: DrawBridge, index: int | None, layout: int | None) -> tuple[Any, int] | None:
+        return _run_on_vcl_main(ctx, lambda: orig_insert(self, index, layout))
+
     with (
         patch.object(DrawBridge, "move_slide", _move_on_vcl),
         patch.object(DrawBridge, "create_slide", _create_on_vcl),
+        patch.object(DrawBridge, "insert_slide_with_undo", _insert_on_vcl),
     ):
         yield
 
