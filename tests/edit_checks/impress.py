@@ -32,7 +32,7 @@ from com.sun.star.beans import UnknownPropertyException
 
 from plugin.calc.charts import is_chart_clsid
 from plugin.draw import comments as _draw_comments
-from plugin.draw.bridge import notes_text, set_notes_text
+from plugin.draw.bridge import DrawBridge, notes_text, set_notes_text
 from plugin.draw.layouts import apply_slide_layout, layout_id
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.thread_guard import unwrap_uno
@@ -116,6 +116,33 @@ def guard_page_comment_mutations(ctx: Any) -> Iterator[None]:
         return _run_on_vcl_main(ctx, lambda: orig(doc, mutate))
 
     with patch.object(_draw_comments, "_run_page_comment_mutation", _on_vcl):
+        yield
+
+
+@contextmanager
+def guard_draw_page_exchange(ctx: Any) -> Iterator[None]:
+    """Run ``DrawBridge.move_slide`` and ``DrawBridge.create_slide`` on LibreOffice's VCL main thread.
+
+    Fallback page exchanges remove and recreate comments under ``UndoLock``
+    (``_replace_annotations``, ``plugin/draw/bridge.py``), where
+    ``SdGenericDrawPage::removeAnnotation`` and ``createAndInsertAnnotation``
+    (``sd/source/ui/unoidl/unopage.cxx:2530, 2540``) omit ``SolarMutexGuard`` and race VCL's
+    ``UpdateTagsHdl`` over URP. Use only on Draw documents or Impress tests that force the
+    fallback; keep it off Impress native moves (``.uno:DiaMode``).
+    """
+    orig_move = DrawBridge.move_slide
+    orig_create = DrawBridge.create_slide
+
+    def _move_on_vcl(self: DrawBridge, from_index: int, to_index: int) -> bool:
+        return _run_on_vcl_main(ctx, lambda: orig_move(self, from_index, to_index))
+
+    def _create_on_vcl(self: DrawBridge, index: int | None = None, switch: bool = True) -> tuple[Any, int]:
+        return _run_on_vcl_main(ctx, lambda: orig_create(self, index, switch))
+
+    with (
+        patch.object(DrawBridge, "move_slide", _move_on_vcl),
+        patch.object(DrawBridge, "create_slide", _create_on_vcl),
+    ):
         yield
 
 
@@ -811,6 +838,16 @@ def _diff_slide_shapes(
     slide_label: str,
 ) -> list[str]:
     if rule.shape_op is None:
+        if rule.master_op in ("design", "assign") and len(b_shapes) == len(a_shapes):
+            diffs: list[str] = []
+            for idx, (bs, as_) in enumerate(zip(b_shapes, a_shapes)):
+                label = f"{slide_label}.shapes[{idx}]"
+                if bs.get("placeholder") is not None:
+                    # Changing a slide's master repositions master-dependent placeholders to the new master's layout.
+                    diffs.extend(_shape_diff_with_fields(bs, as_, frozenset({"pos", "size"}), None, label))
+                elif bs != as_:
+                    diffs.extend(roundtrip_differences({label: bs}, {label: as_}))
+            return diffs
         if rule.table_size_tol > 0 and len(b_shapes) == len(a_shapes):
             b_shapes, a_shapes = _align_table_sizes(b_shapes, a_shapes, rule.table_size_tol)
         return roundtrip_differences({f"{slide_label}.shapes": b_shapes}, {f"{slide_label}.shapes": a_shapes})
@@ -2616,8 +2653,8 @@ def open_basic_impress(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
 
 @contextmanager
 def open_basic_draw(ctx: Any) -> Iterator[tuple[Any, Callable[[], None]]]:
-    """Open a Draw document under ``guard_page_comment_mutations``, build the basic doc, and yield ``(doc, reset)``."""
-    with guard_page_comment_mutations(ctx), open_draw_doc(ctx, "draw") as doc:
+    """Open a Draw document under comment and page-exchange main-thread guards, build the basic doc, and yield ``(doc, reset)``."""
+    with guard_page_comment_mutations(ctx), guard_draw_page_exchange(ctx), open_draw_doc(ctx, "draw") as doc:
         def _reset() -> None:
             build_basic_draw(ctx, doc)
 

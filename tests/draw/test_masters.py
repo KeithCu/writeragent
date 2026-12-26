@@ -194,3 +194,115 @@ def test_iter_masters_and_find_master():
 
     assert iter_masters(None) == []
     assert iter_masters(object()) == []
+
+
+def test_assign_master_page_relayouts_dependent_placeholders_and_preserves_hand_moved_and_deleted() -> None:
+    from plugin.draw.masters import assign_master_page
+
+    class _PhShape:
+        def __init__(self, stype: str, dep: bool, pos: tuple[int, int], size: tuple[int, int]) -> None:
+            self._type = stype
+            self.dep = dep
+            self.pos = pos
+            self.size = size
+
+        def getShapeType(self) -> str:
+            return self._type
+
+        def getPropertyValue(self, name: str) -> object:
+            if name == "IsPlaceholderDependent":
+                return self.dep
+            if name == "Transformation":
+                return (self.pos, self.size)
+            raise RuntimeError(name)
+
+        def setPropertyValue(self, name: str, val: object) -> None:
+            if name == "IsPlaceholderDependent":
+                self.dep = bool(val)
+            elif name == "Transformation":
+                self.pos, self.size = val  # type: ignore[misc]
+
+    class _LockingUM:
+        def __init__(self) -> None:
+            self.locks = 0
+            self.locked_during_remove: list[bool] = []
+
+        def isLocked(self) -> bool:
+            return self.locks > 0
+
+        def lock(self) -> None:
+            self.locks += 1
+
+        def unlock(self) -> None:
+            self.locks -= 1
+
+    um = _LockingUM()
+    doc = SimpleNamespace(getUndoManager=lambda: um)
+
+    class _LayoutPage:
+        def __init__(self, master: object, layout: int, shapes: list[_PhShape], *, recreate_on_layout: bool = False) -> None:
+            self.MasterPage = master
+            self._layout = layout
+            self.shapes = list(shapes)
+            self.layout_writes = 0
+            self._recreate = recreate_on_layout
+
+        def getCount(self) -> int:
+            return len(self.shapes)
+
+        def getByIndex(self, idx: int) -> _PhShape:
+            return self.shapes[idx]
+
+        def remove(self, shape: _PhShape) -> None:
+            um.locked_during_remove.append(um.isLocked())
+            self.shapes.remove(shape)
+
+        def getPropertyValue(self, name: str) -> object:
+            if name == "Layout":
+                return self._layout
+            raise RuntimeError(name)
+
+        @property
+        def Layout(self) -> int:
+            return self._layout
+
+        @Layout.setter
+        def Layout(self, val: int) -> None:
+            self._layout = val
+            self.layout_writes += 1
+            for s in self.shapes:
+                if (
+                    s.getShapeType().startswith("com.sun.star.presentation.")
+                    or s.getShapeType() == "com.sun.star.drawing.GraphicObjectShape"
+                ):
+                    s.pos = (1500, 5500)
+                    s.size = (25000, 3500)
+                    s.dep = True
+            if self._recreate:
+                self.shapes.append(_PhShape("com.sun.star.presentation.OutlinerShape", True, (1500, 9500), (25000, 2500)))
+
+    m0, m1 = _Master("Default"), _Master("Beehive")
+    moved_title = _PhShape("com.sun.star.presentation.TitleTextShape", False, (5000, 6000), (10000, 2000))
+    auto_body = _PhShape("com.sun.star.presentation.OutlinerShape", True, (1400, 3685), (25199, 9134))
+    pic = _PhShape("com.sun.star.drawing.GraphicObjectShape", False, (3000, 7000), (4000, 3000))
+    page = _LayoutPage(m0, 1, [moved_title, auto_body, pic], recreate_on_layout=True)
+
+    assign_master_page(doc, page, m1)
+    assert page.MasterPage is m1
+    assert page.layout_writes == 1
+    assert um.locked_during_remove == [True]
+    assert um.locks == 0
+    # Newly recreated placeholder was dropped; hand-moved title and picture kept geometry and dep=False; auto body moved.
+    assert page.shapes == [moved_title, auto_body, pic]
+    assert moved_title.pos == (5000, 6000) and moved_title.size == (10000, 2000) and moved_title.dep is False
+    assert auto_body.pos == (1500, 5500) and auto_body.size == (25000, 3500) and auto_body.dep is True
+    assert pic.pos == (3000, 7000) and pic.size == (4000, 3000) and pic.dep is False
+
+    # Blank layout and slides with only hand-moved placeholders skip Layout re-assignment.
+    blank_page = _LayoutPage(m0, 20, [auto_body])
+    assign_master_page(doc, blank_page, m1)
+    assert blank_page.layout_writes == 0
+
+    only_moved_page = _LayoutPage(m0, 1, [moved_title])
+    assign_master_page(doc, only_moved_page, m1)
+    assert only_moved_page.layout_writes == 0

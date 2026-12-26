@@ -268,12 +268,27 @@ def test_move_slide_ok():
         bridge = bridge_cls.return_value
         bridge.get_pages.return_value = _FakePages(["A", "B"])
         bridge.move_slide.return_value = True
+        bridge.last_move_undo_recorded = True
         bridge.get_active_page_index.return_value = 1
         out = MoveSlide().execute(ctx, from_page=0, to_page=1)
     assert out["status"] == "ok"
     assert out["to_page"] == 1
     assert out["pages"] == [{"index": 0, "name": "A", "title": ""}, {"index": 1, "name": "B", "title": ""}]
+    assert "warnings" not in out
     bridge.move_slide.assert_called_once_with(0, 1)
+
+
+def test_move_slide_warns_when_undo_was_not_recorded():
+    ctx = _ctx()
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.get_pages.return_value = _FakePages(["A", "B"])
+        bridge.move_slide.return_value = True
+        bridge.last_move_undo_recorded = False
+        bridge.get_active_page_index.return_value = 1
+        out = MoveSlide().execute(ctx, from_page=0, to_page=1)
+    assert out["status"] == "ok"
+    assert any("undo" in w.lower() for w in out.get("warnings", []))
 
 
 class _RenameFakePages:
