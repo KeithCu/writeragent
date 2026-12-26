@@ -470,13 +470,25 @@ def _create_control(
     **kwargs: Any,
 ) -> dict[str, Any]:
     doc = ctx.doc
-    control_type = str(kwargs.get("control", ""))
+    raw_control = kwargs.get("control")
     name = kwargs.get("name", "Field")
     label = kwargs.get("label", "")
 
+    legal = ", ".join(CONTROL_TYPE_MAP.keys())
+    if raw_control is None or (isinstance(raw_control, str) and not raw_control.strip()):
+        return make_tool_error(
+            f"Missing required key 'control'. Allowed values: {legal}",
+            code="INVALID_PARAM",
+            parameter="control",
+        )
+    control_type = str(raw_control)
+
     if control_type not in CONTROL_TYPE_MAP:
-        legal = ", ".join(CONTROL_TYPE_MAP.keys())
-        return make_tool_error(f"Unknown control type '{control_type}'. Allowed types: {legal}")
+        return make_tool_error(
+            f"Unknown control type '{control_type}'. Allowed values: {legal}",
+            code="INVALID_PARAM",
+            parameter="control",
+        )
 
     date_val = None
     if control_type == "date" and kwargs.get("default_value"):

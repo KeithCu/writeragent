@@ -6,9 +6,10 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-
+from com.sun.star.lang import DisposedException
 
 from plugin.writer.specialized.mail_merge import (
+    _DataSourceConnection,
     ListDataSources,
     RegisterDataSource,
     InsertField,
@@ -252,6 +253,16 @@ def test_file_url_with_one_slash_is_normalized(tmp_path):
 def test_insert_field_basic():
     ctx, doc, comp_ctx, smgr = _create_mock_ctx()
 
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = MagicMock()
+    db_ctx.getByName.return_value.getConnection.return_value = conn
+    tables = MagicMock()
+    tables.hasByName.return_value = True
+    tables.getByName.return_value.getColumns.return_value.hasByName.side_effect = lambda n: n in ("FirstName", "Town")
+    conn.getTables.return_value = tables
+
     cursor_mock = MagicMock()
     cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
@@ -271,14 +282,146 @@ def test_insert_field_basic():
     )
 
     assert res["status"] == "ok"
+    assert "warning" not in res
     assert res["field"]["column_name"] == "FirstName"
     master_mock.setPropertyValue.assert_any_call("DataBaseName", "Clients")
     master_mock.setPropertyValue.assert_any_call("DataTableName", "Sheet1")
     master_mock.setPropertyValue.assert_any_call("DataColumnName", "FirstName")
     field_mock.attachTextFieldMaster.assert_called_with(master_mock)
+    field_mock.setPropertyValue.assert_any_call("Content", "<FirstName>")
+    field_mock.setPropertyValue.assert_any_call("CurrentPresentation", "<FirstName>")
+    conn.close.assert_called_once()
 
     text_mock = cursor_mock.getText()
     text_mock.insertTextContent.assert_called_with(cursor_mock, field_mock, False)
+
+
+def test_insert_field_rejects_unknown_column_and_lists_available():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = MagicMock()
+    db_ctx.getByName.return_value.getConnection.return_value = conn
+    tables = MagicMock()
+    tables.hasByName.return_value = True
+    columns = tables.getByName.return_value.getColumns.return_value
+    columns.hasByName.side_effect = lambda n: n in ("First", "Town")
+    columns.getElementNames.return_value = ("First", "Town")
+    conn.getTables.return_value = tables
+
+    res = InsertField().execute(
+        ctx,
+        column_name="MissingCol",
+        data_source_name="Clients",
+        table_name="Sheet1",
+        target="beginning",
+    )
+
+    assert res["status"] == "error"
+    assert res["code"] == "UNKNOWN_COLUMN"
+    assert "First" in res["message"]
+    assert "Town" in res["message"]
+    doc.createInstance.assert_not_called()
+    conn.close.assert_called_once()
+
+
+def test_insert_field_table_miss_points_to_query_command_type():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = MagicMock()
+    db_ctx.getByName.return_value.getConnection.return_value = conn
+    conn.getTables.return_value.hasByName.return_value = False
+    conn.getTables.return_value.getElementNames.return_value = ("Sheet1",)
+    conn.getQueries.return_value.hasByName.side_effect = lambda n: n == "Names"
+
+    res = InsertField().execute(
+        ctx,
+        column_name="First",
+        data_source_name="Clients",
+        table_name="Names",
+        target="beginning",
+    )
+
+    assert res["code"] == "UNKNOWN_TABLE", res
+    assert 'command_type="query"' in res["message"]
+    doc.createInstance.assert_not_called()
+
+
+def test_data_source_close_failure_does_not_replace_the_block_error():
+    db_ctx = MagicMock()
+    conn = db_ctx.getByName.return_value.getConnection.return_value
+    conn.close.side_effect = DisposedException("connection gone", None)
+
+    with pytest.raises(KeyError):
+        with _DataSourceConnection(db_ctx, "Clients"):
+            raise KeyError("table")
+
+
+def test_insert_field_warns_when_source_cannot_be_read():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    db_ctx.getByName.return_value.getConnection.side_effect = RuntimeError("driver failed")
+
+    cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    doc.getText().createTextCursor.return_value = cursor_mock
+    doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
+
+    master_mock = MagicMock()
+    field_mock = MagicMock()
+    doc.createInstance.side_effect = [master_mock, field_mock]
+
+    res = InsertField().execute(
+        ctx,
+        column_name="First",
+        data_source_name="Clients",
+        table_name="Sheet1",
+        target="beginning",
+    )
+
+    assert res["status"] == "ok"
+    assert "driver failed" in res["warning"]
+    field_mock.setPropertyValue.assert_any_call("Content", "<First>")
+    field_mock.setPropertyValue.assert_any_call("CurrentPresentation", "<First>")
+
+
+def test_insert_field_warns_when_query_columns_cannot_be_read():
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    db_ctx = MagicMock()
+    smgr.createInstanceWithContext.return_value = db_ctx
+    db_ctx.hasByName.return_value = True
+    conn = db_ctx.getByName.return_value.getConnection.return_value
+    conn.getQueries.return_value.hasByName.return_value = True
+    columns = conn.getQueries.return_value.getByName.return_value.getColumns.return_value
+    columns.hasByName.return_value = False
+    columns.getElementNames.return_value = ()
+
+    cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    doc.getText().createTextCursor.return_value = cursor_mock
+    doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
+
+    master_mock = MagicMock()
+    field_mock = MagicMock()
+    doc.createInstance.side_effect = [master_mock, field_mock]
+
+    res = InsertField().execute(
+        ctx,
+        column_name="First",
+        data_source_name="Clients",
+        table_name="Names",
+        command_type="query",
+        target="beginning",
+    )
+
+    assert res["status"] == "ok", res
+    assert "Clients.Names" in res["warning"]
+    field_mock.setPropertyValue.assert_any_call("Content", "<First>")
 
 
 def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
@@ -608,7 +751,8 @@ def test_database_context_and_mail_merge_are_not_document_factory_services(tmp_p
 
 @pytest.mark.parametrize("recording", [True, False])
 def test_insert_field_flags_tracked_only_when_recorded(recording: bool):
-    ctx, doc, _comp_ctx, _smgr = _create_mock_ctx()
+    ctx, doc, _comp_ctx, smgr = _create_mock_ctx()
+    smgr.createInstanceWithContext.return_value.hasByName.return_value = False
     cursor = MagicMock()
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (

@@ -88,12 +88,62 @@ _INDEX_SERVICE_TO_KIND = {
 }
 _INDEX_KIND_TO_SERVICE = {kind: service for service, kind in _INDEX_SERVICE_TO_KIND.items()}
 
+_EMPTY_INDEX_HINTS: dict[str, str] = {
+    "toc": "headings (outline styles such as Heading 1-10)",
+    "alphabetical": "alphabetical index marks (index_add_mark with kind='alphabetical')",
+    "user": "user index marks (index_add_mark with kind='user')",
+    "illustration": "captions in the '{category}' category",
+    "table": "captions in the '{category}' category",
+    "object": "embedded objects such as spreadsheets, charts, drawings or formulas (captions do not count)",
+    "bibliography": "bibliography cites (index_add_mark with kind='bibliography')",
+}
+
+# The ObjectIndex source flags (offapi/com/sun/star/text/ObjectIndex.idl).
+_OBJECT_INDEX_SOURCES = (
+    "CreateFromStarCalc",
+    "CreateFromStarChart",
+    "CreateFromStarDraw",
+    "CreateFromStarMath",
+    "CreateFromOtherEmbeddedObjects",
+)
+
 # Fallback only. SwXDocumentIndex is shared by alphabetical *and* bibliography.
 _INDEX_IMPL_TO_KIND = {
     "SwXContentIndex": "toc",
     "SwXDocumentIndex": "alphabetical",
     "SwXUserIndex": "user",
 }
+
+
+def _illustration_category(doc: Any) -> str:
+    """Caption sequence a figure index should collect: "Figure", or "Illustration" when only that one is used."""
+    masters = doc.getTextFieldMasters()
+
+    def used(sequence: str) -> bool:
+        name = "com.sun.star.text.fieldmaster.SetExpression." + sequence
+        return masters.hasByName(name) and bool(masters.getByName(name).DependentTextFields)
+
+    return "Illustration" if used("Illustration") and not used("Figure") else "Figure"
+
+
+def _index_has_no_entries(index: Any) -> bool:
+    """True when an inserted document index holds at most its title and no entries."""
+    anchor = uno_read(index.getAnchor, None)
+    if anchor is None:
+        return False
+    full = uno_read(anchor.getString, None)
+    if not isinstance(full, str):
+        return False
+    hdr = uno_read(lambda: index.getPropertyValue("HeaderSection"), None)
+    hdr_text = ""
+    if hdr is not None:
+        hdr_anchor = uno_read(hdr.getAnchor, None)
+        raw_hdr = uno_read(hdr_anchor.getString, None) if hdr_anchor is not None else None
+        if isinstance(raw_hdr, str):
+            hdr_text = raw_hdr
+    body = full[len(hdr_text):] if hdr_text and full.startswith(hdr_text) else full
+    return not body.strip()
+
 
 _EMPTY_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
 
@@ -1378,8 +1428,16 @@ class IndexesCreate(ToolWriterIndexBase):
         if title is not None:
             index.Title = title
 
+        # An illustration, table or object index collects nothing until its source is set.
+        category = ""
         if index_kind == "toc":
             index.CreateFromOutline = create_from_outline
+        elif index_kind in ("illustration", "table"):
+            category = "Table" if index_kind == "table" else _illustration_category(doc)
+            index.LabelCategory = category
+        elif index_kind == "object":
+            for prop in _OBJECT_INDEX_SOURCES:
+                index.setPropertyValue(prop, True)
 
         replaced_pending = False
         # Read before the insert, so only changes in the text the index is built from count.
@@ -1419,11 +1477,27 @@ class IndexesCreate(ToolWriterIndexBase):
         if error is not None:
             return error
 
+        empty = _index_has_no_entries(index)
+        if empty:
+            if index_kind == "toc" and not create_from_outline:
+                how_to_fill = (
+                    "This index ignores headings, so index_update_all will not fill it; "
+                    "it must be created with create_from_outline=true to collect them."
+                )
+            else:
+                source = _EMPTY_INDEX_HINTS[index_kind].format(category=category)
+                how_to_fill = f"Add {source} and run index_update_all to populate it."
+            message = f"Created '{index_kind}' index, but it is currently empty (only the title was inserted). {how_to_fill}"
+        else:
+            message = f"Created '{index_kind}' index successfully"
+
         res: dict[str, Any] = {
             "status": "ok",
-            "message": f"Created '{index_kind}' index successfully",
+            "message": message,
             "title": title,
         }
+        if empty:
+            res["empty"] = True
         if replaced_pending:
             warning = _(
                 "The index itself is not a tracked change: rejecting changes does not remove it. "
