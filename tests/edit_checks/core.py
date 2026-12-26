@@ -254,6 +254,9 @@ def check_edits(
 
         if check_save and saved_base is None:
             saved_base = app.save_snapshots(ctx, doc)
+            # Saving (e.g. a Writer doc with header watermark/pictures) can push LibreOffice's
+            # own undo step ("Sort shapes"); refresh titles_before so it is not blamed on the edit.
+            titles_before = undo_titles(um)
 
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
@@ -344,9 +347,15 @@ def check_edits(
         titles_before = titles_after
 
     if len(history) > 1:
+        save_added_steps = 0
         if check_save:
             assert saved_base is not None
+            titles_before_save = undo_titles(um)
             final_saved = app.save_snapshots(ctx, doc)
+            titles_after_save = undo_titles(um)
+            extra = len(titles_after_save) - len(titles_before_save)
+            if extra > 0 and titles_after_save[extra:] == titles_before_save:
+                save_added_steps = extra
             save_problems: list[str] = []
             for fmt, init_snap in saved_base.items():
                 if fmt in skip_formats:
@@ -358,9 +367,11 @@ def check_edits(
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None
-            for step_idx in range(len(undo_actions)):
+            total_steps = save_added_steps + len(undo_actions)
+            for step_idx in range(total_steps):
                 if not um.isUndoPossible():
-                    undo_err = f"undo stopped early after {step_idx} of {len(undo_actions)} step(s)"
+                    done_edit_steps = max(0, step_idx - save_added_steps)
+                    undo_err = f"undo stopped early after {done_edit_steps} of {len(undo_actions)} step(s)"
                     break
                 um.undo()
             if undo_err is not None:

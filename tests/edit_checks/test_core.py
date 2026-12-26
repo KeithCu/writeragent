@@ -530,3 +530,58 @@ def test_check_edits_skip_save_formats_skips_only_named_format() -> None:
         assert check_edits(None, _FakeDoc(["a", "b"]), app_docx_bad, [skip_docx, _edit_line_action(1, "b")]) == []
         chain_odt_fails = check_edits(None, _FakeDoc(["a", "b"]), app_odt_bad, [skip_docx, _edit_line_action(1, "b")])
         assert [f.check for f in chain_odt_fails] == ["save"] and "[.odt]" in chain_odt_fails[0].details
+
+
+def test_check_edits_handles_save_induced_undo_steps() -> None:
+    """Save-induced LibreOffice undo steps (e.g. 'Sort shapes') do not break the 1-step check or block edit rollback."""
+
+    def _app_with_save_undo(*, push_on_first_save: bool, push_on_final_save: bool) -> App[list[str], int]:
+        calls = 0
+
+        def save_snaps(_ctx: Any, d: _FakeDoc) -> dict[str, list[str]]:
+            nonlocal calls
+            calls += 1
+            if (calls == 1 and push_on_first_save) or (calls > 1 and push_on_final_save):
+                d.um.push("Sort shapes", list(d.lines))
+            return {".odt": list(d.lines)}
+
+        base = _make_fake_app()
+        return App(
+            doc_type=base.doc_type,
+            snapshot=base.snapshot,
+            differences=base.differences,
+            save_snapshots=save_snaps,
+            save_differences=base.save_differences,
+        )
+
+    def ok_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("WriterAgent edit#1", prior)
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=ok_exec):
+        # First save (baseline) adds "Sort shapes" before the edit: edit still counts as 1 step and undoes cleanly.
+        doc1 = _FakeDoc(["a", "b"])
+        assert check_edits(None, doc1, _app_with_save_undo(push_on_first_save=True, push_on_final_save=False), [_edit_line_action(0, "A")]) == []
+        assert doc1.lines == ["a", "b"]
+
+        # Final save adds "Sort shapes" on top of the edit step: undo clears "Sort shapes" and undoes the edit too.
+        doc2 = _FakeDoc(["a", "b"])
+        assert check_edits(None, doc2, _app_with_save_undo(push_on_first_save=False, push_on_final_save=True), [_edit_line_action(0, "A")]) == []
+        assert doc2.lines == ["a", "b"]
+
+    # Negative check: an edit that fails to restore the document on undo is still caught even when save pushed "Sort shapes".
+    def leaky_undo_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        d.lines[args["index"]] = args["value"]
+        d.um.push("WriterAgent edit#1", ["CORRUPT", "b"])
+        return {"status": "ok"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=leaky_undo_exec):
+        fails = check_edits(
+            None,
+            _FakeDoc(["a", "b"]),
+            _app_with_save_undo(push_on_first_save=False, push_on_final_save=True),
+            [_edit_line_action(0, "A")],
+        )
+        assert [f.check for f in fails] == ["undo"]

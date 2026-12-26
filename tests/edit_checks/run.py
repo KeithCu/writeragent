@@ -1494,10 +1494,11 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
         disable_review_mode()
         keeper = tr._open_keeper(ctx)
 
-        doc_cm = target.open_doc(ctx)
+        doc_cm: Any = target.open_doc(ctx)
         loop_finished = False
         doc, reset_doc = doc_cm.__enter__()
         doc_exc: tuple[type[BaseException], BaseException, Any] | tuple[None, None, None] = (None, None, None)
+        need_fresh_doc = False
         try:
             is_recipe_plan = bool(jobs) and jobs[0][1] is not None
             base_open: Any = None if is_recipe_plan else target.app.snapshot(doc)
@@ -1527,10 +1528,23 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                     watchdog = tr._NativeTestWatchdog(f"edit-checks:{','.join(seq_names)}", float(timeout_sec))
                     raised: Exception | None = None
                     raised_tb = ""
+                    building_recipe = False
                     failures: list[Failure] = []
                     try:
+                        if need_fresh_doc:
+                            if doc_cm is not None:
+                                try:
+                                    doc_cm.__exit__(None, None, None)
+                                except Exception:
+                                    log.warning("document close failed after recipe build error", exc_info=True)
+                                doc_cm = None
+                            doc_cm = target.open_doc(ctx)
+                            doc, reset_doc = doc_cm.__enter__()
+                            need_fresh_doc = False
                         if recipe_json is not None:
+                            building_recipe = True
                             build_recipe(doc, Recipe.from_json(recipe_json))
+                            building_recipe = False
                             base_open = target.app.snapshot(doc)
                             base_saved = target.app.save_snapshots(ctx, doc)
                         elif idx > 0:
@@ -1579,6 +1593,10 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                                 }
                             ]
                         )
+                        if building_recipe and not is_disposal(raised):
+                            # Report the broken recipe build and continue with the next job in a fresh document.
+                            need_fresh_doc = True
+                            continue
                         worker_failed = True
                         break
                     _write_record([_failure_to_dict(f) for f in failures])
@@ -1587,15 +1605,16 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
             doc_exc = sys.exc_info()
             raise
         finally:
-            try:
-                doc_cm.__exit__(*doc_exc)
-            except Exception:
-                # Once the sequence loop has written its records (or timed out after soffice was killed),
-                # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
-                if loop_finished or timed_out or worker_failed:
-                    log.warning("document close failed after worker loop finished", exc_info=True)
-                else:
-                    raise
+            if doc_cm is not None:
+                try:
+                    doc_cm.__exit__(*doc_exc)
+                except Exception:
+                    # Once the sequence loop has written its records (or timed out after soffice was killed),
+                    # a Draw/Impress close-time abort must not discard completed results or hide exit code 124.
+                    if loop_finished or timed_out or worker_failed:
+                        log.warning("document close failed after worker loop finished", exc_info=True)
+                    else:
+                        raise
     finally:
         if keeper is not None and not timed_out:
             try:

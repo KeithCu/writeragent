@@ -935,3 +935,188 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
         ]
     )
     assert trailing_call.landed(trailing_doc, trailing_after)
+
+
+def test_toc_index_blocks_are_skipped_or_expect_refusal() -> None:
+    """Words and paragraphs inside a TOC index are skipped as targets, and start-insert on a leading TOC expects refusal."""
+    doc = _snap([
+        _para("Acorn p1", style="Contents Heading"),
+        _para("Alder p2\t1", style="Contents 1"),
+        _para("Aspen p4\t1", style="Contents 2"),
+        _para("Alder p2", style="Heading 1"),
+        _para("Birch p3"),
+        _para("Aspen p4", style="Heading 2"),
+        _para("Cedar p5"),
+    ])
+    doc["body_sections"] = ("<index>", "<index>", "<index>", None, None, None, None)
+
+    # unique_word_candidates never picks TOC title/entry words.
+    words = [word for _idx, word in unique_word_candidates(doc)]
+    assert "Acorn" not in words
+    assert "Alder" not in words
+    assert "Aspen" not in words
+    assert "Birch" in words and "Cedar" in words
+
+    # replace all matches does not treat Heading 2 + TOC entry as two editable matches.
+    assert ACTIONS_BY_NAME["replace all matches"].make(doc, random.Random(0)) is None
+
+    # delete a paragraph never picks adjacent TOC entries (returns None when no two non-index paragraphs are adjacent).
+    assert ACTIONS_BY_NAME["delete a paragraph"].make(doc, random.Random(0)) is None
+
+    # When two unique non-index paragraphs are adjacent, delete a paragraph skips the TOC and targets them.
+    doc_adj = copy.deepcopy(doc)
+    doc_adj["body"].append(_para("Daisy p6"))
+    doc_adj["body_sections"] = (*doc["body_sections"], None)
+    del_call = ACTIONS_BY_NAME["delete a paragraph"].make(doc_adj, random.Random(0))
+    assert del_call is not None
+    assert del_call.args["old_content"] == "Cedar p5\nDaisy p6"
+
+    # add a paragraph at the start expects refusal when block 0 sits inside an index.
+    start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
+    assert start_call is not None and start_call.expect_refused is True and start_call.allowed == Allowed()
+
+
+def test_header_actions_expect_refusal_on_formatted_header_tables() -> None:
+    """set the header text and put a table in the header expect refusal when a formatted header table changes count/shape."""
+    border = (0x000000, 0, 2, 0, 0, 2)
+    hdr_table = _table(
+        "RecipeTable_1",
+        1,
+        2,
+        [("A1", [_para("Left")]), ("B1", [_para("Right")])],
+        cell_props={"A1": {"TopBorder": border}, "B1": {"TopBorder": border}},
+    )
+    doc_1x2 = _snap(
+        [_para("Body.")],
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [hdr_table]}, "objects": {}},
+    )
+    # Replacing a 1x2 formatted header table with <p> refuses.
+    set_call = ACTIONS_BY_NAME["set the header text"].make(doc_1x2, random.Random(0))
+    assert set_call is not None and set_call.expect_refused is True and set_call.allowed == Allowed()
+    # Replacing a 1x2 formatted header table with a matching 1x2 table succeeds (not refused).
+    put_same = ACTIONS_BY_NAME["put a table in the header"].make(doc_1x2, random.Random(0))
+    assert put_same is not None and put_same.expect_refused is False
+
+    # Replacing a 2x2 formatted header table with a 1x2 table refuses.
+    hdr_2x2 = _table(
+        "RecipeTable_2",
+        2,
+        2,
+        [("A1", [_para("a")]), ("B1", [_para("b")]), ("A2", [_para("c")]), ("B2", [_para("d")])],
+        cell_props={"A1": {"BackColor": 0xEEEEEE}},
+    )
+    doc_2x2 = _snap(
+        [_para("Body.")],
+        header={"on": {"Standard": True}, "regions": {"Standard/HeaderText": [hdr_2x2]}, "objects": {}},
+    )
+    put_diff = ACTIONS_BY_NAME["put a table in the header"].make(doc_2x2, random.Random(0))
+    assert put_diff is not None and put_diff.expect_refused is True
+
+    # Plain paragraph header expects ok.
+    plain_doc = _snap([_para("Body.")])
+    plain_call = ACTIONS_BY_NAME["set the header text"].make(plain_doc, random.Random(0))
+    assert plain_call is not None and plain_call.expect_refused is False
+
+
+def test_delete_table_with_footnote_allows_only_tables_footnote() -> None:
+    """Deleting a table holding a footnote permits removing only that footnote and still catches removing outside notes."""
+    note_outside = ("Footnotes", "", [_para("Outside note", style="Footnote")])
+    note_inside = ("Footnotes", "", [_para("Inside table note", style="Footnote")])
+    tbl_with_fn = _table(
+        "T1",
+        1,
+        1,
+        [("A1", [_para("Cell\x00fn\x00", runs=[("text", (), "Cell"), ("Footnote", "Inside table note")])])],
+    )
+    before = _snap([_para("Body."), tbl_with_fn], notes=[note_outside, note_inside])
+    call = ACTIONS_BY_NAME["delete the table"].make(before, random.Random(0))
+    assert call is not None
+    assert call.allowed == Allowed(removed=1, parts=frozenset({"notes"}))
+
+    # Removing only the table's footnote passes landed.
+    ok_after = _snap([_para("Body.")], notes=[note_outside])
+    assert call.landed(before, ok_after)
+
+    # Planted fault: removing an extra footnote outside the table fails landed.
+    lost_outside = _snap([_para("Body.")], notes=[])
+    assert not call.landed(before, lost_outside)
+
+    # Planted fault: dropping the outside note instead of the table's note fails landed.
+    wrong_note = _snap([_para("Body.")], notes=[note_inside])
+    assert not call.landed(before, wrong_note)
+
+    # A table without footnotes does not include "notes" in allowed.parts.
+    plain_tbl = _table("T2", 1, 1, [("A1", [_para("Plain")])])
+    plain_before = _snap([_para("Body."), plain_tbl], notes=[note_outside])
+    plain_call = ACTIONS_BY_NAME["delete the table"].make(plain_before, random.Random(0))
+    assert plain_call is not None and plain_call.allowed == Allowed(removed=1)
+
+
+def test_add_paragraph_start_and_end_treat_tabs_only_para_as_non_empty() -> None:
+    """A first/last paragraph holding only tabs or spaces is non-empty, so start/end inserts add a new block."""
+    tab_para = _para("")
+    tab_para["ParaTabStops"] = ((1251, "DEFAULT", " "),)
+    doc = _snap([tab_para, _para("Middle."), copy.deepcopy(tab_para)])
+    doc["body_raw_empty"] = (False, False, False)
+
+    end_call = ACTIONS_BY_NAME["add a paragraph at the end"].make(doc, random.Random(0))
+    assert end_call is not None and end_call.allowed == Allowed(added=1)
+
+    start_call = ACTIONS_BY_NAME["add a paragraph at the start"].make(doc, random.Random(0))
+    assert start_call is not None and start_call.allowed == Allowed(added=1)
+
+    # Truly empty boundary paragraphs still reuse the empty paragraph (replaced=1).
+    empty_doc = _snap([_para(""), _para("Middle."), _para("")])
+    empty_doc["body_raw_empty"] = (True, False, True)
+    assert ACTIONS_BY_NAME["add a paragraph at the end"].make(empty_doc, random.Random(0)).allowed == Allowed(replaced=1)  # type: ignore[union-attr]
+    assert ACTIONS_BY_NAME["add a paragraph at the start"].make(empty_doc, random.Random(0)).allowed == Allowed(replaced=1)  # type: ignore[union-attr]
+
+
+def test_insert_table_in_cell_handles_trailing_empty_paragraphs() -> None:
+    """insert a table in a cell accepts a nested table taking the place of a trailing empty paragraph while catching lost text."""
+    for host_els, expected_prefix in (
+        ([_para("")], []),
+        ([_para(""), _para("")], [_para("")]),
+        ([_para("Keep"), _para("")], [_para("Keep")]),
+        ([_para("Keep")], [_para("Keep")]),
+    ):
+        before = _snap([_table("Host", 1, 1, [("A1", copy.deepcopy(host_els))])])
+        call = ACTIONS_BY_NAME["insert a table in a cell"].make(before, random.Random(0))
+        assert call is not None
+        data = call.args["data"]
+        nested = _table(
+            "Inner",
+            2,
+            2,
+            [
+                ("A1", [_para(data[0][0])]),
+                ("B1", [_para(data[0][1])]),
+                ("A2", [_para(data[1][0])]),
+                ("B2", [_para(data[1][1])]),
+            ],
+        )
+        ok_after = _snap([_table("Host", 1, 1, [("A1", [*copy.deepcopy(expected_prefix), nested, _para("")])])])
+        assert call.landed(before, ok_after)
+
+        # Stray trailing text after the nested table still fails.
+        stray_after = _snap([_table("Host", 1, 1, [("A1", [*copy.deepcopy(expected_prefix), nested, _para("Stray")])])])
+        assert not call.landed(before, stray_after)
+
+    # Dropping non-empty host text fails.
+    non_empty_before = _snap([_table("Host", 1, 1, [("A1", [_para("MustKeep")])])])
+    ne_call = ACTIONS_BY_NAME["insert a table in a cell"].make(non_empty_before, random.Random(0))
+    assert ne_call is not None
+    ne_data = ne_call.args["data"]
+    ne_nested = _table(
+        "Inner",
+        2,
+        2,
+        [
+            ("A1", [_para(ne_data[0][0])]),
+            ("B1", [_para(ne_data[0][1])]),
+            ("A2", [_para(ne_data[1][0])]),
+            ("B2", [_para(ne_data[1][1])]),
+        ],
+    )
+    dropped_host = _snap([_table("Host", 1, 1, [("A1", [ne_nested, _para("")])])])
+    assert not ne_call.landed(non_empty_before, dropped_host)

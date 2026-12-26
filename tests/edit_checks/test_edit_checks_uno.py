@@ -9,9 +9,13 @@ from __future__ import annotations
 import copy
 import os
 import random
+import shutil
+import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -24,6 +28,7 @@ from com.sun.star.util import DateTime
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
@@ -51,13 +56,17 @@ from tests.edit_checks.writer import (
     AnchorBlocks,
     DocObjectSplit,
     EMPTY_DOC_OBJECTS,
+    FRESH_HEADING_KNOWN_FAILURES,
     REPLACE_WORD,
     SET_HEADER_TEXT,
     SET_TABLE_CELL,
     WRITER_ACTIONS,
     WRITER_APP,
     basic_document,
+    check_fresh_heading_styles,
     dedup_hf_shapes,
+    heading_style_differences,
+    heading_style_looks,
     normalise_raw_snapshot,
     writer_blind_spot_examples,
     writer_differences,
@@ -67,6 +76,7 @@ from tests.edit_checks.writer import (
     writer_undo_cleared,
 )
 from tests.edit_checks.writer_actions import ACTIONS_BY_NAME, KNOWN_FAILURES
+from tests.writer.corpus_fixture import write_word_contract
 from tests.writer.doc_builders import (
     add_comment,
     body_elements,
@@ -1926,3 +1936,79 @@ def test_theme_color_left_behind_fault_and_saved_reader_uno(ctx: Any) -> None:
             problems = check_saved_file(loader.path)
         assert len(problems) == 1, problems
         assert "accent1" in problems[0] and "#C00000" in problems[0], problems
+
+
+@native_test(timeout=120)
+def test_fresh_heading_styles_blank_doc_uno(ctx: Any) -> None:
+    """Adding a heading in a fresh blank doc whose styles were never read must not alter Heading 1..6."""
+
+    @contextmanager
+    def _open_blank() -> Iterator[Any]:
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            doc.getText().setString("Intro paragraph.")
+            yield doc
+
+    # Clean path: adding a plain paragraph does not change Heading 1..6.
+    assert check_fresh_heading_styles(
+        ctx, _open_blank, "add plain paragraph in fresh blank doc", {"target": "end", "content": "<p>Body.</p>"}
+    ) == []
+
+    # Planted fault: changing an unmaterialized heading style is caught by heading_style_differences.
+    with _open_blank() as baseline_doc:
+        fresh_looks = heading_style_looks(baseline_doc)
+    with _open_blank() as mutated_doc:
+        mutated_doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 3").setPropertyValue(
+            "CharHeight", 22.0
+        )
+        mutated_looks = heading_style_looks(mutated_doc)
+    assert any("Heading 3.CharHeight" in d for d in heading_style_differences(fresh_looks, mutated_looks))
+
+    # Real apply_content adding a heading without reading styles first (classified against WA-WRITER-HEADING-LOOK).
+    action_name = "add heading in fresh blank doc"
+    failures = check_fresh_heading_styles(
+        ctx,
+        _open_blank,
+        action_name,
+        {"target": "end", "content": "<h2>New Section</h2><p>Body text.</p>"},
+    )
+    problems = classify_known_failures([action_name], failures, FRESH_HEADING_KNOWN_FAILURES)
+    assert not problems, "fresh blank doc heading style failures:\n" + "\n".join(problems)
+
+
+@native_test(timeout=120)
+def test_fresh_heading_styles_word_file_uno(ctx: Any) -> None:
+    """Adding a heading in a fresh Word .docx whose styles were never read must not alter Heading 1..6."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="writeragent-fresh-heading-word-")).resolve()
+    try:
+        docx_path = tmp_dir / "contract.docx"
+        write_word_contract(docx_path)
+        desktop = get_desktop(ctx)
+        load_props = (create_property_value("Hidden", True),)
+
+        @contextmanager
+        def _open_word() -> Iterator[Any]:
+            doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(str(docx_path)), "_blank", 0, load_props)
+            assert doc is not None
+            try:
+                doc.setPropertyValue("RecordChanges", False)
+                yield doc
+            finally:
+                TestingFactory.close_doc(doc)
+
+        # Clean path: adding a plain paragraph does not change Heading 1..6.
+        assert check_fresh_heading_styles(
+            ctx, _open_word, "add plain paragraph in fresh word file", {"target": "end", "content": "<p>Body.</p>"}
+        ) == []
+
+        # Real apply_content adding a heading without reading styles first (classified against WA-WRITER-HEADING-LOOK).
+        action_name = "add heading in fresh word file"
+        failures = check_fresh_heading_styles(
+            ctx,
+            _open_word,
+            action_name,
+            {"target": "end", "content": ["<h2>Added Heading</h2>", "<p>Body text.</p>"]},
+        )
+        problems = classify_known_failures([action_name], failures, FRESH_HEADING_KNOWN_FAILURES)
+        assert not problems, "fresh Word file heading style failures:\n" + "\n".join(problems)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

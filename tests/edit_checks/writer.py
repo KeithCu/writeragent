@@ -9,8 +9,8 @@ from __future__ import annotations
 import random
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,7 +23,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
-from tests.edit_checks.core import Action, App, AppTarget, Call
+from tests.edit_checks.core import Action, App, AppTarget, Call, CheckName, Failure
 from tests.edit_checks.recipes import BASIC_RECIPE, build as build_recipe
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
 from tests.edit_checks.writer_actions import (
@@ -81,6 +81,15 @@ _DYNAMIC_FIELDS = frozenset({
     "FileName",
 })
 _COMMENT_PORTIONS = frozenset({"Annotation", "AnnotationEnd"})
+# Non-visible marker portions that do not make an otherwise empty paragraph non-empty.
+_RAW_MARKER_PORTIONS = frozenset({
+    "Bookmark",
+    "ReferenceMark",
+    "DocumentIndexMark",
+    "InContentMetadata",
+    "ContentControl",
+    "Redline",
+})
 _HEADER_PAGE_PROPS = frozenset({
     "HeaderIsOn",
     "HeaderHeight",
@@ -703,11 +712,18 @@ def normalise_raw_snapshot(
         return sec_name
 
     body_sections = tuple(_raw_block_section(item) for item in raw["body"])
+    body_raw_empty = tuple(
+        "table" not in item
+        and item["text"] == ""
+        and not any(run[0] not in _RAW_MARKER_PORTIONS for run in item["runs"])
+        for item in raw["body"]
+    )
     index_section_count = sum(1 for sname in raw["sections"] if sname in index_section_names)
 
     return {
         "body": body,
         "body_sections": body_sections,
+        "body_raw_empty": body_raw_empty,
         "index_section_count": index_section_count,
         "first_page_style": first_style,
         "parts": parts,
@@ -1396,6 +1412,57 @@ def _style_prop_equal_for_save(prop: str, a: Any, b: Any, tol: int = _STYLE_LENG
     return False
 
 
+def _comparable_save_regions(regions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Strip transient ``.docx`` table and list names from untouched header/footer regions on save."""
+    return {k: [comparable_block(b, for_save=True) for b in els] for k, els in regions.items()}
+
+
+def _comparable_save_frames(frames: Sequence[tuple[Any, Any, Sequence[dict[str, Any]]]]) -> list[tuple[Any, Any, list[dict[str, Any]]]]:
+    """Strip transient ``.docx`` table and list names from untouched frame elements on save."""
+    return [(anc, props, [comparable_block(b, for_save=True) for b in els]) for anc, props, els in frames]
+
+
+def _comparable_save_notes(notes: Sequence[tuple[str, str, Sequence[dict[str, Any]]]]) -> list[tuple[str, str, list[dict[str, Any]]]]:
+    """Strip transient ``.docx`` table and list names from untouched note elements on save."""
+    return [(kind, lbl, [comparable_block(b, for_save=True) for b in els]) for kind, lbl, els in notes]
+
+
+def _sections_match_except_footnote_balance(
+    s_init: Sequence[dict[str, Any]],
+    s_final: Sequence[dict[str, Any]],
+) -> bool:
+    """True when *s_final* differs from *s_init* only by ``DontBalanceTextColumns`` flipping False -> True on multi-column sections.
+
+    On ``.docx`` reload, ``SectionPropertyMap::CloseSectionGroup``
+    (``sw/source/writerfilter/dmapper/PropertyMap.cxx:1864-1889``) runs for the footnote stream
+    without checking ``!rDM_Impl.IsInFootOrEndnote()`` before calling
+    ``pPrevSection->DontBalanceTextColumns()``, flipping ``DontBalanceTextColumns`` to ``True``
+    on a preceding multi-column continuous section whenever a footnote is added after it.
+    """
+    if len(s_init) != len(s_final):
+        return False
+    by_base_init: dict[str, list[bool]] = {}
+    by_base_final: dict[str, list[bool]] = {}
+    multi_col_by_base: dict[str, bool] = {}
+    for secs, target in ((s_init, by_base_init), (s_final, by_base_final)):
+        for sec in secs:
+            base = repr({k: v for k, v in sec.items() if k != "DontBalanceTextColumns"})
+            target.setdefault(base, []).append(bool(sec.get("DontBalanceTextColumns")))
+            cols = sec.get("TextColumns")
+            multi_col_by_base[base] = isinstance(cols, dict) and int(cols.get("count") or 0) > 1
+    if set(by_base_init) != set(by_base_final):
+        return False
+    for base, init_vals in by_base_init.items():
+        final_vals = by_base_final[base]
+        if len(init_vals) != len(final_vals):
+            return False
+        if init_vals == final_vals:
+            continue
+        if not multi_col_by_base[base] or sum(final_vals) < sum(init_vals):
+            return False
+    return True
+
+
 def _save_style_diffs(a: Any, b: Any, path: str, out: list[str]) -> None:
     """Compare untouched style mappings/level-tuples on saved copies, tolerating 1/100 mm length rounding."""
     if a == b:
@@ -1490,14 +1557,32 @@ def writer_save_differences(
                     _save_style_diffs(s_init["styles"], s_final["styles"], "page.styles", diffs)
                 elif part_name in ("header", "footer"):
                     for sub in ("on", "regions", "objects"):
-                        if s_init[sub] != s_final[sub]:
+                        left_sub = _comparable_save_regions(s_init[sub]) if sub == "regions" else s_init[sub]
+                        right_sub = _comparable_save_regions(s_final[sub]) if sub == "regions" else s_final[sub]
+                        if left_sub != right_sub:
                             diffs.extend(
                                 roundtrip_differences(
-                                    {f"{part_name}.{sub}": s_init[sub]},
-                                    {f"{part_name}.{sub}": s_final[sub]},
+                                    {f"{part_name}.{sub}": left_sub},
+                                    {f"{part_name}.{sub}": right_sub},
                                 )
                             )
                     _save_style_diffs(s_init["props"], s_final["props"], f"{part_name}.props", diffs)
+                elif part_name == "frames":
+                    left_f = _comparable_save_frames(s_init)
+                    right_f = _comparable_save_frames(s_final)
+                    if left_f != right_f:
+                        diffs.extend(roundtrip_differences({"frames": left_f}, {"frames": right_f}))
+                elif part_name == "notes":
+                    left_n = _comparable_save_notes(s_init)
+                    right_n = _comparable_save_notes(s_final)
+                    if left_n != right_n:
+                        diffs.extend(roundtrip_differences({"notes": left_n}, {"notes": right_n}))
+                elif (
+                    part_name == "sections"
+                    and open_final["parts"]["notes"] != open_0["parts"]["notes"]
+                    and _sections_match_except_footnote_balance(s_init, s_final)
+                ):
+                    continue
                 else:
                     diffs.extend(roundtrip_differences({part_name: s_init}, {part_name: s_final}))
         elif part_name in ("header", "footer"):
@@ -1835,3 +1920,66 @@ def sample_writer_snapshot() -> WriterSnap:
             "redlines": 0,
         },
     }
+
+
+# --- Fresh-document heading style check (avoids snapshot style materialization) -
+
+FRESH_HEADING_STYLES: tuple[str, ...] = (
+    "Heading 1",
+    "Heading 2",
+    "Heading 3",
+    "Heading 4",
+    "Heading 5",
+    "Heading 6",
+)
+FRESH_HEADING_PROPS: tuple[str, ...] = ("CharFontName", "CharHeight", "NumberingStyleName")
+# Known-failure table while WA-WRITER-HEADING-LOOK is open; classify_known_failures reports XPASS once fixed.
+FRESH_HEADING_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("add heading in fresh blank doc", "neighbours"): "WA-WRITER-HEADING-LOOK",
+    ("add heading in fresh word file", "neighbours"): "WA-WRITER-HEADING-LOOK",
+}
+
+
+def heading_style_looks(doc: Any) -> dict[str, dict[str, Any]]:
+    """Read font, size, and ``NumberingStyleName`` for ``Heading 1``..``Heading 6`` on *doc*.
+
+    Call only after the edit finishes (or on a separate untouched fresh copy), because reading
+    unmaterialized built-in heading styles beforehand causes LibreOffice to materialize them and
+    hides HTML-import mutations of unmaterialized heading styles.
+    """
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    out: dict[str, dict[str, Any]] = {}
+    for name in FRESH_HEADING_STYLES:
+        if fam.hasByName(name):
+            st = fam.getByName(name)
+            vals = st.getPropertyValues(FRESH_HEADING_PROPS)
+            out[name] = {prop: val for prop, val in zip(FRESH_HEADING_PROPS, vals)}
+    return out
+
+
+def heading_style_differences(
+    fresh_looks: Mapping[str, Mapping[str, Any]],
+    edited_looks: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    """Compare ``Heading 1``..``Heading 6`` looks between an untouched fresh copy and an edited copy."""
+    return roundtrip_differences(dict(fresh_looks), dict(edited_looks))
+
+
+def check_fresh_heading_styles(
+    ctx: Any,
+    open_fresh: Callable[[], AbstractContextManager[Any]],
+    action_name: str,
+    args: dict[str, Any],
+) -> list[Failure]:
+    """Run ``apply_content`` with *args* in a fresh doc whose styles were never read, then compare Heading 1..6 against another fresh copy."""
+    with open_fresh() as edited_doc:
+        res = TestingFactory.execute_tool(edited_doc, ctx, "apply_content", args, doc_type="writer")
+        if res.get("status") != "ok":
+            return [Failure("landed", action_name, f"apply_content failed: {res!r}")]
+        edited_looks = heading_style_looks(edited_doc)
+    with open_fresh() as fresh_doc:
+        fresh_looks = heading_style_looks(fresh_doc)
+    diffs = heading_style_differences(fresh_looks, edited_looks)
+    if diffs:
+        return [Failure("neighbours", action_name, "\n".join(diffs))]
+    return []
