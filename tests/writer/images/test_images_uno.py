@@ -7,20 +7,30 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from unittest.mock import patch
 
+import uno
+
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import clone_text_range, paragraph_cursor
 from plugin.framework.i18n import _ as tr
+from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer.images.image_tools import insert_image_at_locator
-from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList
+from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList, ImageSetProperties
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.HoriOrientation import CENTER, RIGHT
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+
+
+# com.sun.star.style.ParagraphAdjust.RIGHT; the ParaAdjust property reads back as this short.
+PARA_RIGHT = 1
 
 
 @native_test
@@ -610,3 +620,102 @@ def test_image_in_table_cell_found_in_body_selection_and_listed_at_table_index_u
     matches = [entry for entry in listed["images"] if entry["name"] == img_name]
     assert len(matches) == 1, listed
     assert matches[0]["paragraph_index"] == 1, matches[0]
+
+
+def _inline_picture(ctx, doc, host, position, name):
+    """Insert a 10 mm ``AS_CHARACTER`` picture into *host* at *position*."""
+    provider = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
+    url = uno.systemPathToFileUrl(logo_32_path())
+    picture = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    picture.setPropertyValue("Graphic", provider.queryGraphic((create_property_value("URL", url),)))
+    picture.setPropertyValue("AnchorType", AS_CHARACTER)
+    picture.setPropertyValue("Width", 1000)
+    picture.setPropertyValue("Height", 1000)
+    host.insertTextContent(position, picture, False)
+    picture.setName(name)
+    return picture
+
+
+def _paragraph_adjust(picture):
+    anchor = picture.getAnchor()
+    return paragraph_cursor(anchor.getText(), anchor).getPropertyValue("ParaAdjust")
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_hori_orient_aligns_paragraph_of_lone_inline_picture_uno(ctx, doc):
+    """A lone inline picture in the body, a header and a table cell moves with its paragraph's alignment."""
+    text = doc.getText()
+    text.setString("")
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), table, False)
+
+    hosts = {
+        "body": text,
+        "header": style.getPropertyValue("HeaderText"),
+        "cell": table.getCellByName("A1"),
+    }
+    pictures = {where: _inline_picture(ctx, doc, host, host.getEnd(), where) for where, host in hosts.items()}
+
+    um = doc.getUndoManager()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    for where, picture in pictures.items():
+        res = ImageSetProperties().execute(tctx, name=where, hori_orient="right")
+        assert res["status"] == "ok", res
+        assert res["updated"] == ["paragraph_alignment"], res
+        assert "aligned right" in res["message"], res
+        assert _paragraph_adjust(picture) == PARA_RIGHT, where
+        um.undo()
+        assert _paragraph_adjust(doc.getGraphicObjects().getByName(where)) != PARA_RIGHT, where
+        um.redo()
+
+    fd, path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    reloaded = None
+    try:
+        url = uno.systemPathToFileUrl(path)
+        doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+        desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        reloaded = desktop.loadComponentFromURL(url, "_blank", 0, (create_property_value("Hidden", True),))
+        saved = reloaded.getGraphicObjects()
+        adjusts = [_paragraph_adjust(saved.getByName(n)) for n in saved.getElementNames()]
+        # LibreOffice 26.2 and later import Word's right alignment as ParagraphAdjust END (6),
+        # which is right in these left-to-right paragraphs.
+        assert len(adjusts) == 3 and set(adjusts) <= {PARA_RIGHT, 6}, adjusts
+    finally:
+        if reloaded is not None:
+            TestingFactory.close_doc(reloaded)
+        os.unlink(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_hori_orient_refuses_inline_picture_between_words_uno(ctx, doc):
+    text = doc.getText()
+    text.setString("before after")
+    cursor = text.createTextCursor()
+    cursor.goRight(7, False)
+    picture = _inline_picture(ctx, doc, text, cursor, "between")
+
+    um = doc.getUndoManager()
+    um.clear()
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = ImageSetProperties().execute(tctx, name="between", hori_orient="right", title="Logo")
+    assert res["status"] == "error", res
+    assert res["code"] == "OBJECT_IN_TEXT_LINE", res
+    assert picture.getPropertyValue("Title") == ""
+    assert _paragraph_adjust(picture) != PARA_RIGHT
+    assert not um.isUndoPossible()
+
+    # Changing the anchor in the same call floats the picture, so HoriOrient applies to it.
+    res = ImageSetProperties().execute(tctx, name="between", hori_orient="right", anchor_type=0)
+    assert res["status"] == "ok", res
+    assert res["updated"] == ["anchor_type", "hori_orient"], res
+    assert picture.getPropertyValue("HoriOrient") == RIGHT
+
+    # A floating picture keeps the plain property write.
+    res = ImageSetProperties().execute(tctx, name="between", hori_orient="center")
+    assert res["updated"] == ["hori_orient"], res
+    assert picture.getPropertyValue("HoriOrient") == CENTER

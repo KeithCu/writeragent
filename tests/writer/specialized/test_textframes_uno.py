@@ -8,6 +8,7 @@ import os
 import tempfile
 
 import uno
+from plugin.doc.text_helpers import paragraph_cursor
 from plugin.draw.shapes import UpsertShape
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
@@ -26,6 +27,11 @@ from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.SizeType import FIX, MIN, VARIABLE
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
+from com.sun.star.text.HoriOrientation import CENTER, RIGHT
+
+
+# com.sun.star.style.ParagraphAdjust.RIGHT; the ParaAdjust property reads back as this short.
+PARA_RIGHT = 1
 
 
 @native_test
@@ -580,3 +586,27 @@ def test_frame_set_properties_height_promotes_variable_keeps_fix_uno(ctx, doc):
     assert abs(var_after.getPropertyValue("LayoutSize").Height - 3500) <= 100
     assert fix_after.getPropertyValue("SizeType") == FIX
     assert abs(fix_after.getPropertyValue("LayoutSize").Height - 2500) <= 100
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_frame_hori_orient_in_text_line_uno(ctx, doc):
+    """An inline frame moves by paragraph alignment when alone, and is refused between words."""
+    text = doc.getText()
+    text.setString("")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = FrameInsert().execute(tool_ctx, target="beginning", name="Inline", width_mm=20.0, height_mm=10.0, anchor_type=1)
+    assert res.get("status") == "ok", res
+    frame = doc.getTextFrames().getByName("Inline")
+
+    res = FrameSetProperties().execute(tool_ctx, name="Inline", hori_orient=RIGHT)
+    assert res.get("status") == "ok", res
+    assert res["updated"] == ["paragraph_alignment"], res
+    anchor = frame.getAnchor()
+    assert paragraph_cursor(anchor.getText(), anchor).getPropertyValue("ParaAdjust") == PARA_RIGHT
+
+    anchor.getText().insertString(anchor.getStart(), "before ", False)
+    before = frame.getPropertyValue("Size").Width
+    res = FrameSetProperties().execute(tool_ctx, name="Inline", hori_orient=CENTER, width_mm=40.0)
+    assert res.get("code") == "OBJECT_IN_TEXT_LINE", res
+    assert frame.getPropertyValue("Size").Width == before

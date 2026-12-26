@@ -23,10 +23,11 @@ nelson-mcp/plugin/writer/tools/frames.py
 import math
 from typing import Any
 
+import uno
 from com.sun.star.awt import Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_FRAME, AT_PAGE, AT_PARAGRAPH
 
-from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, normalize_linebreaks
+from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, iter_elements, normalize_linebreaks, paragraph_cursor
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import anchor_type_index, mm_to_unit
 from plugin.framework.errors import make_tool_error
@@ -36,6 +37,7 @@ from plugin.writer.record_changes import insert_recorded_content, record_changes
 from ..recorded_edit import flag_tracked, flag_untracked, flag_untracked_delete
 from ..shape_text_search import text_box_shapes
 from ..specialized_base import ToolWriterTextFramesBase, grouped_text_box_error, target_params
+from ..style_values import para_adjust_to_uno
 from ..target_resolver import insert_at_target
 
 _FRAME_INFO_MAX_CHARS = 4000
@@ -109,6 +111,45 @@ def _validate_frame_measurement(param_name: str, val: Any) -> dict[str, Any] | N
 
 def text_content_anchor(index: int) -> Any:
     return (AT_PARAGRAPH, AS_CHARACTER, AT_PAGE, AT_FRAME, AT_CHARACTER)[index]
+
+
+def inline_alignment(content: Any, anchor_type: int | None, hori_orient: int) -> tuple[Any, str] | dict[str, Any] | None:
+    """Say how to honor *hori_orient* for a picture or frame that stands in a line of text.
+
+    Writer stores ``HoriOrient`` on an ``AS_CHARACTER`` object but lays it out like a letter, so
+    only the paragraph's alignment moves it. Returns None when ``HoriOrient`` applies as written
+    (another anchor, a call that changes the anchor, or a value other than left, center, right),
+    ``(paragraph_cursor, word)`` when the object is alone in its paragraph, and a tool error when
+    the paragraph also holds text or another object.
+    """
+    inline = anchor_type_index(AS_CHARACTER)
+    if anchor_type_index(content.getPropertyValue("AnchorType")) != inline or anchor_type not in (None, inline):
+        return None
+    word = next((w for w in ("left", "center", "right") if uno.getConstantByName(f"com.sun.star.text.HoriOrientation.{w.upper()}") == hori_orient), None)
+    if word is None:
+        return None
+    anchor = content.getAnchor()
+    cursor = paragraph_cursor(anchor.getText(), anchor)
+    # getString() covers text, fields and footnote marks; each object in the line is a "Frame" portion.
+    frames = sum(
+        portion.getPropertyValue("TextPortionType") == "Frame"
+        for para in iter_elements(cursor.createEnumeration())
+        for portion in iter_elements(para.createEnumeration())
+    )
+    if cursor.getString() or frames != 1:
+        return make_tool_error(
+            "It stands in a line of text with other content, so hori_orient cannot move it. Nothing was changed. "
+            "Call again with anchor_type=0 and hori_orient to move it and let the text flow around it.",
+            code="OBJECT_IN_TEXT_LINE",
+        )
+    return cursor, word
+
+
+def align_paragraph(alignment: tuple[Any, str]) -> str:
+    """Apply an ``inline_alignment`` result and return the sentence that reports it."""
+    cursor, word = alignment
+    cursor.setPropertyValue("ParaAdjust", para_adjust_to_uno(word))
+    return f"It is alone in its paragraph, so the paragraph was aligned {word}."
 
 
 class FrameList(ToolWriterTextFramesBase):
@@ -281,9 +322,22 @@ class FrameSetProperties(ToolWriterTextFramesBase):
         if not pending:
             return self._tool_error("No properties to set.", code="NO_CHANGES")
 
+        alignment = None
+        if hori_orient is not None:
+            alignment = inline_alignment(frame, anchor_type, hori_orient)
+            if isinstance(alignment, dict):
+                return alignment
+        updated = list(pending)
+        if alignment is not None:
+            del pending["hori_orient"]
+            updated[updated.index("hori_orient")] = "paragraph_alignment"
+        message: dict[str, str] = {}
+
         def _apply() -> None:
             for prop, val in pending.values():
                 frame.setPropertyValue(prop, val)
+            if alignment is not None:
+                message["message"] = align_paragraph(alignment)
             if set_min_size_type:
                 frame.setPropertyValue("SizeType", _SIZE_TYPE_MIN)
 
@@ -298,7 +352,7 @@ class FrameSetProperties(ToolWriterTextFramesBase):
         if err is not None:
             return err
 
-        return {"status": "ok", "frame_name": frame_name, "updated": list(pending)}
+        return {"status": "ok", "frame_name": frame_name, "updated": updated, **message}
 
 
 class FrameInsert(ToolWriterTextFramesBase):
