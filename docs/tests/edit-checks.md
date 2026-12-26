@@ -107,7 +107,7 @@
 .venv/bin/python tests/edit_checks/run.py --each --urp    # over the UNO pipe
 ```
 
-Both run the same checks for all four apps, with `--files`, `--recipes`, `--map`, `--chains`, and `--shrink` too.
+Both run the same checks for all four apps, with `--files`, `--recipes`, `--map`, `--two-ways`, `--chains`, and `--shrink` too.
 
 - **Inside LibreOffice (default):** the worker process only watches. It starts LibreOffice, sends one chain at a time to `inproc_worker.py`, writes the result line, and kills LibreOffice when a chain exceeds `--timeout`. A timeout (`timeout` failure) or a crash (`worker` failure) costs that chain only: the next one runs in a new LibreOffice. On a new LibreOffice the first chain's `--timeout` also covers opening its document.
 - **`--urp`:** the worker makes every UNO call itself, which is several times to tens of times slower ([edit-check speed](edit-check-speed.md)). A timeout or crash stops the worker (`not_run` for the rest of its chains; with `--files`, for the rest of that file), except with `--chains`, which goes on in a new LibreOffice in both modes. Use it to chase bugs that only happen across the pipe, such as proxies released off the main thread. A printed replay line does not say which way the failing run went, so add `--urp` to it when that run used it.
@@ -129,6 +129,21 @@ The "does it open" check (`python-docx`, `openpyxl`) needs libraries that LibreO
 - **Sides:** `PLACES` is imported directly from `recipes.py` (10 places; `endnote` waits for an `endnote` place in `recipes.py`); `CONTENTS` lists 13 content kinds using `recipes.KINDS` names where defined (plus `two_paragraphs` and `nested_list`); `ACTIONS` are `before`, `after`, `replace`, `delete`, and `restyle` (`delete` and `restyle` carry `none` and count once); `SURROUNDINGS` are `plain`, `table_next`, `table_elsewhere`, `formatted_next`, `list_around`, `sections`, `watermark`, and `empty_doc`.
 - **Rules (`RULES`):** First match wins. `refused_by_design` marks HTML table writes into `table_cell`, `nested_table_cell`, and `footnote` (`TABLE_INSERT_FAILED`, evaluated before `ALLOWED_PLACES` so nested-cell and footnote refusals are tested) and table-cell `before`/`after` inserts (`INVALID_PARAM`); `not_possible` comes from `recipes.ALLOWED_PLACES` (treating `list_item` as `body`, plus replacing text with a footnote or page break, and a page break after the only paragraph of an `empty_doc`); `known_bug` tracks `LO-DOCX-FRAME` (narrowed to `.docx` `save` failures only, so other failures still fail and passing reports XPASS).
 - **Planning, running, and reporting:** `plan(squares, strength, seed)` greedily covers every possible pair (`strength=2`), triple (`strength=3`), or the whole possible map (`strength=4`) without ever planning `not_possible` squares. Run via `tests/edit_checks/run.py --app writer --map pairs|triples|all [--seed N] [--limit N] [--workers N] [--out FILE]` or replay one failure with `--square place/content/action/surroundings`. Squares sharing `(place, surroundings)` reuse one built document after verified Undo, and any unexpected failure on a reused document re-runs once on a fresh document to distinguish standalone bugs from leftover undo state. Combine one or more `--out` files with `--map-report FILE...` (newest result per square wins) for verdict counts, a `place × content` worst-verdict grid, and failure replay commands.
+
+## Two ways to make the same change
+
+The five checks see whether an edit broke something, not whether the result is what was asked for. [`tests/edit_checks/two_ways.py`](../../tests/edit_checks/two_ways.py) shows that without hand-written expected output: it makes the same change in two ways and compares the Writer snapshots. Track Changes stays off.
+
+```bash
+.venv/bin/python tests/edit_checks/run.py --two-ways [--workers N] [--out FILE] [--known]
+.venv/bin/python tests/edit_checks/run.py --two-ways --case 'rule2/before/Heading 1/centered'
+```
+
+- **`rule1`, same place, two calls.** `Alpha`, `Bravo`, `Charlie` all have one look (plain, bold, Heading 1, Title, list item, centered, Quotations). After Bravo equals before Charlie, after the last paragraph equals `target="end"`, before the first equals `target="beginning"`, and one call with two blocks equals two calls with one block each. When the content has one block, the second block is a plain paragraph that goes first, so the content does not copy its look from an earlier call.
+- **`rule2`, asked for means there.** The content goes before and after a `Bravo` with each look. Documents are not compared, because new text may copy its neighbor's look; only the bold, italic, size, color, alignment, style and list that the HTML asks for are checked on the words that asked.
+- **`rule3`, same content, any place.** Replacing a paragraph, or adding after it, gives the same new blocks in a table cell, header, footer, frame, footnote and section as in the body. `INVALID_PARAM` (`after` in a table cell) and `TABLE_INSERT_FAILED` (a table in a cell or footnote) are planned refusals.
+
+Cases that fail because of an open bug are in `KNOWN_FAILURES`; `--known` leaves them out, and the native test fails when one starts passing. [`test_two_ways_uno.py`](../../tests/edit_checks/test_two_ways_uno.py) runs a small part, without the snapshot's style definitions to stay under a minute. Not covered: a page break on the neighbor, plain text without HTML, two edits in either order, and saving between two edits.
 
 ## Random chains
 

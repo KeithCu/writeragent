@@ -911,10 +911,11 @@ def _anchored_in_cells(doc: Any, table_name: str, cell_names: Sequence[str]) -> 
     return inside
 
 
-def writer_snapshot(doc: Any, drop: _Drop | None = None) -> WriterSnap:
+def writer_snapshot(doc: Any, drop: _Drop | None = None, *, styles: bool = True) -> WriterSnap:
     """Take a Writer snapshot normalised against layout, numbering, and multi-page header false alarms.
 
-    With *drop*, the anchored objects it names are left out.
+    With *drop*, the anchored objects it names are left out. ``styles=False`` leaves out the style
+    definitions, which take most of the time.
     """
     # Inside soffice no layout runs between two calls, so an added or deleted picture, formula or
     # table is not yet on (or off) the draw page. Reading the view's PageCount runs CalcLayout
@@ -922,7 +923,9 @@ def writer_snapshot(doc: Any, drop: _Drop | None = None) -> WriterSnap:
     doc.getCurrentController().getPropertyValue("PageCount")
     parts = SnapshotParts()
     # ``visible`` drops each cell's plain content, so it is not read.
-    raw = snapshot(doc, styles=True, cell_content=False, parts=parts)
+    raw = snapshot(doc, styles=styles, cell_content=False, parts=parts)
+    if not styles:
+        raw["styles"] = {family: {} for family in _STYLE_FAMILIES}
     if drop is not None:
         _leave_out(doc, raw, parts, drop)
     anchor_blocks = _collect_anchor_blocks(doc, raw, parts)
