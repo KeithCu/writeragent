@@ -13,7 +13,7 @@ from unittest.mock import patch
 import uno
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import clone_text_range, paragraph_cursor
+from plugin.doc.text_helpers import clone_text_range, iter_elements, paragraph_cursor
 from plugin.framework.i18n import _ as tr
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
@@ -26,7 +26,7 @@ from tests.writer.doc_builders import accept_all_changes, list_redline_types, li
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.HoriOrientation import CENTER, RIGHT
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
 
 
 # com.sun.star.style.ParagraphAdjust.RIGHT; the ParaAdjust property reads back as this short.
@@ -640,6 +640,7 @@ def _paragraph_adjust(picture):
     anchor = picture.getAnchor()
     return paragraph_cursor(anchor.getText(), anchor).getPropertyValue("ParaAdjust")
 
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_hori_orient_aligns_paragraph_of_lone_inline_picture_uno(ctx, doc):
@@ -719,3 +720,42 @@ def test_hori_orient_refuses_inline_picture_between_words_uno(ctx, doc):
     res = ImageSetProperties().execute(tctx, name="between", hori_orient="center")
     assert res["updated"] == ["hori_orient"], res
     assert picture.getPropertyValue("HoriOrient") == CENTER
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_hori_orient_counts_only_what_stands_in_the_line_uno(ctx, doc):
+    """Content controls are looked into; at-character floats and spaces do not share the line."""
+    text = doc.getText()
+    text.setString("")
+    for _idx in range(3):
+        text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+
+    def paragraph(index):
+        return list(iter_elements(text.createEnumeration()))[index]
+
+    def wrap_in_control(index):
+        cursor = text.createTextCursorByRange(paragraph(index).getStart())
+        cursor.gotoEndOfParagraph(True)
+        control = doc.createInstance("com.sun.star.text.ContentControl")
+        control.setPropertyValue("Picture", True)
+        text.insertTextContent(cursor, control, True)
+
+    _inline_picture(ctx, doc, text, paragraph(0).getEnd(), "wrapped")
+    wrap_in_control(0)
+    _inline_picture(ctx, doc, text, paragraph(1).getEnd(), "in_control")
+    wrap_in_control(1)
+    _inline_picture(ctx, doc, text, paragraph(1).getEnd(), "beside_control")
+    _inline_picture(ctx, doc, text, paragraph(2).getEnd(), "beside_float")
+    floating = _inline_picture(ctx, doc, text, paragraph(2).getStart(), "float")
+    floating.setPropertyValue("AnchorType", AT_CHARACTER)
+    _inline_picture(ctx, doc, text, paragraph(3).getEnd(), "spaced")
+    text.insertString(paragraph(3).getEnd(), " ", False)
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    for name in ("wrapped", "beside_float", "spaced"):
+        res = ImageSetProperties().execute(tctx, name=name, hori_orient="right")
+        assert res.get("updated") == ["paragraph_alignment"], (name, res)
+        assert _paragraph_adjust(doc.getGraphicObjects().getByName(name)) == PARA_RIGHT, name
+    res = ImageSetProperties().execute(tctx, name="beside_control", hori_orient="right")
+    assert res.get("code") == "OBJECT_IN_TEXT_LINE", res

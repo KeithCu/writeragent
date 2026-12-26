@@ -27,13 +27,14 @@ import uno
 from com.sun.star.awt import Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_FRAME, AT_PAGE, AT_PARAGRAPH
 
-from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, iter_elements, normalize_linebreaks, paragraph_cursor
+from plugin.doc.text_helpers import TrackedDeletions, get_string_without_tracked_deletions, iter_elements, iter_portions, normalize_linebreaks, paragraph_cursor
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import anchor_type_index, mm_to_unit
 from plugin.framework.errors import make_tool_error
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import uno_same
 from plugin.writer.record_changes import insert_recorded_content, record_changes
+from ..edit_locks import portion_only_at_char_frames
 from ..recorded_edit import flag_tracked, flag_untracked, flag_untracked_delete
 from ..shape_text_search import text_box_shapes
 from ..specialized_base import ToolWriterTextFramesBase, grouped_text_box_error, target_params
@@ -117,10 +118,12 @@ def inline_alignment(content: Any, anchor_type: int | None, hori_orient: int) ->
     """Say how to honor *hori_orient* for a picture or frame that stands in a line of text.
 
     Writer stores ``HoriOrient`` on an ``AS_CHARACTER`` object but lays it out like a letter, so
-    only the paragraph's alignment moves it. Returns None when ``HoriOrient`` applies as written
-    (another anchor, a call that changes the anchor, or a value other than left, center, right),
-    ``(paragraph_cursor, word)`` when the object is alone in its paragraph, and a tool error when
-    the paragraph also holds text or another object.
+    only the paragraph's alignment moves it. Returns ``(paragraph_cursor, word)`` when the object
+    is alone in its paragraph, and a tool error when the paragraph also holds text or another inline
+    object; floating objects and spaces do not count. Returns None when the caller should write
+    ``HoriOrient`` unchanged: the object is not inline, the call changes its anchor, or the value is
+    not left, center or right. Writer shows no effect from that write when the call itself makes the
+    object inline, or when the object is inline and the value is another one.
     """
     inline = anchor_type_index(AS_CHARACTER)
     if anchor_type_index(content.getPropertyValue("AnchorType")) != inline or anchor_type not in (None, inline):
@@ -130,13 +133,15 @@ def inline_alignment(content: Any, anchor_type: int | None, hori_orient: int) ->
         return None
     anchor = content.getAnchor()
     cursor = paragraph_cursor(anchor.getText(), anchor)
-    # getString() covers text, fields and footnote marks; each object in the line is a "Frame" portion.
+    # getString() covers text, fields and footnote marks. An inline object is a "Frame" portion,
+    # possibly inside a content control or metadata field, which iter_portions flattens. An
+    # at-character float has a "Frame" portion too but does not stand in the line.
     frames = sum(
-        portion.getPropertyValue("TextPortionType") == "Frame"
+        kind == "Frame" and not portion_only_at_char_frames(portion)
         for para in iter_elements(cursor.createEnumeration())
-        for portion in iter_elements(para.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
     )
-    if cursor.getString() or frames != 1:
+    if cursor.getString().strip(" ") or frames != 1:
         return make_tool_error(
             "It stands in a line of text with other content, so hori_orient cannot move it. Nothing was changed. "
             "Call again with anchor_type=0 and hori_orient to move it and let the text flow around it.",
@@ -299,6 +304,12 @@ class FrameSetProperties(ToolWriterTextFramesBase):
             if err is not None:
                 return err
 
+        alignment = None
+        if hori_orient is not None:
+            alignment = inline_alignment(frame, anchor_type, hori_orient)
+            if isinstance(alignment, dict):
+                return alignment
+
         pending: dict[str, tuple[str, Any]] = {}
         set_min_size_type = False
         if width_mm is not None or height_mm is not None:
@@ -314,23 +325,15 @@ class FrameSetProperties(ToolWriterTextFramesBase):
 
         if anchor_type is not None:
             pending["anchor_type"] = ("AnchorType", text_content_anchor(anchor_type))
-        if hori_orient is not None:
+        if hori_orient is not None and alignment is None:
             pending["hori_orient"] = ("HoriOrient", hori_orient)
         if vert_orient is not None:
             pending["vert_orient"] = ("VertOrient", vert_orient)
 
-        if not pending:
+        if not pending and alignment is None:
             return self._tool_error("No properties to set.", code="NO_CHANGES")
 
-        alignment = None
-        if hori_orient is not None:
-            alignment = inline_alignment(frame, anchor_type, hori_orient)
-            if isinstance(alignment, dict):
-                return alignment
-        updated = list(pending)
-        if alignment is not None:
-            del pending["hori_orient"]
-            updated[updated.index("hori_orient")] = "paragraph_alignment"
+        updated = [*pending, "paragraph_alignment"] if alignment is not None else list(pending)
         message: dict[str, str] = {}
 
         def _apply() -> None:
