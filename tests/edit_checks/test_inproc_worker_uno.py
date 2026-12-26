@@ -24,7 +24,14 @@ from plugin.testing_runner import native_test
 from tests.edit_checks.chains import Chain
 from tests.edit_checks.core import Action
 from tests.edit_checks.recipes import BASIC_RECIPE
-from tests.edit_checks.run import SequenceRecord, run_chains, run_file_sequences, run_sequences
+from tests.edit_checks.run import (
+    SequenceRecord,
+    run_chains,
+    run_file_sequences,
+    run_sequences,
+    run_shrink,
+    shrink_targets,
+)
 from tests.writer.corpus_fixture import LETTER, write_word_contract
 
 
@@ -80,6 +87,16 @@ def test_crashing_chain_inside_libreoffice_leaves_the_next_chain_running_uno(ctx
     records, _rc = run_chains(chains, timeout=60, plants="tests.edit_checks.test_inproc_worker_uno")
     assert [[f["check"] for f in r.failures] for r in records] == [["worker"], []], records
     assert [(r.flaky, r.not_run) for r in records] == [(False, False), (False, False)]
+
+
+@native_test(timeout=240)
+def test_shrink_inside_libreoffice_drops_the_edit_a_crash_does_not_need_uno(ctx: Any) -> None:
+    _linux_only()
+    plants = "tests.edit_checks.test_inproc_worker_uno"
+    records, _rc = run_sequences([["add a comment", "planted crash"]], timeout=60, plants=plants)
+    [result] = run_shrink(shrink_targets(records), records, timeout=60, plants=plants)
+    assert result["reproduced"], result
+    assert result["names"] == ["planted crash"], result
 
 
 @native_test(timeout=240)

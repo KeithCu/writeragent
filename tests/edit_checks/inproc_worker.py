@@ -33,6 +33,27 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 
+_office_is_prepared = False
+
+
+def _prepare_office(ctx: Any) -> None:
+    """Set up soffice for edit checks, once: ``--shrink`` and restarts of a session create many jobs.
+
+    Doing it for each job would wrap ``get_config`` and reinstall the office hooks again.
+    """
+    global _office_is_prepared
+    if _office_is_prepared:
+        return
+    # In-function imports: see _MainThreadCall.notify.
+    import plugin.testing_runner as tr
+    from tests.edit_checks import impress, run
+
+    impress.set_on_vcl_main()
+    run.disable_review_mode()
+    tr._rebootstrap_ctx(ctx)
+    _office_is_prepared = True
+
+
 class _MainThreadCall(unohelper.Base, XCallback):
     """Runs one request on soffice's main thread and records the reply."""
 
@@ -67,13 +88,10 @@ class EditCheckWorker(unohelper.Base, XJob):
 
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         if self.session is None:
-            # In-function imports: see _MainThreadCall.notify.
-            import plugin.testing_runner as tr
-            from tests.edit_checks import impress, run
+            # In-function import: see _MainThreadCall.notify.
+            from tests.edit_checks import run
 
-            impress.set_on_vcl_main()
-            run.disable_review_mode()
-            tr._rebootstrap_ctx(self.ctx)
+            _prepare_office(self.ctx)
             session_class = {"doc": run.DocSession, "file": run.FileSession}[request["kind"]]
             self.session = session_class(self.ctx, **request["init"])
         return getattr(self.session, request["method"])(*request["args"])

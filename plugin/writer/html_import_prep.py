@@ -140,6 +140,43 @@ def strip_export_heading_numbers(html: str) -> str:
     return _unwrap_list_heading_anchors(stripped)
 
 
+_OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
+# Matches one whole HTML attribute (quoted or unquoted); shared with html_import._strip_link_anchor_attrs.
+TAG_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
+_MODERN_PAGE_BREAK_RE = re.compile(r"""(["'=;]\s*)break-(before|after)\s*:\s*page(?![-\w])""", re.IGNORECASE)
+
+
+def normalize_css_page_breaks(html: str) -> str:
+    """Rewrite modern CSS ``break-before: page`` / ``break-after: page`` inside tag ``style`` attributes.
+
+    LibreOffice's CSS1 parser (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx:3080-3137``)
+    lists ``page-break-before`` and ``page-break-after`` (with ``aPageBreakTable`` values
+    ``auto``/``always``/``avoid``/``left``/``right``, ``svxcss1.cxx:223-230``), not the CSS
+    Fragmentation property names ``break-before`` and ``break-after``.
+    """
+    low = html.lower()
+    if "break-" not in low or "style" not in low:
+        return html
+
+    def _rewrite_attr(m: re.Match[str]) -> str:
+        if m.group(1).lower() != "style" or not m.group(2):
+            return m.group(0)
+        return _MODERN_PAGE_BREAK_RE.sub(
+            # No space after ':' because a space would end an unquoted style= attribute value.
+            lambda b: f"{b[1]}page-break-{b[2].lower()}:always",
+            m.group(0),
+        )
+
+    def _rewrite_tag(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        low = tag.lower()
+        if "style" not in low or "break-" not in low:
+            return tag
+        return TAG_ATTR_RE.sub(_rewrite_attr, tag)
+
+    return _OPEN_TAG_RE.sub(_rewrite_tag, html)
+
+
 def strip_export_list_labels(html: str) -> str:
     """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
     if "odfLiEnd" not in html and "display:block;float:" not in html:
