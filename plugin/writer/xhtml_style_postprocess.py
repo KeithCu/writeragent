@@ -315,10 +315,10 @@ def xhtml_has_user_bookmark(xhtml: str) -> bool:
 # values were hand-set — reporting it would present a style's own indent as a direct override. The
 # .fodt automatic style holds exactly the overrides and nothing inherited.
 #
-# Geometry, paragraph-level font, paragraph colour, underline and letter spacing are reported: a .docx reused as a model
-# carries its font as a whole-paragraph override, which is precisely what makes an applied style
-# look like it did nothing. fo:color is included so a centred red paragraph shows its red in
-# data-lo-para, not only in char spans.
+# Geometry, paragraph-level font, paragraph colour, underline and letter spacing are reported: a .docx reused
+# as a model carries its font as a whole-paragraph override, which is precisely what makes an applied style
+# look like it did nothing. fo:color is included so a centred red paragraph shows its red in data-lo-para, not
+# only in char spans.
 #
 # On write, html_import_styles._para_writers() maps each name here onto a paragraph property after
 # the style is set (full_document, beginning, end, position='before'/'after' block inserts, and

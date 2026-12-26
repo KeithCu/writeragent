@@ -212,6 +212,29 @@ def _numbered_paragraph_labels(doc: Any, *, new_only: bool = False) -> list[str]
     return labels
 
 
+def _replace_all_order(doc: Any, ranges: list[Any]) -> list[Any]:
+    """The order in which ``all_matches`` edits *ranges*, which are in document order.
+
+    An HTML import at the point where two matches touch pushes the end of an unedited left
+    match over the new text, so touching matches are edited first to last. With Track Changes
+    off, deleting a note renumbers the later ones, which are read by number, so the runs of
+    touching matches are edited last to first. While recording, notes are only struck, and
+    every match is edited first to last.
+    """
+    if is_recording_changes(doc):
+        return ranges
+    runs: list[list[Any]] = []
+    for found in ranges:
+        if runs:
+            previous = runs[-1][-1]
+            text = previous.getText()
+            if uno_same(text, found.getText()) and text.compareRegionStarts(found, previous.getEnd()) == 0:
+                runs[-1].append(found)
+                continue
+        runs.append([found])
+    return [found for run in reversed(runs) for found in run]
+
+
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
     """Refuse recorded replaces of cell matches over another author's pending table or row insertion.
 
@@ -1866,9 +1889,7 @@ class ApplyDocumentContent(ToolBase):
                 grow_block = params.grows_block_over_edge_space
                 value_cells: list[Any] = []
                 with TableFormulaRefresh(doc) as refresh:
-                    # Matches are edited first to last: an HTML import at the point where two
-                    # matches touch would push the end of an unedited left match over the new text.
-                    for found in ranges:
+                    for found in _replace_all_order(doc, ranges):
                         if doomed_names and table_and_name(found)[1] in doomed_names:
                             continue
                         if grow_block:

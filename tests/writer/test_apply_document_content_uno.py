@@ -5692,7 +5692,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
             ("Standard", "Pair tail"),
         ],
     )
-    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
 
     all_block_restyle_late = tool.execute(
         tctx,
@@ -5706,7 +5706,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert all_block_restyle_late.get("attempted") == 1, all_block_restyle_late
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
-    assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
 
     _clear_body(doc)
     seed_styled_body(
@@ -7507,7 +7507,41 @@ def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
         assert sorted(rex_all["deleted_notes"]) == ["endnote i", "footnote 1"], rex_all
         assert "NOTES_DELETED" in _warn_codes(rex_all), rex_all
 
-        # 7. HTML regex.
+        # 7. With all_matches, each note is named by the number it had before the edit.
+        def _seed_two_notes() -> None:
+            reset_body(doc, ctx, "Alpha clause.", "Beta clause.")
+            for word in ("Alpha", "Beta"):
+                note = doc.createInstance("com.sun.star.text.Footnote")
+                text.insertTextContent(find_first(doc, word).getEnd(), note, False)
+                note.getText().setString(f"{word} body.")
+
+        _seed_two_notes()
+        ordered = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"(Alpha|Beta). clause",
+            content="<b>Changed</b> clause",
+            regex=True,
+            all_matches=True,
+        )
+        assert ordered.get("status") == "ok", ordered
+        assert ordered["deleted_notes"] == ["footnote 2", "footnote 1"], ordered
+
+        # A replacement holding a later note's number keeps that note.
+        _seed_two_notes()
+        numbered = tool.execute(
+            tctx,
+            target="search",
+            old_content=r"(Alpha|Beta). clause",
+            content="Changed2 clause",
+            regex=True,
+            all_matches=True,
+        )
+        assert numbered.get("status") == "ok", numbered
+        assert numbered["deleted_notes"] == ["footnote 1"], numbered
+        assert doc.getFootnotes().getCount() == 1
+
+        # 8. HTML regex.
         _seed_noted_clauses(doc, ctx)
         html_rex = tool.execute(
             tctx,
@@ -7520,7 +7554,7 @@ def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
         assert html_rex["deleted_notes"] == ["footnote 1"], html_rex
         assert "NOTES_DELETED" in _warn_codes(html_rex), html_rex
 
-        # 8. HTML anchor.
+        # 9. HTML anchor.
         _seed_noted_clauses(doc, ctx)
         html_anc = tool.execute(
             tctx,
@@ -7533,7 +7567,7 @@ def test_unrecorded_note_delete_reports_deleted_notes_uno(ctx, doc):
         assert html_anc["deleted_notes"] == ["footnote 1"], html_anc
         assert "NOTES_DELETED" in _warn_codes(html_anc), html_anc
 
-        # 9. HTML selection.
+        # 10. HTML selection.
         _seed_noted_clauses(doc, ctx)
         p1 = body_paragraphs(text)[1]
         sel = text.createTextCursorByRange(p1.getStart())
