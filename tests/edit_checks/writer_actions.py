@@ -1114,36 +1114,26 @@ def _make_delete_table(view: WriterSnap, rng: random.Random) -> Call[WriterSnap,
 # --- Look actions -----------------------------------------------------------
 
 
-def _coalesced_run_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[tuple[str, Any]]:
-    """Coalesce adjacent text runs carrying the same *prop* value, returning every span (``None`` where unset) so positions are compared too."""
-    spans: list[tuple[str, Any]] = []
-    for run in runs:
-        if run[0] != "text":
-            continue
-        val = dict(run[1]).get(prop)
-        if spans and spans[-1][1] == val:
-            spans[-1] = (spans[-1][0] + run[2], val)
-        else:
-            spans.append((run[2], val))
-    return spans
-
-
 def _visible_style_color(val: Any) -> int | None:
     """Normalise a style's ``CharColor`` to the visible-run representation (``None`` for automatic/black)."""
     return val if isinstance(val, int) and not isinstance(val, bool) and val not in (-1, 0) else None
 
 
-def _nonspace_char_colors(runs: Sequence[tuple[Any, ...]]) -> list[int | None]:
-    """Per-non-whitespace-character visible ``CharColor`` across text runs (``None`` when automatic/black)."""
-    colors: list[int | None] = []
+def _nonspace_char_prop(runs: Sequence[tuple[Any, ...]], prop: str) -> list[Any]:
+    """Per-non-whitespace-character *prop* value across text runs (``None`` when unset).
+
+    Blanks are left out because a trailing blank appears in the snapshot only while underlined,
+    struck out, or shaded (``tests/writer/roundtrip.py``), so a style change can add or remove it.
+    """
+    values: list[Any] = []
     for run in runs:
         if run[0] != "text":
             continue
-        color = dict(run[1]).get("CharColor")
+        val = dict(run[1]).get(prop)
         for ch in run[2]:
             if not ch.isspace():
-                colors.append(color)
-    return colors
+                values.append(val)
+    return values
 
 
 def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[WriterSnap, Allowed] | None:
@@ -1178,15 +1168,15 @@ def _make_apply_paragraph_style(view: WriterSnap, rng: random.Random) -> Call[Wr
             return False
         # Default clear_direct="style_props" clears only font name and size, so links and direct colour
         # must survive. Adjacent runs may merge when cleared fonts or the new style's bold/italic align.
-        if _coalesced_run_prop(before_para["runs"], "HyperLinkURL") != _coalesced_run_prop(
+        if _nonspace_char_prop(before_para["runs"], "HyperLinkURL") != _nonspace_char_prop(
             after_para["runs"], "HyperLinkURL"
         ):
             return False
         para_styles = before["parts"].get("styles", {}).get("ParagraphStyles", {})
         old_style_color = _visible_style_color(para_styles.get(before_para["ParaStyleName"], {}).get("CharColor"))
         new_style_color = _visible_style_color(para_styles.get(target_style, {}).get("CharColor"))
-        before_colors = _nonspace_char_colors(before_para["runs"])
-        after_colors = _nonspace_char_colors(after_para["runs"])
+        before_colors = _nonspace_char_prop(before_para["runs"], "CharColor")
+        after_colors = _nonspace_char_prop(after_para["runs"], "CharColor")
         if len(before_colors) != len(after_colors):
             return False
         # _visible_look (tests/writer/roundtrip.py) drops black and automatic colour alike, so direct black

@@ -855,3 +855,29 @@ def test_apply_paragraph_style_landed_accepts_cleared_props_merged_runs_and_styl
         ]
     )
     assert not moved_call.landed(moved_doc, moved_after)
+
+    # A trailing underlined blank dropped by the new style must not fail the link check.
+    trailing_doc = _snap(
+        [
+            _para(
+                "Governing law",
+                style="Text body",
+                runs=[
+                    ("text", (("CharUnderline", 1),), "Governing law"),
+                    ("text", (("CharUnderline", 1),), " "),
+                ],
+            )
+        ]
+    )
+    trailing_call = ACTIONS_BY_NAME["apply a paragraph style"].make(trailing_doc, random.Random(0))
+    assert trailing_call is not None
+    trailing_after = _snap(
+        [
+            _para(
+                "Governing law",
+                style="Heading 2",
+                runs=[("text", (), "Governing law")],
+            )
+        ]
+    )
+    assert trailing_call.landed(trailing_doc, trailing_after)

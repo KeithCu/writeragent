@@ -99,7 +99,11 @@ def _failure_to_dict(failure: Failure) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class SequenceRecord:
-    """Result of running one planned action sequence (or one unusable-file notice in ``--files`` mode)."""
+    """Result of running one planned action sequence (or one unusable-file notice in ``--files`` mode).
+
+    An empty ``names`` list with empty ``unusable`` is a worker-only "skipped by ``--tag``" marker
+    used for progress tracking that never reaches ``--out``.
+    """
 
     names: list[str]
     failures: list[dict[str, Any]]
@@ -1040,6 +1044,7 @@ def run_files_in_session(
 
             def _next_copy() -> Path:
                 nonlocal copy_idx
+                # Keep one work copy at a time: a large file that fails many chains would otherwise fill the temp folder.
                 (work_dir / f"work-{copy_idx}{orig_path.suffix}").unlink(missing_ok=True)
                 copy_idx += 1
                 dest = work_dir / f"work-{copy_idx}{orig_path.suffix}"
