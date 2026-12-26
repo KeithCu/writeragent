@@ -690,14 +690,11 @@ class SheetCopy(ToolCalcSheetBase):
 
         # ScTableSheetsObj::copyByName (sc/source/ui/unoobj/docuno.cxx:4277) calls MoveTable
         # and RenameTable separately, pushing two undo actions unless grouped.
-        source_sheet = sheets.getByName(source)
-        names = shape_names(source_sheet.getDrawPage())
-        charts = source_sheet.getCharts().getElementNames()
+        charts = sheets.getByName(source).getCharts().getElementNames()
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
             sheets.copyByName(source, new_name, position)
             copy = sheets.getByName(new_name)
             unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), copy)
-            restore_shape_names(copy.getDrawPage(), names)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         msg = f"Sheet '{source}' copied to '{new_name}'."
         if unfixed:
