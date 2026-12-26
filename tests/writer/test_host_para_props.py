@@ -366,21 +366,24 @@ def test_restore_host_para_props_clears_stamped_values():
     assert i0.direct["ParaTopMargin"] == 1000
     assert i0.direct["ParaBottomMargin"] == 499
 
-    # While Track Changes records, the first block's inline value does not count, so the old
-    # margin comes back over the stamp; a later block's inline value still wins.
-    r0 = _FakePara("Standard", {"ParaBottomMargin": 247})
-    r1 = _FakePara("Standard", {"ParaBottomMargin": 1000})
-    old = host_para_props.HostPara("Standard", {"ParaBottomMargin": 500})
+    # While Track Changes records, the first block's inline left margin does not count, so the old
+    # one comes back over the stamp; its bottom margin and a later block's inline value still win.
+    r0 = _FakePara("Standard", {"ParaLeftMargin": 247, "ParaBottomMargin": 0})
+    r1 = _FakePara("Standard", {"ParaLeftMargin": 1000})
     _run_restore(
         [r0, r1],
-        (old, old),
-        '<p style="margin-bottom:1cm">A</p><p style="margin-bottom:1cm">B</p>',
-        stamped={"ParaBottomMargin": 247},
+        (
+            host_para_props.HostPara("Standard", {"ParaLeftMargin": 500, "ParaBottomMargin": 500}),
+            host_para_props.HostPara("Standard", {"ParaLeftMargin": 500}),
+        ),
+        '<p style="margin-left:1cm; margin-bottom:0">A</p><p style="margin-left:1cm">B</p>',
+        stamped={"ParaLeftMargin": 247, "ParaBottomMargin": 0},
         first_host_kept=True,
         recording=True,
     )
-    assert r0.direct["ParaBottomMargin"] == 500
-    assert r1.direct["ParaBottomMargin"] == 1000
+    assert r0.direct["ParaLeftMargin"] == 500
+    assert r0.direct["ParaBottomMargin"] == 0
+    assert r1.direct["ParaLeftMargin"] == 1000
 
     # 2f. Inline page-break CSS never drops a replaced paragraph's existing page style or direct break,
     # and ignored break-after:avoid does not drop a replaced paragraph's direct keep-with-next.

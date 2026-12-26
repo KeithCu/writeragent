@@ -11,6 +11,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
@@ -37,14 +38,19 @@ from tests.edit_checks.calc_actions import (
     CALC_EXTRA_ACTIONS,
     CALC_KNOWN_FAILURES as KNOWN_FAILURES,
     CALC_SETUP_BEFORE as _SETUP_BEFORE,
+    SET_THEMED_FONT_COLOR,
 )
-from tests.edit_checks.calc_faults import PLANTED_FAULTS
+from tests.edit_checks.calc_faults import (
+    PLANTED_FAULTS,
+    clean_calc_char_color_clears_theme,
+    fault_calc_char_color_leaves_theme,
+)
 from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, run_with_fault
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
 
-# Every starter action plus 10 representative extra actions run .ods/.xlsx save/reopen in CI to
+# Every starter action plus 13 representative extra actions run .ods/.xlsx save/reopen in CI to
 # stay under two minutes; the remaining 61 extra actions (including cell_comment_delete,
 # conditional_formatting_remove, evaluate_formula, named_range_create_from_titles, named_range_delete,
 # pivot_table_delete, pivot_table_refresh, sheet_protect, and sheet_switch) leave save checks to
@@ -55,6 +61,9 @@ _CALC_SAVE_ACTIONS = frozenset({
     "write_duration",
     "insert_html_table",
     "set_borders_all",
+    "set_themed_font_color",
+    "set_themed_fill_color",
+    "set_themed_range_color",
     "cf_add_inline",
     "delete_row_confirm",
     "sheet_hide",
@@ -63,36 +72,25 @@ _CALC_SAVE_ACTIONS = frozenset({
     "pivot_create_page_fields",
 })
 
-_COSTS_BORDER_LINES = tuple(
-    f"by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
-)
-
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
-    ("insert_html_other_sheet", "neighbours"): ("active_sheet: 'Sales' -> 'Costs'",),
     ("insert_html_table", "save"): tuple(
         f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
         for fmt in (".ods", ".xlsx")
         for addr in ("J3", "K3", "J4", "K4")
     ),
-    ("set_borders_all", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_all", "save"): tuple(
-        f"[.xlsx] by_sheet.Costs.cells.{addr}.look.borders[" for addr in ("A2", "B2", "A3", "B3")
+    ("set_size_color", "landed"): ("edit did not land for args=",),
+    ("set_style_multi", "landed"): ("edit did not land for args=",),
+    ("set_themed_font_color", "landed"): ("edit did not land for args=",),
+    ("set_themed_font_color", "save"): ("[.xlsx] by_sheet.Sales.cells.B1.look.CharColor:",),
+    ("set_themed_fill_color", "landed"): ("edit did not land for args=",),
+    ("set_themed_fill_color", "save"): ("[.xlsx] by_sheet.Sales.cells.C1.look.CellBackColor:",),
+    ("set_themed_range_color", "landed"): ("edit did not land for args=",),
+    ("set_themed_range_color", "save"): tuple(
+        f"[.xlsx] by_sheet.Sales.cells.{addr}.look.CharColor:" for addr in ("C3", "D3", "C4", "D4")
     ),
-    ("set_borders_outline", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_inner", "undo"): _COSTS_BORDER_LINES,
-    ("set_borders_none", "undo"): _COSTS_BORDER_LINES,
-    ("cf_add_partial_overlap", "undo"): ("by_sheet.Sales.conditional",),
-    ("cf_remove_one", "undo"): ("by_sheet.Sales.conditional",),
-    ("cf_remove_all", "undo"): ("undo list is empty after edit",),
-    ("delete_row_refused", "refused"): ("active_sheet: 'Sales' -> 'Costs'",),
-    ("name_edit_rename", "neighbours"): (
-        "by_sheet.Sales.cells.E2.",
-        "by_sheet.Costs.cells.D1.",
-    ),
-    ("pivot_create_plain", "save"): ("[.xlsx] by_sheet.Summary.pivots.CostsPivot.fields",),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
@@ -741,3 +739,53 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     rng_empty = random.Random(0)
     for action in CALC_EXTRA_ACTIONS:
         assert action.make(empty_wb, rng_empty) is None, f"{action.name} should return None on empty workbook"
+
+
+@native_test(timeout=120)
+def test_calc_theme_color_left_behind_fault_uno(ctx: Any) -> None:
+    """Writing CharColor on a themed Calc cell without clearing CharComplexColor is caught open and in .xlsx."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        base_open = calc_snapshot(doc)
+        base_saved = CALC_APP.save_snapshots(ctx, doc)
+        assert base_saved[".xlsx"].get("file_problems") == []
+
+        call = SET_THEMED_FONT_COLOR.make(base_open, random.Random(_SEED))
+        assert call is not None
+        addr = str(call.args["range"][0]).split(".", 1)[-1]
+        rgb = 0xCC3300
+
+        def _clean_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            clean_calc_char_color_clears_theme(target_doc, addr, rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_clean_exec):
+            clean_failures = check_edits(
+                ctx,
+                doc,
+                CALC_APP,
+                [SET_THEMED_FONT_COLOR],
+                seed=_SEED,
+                initial_snapshot=base_open,
+                initial_saved=base_saved,
+            )
+        assert clean_failures == [], clean_failures
+
+        _rebuild(ctx, doc)
+
+        def _fault_exec(target_doc: Any, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            fault_calc_char_color_leaves_theme(target_doc, addr, rgb)
+            return {"status": "ok"}
+
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=_fault_exec):
+            fault_failures = check_edits(
+                ctx,
+                doc,
+                CALC_APP,
+                [SET_THEMED_FONT_COLOR],
+                seed=_SEED,
+                initial_snapshot=base_open,
+                initial_saved=base_saved,
+            )
+        caught = {f.check for f in fault_failures}
+        assert "landed" in caught and "save" in caught, fault_failures

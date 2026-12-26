@@ -10,7 +10,7 @@ import random
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Generic, Literal, TypeVar
 from unittest.mock import patch
 
@@ -54,7 +54,9 @@ class Call(Generic[SnapT, AllowT]):
     allowed: AllowT
     landed: Callable[[SnapT, SnapT], bool]
     expect_refused: bool = False
+    expect_code: str = ""
     expect_undo: bool = True
+    skip_save_formats: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ class AppTarget(Generic[SnapT, AllowT]):
     known_failures: Mapping[tuple[str, CheckName], str]
     open_doc: Callable[[Any], AbstractContextManager[tuple[Any, Callable[[], None]]]]
     known_failures_for_version: Callable[[tuple[int, ...]], Mapping[tuple[str, CheckName], str]] | None = None
+    setup_before: Mapping[str, Sequence[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
 
     def known_for_version(self, lo_ver: tuple[int, ...] = ()) -> Mapping[tuple[str, CheckName], str]:
         """Return known failures for *lo_ver* when available, falling back to version-independent entries."""
@@ -234,6 +237,7 @@ def check_edits(
     undo_actions: list[str] = []
     undo_broken = False
     last_edit_action = ""
+    skip_formats: set[str] = set()
 
     for action in actions:
         before = current
@@ -251,6 +255,9 @@ def check_edits(
 
         if check_save and saved_base is None:
             saved_base = app.save_snapshots(ctx, doc)
+            # Saving (e.g. a Writer doc with header watermark/pictures) can push LibreOffice's
+            # own undo step ("Sort shapes"); refresh titles_before so it is not blamed on the edit.
+            titles_before = undo_titles(um)
 
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
@@ -263,6 +270,8 @@ def check_edits(
             msg = result.get("message") or result.get("error")
             if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
                 problems.append(f"unexpected error code {code!r}: {msg}")
+            elif call.expect_code and code != call.expect_code:
+                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -299,6 +308,8 @@ def check_edits(
 
         history.append(after)
         last_edit_action = action.name
+        # Skip a format when any executed edit skips it: the unedited copy in that format already contains the edit's result.
+        skip_formats |= call.skip_save_formats
 
         if app.undo_cleared(result):
             undo_base = after
@@ -339,21 +350,31 @@ def check_edits(
         titles_before = titles_after
 
     if len(history) > 1:
+        save_added_steps = 0
         if check_save:
             assert saved_base is not None
+            titles_before_save = undo_titles(um)
             final_saved = app.save_snapshots(ctx, doc)
+            titles_after_save = undo_titles(um)
+            extra = len(titles_after_save) - len(titles_before_save)
+            if extra > 0 and titles_after_save[extra:] == titles_before_save:
+                save_added_steps = extra
             save_problems: list[str] = []
             for fmt, init_snap in saved_base.items():
-                for diff in app.save_differences(history, init_snap, final_saved[fmt]):
+                if fmt in skip_formats:
+                    continue
+                for diff in app.save_differences(history, init_snap, final_saved[fmt])[:20]:
                     save_problems.append(f"[{fmt}] {diff}")
             if save_problems:
-                failures.append(Failure("save", last_edit_action, "\n".join(save_problems[:20]), chain=True))
+                failures.append(Failure("save", last_edit_action, "\n".join(save_problems), chain=True))
 
         if not undo_broken and undo_actions:
             undo_err: str | None = None
-            for step_idx in range(len(undo_actions)):
+            total_steps = save_added_steps + len(undo_actions)
+            for step_idx in range(total_steps):
                 if not um.isUndoPossible():
-                    undo_err = f"undo stopped early after {step_idx} of {len(undo_actions)} step(s)"
+                    done_edit_steps = max(0, step_idx - save_added_steps)
+                    undo_err = f"undo stopped early after {done_edit_steps} of {len(undo_actions)} step(s)"
                     break
                 um.undo()
             if undo_err is not None:

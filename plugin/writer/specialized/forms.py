@@ -853,7 +853,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             return
 
         cursor_range = clone_text_range(require_selection_range(ctx))
-        insert_html_fragment_at_cursor(cursor_range, text, wrap=False)
+        insert_html_fragment_at_cursor(cursor_range, text, model=doc, wrap=False)
 
     def _parse_field_tag(self, tag: str) -> dict[str, Any] | None:
         matches = re.findall(r"(\w+)[:=](['\"])(.*?)\2", tag)

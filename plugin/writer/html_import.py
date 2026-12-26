@@ -272,16 +272,38 @@ def _split_nested_links(html: str) -> str:
     return "".join(out)
 
 
+_HEADING_TAG_RE = re.compile(r"<h([1-6])(?=[\s/>])", re.IGNORECASE)
+
+
+def _create_heading_styles(model: Any, html: str) -> None:
+    """Create the built-in heading styles *html* uses before the import does.
+
+    LibreOffice creates a built-in style when something first needs it. The HTML filter runs in web
+    mode (``SwHTMLParser::SwHTMLParser`` sets ``HTML_MODE``, ``sw/source/filter/html/swhtml.cxx``),
+    where a new heading style gets the look of a web page and no chapter numbering
+    (``lcl_SetHeadline``, ``sw/source/core/doc/DocumentStylePoolManager.cxx``). Reading a property
+    creates the style the normal way, and leaves a style the document already has as it is.
+    """
+    levels = set(_HEADING_TAG_RE.findall(html))
+    if levels:
+        styles = model.getStyleFamilies().getByName("ParagraphStyles")
+        for level in sorted(levels):
+            styles.getByName(f"Heading {level}").getPropertyValue("CharHeight")
+
+
 def insert_html_fragment_at_cursor(
     cursor: Any,
     html_fragment: str,
     *,
+    model: Any | None = None,
     extra_css: str | None = None,
     wrap: bool = True,
     advance: bool = False,
 ) -> None:
     """Import a fragment via the StarWriter HTML filter at *cursor*.
 
+    *model* is the user's document, whose heading styles must keep LibreOffice's own look; the
+    scratch and sidebar documents that only render HTML pass none.
     When *wrap* is True, wraps bare fragments in a full HTML document.
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
@@ -292,6 +314,8 @@ def insert_html_fragment_at_cursor(
         )
     )
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
+    if model is not None:
+        _create_heading_styles(model, prepared)
     tail = _parked_cursor(cursor) if advance else None
     with with_temp_buffer(prepared) as (_path, file_url):
         filter_name = HTML_WRITER_FILTER
@@ -835,10 +859,9 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
 
     LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
     ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
-    show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin (including
-    inline CSS ``style="margin-bottom:0.5cm"``) also reads 499 and is reset as an accepted edge
-    case. A direct top margin that differs from the style is kept. ``data-lo-para`` and host
-    restores run afterwards and win.
+    show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin also reads 499
+    and is reset. A direct top margin that differs from the style is kept. ``data-lo-para``, inline
+    ``style`` margins and host restores are written afterwards and win.
     """
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
@@ -883,9 +906,9 @@ def clear_stamped_style_attrs(
 
     Caches per-style differences against *stamped* so paragraphs whose style equals *source_style*
     or inherits the same values are skipped after a single ``ParaStyleName`` check. Accepted edge
-    case: an inline block ``style="..."`` (such as ``<p style="margin-top:...">``) on a non-empty
-    target whose value happens to match the absorb style's stamped value is also cleared
-    (``data-lo-para`` runs afterwards and is unaffected).
+    case: an inline block ``style="..."`` value on a non-empty target that happens to match the
+    absorb style's stamped value is also cleared (``data-lo-para`` and top and bottom margins are
+    written afterwards and are unaffected).
     """
     if not stamped:
         return
@@ -944,6 +967,53 @@ def clear_stamped_style_attrs(
                                 )
                                 for run, props in own_runs:
                                     set_para_props(run, props)
+
+
+_CHAR_HEIGHT_NAMES = ("CharHeight", "CharHeightAsian", "CharHeightComplex")
+# The paragraph styles that <h1> to <h6> arrive in.
+_HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
+
+
+def reset_copied_heading_size(
+    model: Any,
+    text_obj: Any,
+    start: Any,
+    end: Any,
+    records: Sequence[html_import_styles.BlockRecord],
+    copied: Mapping[str, Any],
+    host_styles: Sequence[html_import_styles.HostStyle | None],
+) -> None:
+    """Give each imported heading its style's font size instead of the size copied onto it.
+
+    The import sets the size at the insert point, *copied*, directly on every new paragraph
+    (``SwHTMLParser::SetTextCollAttrs``, ``sw/source/filter/html/swhtml.cxx``). A size the content
+    asks for differs from *copied*, or is marked on its record. Headings are paired in order: as
+    many new ones as were replaced (``None`` in *host_styles*) keep the copied size, and any after
+    those count as added.
+    """
+    replaced = sum(host is None for host in host_styles)
+    with record_changes.record_changes(model, False):
+        for rec, walk_cur in zip(records, _paragraph_starts(text_obj, start, end)):
+            if not rec.heading:
+                continue
+            if replaced:
+                replaced -= 1
+                continue
+            para = paragraph_at(text_obj, walk_cur)
+            if para is None:
+                continue
+            names = [
+                name
+                for name, state in zip(_CHAR_HEIGHT_NAMES, para.getPropertyStates(_CHAR_HEIGHT_NAMES))
+                if state.value == "DIRECT_VALUE" and para.getPropertyValue(name) == copied[name]
+            ]
+            own_runs = _run_char_props(para, names)
+            # A size the heading tag asks for can equal the copied one, and only the paragraph holds it.
+            # A size a tag inside asks for is on its run when it differs from the copied one.
+            if names and not rec.sized and (own_runs or not rec.sized_inside):
+                reset_properties_to_default(para, names)
+                for run, props in own_runs:
+                    set_para_props(run, props)
 
 
 def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:
@@ -1019,8 +1089,18 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
     return shared
 
 
-def _apply_missing_char_props(text_obj: Any, start: Any, end: Any, props: Mapping[str, Any]) -> None:
-    """Apply host-inherited *props* to imported text portions that carry no direct override for them."""
+def _apply_missing_char_props(
+    text_obj: Any,
+    start: Any,
+    end: Any,
+    props: Mapping[str, Any],
+    *,
+    keep_heading_size: bool = False,
+) -> None:
+    """Apply host-inherited *props* to imported text portions that carry no direct override for them.
+
+    With *keep_heading_size*, a heading that lies wholly between *start* and *end* takes no size.
+    """
     non_lang = {k: v for k, v in props.items() if not k.startswith("CharLocale")}
     if not non_lang:
         return
@@ -1032,6 +1112,14 @@ def _apply_missing_char_props(text_obj: Any, start: Any, end: Any, props: Mappin
         for para in iter_elements(span.createEnumeration()):
             if not supports_service(para, "com.sun.star.text.Paragraph"):
                 continue
+            names = non_lang
+            if (
+                keep_heading_size
+                and para.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
+                and text_obj.compareRegionStarts(para.getAnchor(), start) != 1
+                and text_obj.compareRegionEnds(para.getAnchor(), end) != -1
+            ):
+                names = {name: value for name, value in non_lang.items() if name not in _CHAR_HEIGHT_NAMES}
             for portion in iter_elements(para.createEnumeration()):
                 if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
                     continue
@@ -1039,7 +1127,7 @@ def _apply_missing_char_props(text_obj: Any, start: Any, end: Any, props: Mappin
                     continue
                 if text_obj.compareRegionStarts(portion, end) != 1:
                     continue
-                for name, value in non_lang.items():
+                for name, value in names.items():
                     if (
                         portion.getPropertyState(name).value != "DIRECT_VALUE"
                         and portion.getPropertyValue(name) != value
@@ -1134,7 +1222,9 @@ class IsolateInlineImportCursor:
                 left_end = self._text_obj.createTextCursorByRange(left_pos.getStart())
                 if left_end.goRight(1, True) and left_end.getString() == "\u200b":
                     left_end.collapseToEnd()
-                    _apply_missing_char_props(self._text_obj, left_end, self._right_mark, self._keep)
+                    _apply_missing_char_props(
+                        self._text_obj, left_end, self._right_mark, self._keep, keep_heading_size=True
+                    )
         finally:
             for remove in (self._remove_left_marker, self._remove_right_marker):
                 try:
@@ -1442,7 +1532,7 @@ def import_at_unstyled_target(
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
     imported_end = _parked_cursor(cursor) if post_walk or stamped else None
     try:
-        insert_html_fragment_at_cursor(cursor, html, wrap=False, advance=imported_end is None)
+        insert_html_fragment_at_cursor(cursor, html, model=model, wrap=False, advance=imported_end is None)
     except BaseException:
         if unstyled is not None:
             _restore_unstyled_target(model, text_obj, cursor, cursor, unstyled[0])
@@ -1496,6 +1586,7 @@ def insert_mixed_or_plain_html(
     source block is not inside a list clear numbering inherited from a preceding list item.
     *host_styles* names the styles of the paragraphs being replaced: a block that names no style
     takes the one at its position, where ``SwHTMLParser`` would make it Text body.
+    New headings take their style's font size, not the one at the insert point.
     Returns the WriteReport for this import.
     """
     prepped = prep_import_html(
@@ -1527,6 +1618,12 @@ def insert_mixed_or_plain_html(
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
     # content, so anchor one character to the left and step back right after the import.
     start_anchor = insert_start_anchor(text_obj, cursor)
+    # Read before the import, which copies this size onto new headings too.
+    copied_size: dict[str, Any] | None = (
+        dict(zip(_CHAR_HEIGHT_NAMES, cursor.getPropertyValues(_CHAR_HEIGHT_NAMES)))
+        if any(r.heading for r in eff.records)
+        else None
+    )
     # Guard the first imported block when not recording so direct attributes on the target
     # paragraph (or outline list-level writes on headings) cannot drop its layout. When
     # keep_list is True (cursor in a list with exit_list False: same-kind list replace under
@@ -1613,6 +1710,16 @@ def insert_mixed_or_plain_html(
             exit_list=exit_list,
             misses_out=style_misses,
             inherited_names=inherited_names,
+        )
+    if copied_size is not None:
+        reset_copied_heading_size(
+            model,
+            text_obj,
+            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            tail,
+            eff.records,
+            copied_size,
+            host_styles,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
@@ -2002,7 +2109,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
     # Raising lets the caller's undo group roll back any text a replace already deleted.
     tail = _parked_cursor(cursor)
-    insert_html_fragment_at_cursor(cursor, core, wrap=False)
+    insert_html_fragment_at_cursor(cursor, core, model=model, wrap=False)
     inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):

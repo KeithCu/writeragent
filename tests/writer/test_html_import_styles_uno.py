@@ -974,3 +974,46 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
         styles_by_text = {p.getString(): p.getPropertyValue("ParaStyleName") for p in body_paragraphs(text)}
         assert styles_by_text[line2] == "Preformatted Text", (pre_html, styles_by_text)
         assert styles_by_text["c"] == "Heading 1", (pre_html, styles_by_text)
+
+
+@native_test(timeout=180)
+@with_native_doc("writer", reuse=False)
+def test_inline_top_and_bottom_margins_arrive_uno(ctx: Any, doc: Any) -> None:
+    """Each side an inline style names arrives, 0 and 0.5 cm too; the other side is the paragraph style's."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    cases = (
+        ("margin:0", 0, 0),
+        ("margin-top:0", 0, None),
+        ("margin-bottom:0", None, 0),
+        ("margin-bottom:6pt", None, 212),
+        ("margin-top:12pt", 423, None),
+        ("margin-bottom:0.5cm", None, 500),
+        ("margin-top:12pt; margin-bottom:6pt", 423, 212),
+    )
+    for tag in ("p", "h2", "li"):
+        for css, top, bottom in cases:
+            blocks = f'<{tag} style="{css}">First</{tag}><{tag} style="{css}">Later</{tag}>'
+            content = f"<ul>{blocks}</ul>" if tag == "li" else blocks
+            for target in ("full_document", "end"):
+                doc.getText().setString("" if target == "full_document" else "Before")
+                res = tool.execute(tctx, target=target, content=content)
+                assert res.get("status") == "ok", (tag, css, target, res)
+                paras = [p for p in body_paragraphs(doc.getText()) if p.getString() in ("First", "Later")]
+                assert len(paras) == 2, (tag, css, target)
+                for para in paras:
+                    style = styles.getByName(para.getPropertyValue("ParaStyleName"))
+                    for prop, asked in (("ParaTopMargin", top), ("ParaBottomMargin", bottom)):
+                        expected = style.getPropertyValue(prop) if asked is None else asked
+                        actual = para.getPropertyValue(prop)
+                        assert abs(actual - expected) <= 5, (tag, css, target, para.getString(), prop, actual, expected)
+
+    # In a replace that keeps the old paragraph's layout, the side left out stays the old one's.
+    seed_styled_body(doc, [("Standard", "Old")])
+    body_paragraphs(doc.getText())[0].setPropertyValue("ParaTopMargin", 700)
+    res = tool.execute(tctx, target="search", old_content="Old", content='<p style="margin-bottom:0">New</p>')
+    assert res.get("status") == "ok", res
+    para = body_paragraphs(doc.getText())[0]
+    assert abs(para.getPropertyValue("ParaTopMargin") - 700) <= 5
+    assert para.getPropertyValue("ParaBottomMargin") == 0
