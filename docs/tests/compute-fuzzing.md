@@ -95,7 +95,7 @@ def test_planted_my_bug() -> None:
 
 ## Event-Pair Sweeps & Chains
 
-[`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) starts from a quiet 3-cell dependency chain on one worker (`worker_max_tasks=4`, `idle_worker_ttl_sec=0.5`, `mirror_idle_sec=0.5`, `results_poll_sec=0.05`), runs event A on the client thread, and lands event B on its own thread after `k` scheduler steps. In CI it runs every non-excluded pair once at a step hashed from the pair's name, plus full step sweeps of `(run, reset_session)` and `(run, other_crash)`, and 60/10/20 chains of lengths 10/20/50.
+[`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) starts from a quiet 3-cell dependency chain on one worker (`worker_max_tasks=4`, `idle_worker_ttl_sec=6.0`, `mirror_idle_sec=0.5`, `results_poll_sec=0.05`), runs event A on the client thread, and lands event B on its own thread after `k` scheduler steps. In CI it runs every non-excluded pair once at a step hashed from the pair's name, plus full step sweeps of `(run, reset_session)` and `(run, other_crash)`, and 60/10/20 chains of lengths 10/20/50.
 
 ### Replaying One Pair or Running the Full Sweep
 
@@ -105,7 +105,7 @@ Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
 WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
 ```
 
-Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
+Run every non-excluded pair across all steps of A and print the full pair table (about 4 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
 
 ```bash
 WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs

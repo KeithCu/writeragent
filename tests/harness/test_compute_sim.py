@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+import threading
+from typing import Any, cast
 
 import pytest
 
@@ -16,6 +17,7 @@ from compute_service import error_codes as ec
 from compute_service import formula_mirror, formula_pool, worker_base
 from compute_service.config import ComputeSettings
 from compute_service.formula_pool import FormulaProcessPool
+from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest
 from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
@@ -27,6 +29,7 @@ from tests.harness.compute_sim import (
     FakeWorker,
     OrderFailure,
     OrderRun,
+    SheetClient,
     eval_fake_cell,
     planted,
     resolve_seeds,
@@ -277,3 +280,49 @@ def test_run_orders_diagnostics_and_env_overrides(monkeypatch: pytest.MonkeyPatc
     assert "sync(seed=2) -> ok" in msg
     assert "worker @ time.sleep" in msg
     assert f"{COMPUTE_SEED_ENV}=2 pytest tests/harness/test_compute_sim.py::test_x" in msg
+
+
+def test_full_resend_resets_highest_seq_only_for_new_session() -> None:
+    class _StubTransport:
+        def __init__(self) -> None:
+            self.sync_replies: list[CellsSyncReply] = []
+            self.result_replies: list[CellsResultsReply] = []
+
+        def sync(self, _req: CellsSyncRequest) -> CellsSyncReply | None:
+            return self.sync_replies.pop(0)
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            del drop_reply
+            return self.result_replies.pop(0)
+
+    def _sync_reply(pass_id: int) -> CellsSyncReply:
+        return {"status": "ok", "pass_id": pass_id, "started": True, "missing": []}
+
+    def _poll_reply(seq: int, pass_id: int) -> CellsResultsReply:
+        entry = {"seq": seq, "pass_id": pass_id, "cell": [0, 0, 0], "status": "ok", "result": f"v{seq}"}
+        return cast("CellsResultsReply", {"status": "ok", "pass_id": pass_id, "running": False, "results": [entry]})
+
+    transport = _StubTransport()
+    client = SheetClient(lambda _n, _k: 0, lambda: 0.0, transport, threading.Lock())
+
+    transport.sync_replies.append(_sync_reply(1))
+    client.start_chain_snapshot(1)
+    transport.result_replies.append(_poll_reply(3, 1))
+    client.poll_once()
+    assert client.highest_seq == 3
+
+    # Within one live session (pass_id >= 2), a backwards seq must still fail.
+    transport.sync_replies.append(_sync_reply(2))
+    client.full_resend()
+    assert client.highest_seq == 3
+    transport.result_replies.append(_poll_reply(1, 2))
+    with pytest.raises(AssertionError, match="seq did not strictly increase: got 1 after 3"):
+        client.poll_once()
+
+    # After session expiry, a full resend starts a new session (pass_id == 1) and seq=1 is accepted.
+    transport.sync_replies.append(_sync_reply(1))
+    client.full_resend()
+    assert client.highest_seq == 0
+    transport.result_replies.append(_poll_reply(1, 1))
+    client.poll_once()
+    assert client.highest_seq == 1
