@@ -916,7 +916,8 @@ def _summarize_bounded(
         user_body = _summarizer_user_body(chunk_text, running, focus=focus)
 
         # Reasoning models may burn max_tokens on thinking and return empty content.
-        # Cap the retry by remaining window room so prompt + max_tokens fits.
+        # The chunk is packed for max_out only, so a larger retry must fit in what
+        # is left; servers such as vLLM reject prompt + max_tokens over the window.
         room = window - gen_reserve(window) - _summarizer_prompt_tokens(user_body)
         retry_cap = min(max(max_out * 2, 2048), 8192, room)
         attempt_outs = (max_out, retry_cap) if retry_cap > max_out else (max_out,)
@@ -944,7 +945,8 @@ def _summarize_bounded(
                 break
             if attempt_idx + 1 >= len(attempt_outs):
                 log.warning(
-                    "Compaction failed: summarizer still empty after retry (finish_reason=%s, max_out=%s, tool_calls=%s)",
+                    "Compaction failed: summarizer reply empty (attempts=%d, finish_reason=%s, max_out=%s, tool_calls=%s)",
+                    attempt_idx + 1,
                     finish_reason,
                     max_tokens_out,
                     bool(result.get("tool_calls")),
