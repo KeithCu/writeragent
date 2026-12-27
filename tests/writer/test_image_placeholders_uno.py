@@ -11,12 +11,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from com.sun.star.awt import Size  # type: ignore
+from com.sun.star.style.BreakType import PAGE_BEFORE  # type: ignore
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  # type: ignore
 
 from plugin.app import get_tools
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import iter_elements
-from plugin.framework.uno_context import create_property_value, get_desktop, supports_service
+from plugin.framework.uno_context import create_property_value, get_desktop, supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
 from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
@@ -923,3 +925,112 @@ def test_recorded_caption_edit_in_textbox_with_table_linked_picture_uno(ctx: Any
     _check_recorded_textbox_caption_edit(
         ctx, _TEXTBOX_TABLE_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_draw_shapes_by_id_lists_header_shape_once_on_multipage_doc_uno(ctx: Any, doc: Any) -> None:
+    """A header drawing shape on a 3-page doc resolves once to its real master instead of becoming ambiguous."""
+    from plugin.writer.image_placeholders import _draw_shapes_by_id, _resolve_unique_id
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("HeaderIsShared", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    size = Size()
+    size.Width, size.Height = 3000, 1000
+    rect.setSize(size)
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    rect.setName("HeaderLogo")
+    header_text.insertTextContent(header_text.getStart(), rect, False)
+    rect.setString("ACME")
+
+    body = doc.getText()
+    cursor = body.createTextCursor()
+    body.insertString(cursor, "Page 1", False)
+    for num in (2, 3):
+        body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.setPropertyValue("BreakType", PAGE_BEFORE)
+        body.insertString(cursor, f"Page {num}", False)
+
+    doc.getCurrentController().getViewCursor().jumpToLastPage()
+    assert doc.getDrawPage().getCount() == 3
+
+    by_id = _draw_shapes_by_id(doc)
+    matches = by_id["HeaderLogo"]
+    assert len(matches) == 1, matches
+    assert matches[0][0] == "HeaderLogo"
+    assert uno_same(matches[0][1], rect)
+    assert matches[0][1].getString() == "ACME"
+
+    resolved = _resolve_unique_id("HeaderLogo", by_id, target_range=header_text, kind_label="shape")
+    assert resolved is not None
+    assert uno_same(resolved[1], rect)
+
+
+def _extract_div_by_id(html: str, element_id: str) -> str:
+    match = re.search(rf'<div\b[^>]*\bid="{re.escape(element_id)}"[^>]*>', html)
+    assert match is not None, f"Missing wrapper for {element_id!r} in {html[:500]!r}"
+    depth = 0
+    for tag in re.finditer(r"<(/?)div\b[^>]*>", html[match.start():]):
+        if tag.group(0).rstrip().endswith("/>"):
+            continue
+        depth += -1 if tag.group(1) else 1
+        if depth == 0:
+            return html[match.start():match.start() + tag.end()]
+    raise AssertionError(f"Unclosed div wrapper for {element_id!r}")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_repeated_heading_cell_keeps_shape_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a repeated table heading cell with its drawing-shape wrapper keeps the shape instead of turning it into a text frame."""
+    row_count = 60
+    table = insert_named_table(doc, "RepeatTbl", row_count, 1)
+    table.setPropertyValue("RepeatHeadline", True)
+    table.setPropertyValue("HeaderRowCount", 1)
+    for idx in range(row_count):
+        table.getCellByName(f"A{idx + 1}").setString(f"row {idx}.")
+
+    cell = table.getCellByName("A1")
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    size = Size()
+    size.Width, size.Height = 2500, 900
+    rect.setSize(size)
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    rect.setName("CellBox")
+    cell.getText().insertTextContent(cell.getStart(), rect, False)
+    rect.setString("BoxText")
+
+    vc = doc.getCurrentController().getViewCursor()
+    vc.jumpToLastPage()
+    assert int(vc.getPage()) >= 2
+
+    page = doc.getDrawPage()
+    cellbox_before = [
+        page.getByIndex(i) for i in range(page.getCount()) if page.getByIndex(i).getName() == "CellBox"
+    ]
+    assert len(cellbox_before) >= 2
+
+    doc.RecordChanges = False
+    tctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("get_content", tctx, scope="full")
+    wrapper = _extract_div_by_id(read["content"], "CellBox")
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="row 0.",
+        content=wrapper + "Changed",
+    )
+    assert wrote.get("status") == "ok", wrote
+
+    cellbox_after = [
+        page.getByIndex(i) for i in range(page.getCount()) if page.getByIndex(i).getName() == "CellBox"
+    ]
+    assert cellbox_after
+    assert all(shape.getShapeType() != "FrameShape" for shape in cellbox_after)
+    assert table.getCellByName("A1").getString() == "Changed"

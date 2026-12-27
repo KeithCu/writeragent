@@ -132,6 +132,7 @@ def _portion(kind, field=None):
 
 def _paragraph(portions, anchored=()):
     para = MagicMock()
+    para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
     para.createEnumeration.side_effect = lambda: _enum_of(portions)
     para.createContentEnumeration.side_effect = lambda _service: _enum_of(anchored)
     return para

@@ -89,6 +89,9 @@ class _Shape:
     def getShapeType(self) -> str:
         return self._type
 
+    def getName(self) -> str:
+        return self.Name
+
     def getString(self) -> str | None:
         return self._text
 
@@ -743,8 +746,8 @@ class _Portion:
     def createEnumeration(self):
         return _Enum(self._nested)
 
-    def getPropertyValue(self, _name):
-        return self
+    def getPropertyValue(self, name):
+        return self.TextPortionType if name == "TextPortionType" else self
 
     def supportsService(self, service):
         return service == "com.sun.star.text.textfield.MetadataField"
@@ -792,7 +795,7 @@ class _WriterShape(_Shape):
             name=name,
             position=_Pos(*pos),
             size=_Size(*size),
-            props={"AnchorType": "AT_PARAGRAPH"},
+            props={"AnchorType": SimpleNamespace(value="AT_PARAGRAPH")},
             children=children,
         )
         self._anchor = _Anchor(anchor_text)
@@ -816,9 +819,10 @@ class _WriterDrawPage:
 
 
 def _patch_writer_uno(monkeypatch):
+    from plugin.doc import text_helpers
     from plugin.draw import tree as tree_mod
 
-    monkeypatch.setattr(tree_mod, "AT_PAGE", "AT_PAGE")
+    monkeypatch.setattr(text_helpers, "uno_same", lambda a, b: a is b)
     monkeypatch.setattr(tree_mod, "uno_same", lambda a, b: a is b)
     return tree_mod
 

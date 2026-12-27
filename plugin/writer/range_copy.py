@@ -20,6 +20,7 @@ from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
     TrackedDeletions,
+    anchored_shapes,
     get_string_without_tracked_deletions,
     go_right,
     iter_elements,
@@ -1257,21 +1258,6 @@ def is_graphic(shape: Any) -> bool:
     return supports_service(shape, "com.sun.star.text.TextGraphicObject")
 
 
-def _anchored_shapes(text_obj: Any) -> Iterator[Any]:
-    """Yield each shape anchored in the paragraphs of *text_obj*, once.
-
-    A paragraph lists its AT_PARAGRAPH shapes, and its ``Frame`` portions hold the AT_CHARACTER
-    and AS_CHARACTER ones (``CollectFrameAtNode``, sw/source/core/unocore/unoobj2.cxx).
-    """
-    for para in iter_elements(text_obj.createEnumeration()):
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        yield from iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent"))
-        for portion, kind in iter_portions(para.createEnumeration()):
-            if kind == "Frame":
-                yield from iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent"))
-
-
 def region_shapes(
     doc: Any,
     text_obj: Any,
@@ -1293,7 +1279,7 @@ def region_shapes(
         return [], False
     deletions = TrackedDeletions(doc)
     texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
-    anchored = [shape for text in texts for shape in _anchored_shapes(text)]
+    anchored = [shape for text in texts for shape in anchored_shapes(text)]
     out: list[tuple[Any, Any]] = []
     struck = False
     for shape in shapes:
