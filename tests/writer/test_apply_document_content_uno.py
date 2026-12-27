@@ -7738,16 +7738,19 @@ def test_strike_turned_off_inside_a_struck_character_style_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
-    """Turning off strikethrough inside a struck character style keeps underline from style, link, or paragraph."""
-    for para_style, char_style, url in (
-        (None, "StruckUnder", ""),
-        (None, "Struck", "https://example.com/"),
-        ("UnderPara", "Struck", ""),
+    """Turning off strikethrough inside a struck character style preserves the effective enclosing underline (or absence of one)."""
+    for para_style, char_style, url, underline in (
+        (None, "StruckUnder", "", 1),
+        (None, "Struck", "https://example.com/", 1),
+        ("UnderPara", "Struck", "", 1),
+        ("UnderPara", "StruckNoUnder", "", 0),
+        (None, "StruckNoUnder", "https://example.com/", 1),
     ):
         _clear_body(doc)
         families = doc.getStyleFamilies()
         for fam, name, strike, ul in (
-            ("Character", "Struck", 1, 0),
+            ("Character", "Struck", 1, None),
+            ("Character", "StruckNoUnder", 1, 0),
             ("Character", "StruckUnder", 1, 1),
             ("Paragraph", "UnderPara", 0, 1),
         ):
@@ -7757,8 +7760,8 @@ def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
                 container.insertByName(name, st)
                 if strike:
                     st.setPropertyValue("CharStrikeout", 1)
-                if ul:
-                    st.setPropertyValue("CharUnderline", 1)
+                if ul is not None:
+                    st.setPropertyValue("CharUnderline", ul)
         body = doc.getText()
         body.setString("Options under any equity plan are out.")
         words = body.createTextCursor()
@@ -7781,7 +7784,7 @@ def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
         check.goRight(20, False)
         check.goRight(3, True)
         assert check.getPropertyValue("CharStrikeout") == 0, (para_style, char_style, url, html)
-        assert check.getPropertyValue("CharUnderline") == 1, (para_style, char_style, url, html)
+        assert check.getPropertyValue("CharUnderline") == underline, (para_style, char_style, url, html)
 
 
 @native_test
