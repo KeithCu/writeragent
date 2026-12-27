@@ -35,7 +35,6 @@ import urllib.request
 
 from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings, clamp_timeout_ms
-from compute_service.wsgi_server import listener_thread_count, results_poll_permits
 from compute_service.formula_mirror import GeometricSessionManager
 from compute_service.formula_pool import FormulaProcessPool
 from compute_service.json_forward import (
@@ -49,6 +48,7 @@ from compute_service.json_forward import (
     SetCell,
     dumps_response,
 )
+from compute_service.wsgi_server import listener_thread_count, results_poll_permits
 from plugin.framework.child_runtime import Deadline
 from scripts.benchmark_compute_service import (
     HealthMonitor,
@@ -69,7 +69,8 @@ from tests.harness.thread_scheduler import Scheduler, random_chooser
 
 # 3 workers so one stays free of sticky sessions and recycles at --worker-max-tasks 50:
 # compute_service/formula_pool.py:should_recycle_worker skips workers holding active sessions,
-# and 4 workbooks plus the shared session keep 2 workers permanently bound.
+# and 4 workbooks plus the shared session keep 2 workers permanently bound. Rough /v1/execute
+# calls are one-shot (no session_id) for the same reason.
 _WORKERS = 3
 _WORKER_MAX_TASKS = 50
 _QUIET_INTERVAL_SEC = 10.0
@@ -634,9 +635,10 @@ def run_mix(
             warmup_threads: list[threading.Thread] = [
                 threading.Thread(target=_warmup_wb, args=(wb,), name=f"warmup-{wb}") for wb in wb_ids
             ]
+            # _RequestThreads retains its daemon threads up to server.py:listener_threads.
             # With --rough, abandoned /v1/session/results long-polls stay in cond.wait() until
-            # results_poll_sec expires, driving _RequestThreads up toward its fixed cap
-            # (server.py:listener_threads). Warm to that cap so check6 catches real leaks.
+            # results_poll_sec expires, so warm to that cap to avoid reporting normal pool growth.
+            # Stuck connections show up in the open-file count instead.
             if rough:
                 pool_settings = ComputeSettings(workers=_WORKERS)
                 warmup_wave = listener_thread_count(pool_settings.threads) + results_poll_permits(pool_settings)
@@ -854,14 +856,24 @@ def run_mix(
                             rng.shuffle(deck)
                         action = deck.pop()
                         seq += 1
-                        rec = run_rough_action(
-                            action,
-                            host,
-                            port,
-                            rng,
-                            session_prefix=prefix,
-                            seq=seq,
-                        )
+                        try:
+                            rec = run_rough_action(
+                                action,
+                                host,
+                                port,
+                                rng,
+                                session_prefix=prefix,
+                                seq=seq,
+                                large_pause_sec=0.001,
+                            )
+                        except Exception as exc:
+                            writer.write(
+                                "client_error",
+                                workbook=None,
+                                error=f"{prefix} {action}: {type(exc).__name__}: {exc}",
+                            )
+                            rough_stop.wait(rng.uniform(0.05, 0.2))
+                            continue
                         writer.write("rough", thread=worker_idx, **rec)
                         with rough_lock:
                             rough_counts[action] += 1
@@ -931,37 +943,15 @@ def run_mix(
                 probe_results: list[dict[str, Any]] = [{} for _ in range(_ROUGH_PROBE_COUNT)]
 
                 def _probe(idx: int) -> None:
+                    assert http is not None
                     rid = f"rough-probe-{idx}"
-                    url = f"{base_url.rstrip('/')}/v1/execute"
-                    payload = json.dumps(
-                        {"id": rid, "code": "result = 1", "timeout_ms": int(_ROUGH_PROBE_LIMIT_SEC * 1000)},
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                    req = urllib.request.Request(
-                        url,
-                        data=payload,
-                        headers={"Content-Type": "application/json", "Connection": "close"},
-                        method="POST",
-                    )
                     barrier.wait()
-                    t0 = time.monotonic()
-                    status = 0
-                    parsed: dict[str, Any] | None = None
-                    try:
-                        with urllib.request.urlopen(req, timeout=_ROUGH_PROBE_LIMIT_SEC + 5.0) as resp:
-                            status = int(resp.status)
-                            raw = resp.read()
-                            parsed = json.loads(raw.decode("utf-8")) if raw else None
-                    except urllib.error.HTTPError as exc:
-                        status = int(exc.code)
-                        try:
-                            raw = exc.read()
-                            parsed = json.loads(raw.decode("utf-8")) if raw else {"error": str(exc)}
-                        except Exception:
-                            parsed = {"error": str(exc)}
-                    except Exception as exc:
-                        parsed = {"error": str(exc)}
-                    elapsed = round(time.monotonic() - t0, 6)
+                    status, parsed, elapsed = http.post_json(
+                        "/v1/execute",
+                        {"id": rid, "code": "result = 1", "timeout_ms": int(_ROUGH_PROBE_LIMIT_SEC * 1000)},
+                        timeout_sec=_ROUGH_PROBE_LIMIT_SEC,
+                        req_id=rid,
+                    )
                     ok = (
                         status == 200
                         and isinstance(parsed, dict)
@@ -1203,23 +1193,6 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
     if not rough_recs and not probe_recs:
         return failures
 
-    known_ids: set[Any] = set()
-    for rec in records:
-        kind = rec.get("kind")
-        if kind == "req":
-            known_ids.add(rec.get("req_id"))
-            body = rec.get("body")
-            if isinstance(body, dict) and body.get("id") is not None:
-                known_ids.add(body.get("id"))
-        elif kind == "rough":
-            for req in rec.get("requests") or ():
-                if isinstance(req, dict) and req.get("req_id") is not None:
-                    known_ids.add(req["req_id"])
-        elif kind == "rough_probe":
-            for item in rec.get("results") or ():
-                if isinstance(item, dict) and item.get("req_id") is not None:
-                    known_ids.add(item["req_id"])
-
     for rec in rough_recs:
         action = str(rec.get("action") or "")
         reqs: list[dict[str, Any]] = list(rec.get("requests") or ())
@@ -1244,6 +1217,19 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
                             message=(
                                 f"Rough {action} reply[{idx}] for {req.get('route')} was not well-formed "
                                 f"(closed={rep.get('closed')}, status={rep.get('status')}, error={rep.get('error')})"
+                            ),
+                            relevant_lines=[rec],
+                        )
+                    )
+                    break
+                status = int(rep.get("status", 0))
+                if 400 <= status <= 499:
+                    failures.append(
+                        CheckFailure(
+                            check="check_rough_complete",
+                            workbook=None,
+                            message=(
+                                f"Rough {action} reply[{idx}] for {req.get('route')} returned HTTP {status}"
                             ),
                             relevant_lines=[rec],
                         )
@@ -1278,32 +1264,25 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
                         break
                 elif req.get("route") == "/v1/vision":
                     got_id = rep.get("id")
-                    if got_id is not None and got_id != req.get("req_id"):
+                    if got_id != req.get("req_id") and (got_id is not None or status != 501):
                         failures.append(
                             CheckFailure(
                                 check="check_rough_complete",
                                 workbook=None,
                                 message=(
-                                    f"Rough {action} reply[{idx}] for /v1/vision id mismatch: "
-                                    f"got {got_id!r}, expected {req.get('req_id')!r}"
+                                    f"Rough {action} reply[{idx}] for /v1/vision unexpected reply: "
+                                    f"status={status}, got id={got_id!r}, expected {req.get('req_id')!r}"
                                 ),
                                 relevant_lines=[rec],
                             )
                         )
                         break
-                    if rep.get("status") != 501 and got_id != req.get("req_id"):
-                        failures.append(
-                            CheckFailure(
-                                check="check_rough_complete",
-                                workbook=None,
-                                message=(
-                                    f"Rough {action} reply[{idx}] for /v1/vision had unexpected status={rep.get('status')}"
-                                ),
-                                relevant_lines=[rec],
-                            )
-                        )
-                        break
-                if action == "slow_large_read" and int(rep.get("body_len", 0)) < _LARGE_REPLY_MIN_BYTES:
+                # Only require ~5 MB on ok replies; a concurrent worker kill legitimately produces an error reply.
+                if (
+                    action == "slow_large_read"
+                    and rep.get("json_status") == "ok"
+                    and int(rep.get("body_len", 0)) < _LARGE_REPLY_MIN_BYTES
+                ):
                     failures.append(
                         CheckFailure(
                             check="check_rough_complete",
@@ -1316,30 +1295,48 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
                     )
                     break
         else:
+            if action == "silent_burst" and int(rec.get("errors", 0)) != 0:
+                failures.append(
+                    CheckFailure(
+                        check="check_rough_incomplete",
+                        workbook=None,
+                        message=f"Rough silent_burst had {rec.get('errors')} connect error(s)",
+                        relevant_lines=[rec],
+                    )
+                )
+            elif action == "poll_hangup" and rec.get("sync_status") != 200:
+                failures.append(
+                    CheckFailure(
+                        check="check_rough_incomplete",
+                        workbook=None,
+                        message=f"Rough poll_hangup setup sync failed with status={rec.get('sync_status')!r}",
+                        relevant_lines=[rec],
+                    )
+                )
             for idx, rep in enumerate(reps):
                 expected_id = reqs[idx].get("req_id") if idx < len(reqs) else None
                 got_id = rep.get("id")
                 if got_id is not None and got_id != expected_id:
-                    label = "another client's id" if got_id in known_ids else "unexpected id"
                     failures.append(
                         CheckFailure(
                             check="check_rough_incomplete",
                             workbook=None,
-                            message=f"Rough {action} reply[{idx}] carried {label}: got {got_id!r}, expected {expected_id!r}",
+                            message=f"Rough {action} reply[{idx}] id mismatch: got {got_id!r}, expected {expected_id!r}",
                             relevant_lines=[rec],
                         )
                     )
                     break
                 if not rep.get("closed"):
                     status = int(rep.get("status", 0))
-                    if 0 < status < 400 and rep.get("json_status") != "error":
+                    is_error = bool(rep.get("well_formed")) and (status >= 400 or rep.get("json_status") == "error")
+                    if not is_error:
                         failures.append(
                             CheckFailure(
                                 check="check_rough_incomplete",
                                 workbook=None,
                                 message=(
                                     f"Rough {action} reply[{idx}] expected error or closed connection, "
-                                    f"got HTTP {status} (json_status={rep.get('json_status')!r})"
+                                    f"got HTTP {status} (well_formed={rep.get('well_formed')}, json_status={rep.get('json_status')!r})"
                                 ),
                                 relevant_lines=[rec],
                             )

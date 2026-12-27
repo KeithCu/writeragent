@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import random
+import socket
 import threading
 import time
 from typing import Any
@@ -25,7 +26,13 @@ from compute_service.json_forward import CellsResultsReply, CellsResultsRequest,
 from compute_service.server import create_wsgi_app
 from compute_service.wsgi_server import WSGIDualStackServer
 from tests.harness.compute_mix import check_record, format_summary, run_mix
-from tests.harness.compute_raw_client import ROUGH_KINDS, run_rough_action
+from tests.harness.compute_raw_client import (
+    ROUGH_KINDS,
+    ConnectionReader,
+    build_route_request,
+    read_raw_reply,
+    run_rough_action,
+)
 
 
 class _StubMirror:
@@ -134,7 +141,7 @@ def test_each_rough_action_against_in_process_server(
     action: str,
 ) -> None:
     """Every rough connection kind runs cleanly against a real WSGIDualStackServer with short timeouts."""
-    with _rough_server(monkeypatch) as (_server, port, mirror, rst_started):
+    with _rough_server(monkeypatch) as (server, port, mirror, rst_started):
         rng = random.Random(101 + ROUGH_KINDS.index(action))
         rec = run_rough_action(
             action,
@@ -163,7 +170,7 @@ def test_each_rough_action_against_in_process_server(
             assert rec["opened"] == 50
             assert rec["errors"] == 0
         elif action == "bad_content_length":
-            assert len(rec["replies"]) == 1
+            assert len(rec["replies"]) >= 1
             rep = rec["replies"][0]
             assert rep["closed"] or rep["status"] >= 400
         elif action == "fragmented":
@@ -175,6 +182,25 @@ def test_each_rough_action_against_in_process_server(
 
         path = _write_jsonl(tmp_path, [{"kind": "header", "seed": 1}, {"kind": "rough", "thread": 0, **rec}])
         assert check_record(path) == []
+
+        # Confirm the server still answers a normal request and drops all rough connections.
+        follow_raw, follow_id, _exp = build_route_request(
+            "127.0.0.1", port, "/v1/execute", f"after-{action}", "unused", connection="close"
+        )
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        reader = ConnectionReader(sock)
+        try:
+            sock.sendall(follow_raw)
+            follow_rep = read_raw_reply(reader, timeout=3.0)
+        finally:
+            reader.close()
+        assert follow_rep.well_formed and follow_rep.status == 200
+        assert json.loads(follow_rep.body.decode("utf-8"))["id"] == follow_id
+
+        deadline = time.monotonic() + 2.0
+        while server._conns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not server._conns, f"{action} left connections open: {len(server._conns)}"
 
 
 def test_check_record_rough_catches_bad_complete_and_cross_id_and_probe(tmp_path: Path) -> None:
@@ -242,6 +268,80 @@ def test_check_record_rough_incomplete_rejects_ok_reply(tmp_path: Path) -> None:
     assert any(f.check == "check_rough_incomplete" and "expected error or closed" in f.message for f in failures)
 
 
+@pytest.mark.parametrize("status", [500, 503])
+def test_check_record_rough_killed_large_read_passes(tmp_path: Path, status: int) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "slow_large_read",
+            "complete": True,
+            "requests": [{"req_id": "large-1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": status, "json_status": "error", "id": "large-1", "body_len": 124, "error": None},
+            ],
+        },
+    ]
+    assert check_record(_write_jsonl(tmp_path, lines)) == []
+
+
+def test_check_record_rough_incomplete_rejects_garbage_refused_burst_and_failed_poll_sync(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "bad_content_length",
+            "complete": False,
+            "requests": [{"req_id": "r1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": False, "closed": False, "http_version": "", "status": 0, "json_status": None, "id": None, "body_len": 0, "error": "IndexError: list index out of range"},
+            ],
+        },
+        {
+            "kind": "rough",
+            "thread": 1,
+            "action": "silent_burst",
+            "complete": False,
+            "opened": 0,
+            "errors": 50,
+            "requests": [],
+            "replies": [],
+        },
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "poll_hangup",
+            "complete": False,
+            "sync_status": 503,
+            "requests": [{"req_id": "p1", "route": "/v1/session/results", "expects_id": True}],
+            "replies": [],
+        },
+    ]
+    failures = check_record(_write_jsonl(tmp_path, lines))
+    assert len(failures) == 3
+    assert all(f.check == "check_rough_incomplete" for f in failures)
+
+
+def test_check_record_rough_complete_rejects_4xx(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "fragmented",
+            "complete": True,
+            "requests": [{"req_id": "f1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 400, "json_status": "error", "id": "f1", "body_len": 80, "error": None},
+            ],
+        },
+    ]
+    failures = check_record(_write_jsonl(tmp_path, lines))
+    assert any(f.check == "check_rough_complete" and "HTTP 400" in f.message for f in failures)
+
+
 @pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.timeout(120)
@@ -256,4 +356,4 @@ def test_real_service_mix_10s_rough(tmp_path: Path) -> None:
         rough_idle_wait_sec=35.0,
     )
     assert summary.failures == [], format_summary(summary)
-    assert sum(summary.rough_per_kind.values()) > 0
+    assert set(summary.rough_per_kind) == set(ROUGH_KINDS)

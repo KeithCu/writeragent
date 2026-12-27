@@ -66,7 +66,13 @@ class ConnectionReader:
         self.sock = sock
         self.f = sock.makefile("rb")
 
-    def read_response(self, timeout: float = 3.0) -> tuple[str, int, dict[str, str], bytes]:
+    def read_response(
+        self,
+        timeout: float = 3.0,
+        *,
+        bite_size: int | None = None,
+        pause_sec: float = 0.0,
+    ) -> tuple[str, int, dict[str, str], bytes]:
         self.sock.settimeout(timeout)
         status_line = self.f.readline().decode("latin1").rstrip("\r\n")
         if not status_line:
@@ -77,12 +83,34 @@ class ConnectionReader:
             name, val = line.split(":", 1)
             headers[name.strip().lower()] = val.strip()
         if "content-length" in headers:
-            body = self.f.read(int(headers["content-length"]))
+            length: int | None = int(headers["content-length"])
+            if bite_size is not None:
+                body = self._read_body_in_bites(length, bite_size, pause_sec)
+            else:
+                body = self.f.read(length)
         elif headers.get("connection") == "close":
-            body = self.f.read()
+            if bite_size is not None:
+                body = self._read_body_in_bites(None, bite_size, pause_sec)
+            else:
+                body = self.f.read()
         else:
             body = b""
         return parts[0], int(parts[1]), headers, body
+
+    def _read_body_in_bites(self, length: int | None, bite_size: int, pause_sec: float) -> bytes:
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining is None or remaining > 0:
+            to_read = bite_size if remaining is None else min(bite_size, remaining)
+            chunk = self.f.read(to_read)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+            if pause_sec > 0 and (remaining is None or remaining > 0):
+                time.sleep(pause_sec)
+        return b"".join(chunks)
 
     def assert_eof(self, timeout: float = 1.0, *, allow_reset: bool = False) -> None:
         self.sock.settimeout(timeout)
@@ -158,21 +186,6 @@ def reset_socket(sock: socket.socket) -> None:
         pass
 
 
-def _parse_response_head(head: bytes) -> tuple[str, int, dict[str, str]]:
-    lines = head.decode("latin1").split("\r\n")
-    parts = lines[0].split(" ", 2)
-    if len(parts) < 2 or not parts[0].startswith("HTTP/"):
-        raise ValueError(f"Malformed status line: {lines[0]!r}")
-    status = int(parts[1])
-    headers: dict[str, str] = {}
-    for line in lines[1:]:
-        if ":" not in line:
-            raise ValueError(f"Malformed header line: {line!r}")
-        name, val = line.split(":", 1)
-        headers[name.strip().lower()] = val.strip()
-    return parts[0], status, headers
-
-
 def _check_json_body(body: bytes) -> bool:
     try:
         parsed = json.loads(body.decode("utf-8"))
@@ -181,10 +194,20 @@ def _check_json_body(body: bytes) -> bool:
     return isinstance(parsed, dict)
 
 
-def read_raw_reply(reader: ConnectionReader, timeout: float = 15.0) -> RawReply:
+def read_raw_reply(
+    reader: ConnectionReader,
+    timeout: float = 15.0,
+    *,
+    bite_size: int | None = None,
+    pause_sec: float = 0.0,
+) -> RawReply:
     """Read one HTTP/1.1 response from *reader*, capturing closure and framing errors."""
     try:
-        ver, status, headers, body = reader.read_response(timeout=timeout)
+        ver, status, headers, body = reader.read_response(
+            timeout=timeout,
+            bite_size=bite_size,
+            pause_sec=pause_sec,
+        )
     except OSError as exc:
         return RawReply(closed=True, error=f"{type(exc).__name__}: {exc}")
     except (ValueError, IndexError) as exc:
@@ -207,75 +230,6 @@ def read_raw_reply(reader: ConnectionReader, timeout: float = 15.0) -> RawReply:
         status=status,
         headers=headers,
         body=body,
-        well_formed=ver.startswith("HTTP/") and 100 <= status <= 599 and body_ok and json_ok,
-    )
-
-
-def read_raw_reply_bites(
-    sock: socket.socket,
-    bite_size: int,
-    *,
-    pause_sec: float = 0.0,
-    timeout: float = 30.0,
-) -> RawReply:
-    """Read one HTTP/1.1 response directly from *sock* in *bite_size*-byte ``recv()`` calls."""
-    sock.settimeout(timeout)
-    buf = bytearray()
-    try:
-        while True:
-            sep = buf.find(b"\r\n\r\n")
-            if sep != -1:
-                break
-            chunk = sock.recv(bite_size)
-            if not chunk:
-                return RawReply(closed=True, error="EOF before headers complete")
-            buf.extend(chunk)
-        ver, status, headers = _parse_response_head(bytes(buf[:sep]))
-        body = bytearray(buf[sep + 4 :])
-        raw_cl = headers.get("content-length")
-        if raw_cl is not None:
-            need = int(raw_cl)
-            while len(body) < need:
-                to_read = min(bite_size, need - len(body))
-                chunk = sock.recv(to_read)
-                if not chunk:
-                    return RawReply(
-                        version=ver,
-                        status=status,
-                        headers=headers,
-                        body=bytes(body),
-                        closed=True,
-                        well_formed=False,
-                        error=f"EOF after {len(body)}/{need} body bytes",
-                    )
-                body.extend(chunk)
-                if pause_sec > 0:
-                    time.sleep(pause_sec)
-            body_bytes = bytes(body[:need])
-            body_ok = len(body_bytes) == need
-        elif headers.get("connection") == "close":
-            while chunk := sock.recv(bite_size):
-                body.extend(chunk)
-                if pause_sec > 0:
-                    time.sleep(pause_sec)
-            body_bytes = bytes(body)
-            body_ok = True
-        else:
-            body_bytes = bytes(body)
-            body_ok = True
-    except OSError as exc:
-        return RawReply(closed=True, error=f"{type(exc).__name__}: {exc}")
-    except (ValueError, IndexError) as exc:
-        return RawReply(well_formed=False, error=f"{type(exc).__name__}: {exc}")
-
-    json_ok = True
-    if "application/json" in headers.get("content-type", "").lower():
-        json_ok = _check_json_body(body_bytes)
-    return RawReply(
-        version=ver,
-        status=status,
-        headers=headers,
-        body=body_bytes,
         well_formed=ver.startswith("HTTP/") and 100 <= status <= 599 and body_ok and json_ok,
     )
 
@@ -343,16 +297,18 @@ def build_route_request(
     connection: str = "keep-alive",
     content_length_override: int | None = None,
     include_utf8: bool = False,
-) -> tuple[bytes, bytes, bool]:
+) -> tuple[bytes, str, bool]:
     """Build a raw HTTP/1.1 request for *route*.
 
-    Returns ``(raw_request, body_bytes, expects_id)``. Non-``poll_hangup`` calls
-    to ``/v1/session/results`` target ``{session_id}-miss`` so the server replies
-    immediately with ``unknown_session`` instead of holding a long-poll.
+    Returns ``(raw_request, req_id, expects_id)``. Rough ``/v1/execute`` calls
+    are one-shot (no ``session_id``) so they do not pin workers away from
+    recycling. Non-``poll_hangup`` calls to ``/v1/session/results`` target
+    ``{session_id}-miss`` so the server replies immediately with
+    ``unknown_session`` instead of holding a long-poll.
     """
     if route == "/health":
         raw = build_http_request("GET", "/health", host, port, connection=connection)
-        return raw, b"", False
+        return raw, req_id, False
 
     encoded_id = f"{req_id}-{_UTF8_SAMPLE}" if include_utf8 else req_id
     if route == "/v1/execute":
@@ -364,7 +320,7 @@ def build_route_request(
             separators=(",", ":"),
             ensure_ascii=False,
         ).encode("utf-8")
-        target = f"/v1/execute?session_id={urllib.parse.quote(session_id, safe='')}"
+        target = "/v1/execute"
         content_type = "application/json"
     elif route == "/v1/session/sync":
         body = json.dumps(
@@ -405,7 +361,7 @@ def build_route_request(
             connection=connection,
         )
         # With ocr_workers=0 (default), server.py replies 501 before reading the body or id.
-        return raw, body, False
+        return raw, encoded_id, False
     else:
         raise ValueError(f"Unsupported route: {route!r}")
 
@@ -420,7 +376,7 @@ def build_route_request(
         content_length=cl,
         connection=connection,
     )
-    return raw, body, True
+    return raw, encoded_id, True
 
 
 def _connect(host: str, port: int, timeout: float = 5.0) -> socket.socket:
@@ -465,12 +421,12 @@ def run_rough_action(
 
     if action == "fragmented":
         chosen_route = route or KEEPALIVE_ROUTES[rng.randrange(len(KEEPALIVE_ROUTES))]
-        req_id = f"{base_id}-frag-{_UTF8_SAMPLE}" if chosen_route != "/health" else f"{base_id}-frag"
-        raw, _body, expects_id = build_route_request(
+        raw, req_id, expects_id = build_route_request(
             host, port, chosen_route, f"{base_id}-frag", session_id, include_utf8=True, connection="close"
         )
         n_pieces = rng.randint(2, 20)
         rec["route"] = chosen_route
+        rec["session"] = None if chosen_route == "/v1/execute" else session_id
         rec["complete"] = True
         rec["pieces"] = n_pieces
         rec["requests"] = [_req_entry(req_id, chosen_route, expects_id)]
@@ -489,9 +445,8 @@ def run_rough_action(
         part = "headers" if rng.randrange(2) == 0 else "body"
         pool = ALL_ROUTES if part == "headers" else POST_ROUTES
         chosen_route = route if (route is not None and (part == "headers" or route != "/health")) else pool[rng.randrange(len(pool))]
-        req_id = f"{base_id}-trunc"
-        raw, body, expects_id = build_route_request(host, port, chosen_route, req_id, session_id, connection="close")
-        head, _sep, _rest = raw.partition(b"\r\n\r\n")
+        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-trunc", session_id, connection="close")
+        head, _sep, body = raw.partition(b"\r\n\r\n")
         if part == "headers":
             cut = max(1, len(head) // 2)
             partial = head[:cut]
@@ -499,6 +454,7 @@ def run_rough_action(
             cut = max(1, len(body) // 2)
             partial = head + b"\r\n\r\n" + body[:cut]
         rec["route"] = chosen_route
+        rec["session"] = None if chosen_route == "/v1/execute" else session_id
         rec["part"] = part
         rec["bytes_sent"] = len(partial)
         rec["requests"] = [_req_entry(req_id, chosen_route, expects_id)]
@@ -513,9 +469,9 @@ def run_rough_action(
 
     if action == "fire_and_close":
         chosen_route = route or ALL_ROUTES[rng.randrange(len(ALL_ROUTES))]
-        req_id = f"{base_id}-fire"
-        raw, _body, expects_id = build_route_request(host, port, chosen_route, req_id, session_id, connection="keep-alive")
+        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-fire", session_id, connection="keep-alive")
         rec["route"] = chosen_route
+        rec["session"] = None if chosen_route == "/v1/execute" else session_id
         rec["requests"] = [_req_entry(req_id, chosen_route, expects_id)]
         sock = _connect(host, port)
         try:
@@ -527,12 +483,11 @@ def run_rough_action(
         return rec
 
     if action == "rst_mid_run":
-        req_id = f"{base_id}-rst"
-        raw, _body, expects_id = build_route_request(
-            host, port, "/v1/execute", req_id, f"{session_prefix}-rst", code=rst_code, connection="keep-alive"
+        raw, req_id, expects_id = build_route_request(
+            host, port, "/v1/execute", f"{base_id}-rst", session_id, code=rst_code, connection="keep-alive"
         )
         rec["route"] = "/v1/execute"
-        rec["session"] = f"{session_prefix}-rst"
+        rec["session"] = None
         rec["wait_before_rst_sec"] = rst_wait_sec
         rec["requests"] = [_req_entry(req_id, "/v1/execute", expects_id)]
         sock = _connect(host, port)
@@ -546,49 +501,30 @@ def run_rough_action(
             reset_socket(sock)
         return rec
 
-    if action == "pipelined":
+    if action in ("pipelined", "idle_reuse"):
         r1 = route or KEEPALIVE_ROUTES[rng.randrange(len(KEEPALIVE_ROUTES))]
         r2 = ALL_ROUTES[rng.randrange(len(ALL_ROUTES))]
-        id1 = f"{base_id}-pipe-1"
-        id2 = f"{base_id}-pipe-2"
-        raw1, _b1, exp1 = build_route_request(host, port, r1, id1, session_id, connection="keep-alive")
-        raw2, _b2, exp2 = build_route_request(host, port, r2, id2, session_id, connection="close")
+        tag = "pipe" if action == "pipelined" else "idle"
+        raw1, id1, exp1 = build_route_request(host, port, r1, f"{base_id}-{tag}-1", session_id, connection="keep-alive")
+        raw2, id2, exp2 = build_route_request(host, port, r2, f"{base_id}-{tag}-2", session_id, connection="close")
+        wait_sec = rng.uniform(0.0, max_idle_wait_sec) if action == "idle_reuse" else 0.0
         rec["route"] = [r1, r2]
         rec["complete"] = True
+        if action == "idle_reuse":
+            rec["wait_sec"] = round(wait_sec, 4)
         rec["requests"] = [_req_entry(id1, r1, exp1), _req_entry(id2, r2, exp2)]
         sock = _connect(host, port)
         reader = ConnectionReader(sock)
         try:
-            sock.sendall(raw1 + raw2)
-            rep1 = read_raw_reply(reader, timeout=reply_timeout_sec)
-            rep2 = read_raw_reply(reader, timeout=reply_timeout_sec)
-            rec["replies"] = [rep1.to_record(), rep2.to_record()]
-        except OSError as exc:
-            rec["send_error"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            reader.close()
-        return rec
-
-    if action == "idle_reuse":
-        r1 = route or KEEPALIVE_ROUTES[rng.randrange(len(KEEPALIVE_ROUTES))]
-        r2 = ALL_ROUTES[rng.randrange(len(ALL_ROUTES))]
-        id1 = f"{base_id}-idle-1"
-        id2 = f"{base_id}-idle-2"
-        wait_sec = rng.uniform(0.0, max_idle_wait_sec)
-        raw1, _b1, exp1 = build_route_request(host, port, r1, id1, session_id, connection="keep-alive")
-        raw2, _b2, exp2 = build_route_request(host, port, r2, id2, session_id, connection="close")
-        rec["route"] = [r1, r2]
-        rec["complete"] = True
-        rec["wait_sec"] = round(wait_sec, 4)
-        rec["requests"] = [_req_entry(id1, r1, exp1), _req_entry(id2, r2, exp2)]
-        sock = _connect(host, port)
-        reader = ConnectionReader(sock)
-        try:
-            sock.sendall(raw1)
-            rep1 = read_raw_reply(reader, timeout=reply_timeout_sec)
-            if wait_sec > 0:
-                time.sleep(wait_sec)
-            sock.sendall(raw2)
+            if action == "pipelined":
+                sock.sendall(raw1 + raw2)
+                rep1 = read_raw_reply(reader, timeout=reply_timeout_sec)
+            else:
+                sock.sendall(raw1)
+                rep1 = read_raw_reply(reader, timeout=reply_timeout_sec)
+                if wait_sec > 0:
+                    time.sleep(wait_sec)
+                sock.sendall(raw2)
             rep2 = read_raw_reply(reader, timeout=reply_timeout_sec)
             rec["replies"] = [rep1.to_record(), rep2.to_record()]
         except OSError as exc:
@@ -598,43 +534,49 @@ def run_rough_action(
         return rec
 
     if action == "slow_large_read":
-        req_id = f"{base_id}-large"
-        bite = large_bite_size if large_bite_size is not None else rng.choice((1024, 2048, 4096))
-        raw, _body, expects_id = build_route_request(
-            host, port, "/v1/execute", req_id, session_id, code=large_code, connection="close"
+        bite = large_bite_size if large_bite_size is not None else rng.choice((4096, 8192))
+        raw, req_id, expects_id = build_route_request(
+            host, port, "/v1/execute", f"{base_id}-large", session_id, code=large_code, connection="close"
         )
         rec["route"] = "/v1/execute"
+        rec["session"] = None
         rec["complete"] = True
         rec["bite_size"] = bite
         rec["requests"] = [_req_entry(req_id, "/v1/execute", expects_id)]
         sock = _connect(host, port)
+        reader = ConnectionReader(sock)
         try:
             sock.sendall(raw)
-            reply = read_raw_reply_bites(sock, bite, pause_sec=large_pause_sec, timeout=max(reply_timeout_sec, 30.0))
+            reply = read_raw_reply(
+                reader,
+                timeout=max(reply_timeout_sec, 30.0),
+                bite_size=bite,
+                pause_sec=large_pause_sec,
+            )
             rec["replies"] = [reply.to_record()]
         except OSError as exc:
             rec["send_error"] = f"{type(exc).__name__}: {exc}"
         finally:
-            try:
-                sock.close()
-            except OSError:
-                pass
+            reader.close()
         return rec
 
     if action == "bad_content_length":
         chosen_route = route if (route is not None and route != "/health") else POST_ROUTES[rng.randrange(len(POST_ROUTES))]
-        req_id = f"{base_id}-badcl"
-        _raw, body, expects_id = build_route_request(host, port, chosen_route, req_id, session_id, connection="close")
+        probe_raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-badcl", session_id, connection="close")
+        _head, _sep, body = probe_raw.partition(b"\r\n\r\n")
         mode = "larger" if rng.randrange(2) == 0 else "smaller"
         if mode == "larger":
             declared = len(body) + rng.randint(1, 512)
+            conn_hdr = "close"
         else:
             delta = rng.randint(1, max(1, min(len(body) - 1, 512)))
             declared = max(1, len(body) - delta)
-        raw, _body2, _exp2 = build_route_request(
-            host, port, chosen_route, req_id, session_id, content_length_override=declared, connection="close"
+            conn_hdr = "keep-alive"
+        raw, _id2, _exp2 = build_route_request(
+            host, port, chosen_route, req_id, session_id, content_length_override=declared, connection=conn_hdr
         )
         rec["route"] = chosen_route
+        rec["session"] = None if chosen_route == "/v1/execute" else session_id
         rec["cl_mode"] = mode
         rec["cl_declared"] = declared
         rec["cl_actual"] = len(body)
@@ -647,6 +589,11 @@ def run_rough_action(
                 sock.shutdown(socket.SHUT_WR)
             reply = read_raw_reply(reader, timeout=reply_timeout_sec)
             rec["replies"] = [reply.to_record()]
+            if mode == "smaller" and not reply.closed:
+                # Extra body bytes stayed on the kept-alive socket; confirm no stray reply follows.
+                extra = read_raw_reply(reader, timeout=0.5)
+                if not extra.closed:
+                    rec["replies"].append(extra.to_record())
         except OSError as exc:
             rec["replies"] = [RawReply(closed=True, error=f"{type(exc).__name__}: {exc}").to_record()]
         finally:
