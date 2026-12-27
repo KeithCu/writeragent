@@ -15,6 +15,11 @@ from plugin.framework.async_drain_guard import (
     reset_sentry_state,
 )
 import plugin.framework.async_drain_guard as guard
+from plugin.framework.send_cancellation import (
+    SendCancellation,
+    agent_session,
+    get_current_send_cancellation,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -274,3 +279,17 @@ def test_other_thread_release_does_not_drop_owner(_isolated_idle_callbacks):
     assert ran == [1]
     assert get_drain_depth() == 0
     assert get_drain_owner() is None
+
+
+def test_idle_callback_runs_outside_current_send(_isolated_idle_callbacks):
+    seen: list[SendCancellation | None] = []
+
+    def cb() -> None:
+        seen.append(get_current_send_cancellation())
+
+    add_drain_idle_callback(cb)
+    with agent_session() as current:
+        acquire_drain_owner("stream")
+        release_drain_owner()
+        assert seen == [None]
+        assert get_current_send_cancellation() is current
