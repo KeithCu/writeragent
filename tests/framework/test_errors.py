@@ -1,6 +1,7 @@
 
 import ast
 import inspect
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -1297,7 +1298,10 @@ def test_no_partial_uno_exception_calls():
     repo_root = Path(__file__).resolve().parents[2]
     mod_uno_excs: dict[str, dict[str, int]] = {}
     for py_file in sorted((repo_root / "plugin").rglob("*.py")):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        source = py_file.read_text(encoding="utf-8")
+        if "com.sun.star" not in source:
+            continue
+        tree = ast.parse(source, filename=str(py_file))
         excs: dict[str, int] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("com.sun.star"):
@@ -1362,11 +1366,18 @@ def test_no_partial_uno_exception_calls():
     hits = _find_partial_uno_exception_calls(sample, "<sample>", arities, mod_uno_excs)
     assert [int(h.split(":")[1]) for h in hits] == [8, 9, 10, 11, 12, 13, 19, 20], hits
 
+    # Every way to reach one of these classes names it, so a file without any of the names needs no parse.
+    names = {name for _mod, name in arities} | {name for excs in mod_uno_excs.values() for name in excs}
+    any_name = re.compile(r"\b(?:%s)\b" % "|".join(sorted(names)))
+    assert any_name.search(sample)
     offenders: list[str] = []
     for root_name in ("plugin", "tests"):
         for py_file in sorted((repo_root / root_name).rglob("*.py")):
+            source = py_file.read_text(encoding="utf-8")
+            if not any_name.search(source):
+                continue
             rel = py_file.relative_to(repo_root).as_posix()
-            offenders.extend(_find_partial_uno_exception_calls(py_file.read_text(encoding="utf-8"), rel, arities, mod_uno_excs))
+            offenders.extend(_find_partial_uno_exception_calls(source, rel, arities, mod_uno_excs))
 
     assert offenders == [], f"Partial UNO exception calls (invisible when caught by broad except): {offenders}"
 

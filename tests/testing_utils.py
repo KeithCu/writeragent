@@ -296,14 +296,12 @@ def forget_office_documents() -> None:
 
 
 def reinstall_office_hooks_for_tests(ctx: Any) -> None:
-    """Re-install every office-scoped UNO hook after ``forget_office_documents()``."""
+    """Re-install the office-scoped UNO hooks the runner uses after ``forget_office_documents()``."""
     from plugin.doc.document_helpers import reinstall_open_doc_types_listener
     from plugin.menu_handlers import install_office_hooks
-    from plugin.writer.review_view_attachment import install as install_review_view_attachment
 
     install_office_hooks(ctx)
     reinstall_open_doc_types_listener()
-    install_review_view_attachment(ctx)
 
 
 def _windows_leftover_open() -> int:

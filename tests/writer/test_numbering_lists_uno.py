@@ -630,7 +630,7 @@ def _seed_separate_lists_fixture(doc):
     return _para(doc, "Alpha one")["ListId"], "listBetaFixture", x_id
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_subrange_rewrite_keeps_items_in_their_own_list_uno(ctx, doc):
@@ -1588,7 +1588,7 @@ def _seed_partial_clause_fixture(doc, *, non_list_first: bool = False) -> None:
         text.insertString(cur, body, False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, doc):
     """Recorded partial block replace starting mid-paragraph keeps struck clause numbers on reload + Reject All."""
@@ -1700,7 +1700,7 @@ def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, d
             doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_partial_block_replace_from_clause_start_keeps_numbering_uno(ctx: Any) -> None:
     """Recorded partial replace from a clause start keeps the end restart on Accept and the seed on Reject.
 
@@ -2138,7 +2138,7 @@ def _word_redlined_list_docs(
                 TestingFactory.close_doc(doc)
 
 
-@native_test
+@native_test(nightly=True)
 def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
     """Word-origin WWNum lists with wholly deleted items keep list-id, level, unnumbered tokens, and accepted baseline."""
     live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha two", "Beta one", "Beta two")
@@ -2199,7 +2199,7 @@ def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
             assert after[key]["ListId"] == shared_id, after[key]
 
 
-@native_test
+@native_test(nightly=True)
 def test_word_redlined_cross_item_list_read_and_writeback_uno(ctx):
     """Cross-item tracked deletion in a WWNum list: reads merge the deleted break and write-back matches the accepted baseline."""
     live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")

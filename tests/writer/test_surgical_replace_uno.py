@@ -582,7 +582,7 @@ def test_recorded_word_edit_inside_counterparty_insertion_stays_word_level_uno(c
         assert list_redline_texts(rdoc) == [("Insert", "beta gamma ")], list_redline_texts(rdoc)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_word_edit_across_counterparty_insertion_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
     """Recorded word edits crossing or covering a counterparty's pending insertion stay word-level."""
@@ -934,7 +934,7 @@ def test_recorded_edit_touching_bookmark_takes_whole_block_uno(ctx: Any, doc: An
             assert bookmark_offset(doc, "_Hlk1") == 29, label
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_at_range_bookmark_edge_stays_word_level_uno(ctx: Any, doc: Any) -> None:
     """Recorded word replacements, edge deletions, appends, and prepends at a range or cross-ref heading bookmark edge stay word-level."""
@@ -1312,7 +1312,7 @@ def test_text_added_at_bookmark_edge_stays_outside_uno(ctx: Any, doc: Any) -> No
     assert str(doc.getBookmarks().getByName("_Ref1").getAnchor().getString()) == combining_word
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_at_bookmark_edge_survives_docx_reload_uno(ctx: Any, doc: Any) -> None:
     """Recorded word replacements at Word ``_Ref`` and ``_Toc`` bookmark edges survive DOCX reload."""
@@ -1501,7 +1501,7 @@ def test_recorded_paired_paragraphs_edit_bookmark_edges_word_by_word_uno(ctx: An
         assert bm_text == exp_p0, (resolve_label, bm_text)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_multi_paragraph_ref_bookmark_edges_uno(ctx: Any, doc: Any) -> None:
     """A recorded edit at an in-paragraph edge of a multi-paragraph _Ref bookmark stays word-level."""
@@ -1838,7 +1838,7 @@ def test_recorded_edit_beside_notes_keeps_them_uno(ctx: Any, doc: Any) -> None:
         assert str(notes.getByIndex(0).getString()) == "note body", label
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_edit_beside_form_fields_keeps_them_uno(ctx: Any, doc: Any) -> None:
     """Recorded surgical edits beside FORMTEXT and FORMCHECKBOX fieldmarks keep them on Accept All and Reject All."""
@@ -2128,7 +2128,7 @@ def test_recorded_paragraph_start_insertion_after_own_insertion_keeps_field_and_
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_record_preserve_replace_writes_around_shown_form_fields_uno(ctx: Any, doc: Any) -> None:
     """record_preserve_replace writes around echoed checkboxes and drop-downs (including words moved across them) in both modes and refuses ballot boxes over a checkbox."""

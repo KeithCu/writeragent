@@ -765,7 +765,7 @@ def test_geometric_repair_setformula_does_not_reenter(ctx, doc):
         _restore_geometric_flag(previous)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_geometric_isolated_flag_on_noop_and_strip(ctx, doc):
     """§9.3 / §10: Isolated + flag on — no Shared globals; strip with the caller doc.

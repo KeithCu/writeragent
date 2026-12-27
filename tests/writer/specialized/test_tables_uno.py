@@ -3842,7 +3842,7 @@ def test_table_set_cell_multi_line_keeps_checkboxes_and_dropdowns_uno(ctx, doc):
     assert get_cells.execute(tool_ctx, name="MlKeepOmitGlyphs")["cells"]["A1"] == "☐ Yes, agreed\n☐ No"
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_table_set_cell_multi_line_refuses_striking_or_dropping_form_field_uno(ctx, doc):
     """Multi-line table_set_cell refuses dropping or striking a form field, and appending after a struck one, while allowed edits survive ODT export."""

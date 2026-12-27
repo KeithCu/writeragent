@@ -1849,7 +1849,7 @@ def test_roundtrip_record_footer_uno(ctx: Any) -> None:
     _run(ctx, "footer", record=True)
 
 
-@native_test
+@native_test(nightly=True)
 def test_roundtrip_unsaved_reject_runs_on_a_fresh_copy_uno(ctx: Any) -> None:
     """Reject All on a never-saved fresh copy is checked apart from the ODT-save outcomes.
 
@@ -1888,7 +1888,7 @@ def test_roundtrip_unsaved_reject_runs_on_a_fresh_copy_uno(ctx: Any) -> None:
             assert "unsaved" not in exc.failed, exc.failed.get("unsaved")
 
 
-@native_test
+@native_test(nightly=True)
 def test_roundtrip_unsaved_reject_records_wrapped_uno_exception_uno(ctx: Any) -> None:
     """A PyUNO exception inside the never-saved fresh copy is stored as the unsaved outcome.
 
@@ -2223,7 +2223,7 @@ def test_roundtrip_full_keeps_paragraph_anchored_frame_uno(ctx: Any) -> None:
         assert diffs == [], diffs
 
 
-@native_test
+@native_test(nightly=True)
 def test_roundtrip_record_whole_highlight_reject_uno(ctx: Any) -> None:
     """Recorded search/range writes on a whole-paragraph highlighted line do not double text on Reject All."""
     for op in ("search", "range"):

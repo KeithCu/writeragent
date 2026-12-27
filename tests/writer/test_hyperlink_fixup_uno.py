@@ -678,7 +678,7 @@ def test_outline_rewrite_keeps_inherited_look_uno(ctx, doc):
     _check_portions(_OUTLINE_LONG)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):

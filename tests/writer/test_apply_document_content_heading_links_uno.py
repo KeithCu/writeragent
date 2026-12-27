@@ -541,7 +541,7 @@ def test_heading_rename_reaches_cells_frames_notes_header_uno(ctx, doc) -> None:
         assert found_new
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_heading_rename_while_user_records_uno(ctx, doc) -> None:
     tool_ctx = native_writer_tool_context(doc, ctx)
@@ -912,7 +912,7 @@ def test_unrecorded_rename_undo_restores_heading_and_link_uno(ctx, doc) -> None:
     assert found.getPropertyValue("CharColor") == 0x112233
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_streamed_rewrite_and_append_on_heading_retargets_links_uno(ctx, doc) -> None:

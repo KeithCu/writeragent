@@ -234,7 +234,7 @@ def test_repeated_pastes_open_no_new_frames_uno(ctx, doc):
     assert desktop.getFrames().getCount() == frames_after_first
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_paste_formatting_does_not_reach_the_next_paste_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
@@ -306,7 +306,7 @@ def _assert_look(cell, html: str, styled: dict) -> None:
         assert actual == expected, (html, text, actual)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_insert_cell_html_keeps_the_cell_look_uno(ctx, doc):
     bold = {"CharWeight": FontWeight.BOLD}

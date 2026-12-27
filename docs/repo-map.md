@@ -108,6 +108,7 @@ Start here by task.
 | Grammar pipeline (cache, queue) | [writer/grammar-checker-plan.md](writer/grammar-checker-plan.md) |
 | Test Architecture | [archive/test_architecture_analysis.md](archive/test_architecture_analysis.md), [tests/edit-checks.md](tests/edit-checks.md), [tests/edit-check-speed.md](tests/edit-check-speed.md) |
 | Native UNO lifecycle / URP dispose breadcrumbs | [framework/uno-test-lifecycle.md](framework/uno-test-lifecycle.md) |
+| Which tests run in PR CI and which at night | [tests/ci-test-tiers.md](tests/ci-test-tiers.md) |
 | Type checking | [framework/type-checking.md](framework/type-checking.md) |
 | UNO Dialogs & Wizards | [framework/uno-dialogs.md](framework/uno-dialogs.md) |
 | UNO exception policy (disposed vs leaf catches) | [framework/exception-policy.md](framework/exception-policy.md) |

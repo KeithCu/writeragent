@@ -257,7 +257,7 @@ def test_native_break_iterator_and_proofreader_emoji_utf16(ctx: Any) -> None:
         teardown_grammar_proof_tests(saved_enabled)
 
 
-@native_test(timeout=90)
+@native_test(nightly=True)
 def test_each_of_several_open_writers_binds_by_its_own_document_id(ctx: Any) -> None:
     import json
     import tempfile

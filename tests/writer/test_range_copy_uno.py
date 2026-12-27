@@ -347,7 +347,7 @@ def _html_table_grid(html: str) -> list[list[tuple[int, int, str]]]:
     return rows
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_range_and_selection_read_preserve_merged_and_irregular_tables_uno(ctx: Any, doc: Any) -> None:
     """TABLES-05: range/selection reads recreate horizontal, vertical, 2D merges and irregular rows."""

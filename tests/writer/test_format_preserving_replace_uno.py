@@ -1100,7 +1100,7 @@ def test_recorded_multi_paragraph_replace_keeps_paragraphs_uno(ctx: Any, doc: An
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_multi_paragraph_replace_keeps_each_paragraph_style_uno(ctx: Any, doc: Any) -> None:
     """Recorded multi-paragraph plain replace keeps each paragraph's style and inner bookmarks."""

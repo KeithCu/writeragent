@@ -220,7 +220,7 @@ def test_py_scoped_dir_bindings_saved_showcase_workbook(ctx):
 
 # Cold macOS runners can exceed 30s spawning the venv worker, building the
 # matplotlib font cache, and rendering the plot.
-@native_test(timeout=60)
+@native_test(nightly=True)
 def test_py_multi_document_spill_and_plot(ctx):
     """When a blank doc is open, =PY in a second doc spills and inserts plots in the second doc."""
     with repo_venv_in_profile():
@@ -377,7 +377,7 @@ def test_py_addin_worker_exception_formula_error(ctx, doc):
             WorkbookState.forget_key(st.key)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_py_addin_child_timeout_shows_guidance_text(ctx, doc):
     """Child in-process timeout (code EXECUTION_TIMEOUT) displays timeout guidance text in the cell."""
@@ -396,7 +396,7 @@ def test_py_addin_child_timeout_shows_guidance_text(ctx, doc):
             WorkbookState.forget_key(st.key)
 
 
-@native_test(timeout=60)
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_py_addin_token_formula_errors(ctx, doc):
     """Real =PY() results of #DIV/0! and #N/A tokens map to Calc errors 532 and 32767 (computed in soffice's worker)."""

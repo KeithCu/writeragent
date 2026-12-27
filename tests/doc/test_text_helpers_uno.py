@@ -369,7 +369,7 @@ def test_visible_body_covers_leading_and_trailing_table_uno(ctx, doc):
     assert offsets == [len(text)]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_visible_body_range_round_trips_uno(ctx, doc):
     from plugin.doc.text_helpers import (

@@ -168,7 +168,7 @@ def _attach_paragraph_objects(doc: Any, para: Any) -> None:
     shape.setName("PredShape")
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_replace_keeps_objects_on_previous_paragraph_uno(ctx: Any) -> None:
     """Recorded block replace skips 'previous' when the preceding paragraph anchors AT_PARAGRAPH objects."""
     expected_objects = [("PredBox", "Pred"), ("PredPic", "Pred"), ("PredShape", "Pred")]
@@ -264,7 +264,7 @@ def test_recorded_commented_replace_keeps_previous_shape_and_objects_uno(ctx: An
                 assert _anchored_object_paragraphs(reloaded) == expected_objects, outcome
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_whole_paragraph_write_over_form_field_survives_odf_export_uno(ctx: Any) -> None:
     """Recorded whole-paragraph writes over FORMTEXT and checkbox fieldmarks survive ODF export and Accept/Reject."""
     cases = (
@@ -325,7 +325,7 @@ def test_recorded_whole_paragraph_write_over_form_field_survives_odf_export_uno(
                     assert body_texts(text) == before, label
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_commented_write_keeps_follower_style_uno(ctx: Any) -> None:
     """Recorded whole-paragraph writes over comments avoid 'following' so the next paragraph keeps its style and formatting."""
     host = ("Heading 2", _HOST_TEXT)
@@ -479,7 +479,7 @@ def _resolve_bookmarked_rewrite(ctx: Any, doc: Any, label: str) -> None:
         _assert_rejected_paragraphs_stay_separate(doc, label)
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_rewrite_after_own_insertion_keeps_range_bookmark_uno(ctx: Any) -> None:
     """A heading rewritten after an own insertion keeps its break, bookmark, and reference.
 
@@ -496,7 +496,7 @@ def test_recorded_rewrite_after_own_insertion_keeps_range_bookmark_uno(ctx: Any)
                 _resolve_bookmarked_rewrite(ctx, doc, label)
 
 
-@native_test
+@native_test(nightly=True)
 def test_unstyled_blocks_keep_the_old_paragraph_style_uno(ctx: Any) -> None:
     """A ``<p>`` that names no style keeps the replaced paragraph's style; ``get_content`` names none in a cell."""
     old = "Old words here"
@@ -708,7 +708,7 @@ def test_merging_list_items_keeps_rule_list_id_and_spacing_uno(ctx: Any) -> None
             assert _list_para_snapshot(doc) == expected, recording
 
 
-@native_test
+@native_test(nightly=True)
 def test_rewriting_lists_keeps_separate_lists_explicit_list_id_and_nested_kind_uno(ctx: Any) -> None:
     """Rewriting a list does not merge separate lists, override data-lo-list-id, or renumber nested bullets."""
     cases = (

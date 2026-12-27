@@ -322,7 +322,7 @@ def test_mathml_without_default_xmlns_converts_uno(ctx: Any, doc: Any) -> None:
     assert "[Math import failed]" not in doc.getText().getString()
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any, doc: Any) -> None:
     from unittest.mock import patch
@@ -679,7 +679,7 @@ def test_math_tokens_across_soft_page_break_uno(ctx: Any, doc: Any) -> None:
                 st.setPropertyValue(k, v)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) -> None:
     from plugin.tests.testing_utils import TestingFactory

@@ -1142,7 +1142,7 @@ Draw-family close](#automatic-gc-and-pre-close-settle-during-draw-family-close).
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
 (`plugin/testing_runner.py`), packs only those files into 2 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
-absolute file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
+absolute file paths so `@native_test(nightly=True)` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
 `UserInstallation` profile (seeded from the installed WriterAgent extension),
 and random UNO pipe. `MPLCONFIGDIR`, `MPLBACKEND`, and
@@ -1167,14 +1167,13 @@ runs (default `all` runs every discovered test):
 - `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
   lists directories or single files whose tests run only under `--tier nightly`
   and are skipped in `--tier pr`.
-- `NIGHTLY_UNO_TESTS` (`plugin/testing_runner.py`) lists individual slow
-  `@native_test` functions (>30 s in PR CI) moved to `--tier nightly` while
-  keeping faster tests in the same file on PR CI. Move a file to
-  `NIGHTLY_UNO_PATHS` once all of its tests belong in nightly.
-- `.github/workflows/nightly-uno.yml` runs `make test-uno-full FILTER="--tier nightly"`
-  on a daily schedule and `workflow_dispatch` only (never `pull_request`).
-  `plugin/uno_shard_durations.json` records PR-tier weights only so excluded
-  nightly suites do not distort the three PR shards.
+- `@native_test(nightly=True)` moves one slow test to `--tier nightly` while the
+  faster tests in the same file stay on PR CI. Which tests belong there:
+  [ci-test-tiers.md](../tests/ci-test-tiers.md).
+- `.github/workflows/nightly-uno.yml` runs `make test-uno-nightly` (the nightly tier on
+  `UNO_SHARD_COUNT` parallel workers) on a daily schedule and `workflow_dispatch` only
+  (never `pull_request`). `plugin/uno_shard_durations.json` records PR-tier weights only
+  so excluded nightly suites do not distort the three PR shards.
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it

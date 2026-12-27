@@ -1,0 +1,55 @@
+# Which tests run in PR CI and which at night
+
+PR CI decides how long a patch waits, and stacked patches wait one after another. A slow test
+costs every patch its run time, so PR CI keeps the quick tests and `nightly-uno.yml` runs the rest
+on master at 07:00 UTC.
+
+## Which tier a test belongs in
+
+Put a new LibreOffice (UNO) test in **PR CI** (the default) when it checks everyday use of a
+feature or pins a fixed bug, and takes under about 3 seconds alone.
+
+Mark it **nightly** when it is slower than that, which usually means it
+
+- runs many variants of one case (a matrix of apps, files, styles or modes),
+- saves and reloads a file, or opens a new document, for each of several cases, or
+- covers rare content that quicker tests of the same feature already come close to.
+
+Every feature keeps at least one quick everyday test in PR CI. If the only test of a feature is
+slow, split off a quick case for PR CI and mark the rest nightly.
+
+```python
+@native_test(nightly=True)   # nightly tier, 180 s watchdog instead of 30 s
+@with_native_doc("writer")
+def test_every_list_style_survives_a_reload_uno(ctx, doc): ...
+```
+
+A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
+(`plugin/testing_runner.py`) instead, as `tests/edit_checks` does. A file whose tests are all
+marked one by one fails in PR CI until it is listed there.
+
+Local runs (`make test-bot`, `uno-probe.sh`, `make test-uno-full`) ignore the tier and run both.
+
+**The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on
+the run's summary page. (Runners vary by about 2x, so the limit is above 3 seconds.) One that
+takes over 30 seconds fails.
+
+## Unit tests
+
+Pytest tests have no nightly tier: PR CI runs all of them, on six workers. Keep a new one under a
+second.
+
+- Wait on an event or a condition, not on `time.sleep` or a real timeout.
+- End a mocked response body: `response.read = io.BytesIO(raw).read`. A mock that returns the same
+  bytes for ever is read until the size limit.
+- A test that parses the source tree with `ast` should first skip files whose text cannot match.
+
+## What PR CI runs
+
+| Job | What it runs |
+|---|---|
+| `Test & Typecheck (<os>)` | unit tests (`make pytest`) |
+| `Typecheck & Packaging (<os>)` | `make typecheck` with every checker, the LibrePy and LibreHarper packages, script integration tests |
+| `UNO Shard N/3 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
+
+The jobs run side by side, so the longest one sets the time. Setup is about 75 seconds of each.

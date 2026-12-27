@@ -2757,8 +2757,10 @@ def test_redline_endpoints_only_reader_in_plugin():
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith(("plugin/contrib/", "plugin/lib/")):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        offenders.extend(_find_redline_endpoint_reads(tree, rel))
+        source = path.read_text(encoding="utf-8")
+        if not any(prop in source for prop in _REDLINE_ENDPOINT_PROPS):
+            continue
+        offenders.extend(_find_redline_endpoint_reads(ast.parse(source, filename=rel), rel))
     assert offenders == [], (
         "Read RedlineStart/RedlineEnd through plugin.doc.text_helpers.redline_endpoints "
         f"(LO < 26.2 can return the pair reversed, and endpoints can be tables/sections): {offenders}"
