@@ -56,6 +56,7 @@ from plugin.framework.send_cancellation import (
     get_current_send_cancellation,
     is_agent_active,
     is_cancelled,
+    send_scope,
 )
 
 log = logging.getLogger("writeragent.framework.queue_executor")
@@ -524,7 +525,8 @@ class MainThread:
             try:
                 fn_label = _fn_label(item.fn)
                 _log_marshal(logging.DEBUG, "process_queue start fn=%s %s", fn_label, executor=self)
-                item.result = item.fn(*item.args, **item.kwargs)
+                with send_scope(scope):
+                    item.result = item.fn(*item.args, **item.kwargs)
             except BaseException as exc:
                 # Store KeyboardInterrupt/SystemExit too so the waiter re-raises
                 # instead of seeing result=None while the exception hits VCL.

@@ -338,6 +338,8 @@ Smolagents (`ToolCallingAgent.process_tool_calls`) uses the same rule: multiple 
 - **Crash / abort:** An exception propagates out of the `with agent_session()` body. `agent_session` calls `scope.cancel()` once if not already cancelled (closes HTTP, wakes blocked `main.call` waiters).
 - **Success:** Normal return (including handled errors that record a send outcome and do not raise). **No cancel.**
 
+On the main thread, the current send context variable does not outlive the callback that set it. `agent_session` sets it for the rest of the callback that opens the session. After that, `send_scope` sets it for each `_EventDrain` slice or arm failure (the scope that was current when the drain started), each `MainThread.process_queue` item (the scope it was queued under), and `start_stt_worker`'s `on_done` (the send's captured scope), and restores the previous value when the callback returns. A worker started with `run_in_background` keeps the copy taken at submit for its whole run.
+
 #### Why the first implementation looked fixed but was not
 
 The initial **`SendCancellation`** change fixed the symptom users noticed on the **main thread** (sidebar buttons and drain loop exit) but **web research and other smolagents sub-agents kept running steps in the background**. That was not a race; the worker thread genuinely still believed the send was active.
