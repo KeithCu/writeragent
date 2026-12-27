@@ -1914,7 +1914,8 @@ def test_thread_mode_deadline_leaves_a_stuck_script_and_refuses_the_next() -> No
 
 
 # Ends by itself, so that a missing time limit fails the test and does not hang it.
-_SPIN = "import time\nend = time.monotonic() + 2\nwhile time.monotonic() < end: pass"
+# Long enough that a scheduling stall does not end it before the watchdog fires, and shorter than the default limit of an Executor (30 s), which would hide a lost outer limit.
+_SPIN = "import time\nend = time.monotonic() + 20\nwhile time.monotonic() < end: pass"
 # For forked children only, where _run_forked kills a hung child; a scheduling stall cannot end this loop before the watchdog fires.
 _HANG = "while True: pass"
 
