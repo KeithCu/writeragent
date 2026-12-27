@@ -18,6 +18,7 @@ from hypothesis import given, settings, strategies as st
 from tests.harness.thread_scheduler import (
     Deadlock,
     Scheduler,
+    SchedulerError,
     StepLimitError,
     VirtualTimeLimitError,
     patched,
@@ -439,11 +440,6 @@ def test_close_stops_all_threads_after_deadlock_and_lock_in_finally() -> None:
 
 
 def test_step_limit_and_virtual_time_limit_are_distinct_errors() -> None:
-    assert issubclass(Deadlock, Exception)
-    assert Deadlock is not StepLimitError
-    assert Deadlock is not VirtualTimeLimitError
-    assert StepLimitError is not VirtualTimeLimitError
-
     with Scheduler(random_chooser(0), max_steps=10, max_virtual_sec=60.0) as sched:
         tf = sched.threading_facade()
         lock = tf.Lock()
@@ -584,3 +580,147 @@ def test_run_in_background_handle_and_semaphore_and_get_ident() -> None:
         }
         assert len(errors) == 1
         assert "err-job" in str(errors[0])
+
+
+def test_close_raises_when_thread_leaves_scheduler_and_joins_on_retry() -> None:
+    real_ev = threading.Event()
+    sched = Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0, close_join_sec=0.05)
+    fake_ev = sched.threading_facade().Event()
+
+    def stuck() -> None:
+        try:
+            fake_ev.wait()
+        except BaseException:
+            real_ev.wait()
+
+    handle = sched.spawn(stuck, "stuck")
+    try:
+        with pytest.raises(Deadlock):
+            sched.run()
+        with pytest.raises(SchedulerError, match="stuck@Event.wait"):
+            sched.close()
+    finally:
+        real_ev.set()
+        sched.close()
+
+    assert not handle.is_alive()
+
+
+def test_controller_blocking_primitives_follow_block_rule() -> None:
+    with Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0) as sched:
+        tf = sched.threading_facade()
+        ev = tf.Event()
+        handle = sched.spawn(lambda: None, "worker")
+
+        with pytest.raises(Deadlock, match=r"controller@join\(worker\)"):
+            handle.join()
+        with pytest.raises(Deadlock, match="controller@Event.wait"):
+            ev.wait()
+        assert ev.wait(timeout=2.0) is False
+        assert sched.now == 2.0
+
+        sched.run()
+        handle.join()
+
+
+def test_choose_loop_hits_step_limit() -> None:
+    with Scheduler(lambda _n, _kind: 1, max_steps=10, max_virtual_sec=60.0) as sched:
+
+        def chooser_loop() -> None:
+            while sched.choose(2, "again"):
+                pass
+
+        sched.spawn(chooser_loop, "chooser-loop")
+        with pytest.raises(StepLimitError, match="chooser-loop"):
+            sched.run()
+
+
+def test_run_in_background_without_error_callback_raises_from_run() -> None:
+    with Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0) as sched:
+
+        def boom() -> None:
+            raise KeyError("bad")
+
+        def launcher() -> None:
+            handle = sched.run_in_background(boom, name="bg-boom", dedicated=True)
+            handle.join()
+
+        sched.spawn(launcher, "launcher")
+        with pytest.raises(KeyError, match="bad"):
+            sched.run()
+
+
+def test_early_jump_fractional_probability_sometimes_jumps_and_sometimes_waits() -> None:
+    jumped_early = False
+    stayed_at_zero = False
+    for seed in range(50):
+        with Scheduler(random_chooser(seed), max_steps=100, max_virtual_sec=60.0, early_jump=0.5) as sched:
+            tf = sched.threading_facade()
+            lock = tf.Lock()
+            ev = tf.Event()
+            ready_saw_now: list[float] = []
+
+            def waiter() -> None:
+                ev.wait(timeout=0.5)
+
+            def busy_ready() -> None:
+                for _step in range(5):
+                    with lock:
+                        ready_saw_now.append(sched.now)
+
+            sched.spawn(waiter, "short-waiter")
+            sched.spawn(busy_ready, "busy")
+            sched.run()
+            if any(t >= 0.5 for t in ready_saw_now):
+                jumped_early = True
+            if all(t == 0.0 for t in ready_saw_now):
+                stayed_at_zero = True
+            if jumped_early and stayed_at_zero:
+                break
+    assert jumped_early
+    assert stayed_at_zero
+
+
+def test_lock_acquire_timeout_and_condition_notify_all() -> None:
+    with Scheduler(random_chooser(0), max_steps=100, max_virtual_sec=60.0) as sched:
+        tf = sched.threading_facade()
+        lock = tf.Lock()
+        cond = tf.Condition(tf.Lock())
+        go = False
+        timed_out: list[tuple[bool, float]] = []
+        woke: list[str] = []
+
+        def holder() -> None:
+            with lock:
+                sched.sleep(5.0)
+
+        def contender() -> None:
+            sched.sleep(0.5)
+            acquired = lock.acquire(timeout=2.0)
+            timed_out.append((acquired, sched.now))
+            if acquired:
+                lock.release()
+
+        def waiter(label: str) -> None:
+            with cond:
+                while not go:
+                    cond.wait()
+                woke.append(label)
+
+        def notifier() -> None:
+            nonlocal go
+            sched.sleep(1.0)
+            with cond:
+                go = True
+                cond.notify_all()
+
+        sched.spawn(holder, "holder")
+        sched.spawn(contender, "contender")
+        sched.spawn(lambda: waiter("w1"), "w1")
+        sched.spawn(lambda: waiter("w2"), "w2")
+        sched.spawn(lambda: waiter("w3"), "w3")
+        sched.spawn(notifier, "notifier")
+        sched.run()
+
+        assert timed_out == [(False, 2.5)]
+        assert sorted(woke) == ["w1", "w2", "w3"]

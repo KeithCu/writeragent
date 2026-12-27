@@ -17,14 +17,14 @@ import os
 import random
 import sys
 import threading as _threading
+import time as _time
 import types
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
-from typing import Any, TypeVar
+from typing import Any
 
 from plugin.framework.errors import WorkerPoolError
 
-_T = TypeVar("_T")
 _BASE_EPOCH = 1_700_000_000.0
 _EARLY_JUMP_MAX_SEC = 1.0
 _EARLY_JUMP_SCALE = 1000
@@ -87,11 +87,8 @@ class ThreadHandle:
         self._th = th
 
     def join(self, timeout: float | None = None) -> None:
-        cur = self._sched._current_or_none()
-        if cur is self._th:
+        if self.is_current_thread():
             raise RuntimeError("cannot join current thread")
-        if cur is None:
-            return
         deadline = None if timeout is None else self._sched.now + max(0.0, float(timeout))
         self._sched.block(lambda: self._th.done, deadline, f"join({self._th.name})")
 
@@ -111,6 +108,8 @@ def _lock_deadline(sched: Scheduler, blocking: bool, timeout: float) -> float | 
 
 
 class _ContextAcquirable:
+    __slots__ = ()
+
     def acquire(self, *args: Any, **kwargs: Any) -> bool:  # pragma: no cover - overridden
         raise NotImplementedError
 
@@ -250,22 +249,6 @@ class _Condition(_ContextAcquirable):
                 self._remove_waiter(waiter)
             self._lock._acquire_restore(saved)
 
-    def wait_for(self, predicate: Callable[[], _T], timeout: float | None = None) -> _T:
-        endtime: float | None = None
-        waittime = timeout
-        result = predicate()
-        while not result:
-            if waittime is not None:
-                if endtime is None:
-                    endtime = self._sched.now + waittime
-                else:
-                    waittime = endtime - self._sched.now
-                    if waittime <= 0:
-                        break
-            self.wait(waittime)
-            result = predicate()
-        return result
-
     def notify(self, n: int = 1) -> None:
         if not self._lock._is_owned():
             raise RuntimeError("cannot notify on un-acquired lock")
@@ -296,8 +279,6 @@ class _Event:
         self._flag = False
 
     def wait(self, timeout: float | None = None) -> bool:
-        if self._sched._current_or_none() is None:
-            return self._flag
         deadline = None if timeout is None else self._sched.now + max(0.0, float(timeout))
         return self._sched.block(lambda: self._flag, deadline, "Event.wait")
 
@@ -339,6 +320,7 @@ class Scheduler:
         line_share: float = 0.0,
         line_seed: int = 0,
         early_jump: float = 0.0,
+        close_join_sec: float = 5.0,
     ) -> None:
         self._choose = choose
         self._max_steps = max_steps
@@ -348,6 +330,7 @@ class Scheduler:
         self._line_rng = random.Random(line_seed)
         self._file_match_cache: dict[str, bool] = {}
         self._early_jump = float(early_jump)
+        self._close_join_sec = float(close_join_sec)
 
         self.now: float = 0.0
         self.trace: list[tuple[float, str, str]] = []
@@ -370,29 +353,20 @@ class Scheduler:
     def _current_or_none(self) -> _Thread | None:
         return getattr(self._local, "thread", None)
 
-    def _current(self) -> _Thread:
-        th = self._current_or_none()
-        if th is None:
-            raise RuntimeError("Scheduler operation called outside a controlled thread")
-        return th
-
     def _owner_id(self) -> int:
         th = self._current_or_none()
         return 0 if th is None else th.tid
 
     def _wait_acquire(self, ready: Callable[[], bool], blocking: bool, deadline: float | None, where: str) -> bool:
-        cur = self._current_or_none()
         if not blocking:
-            if cur is not None:
-                self.block(None, None, where)
+            self.block(None, None, where)
             return ready()
-        if cur is None:
-            if ready():
-                return True
-            if deadline is not None:
-                return False
-            raise Deadlock(f"Deadlock at t={self.now:.3f}s: controller@{where}")
         return self.block(ready, deadline, where)
+
+    def _count_step(self) -> None:
+        if self._steps >= self._max_steps:
+            raise StepLimitError(f"Step limit {self._max_steps} reached at t={self.now:.3f}s: {self._format_live()}")
+        self._steps += 1
 
     def _format_live(self) -> str:
         return ", ".join(f"{t.name}@{t.where}" for t in self._threads if not t.done)
@@ -483,6 +457,7 @@ class Scheduler:
             raise ValueError(f"choose requires n >= 1, got {n}")
         if n == 1:
             return 0
+        th.where = f"choose({kind})"
         self._choose_req = (n, kind)
         self._back.release()
         th.go.acquire()
@@ -492,7 +467,17 @@ class Scheduler:
 
     def block(self, predicate: Callable[[], bool] | None, deadline: float | None, where: str) -> bool:
         """Hand the turn back to the controller until *predicate* holds or *deadline* passes."""
-        th = self._current()
+        th = self._current_or_none()
+        if th is None:
+            # On the controller thread no controlled thread can run to satisfy
+            # predicate: ready calls succeed, timed calls advance virtual time
+            # and time out, and untimed waits deadlock.
+            if predicate is None or predicate():
+                return True
+            if deadline is not None:
+                self._advance_clock(deadline)
+                return False
+            raise Deadlock(f"Deadlock at t={self.now:.3f}s: controller@{where}")
         if self._closing:
             raise _Closed()
         th.predicate, th.deadline, th.where, th.timed_out = predicate, deadline, where, False
@@ -507,11 +492,7 @@ class Scheduler:
         """Sleep for *seconds* on the virtual clock."""
         if seconds < 0:
             raise ValueError("sleep length must be non-negative")
-        target = self.now + float(seconds)
-        if self._current_or_none() is None:
-            self._advance_clock(target)
-            return
-        self.block(_never, target, "time.sleep")
+        self.block(_never, self.now + float(seconds), "time.sleep")
 
     def run(self) -> None:
         """Drive spawned threads one turn at a time until all finish or a limit trips."""
@@ -520,8 +501,7 @@ class Scheduler:
         if self._current_or_none() is not None:
             raise RuntimeError("run() cannot be called from a controlled thread")
         while live := [t for t in self._threads if not t.done]:
-            if self._steps >= self._max_steps:
-                raise StepLimitError(f"Step limit {self._max_steps} reached at t={self.now:.3f}s: {self._format_live()}")
+            self._count_step()
             ready = [t for t in live if t.predicate is None or t.predicate()]
             timed = [(t, t.deadline) for t in live if t not in ready and t.deadline is not None]
             due = [t for t, deadline in timed if deadline <= self.now]
@@ -539,10 +519,10 @@ class Scheduler:
             th = candidates[self._pick(len(candidates), "thread")]
             th.timed_out = th in due
             self.trace.append((self.now, th.name, th.where))
-            self._steps += 1
             th.go.release()
             self._back.acquire()
             while self._choose_req is not None:
+                self._count_step()
                 req_n, req_kind = self._choose_req
                 self._choose_req = None
                 self._choose_ans = self._pick(req_n, req_kind)
@@ -554,10 +534,16 @@ class Scheduler:
     def close(self) -> None:
         """Unwind every parked thread one at a time and join all controlled OS threads."""
         self._closing = True
+        # This one wait reads real monotonic time: it is the only clock a thread
+        # that left the scheduler (unpatched OS primitive or BaseException loop) still obeys.
+        deadline = _time.monotonic() + self._close_join_sec
         for th in self._threads:
             if not th.done:
                 th.go.release()
-            th.thread.join()
+            th.thread.join(timeout=max(0.0, deadline - _time.monotonic()))
+        stuck = [f"{t.name}@{t.where}" for t in self._threads if t.thread.is_alive()]
+        if stuck:
+            raise SchedulerError("Controlled threads did not unwind during close: " + ", ".join(stuck))
 
     def threading_facade(self) -> types.SimpleNamespace:
         """Return a drop-in ``threading`` namespace backed by this scheduler."""
@@ -588,7 +574,13 @@ class Scheduler:
         dedicated: bool = False,
         **kwargs: Any,
     ) -> ThreadHandle:
-        """Match :func:`plugin.framework.worker_pool.run_in_background` on this scheduler."""
+        """Same signature and handle as :func:`plugin.framework.worker_pool.run_in_background`.
+
+        Unlike the real pool, which only logs uncaught failures, a failure with
+        no *error_callback* (or raised by *error_callback* itself) propagates
+        out of :meth:`run`; a failure handled by *error_callback* is not raised.
+        """
+        # Every job gets its own controlled thread, so there is no pool slot to keep free.
         del dedicated
         task_name = name or getattr(func, "__name__", "anon")
 

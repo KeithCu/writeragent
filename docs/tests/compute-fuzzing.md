@@ -35,3 +35,11 @@ with Scheduler(random_chooser(FAILING_SEED), max_steps=500, max_virtual_sec=60.0
 When a run fails with `Deadlock`, `StepLimitError`, or `VirtualTimeLimitError`, the exception message lists every live thread and where it is parked (for example, `runner@Condition.wait`), and `sched.trace` records the full sequence of `(time, thread, where)` turns leading up to it. Always close the scheduler (or use `with Scheduler(...) as sched:`) so parked threads unwind and join cleanly.
 
 See [`tests/harness/test_thread_scheduler.py`](../../tests/harness/test_thread_scheduler.py) for unit tests covering determinism, deadlocks, virtual time, `RLock` conditions, `line_files`, `early_jump`, and Hypothesis integration.
+
+### Limits
+
+- `patched` swaps only `threading`, `time`, and `run_in_background` on the modules you pass. Include every module whose clock the code under test reads—for example, `plugin.framework.child_runtime` alongside `compute_service.formula_mirror` so `Deadline` reads the same virtual clock as the mirror.
+- Locks and other primitives constructed before entering `patched` keep real OS primitives; a controlled thread blocked on one leaves the scheduler until `close()` times out (`close_join_sec`).
+- The facades expose only the documented names (`Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`; `monotonic`, `perf_counter`, `time`, `sleep`). Code calling unlisted attributes such as `threading.Thread`, `threading.current_thread`, `threading.local`, or `time.time_ns` raises `AttributeError` under `patched`.
+- `run()` returns only after every controlled thread exits, so a service with an endless background reaper needs a spawned driver thread that shuts it down. Blocking calls belong in spawned threads; from the controller thread, an already-ready call returns `True`, a timed call advances the virtual clock and returns `False`, and an untimed wait raises `Deadlock`.
+- A failure in a `run_in_background` job with no `error_callback` (or raised by `error_callback`) propagates out of `run()` rather than only being logged, so fuzz tests fail fast on unexpected crashes.
