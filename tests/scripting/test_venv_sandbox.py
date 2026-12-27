@@ -2512,10 +2512,10 @@ def test_shared_run_without_init_session_keeps_init_bindings(fresh_sandbox_sessi
 def test_import_refusal_includes_lineno_traceback_and_hint() -> None:
     res = sandbox_run("x = 1\nimport socket\nresult = x")
     assert res["status"] == "error"
-    assert "Import of socket is not allowed on line 2" in res["message"]
+    assert "Code execution failed at line 2, in 'import socket' due to: ImportError: Import of socket is not allowed" in res["message"]
     assert "\nimport socket" not in res["message"]
     assert "Allow network access" in res["message"]
-    assert 'line 2, in <module>\n    import socket\nInterpreterError: Import of socket is not allowed on line 2.' in res["user_traceback"]
+    assert 'line 2, in <module>\n    import socket\nImportError: Import of socket is not allowed.' in res["user_traceback"]
 
 
 def test_multiline_runtime_error_keeps_full_message() -> None:

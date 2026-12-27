@@ -258,7 +258,7 @@ def test_evaluate_import_hide_blocklist():
     with pytest.raises(InterpreterError) as exc_info:
         executor("import subprocess")
     msg = str(exc_info.value)
-    assert msg == "Import of subprocess is not allowed on line 1.\nimport subprocess"
+    assert msg == "Code execution failed at line 1, in 'import subprocess' due to: ImportError: Import of subprocess is not allowed."
     assert "duckdb" not in msg
     assert "Authorized imports" not in msg
     assert "Blocked imports" not in msg
@@ -1442,7 +1442,7 @@ def test_future_annotations_and_collections_abc_execute():
 
     with pytest.raises(InterpreterError) as exc_info:
         executor("import subprocess")
-    assert str(exc_info.value) == "Import of subprocess is not allowed on line 1.\nimport subprocess"
+    assert str(exc_info.value) == "Code execution failed at line 1, in 'import subprocess' due to: ImportError: Import of subprocess is not allowed."
 
 
 def test_import_from_forbidden_dunder_attributes():

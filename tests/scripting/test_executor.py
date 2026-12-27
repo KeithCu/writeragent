@@ -968,7 +968,7 @@ def test_error_names_the_line_and_the_statement_that_failed(code: str, line: int
         ("total = 1\ntotl", "Maybe you meant one of these variables instead: \\['total'\\]"),
         ("open('x')", "Forbidden function evaluation: 'open'"),
         ("dir()", "wa\\.help\\(\\)"),
-        ("global x\nimport subprocess", "Import of subprocess is not allowed on line 2"),
+        ("global x\nimport subprocess", "Import of subprocess is not allowed"),
     ],
 )
 def test_error_text_says_what_to_do(code: str, text: str) -> None:
@@ -3547,3 +3547,67 @@ def test_sqlite_c_module_makes_no_file(tmp_path: pathlib.Path) -> None:
     )
     assert allowed["status"] == "ok", allowed
     assert allowed["result"] == 42
+
+
+@pytest.mark.parametrize(
+    ("label", "code"),
+    [
+        ("if", "if True:\n    print('reached')\n    import _cpe_never_load"),
+        ("else", "if False:\n    pass\nelse:\n    print('reached')\n    import _cpe_never_load"),
+        ("try", "try:\n    print('reached')\n    import _cpe_never_load\nexcept ValueError:\n    pass"),
+        ("except", "try:\n    raise ValueError('go')\nexcept ValueError:\n    print('reached')\n    import _cpe_never_load"),
+        ("try_else", "try:\n    pass\nexcept ValueError:\n    pass\nelse:\n    print('reached')\n    import _cpe_never_load"),
+        ("finally", "try:\n    pass\nfinally:\n    print('reached')\n    import _cpe_never_load"),
+        ("for", "for _idx in [1]:\n    print('reached')\n    import _cpe_never_load"),
+        ("for_else", "for _idx in [1]:\n    pass\nelse:\n    print('reached')\n    import _cpe_never_load"),
+        ("while", "flag = True\nwhile flag:\n    flag = False\n    print('reached')\n    import _cpe_never_load"),
+        ("while_else", "while False:\n    pass\nelse:\n    print('reached')\n    import _cpe_never_load"),
+        (
+            "with",
+            "class Ctx:\n    def __enter__(self):\n        return None\n    def __exit__(self, *args):\n        return False\n"
+            "with Ctx():\n    print('reached')\n    import _cpe_never_load",
+        ),
+        ("def", "def f():\n    print('reached')\n    import _cpe_never_load\nf()"),
+        (
+            "nested_def",
+            "def outer():\n    def inner():\n        print('reached')\n        import _cpe_never_load\n    inner()\nouter()",
+        ),
+        ("class", "class C:\n    print('reached')\n    import _cpe_never_load"),
+    ],
+)
+def test_refused_import_gated_inside_every_compound_body(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    code: str,
+) -> None:
+    (tmp_path / "_cpe_never_load.py").write_text("raise AssertionError('module was loaded')\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "_cpe_never_load", raising=False)
+
+    ex = Executor(policy=Policy(imports=Allow()))
+    with pytest.raises(CodeError, match="ImportError: Import of _cpe_never_load is not allowed"):
+        ex.run(code)
+    assert ex.stdout == "reached\n", label
+    assert "_cpe_never_load" not in sys.modules, label
+
+
+def test_relative_import_still_refused_statically_before_execution() -> None:
+    ex = Executor(policy=Policy(imports=Allow("os")))
+    with pytest.raises(CodeError, match="Relative imports are not allowed on line 3"):
+        ex.run("x = 1\nprint('should not run')\nfrom .os import x")
+    assert "x" not in ex.state
+    assert ex.stdout == ""
+
+
+def test_shared_runner_enforces_each_policy_import_rule() -> None:
+    runner = Runner()
+    code = "import json\njson.dumps({'shared_runner_policy_check': 1})"
+    refused = Executor(policy=Policy(imports=Allow()), runner=runner)
+    allowed = Executor(policy=Policy(imports=Allow("json")), runner=runner)
+
+    with pytest.raises(CodeError, match="Import of json is not allowed"):
+        refused.run(code)
+    assert allowed.run(code).value == '{"shared_runner_policy_check": 1}'
+    with pytest.raises(CodeError, match="Import of json is not allowed"):
+        refused.run(code)

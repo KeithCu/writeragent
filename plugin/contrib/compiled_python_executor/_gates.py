@@ -1764,8 +1764,8 @@ def evaluate_import(
     if isinstance(expression, ast.Import):
         for alias in expression.names:
             if not check_import_authorized(alias.name, authorized_imports):
-                # Short import denial message—do not echo authorized_imports (leaks duckdb paths).
-                raise InterpreterError(f"Import of {alias.name} is not allowed.")
+                # Raise ImportError before loading so optional-import fallbacks run; do not echo authorized_imports (leaks duckdb paths).
+                raise ImportError(f"Import of {alias.name} is not allowed.", name=alias.name)
             raw_leaf = import_module(alias.name)
             if alias.asname:
                 target_name = alias.asname
@@ -1828,8 +1828,8 @@ def evaluate_import(
                     _check_dangerous_value(val, authorized_imports)
                     state[target_name] = val
         else:
-            # Short import denial message—do not echo authorized_imports (leaks duckdb paths).
-            raise InterpreterError(f"Import from {expression.module} is not allowed.")
+            # Raise ImportError before loading so optional-import fallbacks run; do not echo authorized_imports (leaks duckdb paths).
+            raise ImportError(f"Import from {expression.module} is not allowed.", name=expression.module)
         return None
 
 

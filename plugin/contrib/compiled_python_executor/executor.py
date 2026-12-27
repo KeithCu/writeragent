@@ -583,7 +583,7 @@ def evaluate(
     # Before the validation, so that a script refused there does not leave the prints of the previous one in the state.
     printed = _gates.PrintContainer(max_length=max_print_outputs_length)
     state[_gates._PRINT_OUTPUTS_KEY] = printed
-    hot = get_hot_entry(code, authorized_imports, EXTRA_SYNTAX)
+    hot = get_hot_entry(code, EXTRA_SYNTAX)
     if hot.error is not None:
         raise _rejection(hot.error, code, filename)
     module = hot.module

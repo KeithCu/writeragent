@@ -491,9 +491,6 @@ class Host:
     be held under, or None. *passthrough* names the exceptions the engine re-raises as they are
     instead of reporting them as a script failure. *name_hints* maps a name to the sentence that is added
     to the error when a script uses that name undefined.
-
-    ``_validate`` caches its verdict per source and does not recompute it for a new host, which is why
-    the host is installed before the first script.
     """
 
     import_authorized: Callable[[str, Sequence[str] | None, Sequence[str] | None], bool] = default_import_authorized
