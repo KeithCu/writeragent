@@ -806,7 +806,7 @@ def test_anchor_shape_miss_does_not_replace_text_in_shape(monkeypatch):
     def _replace_shape(*args, **kwargs):
         nonlocal replace_shape_called
         replace_shape_called = True
-        return True
+        return 1
 
     monkeypatch.setattr(apply_mod, "replace_text_in_shape", _replace_shape)
     tool = ApplyDocumentContent()
