@@ -49,10 +49,12 @@ See [`tests/harness/test_thread_scheduler.py`](../../tests/harness/test_thread_s
 [`tests/harness/compute_sim.py`](../../tests/harness/compute_sim.py) layers a simulated compute service on top of `Scheduler`:
 
 - `simulated_service(scheduler, worker_factory)` wraps `patched(...)` over `compute_service.formula_mirror`, `compute_service.formula_pool`, `compute_service.worker_base`, and `plugin.framework.child_runtime` (virtualizing `Deadline`'s clock) and swaps `worker_base.BaseProcessWorker` for `FakeWorker`.
-- `FakeWorker` implements the pool-facing worker contract in memory: per-child session tables, `reset_session`, `reset_to_init`, `init_script` changes, scheduler-driven 10–60 ms execution latency, optional `spawn_delay_sec` when respawning a dead child, optional `kill_delay_sec` when killing a live child, optional `history` recording (`FakeCallRecord` entries in execution order, including `died=True` records for `WORKER_CRASHED` and `EXECUTION_TIMEOUT` calls that may have run), fault injection (`WORKER_CRASHED`, `EXECUTION_TIMEOUT`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN` with no `result_json`), and single-thread / kill-safety assertions.
+- `FakeWorker` implements the pool-facing worker contract in memory: per-child session tables, `reset_session`, `reset_to_init`, `init_script` changes, scheduler-driven 10–60 ms execution latency, optional `spawn_delay_sec` when respawning a dead child, optional `kill_delay_sec` when killing a live child, optional `history` recording (`FakeCallRecord` entries in execution order, including `died=True` records for `WORKER_CRASHED` and `EXECUTION_TIMEOUT` calls that may have run), fault injection (`WORKER_CRASHED`, `EXECUTION_TIMEOUT`, `WORKER_SPAWN_FAILED`, `WORKER_PIPE_BROKEN` with no `result_json`, `SOFT_EXECUTION_TIMEOUT` with `result_json` and a live child, and `RETIRE_AFTER_RUN` setting `pending_exit`), and single-thread / kill-safety assertions.
+- `SheetClient` models a Calc workbook client enforcing the sync lock, `poll_epoch` invalidation on `move`/full-resend, value/cursor reset on refill, and plain-run / quiet / clean-shutdown checks.
 - `run_orders(scenario, seeds)` drives a scenario across many seeds and stops at the first failure with the seed, failed check, request/reply log, last 40 trace steps, and a copy-pasteable replay command.
 - [`tests/compute_service/test_pass_orders.py`](../../tests/compute_service/test_pass_orders.py) exercises `GeometricSessionManager` on `FormulaProcessPool` across random edit, move, delete, poll, lost-reply, multi-workbook, external-reset, own-fault, and idle-eviction interleavings, plus a shrinking Hypothesis test (`test_pass_orders_hypothesis`).
 - [`tests/compute_service/test_pool_orders.py`](../../tests/compute_service/test_pool_orders.py) drives `FormulaProcessPool` directly from 3–4 concurrent client threads (with `spawn_delay_sec=0.020` and `kill_delay_sec=0.005`) across 200 orders each of `healthy`, `recycling` (`worker_max_tasks=1`), `faults` (5–10% across all four fault codes), `idle` (`idle_worker_ttl_sec=0.3` with 5% faults), mid-run `shutdown`, and `line_trace` (`line_files` on `formula_pool`, `worker_base`, and `formula_mirror`), verifying duplicate execution including `died` records, an `ok` reply to every 30 s `execute` and `reset_session` call without faults, empty namespace after an `ok` `reset_session` strictly between calls, and no false `session_reset: true` without faults or idle cleanup, plus eight planted-fault regression tests.
+- [`tests/harness/compute_events.py`](../../tests/harness/compute_events.py) and [`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) run every compute-service event against every other event at deterministic landing steps `k` (with B placed first in the scheduler list and `choose` returning `0`), plus weighted random chains of 10, 20, and 50 events (9/10 common cell/poll events, going quiet before an event that is excluded with an earlier one or that empties the session a second time).
 
 ### Replaying a Failing Seed
 
@@ -91,6 +93,34 @@ def test_planted_my_bug() -> None:
 
 `match` names the check the fault must fail, because `run_orders` reports any exception as an `OrderFailure`. Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.
 
+## Event-Pair Sweeps & Chains
+
+[`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) starts from a quiet 3-cell dependency chain on one worker (`worker_max_tasks=4`, `idle_worker_ttl_sec=0.5`, `mirror_idle_sec=0.5`, `results_poll_sec=0.05`), runs event A on the client thread, and lands event B on its own thread after `k` scheduler steps. In CI it runs every non-excluded pair once at a step hashed from the pair's name, plus full step sweeps of `(run, reset_session)` and `(run, other_crash)`, and 60/10/20 chains of lengths 10/20/50.
+
+### Replaying One Pair or Running the Full Sweep
+
+Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
+
+```bash
+WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
+```
+
+Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table):
+
+```bash
+WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs
+```
+
+### Adding an Event
+
+`test_event_table_covers_service_surface` fails whenever a new field on `CellsSyncRequest`, a new `CellOp` dataclass in `compute_service/json_forward.py`, or a new public method on `FormulaProcessPool` or `GeometricSessionManager` has no row in [`tests/harness/compute_events.py`](../../tests/harness/compute_events.py) (and is not in the explicit `NON_EVENT_*` sets). To add a new event:
+
+1. Write an `_ev_<name>(env: EventEnv) -> None` helper in [`tests/harness/compute_events.py`](../../tests/harness/compute_events.py) using `env.client` (`SheetClient` from [`tests/harness/compute_sim.py`](../../tests/harness/compute_sim.py)), `env.pool`, or `env.manager`. Hold `env.client.lock` around any client-side sync or sleep that pauses the client, and respect `env.client.shutdown_started` on `MirrorShutdownError`.
+2. Add an `EventSpec` row to `EVENTS` with its `name`, `action`, chain `weight`, and `covers_sync_fields` / `covers_cell_ops` / `covers_pool_methods` / `covers_manager_methods` metadata.
+3. Set `empties_session=True` if the event drops the main workbook's worker namespace (for example, killing the worker or resetting the session); `_build_excluded()` automatically excludes it with `pool_execute` and with other session-emptying events in `EXCLUDED`. If another pair hits a suspected service bug, add it to `EXCLUDED` with `"possible bug"` as the reason instead of loosening checks.
+4. Keep the chain weights of `COMMON_EVENT_NAMES` at 9/10 of the total weight (if you add a rare event with `weight=1`, adjust the common weights by `+9` so `common_weight * 10 == total_weight * 9` still holds).
+5. Run `.venv/bin/python -m pytest tests/compute_service/test_event_pairs.py` to verify surface coverage, the pair report, CI pairs, and chains.
+
 ## Real-Service Mixed Workload & Record Replay
 
 [`tests/harness/compute_mix.py`](../../tests/harness/compute_mix.py) runs a random mixed workload against the real `compute_service/server.py` (3 worker processes so one stays free of sticky sessions and recycles at `--worker-max-tasks 50` per `compute_service/formula_pool.py:should_recycle_worker`, real sockets, and real kills) and writes every request, reply, trouble event, quiet point, health summary, and `/proc/<pid>` snapshot to a JSONL record that is checked offline:
@@ -103,7 +133,7 @@ The mix runs one thread per workbook (sharing `SheetClient` from [`tests/harness
 
 ### Record Format & Offline Checks
 
-`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
+`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `rough`, `rough_probe`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
 
 1. **Plain-run match:** at every 10 s quiet point and at the end (troublemaker stopped, each workbook sends `run: true` and drains), every cell matches a sequential top-to-bottom run computed in the test process with the same blake2b checksum (`eval_real_cell`).
 2. **Completeness, `seq`, and quiet time:** every cell has an answer at each quiet point, quiet arrives within 20 s, and `seq` strictly increases within a session (allowing lost-reply re-polls and resetting after `unknown_session`).
@@ -120,4 +150,27 @@ When a live run fails on a workbook, replay that workbook's recorded syncs, rese
 .venv/bin/python -m tests.harness.compute_mix --replay /tmp/compute-mix-out/record.jsonl --workbook 2
 ```
 
-Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record`, the planted-fault replay check, and a 10 s `@pytest.mark.slow` / `@pytest.mark.integration` run live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record` (including the rough checker tests), the planted-fault replay check, and the 10 s `@pytest.mark.slow` / `@pytest.mark.integration` normal and `--rough` runs live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+
+### Slow and Broken Connections (`--rough`)
+
+Pass `--rough` to add two plain-socket client threads built on [`tests/harness/compute_raw_client.py`](../../tests/harness/compute_raw_client.py) (which also owns `ConnectionReader`, imported back by `tests/compute_service/test_keepalive.py`):
+
+```bash
+.venv/bin/python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --rough --out /tmp/compute-mix-rough
+```
+
+Each thread cycles through a shuffled deck of ten connection behaviors hitting all six HTTP routes (`/v1/execute`, `/v1/session/sync`, `/v1/session/results`, `/v1/session/reset`, `/v1/vision`, `/health`). Rough `/v1/execute` calls are one-shot (no `session_id`) so they do not pin all three workers away from recycling; session routes use isolated `rough-<idx>-*` sessions:
+
+1. `fragmented`: sends a request (with multibyte UTF-8 text) in 2–20 random byte pieces with 0–200 ms pauses.
+2. `truncated`: sends half of the headers or half of the body and closes.
+3. `fire_and_close`: sends a complete request and closes without reading the reply.
+4. `rst_mid_run`: sends a one-shot `/v1/execute` cell and resets the socket (`SO_LINGER` timeout 0) while it runs.
+5. `pipelined`: sends two complete requests at once on one connection and reads both replies.
+6. `idle_reuse`: sends one request, waits 0–3 s, and reuses the same connection.
+7. `slow_large_read`: reads a ~5 MB `/v1/execute` reply in 4096- or 8192-byte bites with a 1 ms pause between reads in the mix (0 ms in fast unit tests).
+8. `bad_content_length`: declares a `Content-Length` larger (with `SHUT_WR`) or smaller (with `Connection: keep-alive` and a 0.5 s follow-up read for stray replies) than the body sent.
+9. `silent_burst`: opens 50 idle connections, sends nothing, holds them for 1 s, and closes them.
+10. `poll_hangup`: creates an empty rough session, starts a `/v1/session/results` long-poll, and closes while waiting.
+
+With `--rough`, `run_mix` warms the lazy `_RequestThreads` pool up to `listener_thread_count(workers) + results_poll_permits(workers)` (56 for 3 workers; abandoned `poll_hangup` long-polls stay in `cond.wait()` until `results_poll_sec` expires and `_RequestThreads` retains idle daemon threads until shutdown), waits 35 s after the rough threads exit (past the 10 s header and 30 s body limits) before taking the idle `/proc/<pid>` snapshot, then fires 8 concurrent `/v1/execute` probes via `http.post_json` and asserts all 8 return HTTP 200 with matching `id` within 10 s. Uncaught rough-client exceptions are recorded as `client_error` (`workbook=None`) instead of silently stopping the thread. `check_record` adds `check_rough_complete` (well-formed replies, no 4xx, matching `id` in order, ~5 MB body on `ok` `slow_large_read` replies, 501 allowed without `id` for disabled `/v1/vision`), `check_rough_incomplete` (closed or well-formed error reply—a read timeout is a failure, not a closed connection—never a wrong `id`, zero connect errors on `silent_burst`, HTTP 200 setup sync on `poll_hangup`), and `check_rough_probe`. In-process tests for all ten actions (with short timeouts via `monkeypatch`, a follow-up `/v1/execute`, and a `server._conns` drain check) and the `bad_content_length` timeout tests live in [`tests/compute_service/test_compute_raw_client.py`](../../tests/compute_service/test_compute_raw_client.py); the offline checker tests and the 10 s `@pytest.mark.slow` / `@pytest.mark.integration` rough mix live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).

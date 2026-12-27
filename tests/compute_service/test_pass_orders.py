@@ -5,7 +5,7 @@
 
 """Concurrency fuzz tests for ``GeometricSessionManager`` on ``FormulaProcessPool``.
 
-Client rules (enforced by :class:`SheetClient` to match Calc):
+Client rules (enforced by :class:`tests.harness.compute_sim.SheetClient` to match Calc):
 - Rule 1: Syncs go out one at a time; with a separate poll thread, hold one scheduler
   lock while sending a sync or handling a reply.
 - Rule 2: When a ``move`` or a full resend goes out, discard the reply to any poll
@@ -52,6 +52,7 @@ from tests.harness.compute_sim import (
     OrderFailure,
     OrderRun,
     SheetClient,
+    assert_clean_shutdown,
     planted,
     run_orders,
     simulated_service,
@@ -64,10 +65,6 @@ RunMode = Literal["healthy", "other_wb", "other_crash", "external_reset", "own_f
 _MAIN_SESSION = "wb-main"
 _OTHER_SESSION = "wb-other"
 _STEP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.200)
-_QUIET_LIMIT_SEC = 4.0
-# The plan sets no limit while faults are on; 15 s is a loose backstop that reports an
-# endless poll loop with Check 4's message before the scheduler's 60 s virtual limit does.
-_FAULT_QUIET_LIMIT_SEC = 15.0
 _DEFAULT_ORDERS = 200
 
 
@@ -135,8 +132,6 @@ def _run_pass_order_scenario(
                 client_lock,
                 record=run.record,
                 faults_active=(picked_mode == "own_faults"),
-                quiet_limit_sec=_QUIET_LIMIT_SEC,
-                fault_quiet_limit_sec=_FAULT_QUIET_LIMIT_SEC,
             )
             fault_switch.editor_done = lambda: client.editor_done
 
@@ -215,14 +210,7 @@ def _run_pass_order_scenario(
             sched.spawn(driver, "client-driver")
             sched.run()
 
-            # Check 3: nothing left over after manager and pool shutdown.
-            assert not pool._leased, f"Leased workers left after shutdown: {pool._leased!r}"
-            assert not pool._session_locks, f"Session gates left after shutdown: {pool._session_locks!r}"
-            assert not pool._recycling, f"Recycling marks left after shutdown: {pool._recycling!r}"
-            assert not pool._sessions, f"Pool sessions left after shutdown: {pool._sessions!r}"
-            assert not manager._sessions, f"Manager sessions left after shutdown: {manager._sessions!r}"
-            assert not manager._draining, f"Draining sessions left after shutdown: {manager._draining!r}"
-            assert all(not w.is_alive() for w in created_workers), "Workers still alive after shutdown"
+            assert_clean_shutdown(pool, manager, created_workers)
 
         return list(sched.trace)
 

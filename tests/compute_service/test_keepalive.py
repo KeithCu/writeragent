@@ -23,40 +23,7 @@ from compute_service.config import ComputeSettings
 from compute_service.server import create_wsgi_app
 from compute_service.wsgi_server import ConnState, WSGIDualStackServer, _next_action
 from plugin.framework.http_server import DualStackThreadPoolHTTPServer
-
-
-class ConnectionReader:
-    """Read HTTP responses one after another from a persistent socket."""
-
-    def __init__(self, sock: socket.socket) -> None:
-        self.sock = sock
-        self.f = sock.makefile("rb")
-
-    def read_response(self, timeout: float = 3.0) -> tuple[str, int, dict[str, str], bytes]:
-        self.sock.settimeout(timeout)
-        status_line = self.f.readline().decode("latin1").rstrip("\r\n")
-        if not status_line:
-            return "", 0, {}, b""
-        parts = status_line.split(" ", 2)
-        headers: dict[str, str] = {}
-        while line := self.f.readline().decode("latin1").rstrip("\r\n"):
-            name, val = line.split(":", 1)
-            headers[name.strip().lower()] = val.strip()
-        if "content-length" in headers:
-            body = self.f.read(int(headers["content-length"]))
-        elif headers.get("connection") == "close":
-            body = self.f.read()
-        else:
-            body = b""
-        return parts[0], int(parts[1]), headers, body
-
-    def assert_eof(self, timeout: float = 1.0, *, allow_reset: bool = False) -> None:
-        self.sock.settimeout(timeout)
-        try:
-            assert self.sock.recv(1024) == b""
-        except ConnectionResetError:
-            if not allow_reset:
-                raise
+from tests.harness.compute_raw_client import ConnectionReader
 
 
 def _start_server(

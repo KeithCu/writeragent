@@ -4860,7 +4860,7 @@ def test_table_delete_warns_when_formula_loses_its_only_cell_uno(ctx, doc):
 def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
     """Deleting a row from a formula-free table adds no extra undo step."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
+    plain = insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
     other = insert_named_table(doc, "HasFormula", 2, 2, {"A1": "x", "B1": "1", "A2": "Total"})
     other.getCellByName("B2").setFormula("sum <B1:B1>")
     um = doc.getUndoManager()
@@ -4869,7 +4869,8 @@ def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert "warnings" not in res
     assert list(undo_titles(doc) or ()) == ["WriterAgent: Delete row"]
-    _run_and_settle(ctx, um.undo)
+    um.undo()
+    assert plain.getRows().getCount() == 3
     assert other.getCellByName("B2").getString() == "1"
 
 
@@ -5529,7 +5530,7 @@ def _fill_tax_total_table(tbl) -> None:
 
 
 def _run_and_settle(ctx, undo_or_redo) -> None:
-    """Undo of a row or column delete leaves the total stale until Writer's idle job lays out the table
+    """Undo or Redo of a row or column delete can leave the total wrong until Writer's idle job lays out the table
     and recalculates its fields (DocumentTimerManager::DoIdleJobs, sw/source/core/doc/DocumentTimerManager.cxx),
     so wait for idle before reading it.
     """
