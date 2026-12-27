@@ -1471,8 +1471,22 @@ class _FakeDiagram:
         ({"dim_3d": True, "stacked": True}, {"chart_type": "line", "is_3d": False, "stacked": False}, (False, False, False, False)),
         ({"percent": True}, {"chart_type": "bar", "stacked": True}, (False, True, False, True)),
         ({"stacked": True}, {"chart_type": "bar", "percent": True}, (False, False, True, True)),
+        ({"dim_3d": True}, {"chart_type": "stock"}, (False, False, False, False)),
+        ({"dim_3d": True}, {"chart_type": "bubble"}, (False, False, False, False)),
+        ({"stacked": True}, {"chart_type": "scatter"}, (False, False, False, False)),
+        ({"percent": True}, {"chart_type": "stock"}, (False, False, False, False)),
     ],
-    ids=["keep-3d-stacked", "keep-3d-percent", "explicit-false-overrides", "explicit-stacked-beats-percent", "explicit-percent-beats-stacked"],
+    ids=[
+        "keep-3d-stacked",
+        "keep-3d-percent",
+        "explicit-false-overrides",
+        "explicit-stacked-beats-percent",
+        "explicit-percent-beats-stacked",
+        "drop-3d-for-stock",
+        "drop-3d-for-bubble",
+        "drop-stacked-for-scatter",
+        "drop-percent-for-stock",
+    ],
 )
 def test_chart_upsert_change_type_preserves_diagram_flags(old_flags, edit_kwargs, expected):
     old_diagram = _FakeDiagram(**old_flags)
@@ -1491,23 +1505,3 @@ def test_chart_upsert_change_type_preserves_diagram_flags(old_flags, edit_kwargs
 
     assert res["status"] == "ok"
     assert (new_diagram.Dim3D, new_diagram.Stacked, new_diagram.Percent, new_diagram.Vertical) == expected
-
-
-def test_chart_upsert_change_type_warns_when_new_diagram_lacks_preserved_flag():
-    old_diagram = _FakeDiagram(dim_3d=True, stacked=True)
-    new_diagram = SimpleNamespace(Stacked=False)  # no Dim3D attribute
-    chart_doc = MagicMock()
-    chart_doc.getDiagram.return_value = old_diagram
-    chart_doc.createInstance.return_value = new_diagram
-    chart_doc.setDiagram.side_effect = lambda d: setattr(chart_doc.getDiagram, "return_value", d)
-    ctx: Any = SimpleNamespace(doc=mark_calc(MagicMock()))
-
-    with (
-        patch.object(SheetCharts, "find", return_value=ChartRef(MagicMock(), MagicMock(), "calc_sheet")),
-        patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
-    ):
-        res = _tool("chart_upsert").execute_safe(ctx, name="Chart_0", chart_type="line")
-
-    assert res["status"] == "ok"
-    assert new_diagram.Stacked is True
-    assert any("Dim3D" in w for w in res.get("warnings", []))

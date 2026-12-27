@@ -344,3 +344,32 @@ def test_calc_chart_integer_colors_via_prepare(ctx, doc):
     color_prop = next((p for p in ("FillColor", "Color") if prop_info.hasPropertyByName(p)), None)
     assert color_prop is not None
     assert s0.getPropertyValue(color_prop) == 255
+
+
+@native_test
+@with_native_doc("calc", hidden=not current_office().options.show_window)
+def test_calc_chart_type_change_keeps_supported_flags(ctx, doc):
+    _execute(
+        doc,
+        ctx,
+        "write_range",
+        {"range": "A1:D4", "values": [["k", "a", "b", "c"], [1, 10, 20, 30], [2, 20, 25, 35], [3, 15, 30, 40]]},
+    )
+    res = _execute(
+        doc,
+        ctx,
+        "chart_upsert",
+        {"data_range": "A1:D4", "chart_type": "column", "is_3d": True, "stacked": True},
+    )
+    assert res.get("status") == "ok", res
+    chart_name = res["name"]
+
+    assert _execute(doc, ctx, "chart_upsert", {"name": chart_name, "chart_type": "bar"}).get("status") == "ok"
+    info_bar = _execute(doc, ctx, "chart_get_info", {"name": chart_name})
+    assert info_bar.get("is_3d") is True
+    assert info_bar.get("stacked") is True
+
+    assert _execute(doc, ctx, "chart_upsert", {"name": chart_name, "chart_type": "stock"}).get("status") == "ok"
+    info_stock = _execute(doc, ctx, "chart_get_info", {"name": chart_name})
+    assert info_stock.get("is_3d") is False
+    assert info_stock.get("stacked") is False
