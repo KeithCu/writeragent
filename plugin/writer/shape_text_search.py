@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re as re_mod
-from itertools import islice
+from itertools import chain, islice
 from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, iter_annotations
@@ -217,8 +217,8 @@ def replace_text_in_shape(
 
     Iterates matches from last to first so earlier offsets stay valid when *new* differs in
     length from the match. Character-offset navigation (goRight) counts a text field as one
-    unit while getString() expands its text; a prefix probe refuses before writing if a field
-    precedes the last match."""
+    unit while getString() expands its text; a prefix probe checks both ends of every match
+    and refuses before writing if a field shifts any of them."""
     try:
         xtext = shape.getText()
         s = xtext.getString()
@@ -233,14 +233,16 @@ def replace_text_in_shape(
     if not all_matches:
         spans = spans[:1]
     try:
-        # A text field counts as one cursor unit for goRight but expands to its full text in
-        # getString(), shifting every later offset. Probe once before writing so a mismatch
-        # refuses cleanly (caller returns SHAPE_TEXT_NEEDS_DELEGATION) instead of corrupting text.
-        prefix = s[: spans[-1][1]]
-        probe = xtext.createTextCursorByRange(xtext.getStart())
-        probe.goRight(len(prefix.encode("utf-16-le")) // 2, True)
-        if probe.getString() != prefix:
-            return 0
+        # goRight counts a text field as one cursor unit, but getString() expands it to its text, so
+        # a field can shift later offsets. Check both ends of every match before writing anything,
+        # because an empty field and a two-character field cancel out by the last match. On a
+        # mismatch the caller returns SHAPE_TEXT_NEEDS_DELEGATION.
+        for pos in chain.from_iterable(spans):
+            prefix = s[:pos]
+            probe = xtext.createTextCursorByRange(xtext.getStart())
+            probe.goRight(len(prefix.encode("utf-16-le")) // 2, True)
+            if probe.getString() != prefix:
+                return 0
         for start, end in reversed(spans):
             # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
             # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.

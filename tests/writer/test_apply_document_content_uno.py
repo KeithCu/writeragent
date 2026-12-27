@@ -7991,28 +7991,31 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert any(isinstance(w, dict) and w.get("code") == "SHAPE_FORMATTING_DROPPED" for w in warnings), res_fmt
         assert xtext.getString() == "new longer longer"
 
-        # 4. A text field before a match shifts cursor offsets, so replace refuses cleanly.
-        for before_field, field_text, after_field, all_matches in (
-            ("See ", "linktext", " dup and dup end", True),
-            ("", "12345", "dup dup dup dup", False),
+        # 4. A text field that shifts either end of any match refuses cleanly, even when an empty
+        # field and a two-character field cancel out by the last match.
+        for parts, old_content, all_matches in (
+            ([("text", "See "), ("field", "linktext"), ("text", " dup and dup end")], "dup", True),
+            ([("field", "12345"), ("text", "dup dup dup dup")], "dup", False),
+            ([("text", "dup "), ("field", ""), ("text", "dup "), ("field", "ab"), ("text", " dup")], "dup", True),
+            ([("field", "ab"), ("text", "x"), ("field", ""), ("text", "yy")], "x", False),
         ):
             xtext.setString("")
             cur = xtext.createTextCursor()
-            if before_field:
-                xtext.insertString(cur, before_field, False)
+            for kind, value in parts:
+                if kind == "text":
+                    xtext.insertString(cur, value, False)
+                else:
+                    field = doc.createInstance("com.sun.star.text.TextField.URL")
+                    field.setPropertyValue("URL", "https://example.com" if value else "")
+                    field.setPropertyValue("Representation", value)
+                    xtext.insertTextContent(cur, field, False)
                 cur.gotoEnd(False)
-            field = doc.createInstance("com.sun.star.text.TextField.URL")
-            field.setPropertyValue("URL", "https://example.com")
-            field.setPropertyValue("Representation", field_text)
-            xtext.insertTextContent(cur, field, False)
-            cur.gotoEnd(False)
-            xtext.insertString(cur, after_field, False)
-            expected_text = f"{before_field}{field_text}{after_field}"
+            expected_text = "".join(value for _kind, value in parts)
             assert xtext.getString() == expected_text
             um.clear()
 
             res_field = tool.execute(
-                tctx, target="search", old_content="dup", content="NEW", all_matches=all_matches
+                tctx, target="search", old_content=old_content, content="NEW", all_matches=all_matches
             )
             assert res_field.get("status") == "error", (expected_text, res_field)
             assert res_field.get("code") == "SHAPE_TEXT_NEEDS_DELEGATION", (expected_text, res_field)

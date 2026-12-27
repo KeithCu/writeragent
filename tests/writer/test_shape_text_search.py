@@ -215,50 +215,25 @@ def _fake_shape_text(initial: str, *, field_span: tuple[int, int] | None = None)
 
 
 def test_replace_text_in_shape_folds_quotes():
-    xtext = MagicMock()
-    xtext.getString.return_value = "He said \u201cHi,\u201d"
-    cursor = MagicMock()
-    cursor.getString.return_value = "He said \u201cHi,\u201d"
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
+    shape, get_buf = _fake_shape_text("He said \u201cHi,\u201d")
     assert replace_text_in_shape(shape, '"Hi,"', "Bye") == 1
-    cursor.goRight.assert_any_call(8, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Bye")
+    assert get_buf() == "He said Bye"
 
 
 def test_replace_text_in_shape_case_sensitivity():
-    xtext = MagicMock()
-    xtext.getString.return_value = "Hello World"
-    cursor = MagicMock()
-    cursor.getString.return_value = "Hello World"
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
+    shape, get_buf = _fake_shape_text("Hello World")
     assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=False) == 1
-    cursor.goRight.assert_any_call(6, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Universe")
+    assert get_buf() == "Hello Universe"
 
+    shape, get_buf = _fake_shape_text("Hello World")
     assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=True) == 0
+    assert get_buf() == "Hello World"
 
 
 def test_replace_text_in_shape_regex():
-    xtext = MagicMock()
-    xtext.getString.return_value = "say hello!"
-    cursor = MagicMock()
-    cursor.getString.return_value = "say hello"
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
+    shape, get_buf = _fake_shape_text("say hello!")
     assert replace_text_in_shape(shape, "h.+o", "goodbye", use_regex=True) == 1
-    cursor.goRight.assert_any_call(4, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("goodbye")
+    assert get_buf() == "say goodbye!"
 
 
 def test_replace_text_in_shape_regex_empty_match_returns_zero():
@@ -276,31 +251,15 @@ def test_replace_text_in_shape_regex_empty_match_returns_zero():
 
 
 def test_replace_text_in_shape_regex_skips_leading_empty():
-    xtext = MagicMock()
-    xtext.getString.return_value = "ab"
-    cursor = MagicMock()
-    cursor.getString.return_value = "ab"
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
+    shape, get_buf = _fake_shape_text("ab")
     assert replace_text_in_shape(shape, "b*", "B", use_regex=True) == 1
-    cursor.goRight.assert_any_call(1, False)
-    cursor.goRight.assert_any_call(1, True)
-    cursor.setString.assert_called_once_with("B")
+    assert get_buf() == "aB"
 
 
 def test_replace_text_in_shape_normalizes_echoed_nbsp():
-    shape = MagicMock()
-    xtext = MagicMock()
-    cursor = MagicMock()
-    cursor.getString.return_value = "Hello old"
-    shape.getText.return_value = xtext
-    xtext.getString.return_value = "Hello old world"
-    xtext.createTextCursorByRange.return_value = cursor
-
+    shape, get_buf = _fake_shape_text("Hello old world")
     assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") == 1
-    cursor.setString.assert_called_once_with("new  value and\xa0nbsp")
+    assert get_buf() == "Hello new  value and\xa0nbsp world"
 
 
 def test_replace_text_in_shape_all_matches_replaces_last_to_first():
