@@ -546,3 +546,160 @@ def test_insert_cell_html_other_sheet_keeps_active_sheet_and_selection_uno(ctx):
         assert (sel_addr.Sheet, sel_addr.StartColumn, sel_addr.StartRow) == (0, 2, 2)
         assert costs.getCellRangeByName("A1").getString() == ""
         assert costs.getCellRangeByName("A2").getString() == "H1"
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_other_cells_keep_clean_font_name_uno(ctx, doc):
+    import re
+    import tempfile
+    import zipfile
+    from pathlib import Path
+
+    from plugin.framework.uno_context import create_property_value
+
+    sheet = doc.getSheets().getByIndex(0)
+    default_font = sheet.getCellByPosition(0, 0).getPropertyValue("CharFontName")
+
+    r1 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": "<p>Title</p><p>detail</p>"})
+    assert r1.get("status") == "ok", r1
+    note_windows_html_paste_leftover()
+
+    r2 = _execute_calc_tool(
+        doc,
+        ctx,
+        "insert_html",
+        {"cell": "C1", "html": "<table><tr><td>h1</td><td><b>h2</b></td></tr><tr><td>v1</td><td>v2</td></tr></table>"},
+    )
+    assert r2.get("status") == "ok", r2
+
+    for coord in ((0, 0), (0, 1), (2, 1), (3, 1), (2, 2), (3, 2)):
+        cell = sheet.getCellByPosition(*coord)
+        assert cell.getPropertyValue("CharFontName") == default_font, (coord, cell.getPropertyValue("CharFontName"))
+        for portion in _cell_portions(cell):
+            assert portion.getPropertyValue("CharFontName") == default_font, (coord, portion.getPropertyValue("CharFontName"))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        xlsx = Path(tmp) / "clean_font.xlsx"
+        doc.storeToURL(xlsx.resolve().as_uri(), (create_property_value("FilterName", "Calc MS Excel 2007 XML"),))
+        with zipfile.ZipFile(xlsx) as zf:
+            styles = zf.read("xl/styles.xml").decode("utf-8", errors="replace")
+        fonts = re.findall(r'<name val="([^"]*)"', styles)
+        assert fonts and all(";" not in name for name in fonts), fonts
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    unlocked = uno.createUnoStruct("com.sun.star.util.CellProtection")
+    unlocked.IsLocked = False
+
+    d5 = sheet.getCellRangeByName("D5")
+    d5.setString("old")
+    d5.setPropertyValue("CellProtection", unlocked)
+    d5.setPropertyValue("CellBackColor", 0x1F3864)
+    d5.setPropertyValue("CharColor", 0xFFFFFF)
+
+    d6 = sheet.getCellRangeByName("D6")
+    d6.setPropertyValue("CellProtection", unlocked)
+
+    d7 = sheet.getCellRangeByName("D7")
+    d7.setPropertyValue("CellProtection", unlocked)
+    d7.setPropertyValue("NumberFormat", 4)
+
+    d8_e8 = sheet.getCellRangeByName("D8:E8")
+    d8_e8.merge(True)
+    d8_e8.setPropertyValue("CellProtection", unlocked)
+    sheet.getCellRangeByName("D8").setString("oldm")
+
+    sheet.getCellRangeByName("D9:D10").setPropertyValue("CellProtection", unlocked)
+
+    sheet.protect("secret")
+    try:
+        r1 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D5", "html": "<b>ok</b>"})
+        assert r1.get("status") == "ok", r1
+        note_windows_html_paste_leftover()
+        assert d5.getPropertyValue("CellProtection").IsLocked is False
+        assert d5.getPropertyValue("CellBackColor") == 0x1F3864
+        assert d5.getPropertyValue("CharColor") == 0xFFFFFF
+        assert _cell_has_bold_text(d5, "ok")
+        doc.getUndoManager().undo()
+        assert d5.getString() == "old"
+        assert d5.getPropertyValue("CellProtection").IsLocked is False
+        doc.getUndoManager().redo()
+        assert d5.getString() == "ok"
+
+        w1 = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D5"], "values": "again"})
+        assert w1.get("status") == "ok", w1
+        assert d5.getString() == "again"
+
+        r2 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D6", "html": "a<br>b <a href='http://x.y/'>lnk</a>"})
+        assert r2.get("status") == "ok", r2
+        assert d6.getPropertyValue("CellProtection").IsLocked is False
+        assert "a" in d6.getString() and "b" in d6.getString() and "lnk" in d6.getString()
+        fields = [
+            p.getPropertyValue("TextField")
+            for p in _cell_portions(d6)
+            if p.getPropertyValue("TextPortionType") == "TextField"
+        ]
+        assert len(fields) == 1 and fields[0].getPropertyValue("URL") == "http://x.y/"
+
+        r3 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D7", "html": "42"})
+        assert r3.get("status") == "ok", r3
+        assert d7.getPropertyValue("CellProtection").IsLocked is False
+        assert d7.getString() == "42.00"
+
+        r4 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D8", "html": "<b>keep</b>"})
+        assert r4.get("status") == "ok", r4
+        assert d8_e8.getIsMerged() is True
+        assert sheet.getCellRangeByName("D8").getPropertyValue("CellProtection").IsLocked is False
+        assert _cell_has_bold_text(sheet.getCellRangeByName("D8"), "keep")
+
+        r5 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D9", "html": "<p>one</p><p>two</p>"})
+        assert r5.get("status") == "ok", r5
+        assert sheet.getCellRangeByName("D9").getString() == "one"
+        assert sheet.getCellRangeByName("D10").getString() == "two"
+        assert sheet.getCellRangeByName("D9").getPropertyValue("CellProtection").IsLocked is False
+        assert sheet.getCellRangeByName("D10").getPropertyValue("CellProtection").IsLocked is False
+    finally:
+        sheet.unprotect("secret")
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_merged_cells_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    m1 = sheet.getCellRangeByName("F1:G2")
+    m1.merge(True)
+    f1 = sheet.getCellRangeByName("F1")
+    f1.setString("merged")
+    r1 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "F1", "html": "<b>new</b>"})
+    assert r1.get("status") == "ok", r1
+    note_windows_html_paste_leftover()
+    assert m1.getIsMerged() is True
+    assert _cell_has_bold_text(f1, "new")
+    doc.getUndoManager().undo()
+    assert m1.getIsMerged() is True
+    assert f1.getString() == "merged"
+
+    m2 = sheet.getCellRangeByName("F5:G5")
+    m2.merge(True)
+    r2 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "F5", "html": "<p>a</p><p>b</p>"})
+    assert r2.get("status") == "ok", r2
+    assert m2.getIsMerged() is True
+    assert sheet.getCellRangeByName("F5").getString() == "a"
+    assert sheet.getCellRangeByName("F6").getString() == "b"
+
+    m3 = sheet.getCellRangeByName("F9:G9")
+    m3.merge(True)
+    r3 = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "F8", "html": "<p>top</p><p>bot</p>"})
+    assert r3.get("status") == "ok", r3
+    assert m3.getIsMerged() is True
+    assert sheet.getCellRangeByName("F8").getString() == "top"
+    assert sheet.getCellRangeByName("F9").getString() == "bot"
+    doc.getUndoManager().undo()
+    assert m3.getIsMerged() is True
+    assert sheet.getCellRangeByName("F8").getString() == ""
+    assert sheet.getCellRangeByName("F9").getString() == ""

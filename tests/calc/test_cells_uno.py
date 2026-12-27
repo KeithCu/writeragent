@@ -1480,6 +1480,7 @@ def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
         unlocked_html = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D3", "html": "<b>ok</b>"})
         assert unlocked_html["status"] == "ok", unlocked_html
         assert sheet.getCellByPosition(3, 2).getString() == "ok"
+        assert sheet.getCellByPosition(3, 2).getPropertyValue("CellProtection").IsLocked is False
 
         unlocked_merge = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["D1:D2"]})
         assert unlocked_merge["status"] == "ok", unlocked_merge
