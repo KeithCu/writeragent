@@ -107,14 +107,19 @@ def _wait_for(pred: Callable[[], bool], timeout: float = 30.0) -> bool:
     return False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinked stand-in")
-def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
-    """Two stand-in 'soffice' processes on different profiles: only ours dies."""
+def _fake_soffice(tmp_path: Path) -> Path:
     fake = tmp_path / "soffice"
     # macOS framework python3 re-execs into Python.app, so ps would show "Python", not
     # "soffice". Link straight to that inner binary so argv[0] stays our name.
     app_python = os.path.join(sys.base_prefix, "Resources", "Python.app", "Contents", "MacOS", "Python")
     fake.symlink_to(app_python if sys.platform == "darwin" and os.path.isfile(app_python) else os.path.realpath(sys.executable))
+    return fake
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinked stand-in")
+def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
+    """Two stand-in 'soffice' processes on different profiles: only ours dies."""
+    fake = _fake_soffice(tmp_path)
     url_a, url_b = lo_paths.profile_url(tmp_path / "a"), lo_paths.profile_url(tmp_path / "a2")
     sleep = "import time; time.sleep(120)"
     ours = subprocess.Popen([str(fake), "-c", sleep, "-env:UserInstallation=" + url_a])
@@ -137,33 +142,52 @@ def _pid_running(pid: int) -> bool:
     return bool(out) and not out.startswith("Z")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
-def test_kill_stops_descendants_on_posix() -> None:
-    """Killing only a parent PID also kills a child it spawned (oosplash -> soffice.bin)."""
-    script = (
-        "import subprocess, sys, time; "
-        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
-        "print(c.pid, flush=True); "
-        "time.sleep(120)"
-    )
-    parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
-    child_pid: int | None = None
-    try:
-        assert parent.stdout is not None
-        pid = int(parent.stdout.readline().strip())
-        child_pid = pid
-        assert _pid_running(pid)
-        lo_kill.kill([parent.pid])
-        assert parent.wait(timeout=10) != 0
-        assert _wait_for(lambda: not _pid_running(pid), timeout=10)
-    finally:
-        if child_pid is not None:
+def _sigkill_if_present(pid_file: Path) -> None:
+    if pid_file.is_file():
+        text = pid_file.read_text().strip()
+        if text.isdigit():
             try:
-                os.kill(child_pid, signal.SIGKILL)
+                os.kill(int(text), signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        if parent.poll() is None:
-            parent.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
+def test_kill_stops_descendants_on_posix(tmp_path: Path) -> None:
+    """Killing a parent 'soffice' kills its office child but leaves non-office children (including the caller) running."""
+    fake = _fake_soffice(tmp_path)
+    office_pid_file = tmp_path / "office.pid"
+    caller_pid_file = tmp_path / "caller.pid"
+    marker = tmp_path / "caller-done"
+    caller_script = (
+        f"import os, pathlib, sys; "
+        f"sys.path.insert(0, {lo_kill.PROJECT_ROOT!r}); "
+        f"pathlib.Path({str(caller_pid_file)!r}).write_text(str(os.getpid())); "
+        f"from scripts import lo_kill; "
+        f"lo_kill.kill([os.getppid()]); "
+        f"pathlib.Path({str(marker)!r}).write_text('ok')"
+    )
+    parent_script = (
+        f"import pathlib, subprocess, sys, time; "
+        f"a = subprocess.Popen([{str(fake)!r}, '-c', 'import time; time.sleep(120)']); "
+        f"pathlib.Path({str(office_pid_file)!r}).write_text(str(a.pid)); "
+        f"subprocess.Popen([{sys.executable!r}, '-c', {caller_script!r}]); "
+        f"time.sleep(120)"
+    )
+    parent = subprocess.Popen([str(fake), "-c", parent_script])
+    try:
+        assert parent.wait(timeout=10) != 0
+        assert _wait_for(marker.exists, timeout=10)
+        office_pid = int(office_pid_file.read_text().strip())
+        assert _wait_for(lambda: not _pid_running(office_pid), timeout=10)
+    finally:
+        # SIGKILL every process because a broken walk can leave them stuck in SIGSTOP.
+        _sigkill_if_present(caller_pid_file)
+        _sigkill_if_present(office_pid_file)
+        try:
+            os.kill(parent.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         parent.wait(timeout=10)
 
 
