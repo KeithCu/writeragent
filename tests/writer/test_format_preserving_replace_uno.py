@@ -1703,8 +1703,75 @@ def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
     assert res.get("status") == "ok", res
     assert "may have shifted" in str(res.get("message", "")), res
 
-    # 9. Footnote hidden by the emoji shift at range start still refuses instead of being deleted;
-    #    replacing a later word after the footnote succeeds.
+    # 9. Bold label before the match: inserted text stays plain, only the label is bold.
+    _seed("**\U0001f680 Note: **brave people")
+    res = _apply({"target": "search", "old_content": "brave people", "content": "now brave folks"})
+    assert res.get("status") == "ok", res
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 Note: ", 150.0),
+        ("now brave folks", 100.0),
+    ]
+
+    # 10. Link before the match: inserted text stays outside the link ("site " only).
+    reset_body(doc, ctx, "\U0001f680 see ")
+    link_cur = text.createTextCursorByRange(text.getEnd())
+    text.insertString(link_cur, "site ", True)
+    link_cur.setPropertyValue("HyperLinkURL", "https://example.com/")
+    text.insertString(text.getEnd(), "ok now", False)
+    res = _apply({"target": "search", "old_content": "ok", "content": "it is ok then"})
+    assert res.get("status") == "ok", res
+    link_runs: list[tuple[str, str]] = []
+    for pt in iter_elements(body_paragraphs(text)[0].createEnumeration()):
+        if str(pt.getPropertyValue("TextPortionType") or "") != "Text":
+            continue
+        s = pt.getString()
+        if not s:
+            continue
+        url = str(pt.getPropertyValue("HyperLinkURL") or "")
+        if link_runs and link_runs[-1][1] == url:
+            link_runs[-1] = (link_runs[-1][0] + s, url)
+        else:
+            link_runs.append((s, url))
+    assert link_runs == [
+        ("\U0001f680 see ", ""),
+        ("site ", "https://example.com/"),
+        ("it is ok then now", ""),
+    ], link_runs
+
+    # 11. Pending tracked deletion right before the match still covers all of "see ".
+    _seed("\U0001f680 see brave people")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        find_first(doc, "see ").setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    res = _apply({"target": "search", "old_content": "brave people", "content": "now brave folks"})
+    assert res.get("status") == "ok", res
+    assert list_redline_texts(doc) == [("Delete", "see ")]
+    assert body_texts(text) == ["\U0001f680 see now brave folks"]
+
+    # 12. Checkbox right before the word: edit succeeds and the checkbox stays.
+    reset_body(doc, ctx, "\U0001f680 see ")
+    insert_form_field(doc, text.getEnd(), "checkbox")
+    text.insertString(text.getEnd(), "brave people", False)
+    res = _apply({"target": "search", "old_content": "brave", "content": "kind"})
+    assert res.get("status") == "ok", res
+    assert merged_portions(body_paragraphs(text)[0]) == [
+        ("Text", "\U0001f680 see "),
+        ("TextFieldStartEnd", "\u2610"),
+        ("Text", "kind people"),
+    ]
+
+    # 13. Bookmark on the word: appending punctuation keeps it inside the bookmark.
+    _seed("\U0001f680 see brave people")
+    hit = find_first(doc, "brave")
+    add_range_bookmark(doc, text, hit.getStart(), hit.getEnd(), "punct_bm")
+    res = _apply({"target": "search", "old_content": "brave", "content": "brave, kind"})
+    assert res.get("status") == "ok", res
+    assert doc.getBookmarks().getByName("punct_bm").getAnchor().getString() == "brave, kind"
+
+    # 14. Footnote hidden by the emoji shift at range start still refuses instead of being deleted;
+    #     replacing a later word after the footnote succeeds.
     reset_body(doc, ctx, "\U0001f680 ")
     note = doc.createInstance("com.sun.star.text.Footnote")
     text.insertTextContent(text.getEnd(), note, False)

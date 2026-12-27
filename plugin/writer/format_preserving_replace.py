@@ -1670,9 +1670,7 @@ _RUN_LOOK_PROPS = (
 )
 
 
-def _moves_run_formatting(
-    parsed_paras: list[_ParsedPara], *, span: tuple[int, int] | None = None
-) -> bool:
+def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
     """True when an untracked replace over *parsed_paras* maps differently formatted runs by position.
 
     ``_plan_paragraph_edits`` keeps each changed span inside one segment, and ``_apply_span_op``
@@ -1682,23 +1680,14 @@ def _moves_run_formatting(
     sequence per paragraph node (``getCursorPropertyValue`` / ``FN_UNO_CHARFMT_SEQUENCE`` in
     ``sw/source/core/unocore/unocrsrhelper.cxx``), which is why looks are compared only inside one
     paragraph. Several paragraphs count any second run, because paragraphs are paired by
-    similarity. With *span* ``(start, end)``, only runs overlapping that slice of the single
-    paragraph are compared.
+    similarity.
     """
     if len(parsed_paras) > 1:
         return sum(len(seg.runs) for p in parsed_paras for seg in p.segments) > 1
-    if span is None:
-        return any(
-            len(seg.runs) > 1
-            and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
-            for seg in parsed_paras[0].segments
-        )
-    start, end = span
     return any(
-        len(runs) > 1
-        and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in runs}) > 1
+        len(seg.runs) > 1
+        and len({tuple(run.getPropertyValues(_RUN_LOOK_PROPS)) for run in seg.runs}) > 1
         for seg in parsed_paras[0].segments
-        if (runs := [r for r, (rs, re_) in zip(seg.runs, seg.offsets) if rs < end and re_ > start])
     )
 
 
@@ -1746,8 +1735,35 @@ def _replace_untracked_astral_clipped(
     ):
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
     only = full_parsed[0]
+    # Give the planner what a correct clipped read would have given it: only runs overlapping
+    # the match, no zero-width form field sitting beside the match, and only bookmark ends
+    # strictly before the match's end (keep full text, other barriers, and bookmark spans).
+    segments: list[_TextSegment] = []
+    for seg in only.segments:
+        keep = [(r, o) for r, o in zip(seg.runs, seg.offsets) if o[0] < end and o[1] > start]
+        if keep:
+            segments.append(
+                _TextSegment(
+                    [r for r, _o in keep],
+                    [o for _r, o in keep],
+                    keep[0][1][0],
+                    keep[-1][1][1],
+                )
+            )
+
+    def _outside_form_field(b: _ObjectBarrier) -> bool:
+        return b.kind == "TextFieldStartEnd" and (
+            text.compareRegionStarts(b.portion.getStart(), target_range.getStart()) > 0
+            or text.compareRegionStarts(b.portion.getStart(), target_range.getEnd()) <= 0
+        )
+
+    only = only._replace(
+        segments=segments,
+        barriers=[b for b in only.barriers if not _outside_form_field(b)],
+        range_bookmark_ends=frozenset(o for o in only.range_bookmark_ends if o < end),
+    )
     plan = _plan_paragraph_edits(only, new_text, edit_span=(start, end))
-    if remapped is not None and _moves_run_formatting([only], span=(start, end)):
+    if remapped is not None and _moves_run_formatting([only]):
         remapped.append(target_range)
     if before_write is not None:
         before_write()
