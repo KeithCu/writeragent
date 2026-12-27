@@ -1762,3 +1762,62 @@ def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
     res_cols = PageSetColumns().execute(ctx, style="Standard", column_count=2, spacing_mm=5)
     assert res_cols["status"] == "ok"
     assert res_cols["warning"] == expected
+
+
+def test_page_set_style_properties_skips_equal_values() -> None:
+    doc = MagicMock()
+    style = MagicMock()
+    # 2499 hmm is 25 mm rounded to Writer's internal twips (1417 twips).
+    props = {"LeftMargin": 2499, "IsLandscape": False, "Width": 21000, "Height": 29700}
+    style.getPropertyValue.side_effect = props.__getitem__
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ("Typing",)]
+    ctx = SimpleNamespace(doc=doc)
+
+    res = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25, is_landscape=False)
+    assert res["status"] == "ok"
+    assert res["updated"] == []
+    assert "warning" not in res
+    style.setPropertyValue.assert_not_called()
+
+    # A change that moves to the next twip still writes.
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_changed = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25.02)
+    assert res_changed["status"] == "ok"
+    assert res_changed["updated"] == ["left_margin"]
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 2502)
+
+
+def test_page_set_style_properties_refuses_header_footer_props_when_off() -> None:
+    doc = MagicMock()
+    style = MagicMock()
+    props: dict[str, object] = {"HeaderIsOn": False, "FooterIsOn": False}
+    style.getPropertyValue.side_effect = props.get
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = SimpleNamespace(doc=doc)
+
+    res_hdr = PageSetStyleProperties().execute(ctx, style="Standard", header_height_mm=25)
+    assert res_hdr["status"] == "error"
+    assert "header_height_mm" in res_hdr["message"]
+    assert "header_is_on=true" in res_hdr["message"]
+
+    res_ftr = PageSetStyleProperties().execute(ctx, style="Standard", footer_is_shared=False)
+    assert res_ftr["status"] == "error"
+    assert "footer_is_shared" in res_ftr["message"]
+
+    res_first = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first["status"] == "error"
+    assert "first_is_shared" in res_first["message"]
+
+    style.setPropertyValue.assert_not_called()
+
+    # Allowed when enabling the region in the same call.
+    res_enable = PageSetStyleProperties().execute(ctx, style="Standard", header_is_on=True, header_height_mm=25)
+    assert res_enable["status"] == "ok"
+    assert res_enable["updated"] == ["header_is_on", "header_height"]
+
+    # first_is_shared is allowed when either region is on.
+    props["FooterIsOn"] = True
+    res_first_ok = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first_ok["status"] == "ok"
+    assert res_first_ok["updated"] == ["first_is_shared"]

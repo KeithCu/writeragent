@@ -91,6 +91,19 @@ def _mm_to_hmm(val: Any) -> int:
     return int(round(float(val) * 100))
 
 
+def _hmm_to_twip(hmm: int) -> int:
+    """Match LibreOffice ``o3tl::convert(hmm, mm100, twip)`` (include/o3tl/unit_conversion.hxx:77)."""
+    return (hmm * 72 + 63) // 127
+
+
+def _page_prop_equals(current: Any, val: Any, is_mm: bool) -> bool:
+    if current == val:
+        return True
+    if is_mm and isinstance(current, int) and not isinstance(current, bool) and current >= 0:
+        return _hmm_to_twip(current) == _hmm_to_twip(val)
+    return False
+
+
 _LAYOUT_NAMES = ("ALL", "LEFT", "RIGHT", "MIRRORED")
 
 
@@ -407,6 +420,42 @@ def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) ->
             "LibreOffice asks before deleting header/footer contents. "
             "Clear first with %s, then page_set_style_properties(%s=false)."
             % (kind, ", ".join(held), clears, kw)
+        )
+    return None
+
+
+_HEADER_PROPS = ("header_height_mm", "header_body_distance_mm", "header_is_shared")
+_FOOTER_PROPS = ("footer_height_mm", "footer_body_distance_mm", "footer_is_shared")
+
+
+def _disabled_region_error(style: Any, style_name: str, kwargs: dict[str, Any]) -> str | None:
+    """Error text if *kwargs* sets a header/footer sub-property while that region is off.
+
+    ``SwXPageStyle::SetPropertyValues_Impl`` (``sw/source/core/unocore/unostyle.cxx:3018-3048``)
+    silently drops those writes when the region's ``SvxSetItem`` is absent while still clearing
+    undo; ``lcl_GetHeaderFooterItem`` (line 855) falls back to the other region for ``FirstIsShared``.
+    """
+    header_on = (
+        kwargs["header_is_on"]
+        if "header_is_on" in kwargs
+        else uno_read(lambda: style.getPropertyValue("HeaderIsOn"), None)
+    )
+    footer_on = (
+        kwargs["footer_is_on"]
+        if "footer_is_on" in kwargs
+        else uno_read(lambda: style.getPropertyValue("FooterIsOn"), None)
+    )
+    for kind, props, is_on in (("header", _HEADER_PROPS, header_on), ("footer", _FOOTER_PROPS, footer_on)):
+        bad = [k for k in props if k in kwargs]
+        if bad and is_on is False:
+            return (
+                f"Cannot set {', '.join(bad)} on page style '{style_name}' while the {kind} is off. "
+                f"Pass {kind}_is_on=true with it, or enable the {kind} first. Nothing was changed."
+            )
+    if "first_is_shared" in kwargs and header_on is False and footer_on is False:
+        return (
+            f"Cannot set first_is_shared on page style '{style_name}' while both the header and footer are off. "
+            "Pass header_is_on=true or footer_is_on=true with it. Nothing was changed."
         )
     return None
 
@@ -941,10 +990,14 @@ class PageSetStyleProperties(ToolWriterPageBase):
         if blocked:
             return self._tool_error(blocked)
 
+        disabled_err = _disabled_region_error(style, style_name, kwargs)
+        if disabled_err:
+            return self._tool_error(disabled_err)
+
         # type/enum checks are done by the tool schema in ToolRegistry
         # Convert before any UNO write. _mm_to_hmm, _page_style_layout_to_uno and
         # _page_color_to_uno still raise on negatives, layouts outside 0..3 and strings that are not colors; execute_safe codes that.
-        pending: list[tuple[str, str, Any]] = []
+        pending: list[tuple[str, str, Any, bool]] = []
         has_landscape = False
         landscape_val: Any = None
 
@@ -957,7 +1010,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
                 has_landscape = True
                 landscape_val = converted
             else:
-                pending.append((kwarg.removesuffix("_mm"), uno_prop, converted))
+                pending.append((kwarg.removesuffix("_mm"), uno_prop, converted, converter is _mm_to_hmm))
 
         updated: list[str] = []
         undo_before = undo_titles(doc)
@@ -975,22 +1028,27 @@ class PageSetStyleProperties(ToolWriterPageBase):
         # the snapshotted dimensions so the setter doesn't swap them silently.
         if has_landscape:
             try:
-                w_snap = style.getPropertyValue("Width")
-                h_snap = style.getPropertyValue("Height")
-                style.setPropertyValue("IsLandscape", landscape_val)
-                if "width_mm" not in kwargs:
-                    style.setPropertyValue("Width", w_snap)
-                if "height_mm" not in kwargs:
-                    style.setPropertyValue("Height", h_snap)
-                updated.append("is_landscape")
+                if style.getPropertyValue("IsLandscape") != landscape_val:
+                    w_snap = style.getPropertyValue("Width")
+                    h_snap = style.getPropertyValue("Height")
+                    style.setPropertyValue("IsLandscape", landscape_val)
+                    if "width_mm" not in kwargs:
+                        style.setPropertyValue("Width", w_snap)
+                    if "height_mm" not in kwargs:
+                        style.setPropertyValue("Height", h_snap)
+                    updated.append("is_landscape")
             except Exception as e:
                 if is_disposal(e):
                     raise
                 return fail("is_landscape", e)
 
         # Write remaining properties in spec order, stopping at first failure.
-        for label, uno_prop, val in pending:
+        # Skip equal values because every page-style write empties the undo stack
+        # (see set_header_footer_auto_height).
+        for label, uno_prop, val, is_mm in pending:
             try:
+                if _page_prop_equals(style.getPropertyValue(uno_prop), val, is_mm):
+                    continue
                 style.setPropertyValue(uno_prop, val)
                 updated.append(label)
             except Exception as e:

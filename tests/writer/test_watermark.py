@@ -11,7 +11,9 @@ from typing import Any
 
 import pytest
 
+from plugin.framework.i18n import _ as tr
 from plugin.tests.testing_utils import TestingFactory
+from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 
 
@@ -114,15 +116,24 @@ class _FakeDispatch:
 
 
 class _FakeDispatchHelper:
-    def __init__(self, state: dict[str, Any], *, apply_changes: bool = True) -> None:
+    def __init__(
+        self,
+        state: dict[str, Any],
+        *,
+        apply_changes: bool = True,
+        clears_undo: _FakeUndoManager | None = None,
+    ) -> None:
         self._state = state
         self._apply_changes = apply_changes
+        self._clears_undo = clears_undo
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def executeDispatch(self, frame: Any, command: str, target: str, flags: int, args: Any) -> int:
         recorded = {pv.Name: pv.Value for pv in args}
         self.calls.append((command, recorded))
         if self._apply_changes:
+            if self._clears_undo is not None:
+                self._clears_undo.clear()
             if recorded.get("Text") == "":
                 # SwEditShell::GetWatermark returns default SfxWatermarkItem once no shape exists.
                 self._state.update(
@@ -144,6 +155,9 @@ class _FakeUndoManager:
         self.titles: list[str] = list(titles) if titles is not None else []
         self.fail_clear = fail_clear
 
+    def getAllUndoActionTitles(self) -> tuple[str, ...]:
+        return tuple(self.titles)
+
     def lock(self) -> None:
         pass
 
@@ -163,6 +177,7 @@ def _make_env(
     apply_changes: bool = True,
     shapes: list[_FakeShape] | None = None,
     undo_manager: _FakeUndoManager | None = None,
+    dispatch_clears_undo: bool = False,
 ) -> tuple[Any, _FakeDispatchHelper, dict[str, Any], _FakeDrawPage, _FakeDispatch]:
     state: dict[str, Any] = dict(
         initial_state
@@ -174,11 +189,15 @@ def _make_env(
             "Color": 0xC0C0C0,
         }
     )
-    helper = _FakeDispatchHelper(state, apply_changes=apply_changes)
     transformer = _FakeURLTransformer()
     dispatch = _FakeDispatch(state, enabled=enabled)
     draw_page = _FakeDrawPage(shapes)
     undo_mgr = undo_manager if undo_manager is not None else _FakeUndoManager()
+    helper = _FakeDispatchHelper(
+        state,
+        apply_changes=apply_changes,
+        clears_undo=undo_mgr if dispatch_clears_undo else None,
+    )
 
     class _FakeServiceManager:
         def createInstanceWithContext(self, service: str, ctx: Any) -> Any:
@@ -553,3 +572,18 @@ def test_remove_without_watermark_does_not_warn() -> None:
     res = PageSetWatermark().execute(tool_ctx, text="")
     assert res["status"] == "ok", res
     assert "warning" not in res
+
+
+def test_set_watermark_warns_when_undo_is_cleared() -> None:
+    undo_mgr = _FakeUndoManager(titles=["Typing: edit"])
+    tool_ctx, _, _, _, _ = _make_env(undo_manager=undo_mgr, dispatch_clears_undo=True)
+
+    res = PageSetWatermark().execute(tool_ctx, text="DRAFT")
+    assert res["status"] == "ok", res
+    assert res.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    # Removing with no watermark still warns when the dispatch cleared prior undo steps.
+    undo_mgr.titles.append("Typing: edit2")
+    res_rem = PageSetWatermark().execute(tool_ctx, text="")
+    assert res_rem["status"] == "ok", res_rem
+    assert res_rem.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)

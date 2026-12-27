@@ -12,9 +12,11 @@ import tempfile
 import zipfile
 from typing import Any
 
+from plugin.framework.i18n import _ as tr
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from plugin.writer.shape_text_search import iter_draw_shapes
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -514,3 +516,17 @@ def test_remove_watermark_warns_when_cover_page_has_no_header_uno(ctx: Any, doc:
     assert rem["status"] == "ok", rem
     assert undo_mgr.isUndoPossible() is False
     assert "warning" in rem, rem
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_watermark_warns_when_clearing_undo_uno(ctx: Any, doc: Any) -> None:
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx)
+    text_body = doc.getText()
+    text_body.insertString(text_body.getEnd(), "edit ", False)
+    assert doc.getUndoManager().isUndoPossible() is True
+
+    res = PageSetWatermark().execute(tool_ctx, text="DRAFT")
+    assert res["status"] == "ok", res
+    assert doc.getUndoManager().isUndoPossible() is False
+    assert res.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res

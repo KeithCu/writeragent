@@ -30,12 +30,13 @@ import uno
 import unohelper
 from com.sun.star.frame import XStatusListener
 
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
+from .page import flag_page_style_undo_cleared
 from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
 from .specialized_base import ToolWriterPageBase
@@ -338,6 +339,7 @@ class PageSetWatermark(ToolWriterPageBase):
                 ("Color", expected["color"]),
             )
         )
+        undo_before = undo_titles(ctx.doc)
         # Look for the shapes themselves: SwEditShell::GetWatermark (sw/source/core/edit/edfcol.cxx) reports
         # no watermark when an earlier page's style has its header off.
         had_watermark = text == "" and bool(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX))
@@ -389,5 +391,7 @@ class PageSetWatermark(ToolWriterPageBase):
             result["warning"] = _(
                 "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
             )
+        else:
+            flag_page_style_undo_cleared(result, ctx.doc, undo_before)
         flag_style_unreviewed(result, ctx.doc)
         return result
