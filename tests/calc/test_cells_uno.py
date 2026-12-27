@@ -574,7 +574,6 @@ def test_write_apostrophe_007_undo_restores_number_format_uno(ctx, doc):
 def test_write_numeric_text_undo_redo_restores_number_format_uno(ctx, doc):
     """Writing '1,234' / '50%' records '@' before setDataArray so Undo restores old value and format in one step."""
     sheet = doc.getCurrentController().getActiveSheet()
-    formats = doc.getNumberFormats()
     um = doc.getUndoManager()
 
     # Date-formatted cells holding 41275.
@@ -626,8 +625,6 @@ def test_write_numeric_text_undo_redo_restores_number_format_uno(ctx, doc):
             assert c1.getValue() == old_val and c2.getValue() == old_val
         assert int(c1.getPropertyValue("NumberFormat")) == key1
         assert int(c2.getPropertyValue("NumberFormat")) == key2
-        assert formats.getByKey(int(c1.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
-        assert formats.getByKey(int(c2.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
 
         um.redo()
         assert c1.getString() == "1,234"
@@ -651,8 +648,6 @@ def test_write_numeric_text_undo_redo_restores_number_format_uno(ctx, doc):
     assert p_gen.getString() == "note 1"
     assert int(p_date.getPropertyValue("NumberFormat")) == p_date_key
     assert int(p_gen.getPropertyValue("NumberFormat")) == p_gen_key
-    assert formats.getByKey(int(p_date.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
-    assert formats.getByKey(int(p_gen.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
 
     um.undo()
     assert not um.isUndoPossible(), "write_range of plain words should be a single undo step"

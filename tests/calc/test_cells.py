@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, call, patch
 from xml.etree import ElementTree as ET
 
 import pytest
+from com.sun.star.util import NotNumericException
 
 from plugin.calc.manipulator import WritePlan
 from plugin.framework.errors import CalcError
@@ -1047,14 +1048,7 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     assert "to 2 cells" not in msg
 
 
-def _commit_text_write(
-    sheet: MagicMock,
-    doc: MagicMock,
-    values: list[Any],
-    end: tuple[int, int],
-    *,
-    formatter: Any = None,
-) -> None:
+def _commit_text_write(sheet: MagicMock, doc: MagicMock, values: list[Any], end: tuple[int, int]) -> None:
     """Plan and commit ``values`` into a mocked box starting at A1 with General as the standard key."""
     from plugin.calc.manipulator import CellManipulator
 
@@ -1067,11 +1061,11 @@ def _commit_text_write(
     formats.getStandardFormat.return_value = 100
     # The pytest ``uno`` stub returns a MagicMock struct; keep the keyword fields readable.
     with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
-        manip.commit(sheet, (0, 0), end, metas, formats, formatter=formatter)
+        manip.commit(sheet, (0, 0), end, metas, formats)
 
 
 def test_commit_restores_text_cells_with_one_write_per_key():
-    """S29 pre-marks numeric text cells with @ and restores prior keys in one SheetCellRanges write each."""
+    """S29 pre-marks ordinary text cells with @ and restores prior keys in one SheetCellRanges write each."""
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1082,9 +1076,8 @@ def test_commit_restores_text_cells_with_one_write_per_key():
     doc = MagicMock()
     containers: list[MagicMock] = []
     doc.createInstance.side_effect = lambda name: containers.append(MagicMock()) or containers[-1]
-    formatter = MagicMock()
 
-    _commit_text_write(sheet, doc, ["08/05/2026", "1,234", "50%", "$5"], (1, 1), formatter=formatter)
+    _commit_text_write(sheet, doc, ["08/05/2026", "1,234", "50%", "$5"], (1, 1))
 
     assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 3
     pre_addrs, pre_merge = containers[0].addRangeAddresses.call_args.args
@@ -1107,10 +1100,8 @@ def test_commit_restores_text_cells_with_one_write_per_key():
     per_cell.getPropertyValue.assert_not_called()
 
 
-def test_commit_premarks_only_calc_numeric_text_cells():
-    """Ordinary text cells get @ before setDataArray only when detectNumberFormat accepts them."""
-    from com.sun.star.util import NotNumericException
-
+def test_commit_premarks_all_text_cells_without_formatter():
+    """Ordinary text cells with a known prior key are pre-marked @ in one batch without creating a formatter."""
     from plugin.calc.manipulator import CellManipulator
 
     sheet = MagicMock()
@@ -1132,36 +1123,28 @@ def test_commit_premarks_only_calc_numeric_text_cells():
         return c
 
     doc.createInstance.side_effect = _make_container
-    formatter = MagicMock()
-
-    def _detect(_key: int, text: str) -> int:
-        if text in ("1,234", "50%"):
-            return 0
-        raise NotNumericException()
-
-    formatter.detectNumberFormat.side_effect = _detect
-
     bridge = MagicMock()
     bridge.doc = doc
     manip = CellManipulator(bridge)
     metas = manip.plan_writes(["1,234", "note 1", "50%"], None, 0)
     formats = MagicMock()
     formats.getStandardFormat.return_value = 10100
-    with patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)):
-        manip.commit(sheet, (0, 0), (2, 0), metas, formats, formatter=formatter)
+    with (
+        patch.object(manip, "_make_number_formatter") as make_formatter,
+        patch("uno.createUnoStruct", side_effect=lambda name, **fields: SimpleNamespace(**fields)),
+    ):
+        manip.commit(sheet, (0, 0), (2, 0), metas, formats)
 
-    # A1 ("1,234") and C1 ("50%") receive @ before setDataArray; B1 ("note 1") is skipped.
+    make_formatter.assert_not_called()
     pre_addrs, _merge = containers[0].addRangeAddresses.call_args.args
-    assert [(a.StartColumn, a.StartRow) for a in pre_addrs] == [(0, 0), (2, 0)]
+    assert [(a.StartColumn, a.StartRow) for a in pre_addrs] == [(0, 0), (1, 0), (2, 0)]
     restore_addrs, _merge2 = containers[1].addRangeAddresses.call_args.args
     assert [(a.StartColumn, a.StartRow) for a in restore_addrs] == [(0, 0), (1, 0), (2, 0)]
     assert events == ["NumberFormat:10100", "setDataArray", "NumberFormat:37"]
 
 
 def test_commit_restore_skips_apostrophe_and_float_cells():
-    """S18 sets @ before writing numeric apostrophe literals (recording undo) and only restores plain text cells afterward."""
-    from com.sun.star.util import NotNumericException
-
+    """S18 pre-marks numeric apostrophe and ordinary text cells with @, and only restores ordinary text afterward."""
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1193,9 +1176,9 @@ def test_commit_restore_skips_apostrophe_and_float_cells():
         manip.commit(sheet, (0, 0), (2, 0), metas, formats, formatter=formatter)
 
     assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 2
-    # First batch marks the numeric forced-text cell with @ before the write; second restores prior key on plain text.
+    # First batch marks the numeric forced-text cell and ordinary text cell with @ before the write; second restores prior key on plain text.
     first_addrs, _merge = containers[0].addRangeAddresses.call_args.args
-    assert [(a.StartColumn, a.StartRow) for a in first_addrs] == [(0, 0)]
+    assert sorted((a.StartColumn, a.StartRow) for a in first_addrs) == [(0, 0), (2, 0)]
     containers[0].setPropertyValue.assert_called_once_with("NumberFormat", 100)
     second_addrs, _merge2 = containers[1].addRangeAddresses.call_args.args
     assert [(a.StartColumn, a.StartRow) for a in second_addrs] == [(2, 0)]
@@ -1204,8 +1187,6 @@ def test_commit_restore_skips_apostrophe_and_float_cells():
 
 def test_commit_sets_text_format_only_for_calc_marked_forced_text():
     """Forced-text cells get @ before setString for numeric/'=...' inputs, while plain labels like 'Total stay untouched."""
-    from com.sun.star.util import NotNumericException
-
     from plugin.calc.manipulator import CellManipulator
 
     sheet = MagicMock()

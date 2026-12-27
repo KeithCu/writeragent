@@ -2049,10 +2049,9 @@ class CellManipulator:
         """Apply NumberFormat keys in batches, one SheetCellRanges write per distinct key.
 
         Used both to record the ``@`` text format in the write's undo group before writing
-        numeric/``=`` text cells (forced or ordinary) and to put snapshot keys back after a
-        text commit (S29). Cells
-        are grouped by key into one SheetCellRanges each so a 3000-cell write is a few UNO
-        calls, not two per cell.
+        ordinary text or numeric/``=`` forced-text cells and to put snapshot keys back after
+        a text commit (S29). Cells are grouped by key into one SheetCellRanges each so a
+        3000-cell write is a few UNO calls, not two per cell.
         """
         if not cells:
             return
@@ -2309,7 +2308,6 @@ class CellManipulator:
                     key = prior_keys.get((col, row))
                     if cell_write.kind == "text" and key is not None:
                         s29_snapshots.append((col, row, key))
-                        forced_text_candidates.append((col, row, str(data_val)))
                     if cell_write.kind == "temporal":
                         dest_cat = uno_read(lambda: categories.category(key if key is not None else 0), None)
                         dest_categories[(col, row)] = dest_cat
@@ -2325,19 +2323,22 @@ class CellManipulator:
         formula_array = cell_range.getFormulaArray()
         self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
 
-        if forced_text_candidates:
+        if forced_text_candidates or s29_snapshots:
             # ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx:992) and
             # lcl_PutDataArray (sc/source/ui/unoobj/cellsuno.cxx:1131) call ParseString with
             # setTextInput(), which applies '@' via ScColumn::ApplyPattern without an undo
-            # action only when the text starts with '=' and is longer than one character or
+            # action when the text starts with '=' and is longer than one character or
             # SvNumberFormatter::IsNumberFormat accepts it under the cell's prior key
             # (sc/source/core/data/column3.cxx:2139-2150,2320-2326). Setting NumberFormat first
-            # for both forced-text and ordinary text cells records ScUndoSelectionAttr in this
-            # write's undo group so Undo restores the prior format instead of '@', while leaving
-            # plain labels such as 'Total or "note 1" with their existing format.
+            # records ScUndoSelectionAttr in this write's undo group so Undo restores the prior
+            # format instead of '@'. Ordinary text cells with a known prior key are pre-marked
+            # wholesale without parsing because S29 restores them all anyway; only forced text
+            # is parsed, because plain labels such as 'Total must keep their existing format.
             resolved_locale = locale if locale is not None else resolve_document_locale(self.bridge.doc)
             text_key = int(formats.getStandardFormat(_NUMBER_FORMAT_TEXT, resolved_locale))
-            to_mark: list[tuple[int, int, int]] = []
+            to_mark: list[tuple[int, int, int]] = [
+                (col, row, text_key) for col, row, prior_key in s29_snapshots if prior_key != text_key
+            ]
             for col, row, text in forced_text_candidates:
                 prior_key = prior_keys.get((col, row), 0)
                 if prior_key == text_key or not text:
