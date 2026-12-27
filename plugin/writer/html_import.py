@@ -36,7 +36,7 @@ import itertools
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, final
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -1353,17 +1353,6 @@ def _inherited_char_names(cursor: Any, html: str) -> frozenset[str]:
 _ROOT_PARA_STYLE = "Paragraph style"
 
 
-def _whole_paragraph(cursor: Any) -> tuple[Any, Any]:
-    """A cursor over all of *cursor*'s paragraph, and that paragraph.
-
-    The paragraph enumerated from a collapsed cursor lists no runs, so the cursor has to span it.
-    """
-    whole = cursor.getText().createTextCursorByRange(cursor.getStart())
-    whole.gotoStartOfParagraph(False)
-    whole.gotoEndOfParagraph(True)
-    return whole, next(iter_elements(whole.createEnumeration()))
-
-
 def _direct_char_names(para: Any) -> tuple[str, ...]:
     """Character properties of *para* that a paragraph style change has to carry over."""
     return tuple(
@@ -1381,8 +1370,11 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     untracked so caller-preserved formatting survives the temporary style switch. It also drops
     a numbering turned off on the paragraph (an empty ``NumberingStyleName``) and the number's
     own formatting (``ListAutoFormat``), which would renumber later paragraphs for good.
+    Those two are written back only when the paragraph has content.
     """
-    whole, para = _whole_paragraph(cursor)
+    # An import into an empty paragraph starts in it, so its first block would inherit the two.
+    has_content = not cursor.isEndOfParagraph()
+    para = cast("Any", paragraph_at(cursor.getText(), cursor))  # a cursor is always in a paragraph
     chars = _direct_char_names(para)
     unnumbered = (
         para.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
@@ -1409,11 +1401,13 @@ def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
         set_para_props(para, fill)
         for run, props in own_runs:
             set_para_props(run, props)
-        if unnumbered:
-            whole.setPropertyValue("NumberingStyleName", "")
-        # Last, so the character writes above cannot restyle the number.
-        if list_format:
-            set_para_props(whole, {"ListAutoFormat": list_format})
+        if has_content and unnumbered:
+            para.setPropertyValue("NumberingStyleName", "")
+        # Last, so the character writes above cannot restyle the number. LibreOffice's Redo does not
+        # repeat this write (SwXTextCursor sets the node attribute directly, unoobj.cxx:566), so
+        # Undo then Redo leaves the number plain until the next Undo; that is accepted.
+        if has_content and list_format:
+            set_para_props(para, {"ListAutoFormat": list_format})
 
 
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
@@ -1456,7 +1450,7 @@ def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
         outline_level = tail.getPropertyValue("OutlineLevel")
         if outline_level and cursor.getPropertyValue("NumberingLevel") != outline_level - 1:
             return None
-        _whole, para = _whole_paragraph(cursor)
+        para = cast("Any", paragraph_at(cursor.getText(), cursor))
         if direct_para_values(para, _direct_char_names(para)) and any(
             run.getPropertyValue("CharStyleName") or run.getPropertyValue("HyperLinkURL")
             for run in iter_elements(para.createEnumeration())

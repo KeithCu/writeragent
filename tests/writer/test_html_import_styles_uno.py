@@ -19,7 +19,7 @@ from plugin.doc.text_helpers import PARA_FILL_PROPERTIES, iter_elements, reset_p
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, png_bytes, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, pinned_writer_tool_context, png_bytes, with_native_doc
 from plugin.writer import html_export, html_import
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
@@ -1109,7 +1109,19 @@ def test_bold_survives_blocks_put_before_a_heading_uno(ctx: Any, doc: Any) -> No
             assert body_paragraphs(text)[index].getPropertyValue("BreakType").value == "PAGE_BEFORE"
 
 
-def _numbered_contract(path: Path) -> None:
+def _docx_block(text: str, style: str, ppr: str = "") -> str:
+    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr>{docx_run(text)}</w:p>'
+
+
+def _docx_numbered(num_id: int, level: int) -> str:
+    return f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>'
+
+
+# The paragraph mark's formatting is the number's own formatting.
+_RED_MARK = '<w:rPr><w:b/><w:color w:val="C00000"/><w:sz w:val="32"/></w:rPr>'
+
+
+def _numbered_contract(path: Path, body: str = "") -> None:
     """A .docx whose Heading 1 and Heading 2 are numbered levels, with the paragraphs a style switch can damage."""
     run_font = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/>'
     levels = "".join(
@@ -1130,23 +1142,17 @@ def _numbered_contract(path: Path) -> None:
         '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr></w:style>'
     )
 
-    def block(text: str, style: str, ppr: str = "") -> str:
-        return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr>{docx_run(text)}</w:p>'
-
-    def numbered(num_id: int, level: int) -> str:
-        return f'<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num_id}"/></w:numPr>'
-
     write_docx(
         path,
-        block("Parties", "Heading1")
+        body
+        or _docx_block("Parties", "Heading1")
         # Word writes numId 0 for a heading whose number is turned off.
-        + block("Schedule heading", "Heading1", numbered(0, 0))
-        + block("Sub part", "Heading2")
-        + block("Demoted part", "Heading2", numbered(1, 2))
-        # The paragraph mark's formatting is the number's own formatting.
-        + block("The Seller shall deliver.", "Clause", '<w:rPr><w:b/><w:color w:val="C00000"/><w:sz w:val="32"/></w:rPr>')
-        + block("Linked heading", "Heading1")
-        + block("Tail", "Heading1"),
+        + _docx_block("Schedule heading", "Heading1", _docx_numbered(0, 0))
+        + _docx_block("Sub part", "Heading2")
+        + _docx_block("Demoted part", "Heading2", _docx_numbered(1, 2))
+        + _docx_block("The Seller shall deliver.", "Clause", _RED_MARK)
+        + _docx_block("Linked heading", "Heading1")
+        + _docx_block("Tail", "Heading1"),
         styles=styles,
         numbering=(
             f'<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{levels}</w:abstractNum>'
@@ -1220,3 +1226,36 @@ def test_insert_before_numbered_heading_keeps_numbering_uno(ctx: Any) -> None:
                 else:
                     doc.getUndoManager().undo()
                 assert [_paragraph_state(p) for p in body_paragraphs(text)] == before, (target, track)
+
+
+@native_test
+def test_headings_added_in_an_empty_line_are_numbered_uno(ctx: Any) -> None:
+    """An empty line's turned-off number or formatted number does not pass to a heading added in it."""
+    first, last = _docx_block("Parties", "Heading1"), _docx_block("Tail", "Heading1")
+    off = _docx_block("", "Normal", _docx_numbered(0, 0))
+    clause = _docx_block("", "Clause", _RED_MARK)
+    cases = (
+        # (body, target, label of each heading in document order)
+        (first + off + last, "selection", [("Parties", "1."), ("NH", "2."), ("Tail", "3.")]),
+        (first + last + off, "end", [("Parties", "1."), ("Tail", "2."), ("NH", "3.")]),
+        (first + clause + last, "selection", None),
+    )
+    for body, target, labels in cases:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = Path(folder) / "empty_line.docx"
+            _numbered_contract(path, body)
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                if target == "selection":
+                    empty = body_paragraphs(doc.getText())[1]
+                    doc.getCurrentController().getViewCursor().gotoRange(empty.getStart(), False)
+                res = ApplyDocumentContent().execute(
+                    pinned_writer_tool_context(doc, ctx), content="<h1>NH</h1><p>np</p>", target=target
+                )
+                assert res["status"] == "ok", res
+                paras = body_paragraphs(doc.getText())
+                if labels is None:
+                    added = next(p for p in paras if p.getString() == "NH")
+                    assert not added.getPropertyValue("ListAutoFormat"), target
+                else:
+                    headings = [p for p in paras if p.getPropertyValue("ParaStyleName") == "Heading 1"]
+                    assert [(p.getString(), p.getPropertyValue("ListLabelString")) for p in headings] == labels, target
