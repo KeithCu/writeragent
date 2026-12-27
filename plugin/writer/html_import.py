@@ -400,8 +400,9 @@ def _restore_link_styles(
        paragraphs without a visible layout frame (hidden headers/footers, unused page styles,
        text under a folded heading), and stopping once all marks are found avoids scanning
        frames or the whole document when the links are already in *imported_range*.
-    3. Call ``hyperlink_fixup.linked_ranges`` only for marks still not found in step 2 (such as
-       a link in an imported footnote).
+    3. Call ``hyperlink_fixup.linked_ranges`` only for marks still not found in step 2 (a link in
+       an imported footnote, or a link that holds only a picture, whose mark step 1 does not count
+       as found).
     """
     by_suffix: dict[str, str | None] = {}
     for name in model.getStyleFamilies().getByName("CharacterStyles").getElementNames():
