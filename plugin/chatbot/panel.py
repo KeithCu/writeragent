@@ -1481,6 +1481,7 @@ class SendButtonListener(BaseActionListener):
 
         doc_info = self._begin_send()
         if not doc_info:
+            self._append_response(query_text + "\n")
             return
         model, doc_type_label = doc_info
         sidebar_mode = self._selector_mode()

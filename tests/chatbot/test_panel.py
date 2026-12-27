@@ -2333,9 +2333,11 @@ def test_do_send_answer_slash_calls_begin_send_then_chat() -> None:
 def test_extracted_peer_send_sets_error_on_missing_document(caplog: pytest.LogCaptureFixture) -> None:
     listener = _make_send_listener()
     listener.frame = None
+    listener._append_response = MagicMock()
     with caplog.at_level(logging.ERROR, logger="plugin.chatbot.panel"):
-        listener._do_send_extracted_peer("hello")
+        listener._do_send_extracted_peer("hello from peer")
     assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
+    assert "hello from peer" in listener._append_response.call_args[0][0]
     assert send_outcome_terminal_display(listener) == "Error"
 
 
