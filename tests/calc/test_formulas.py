@@ -463,59 +463,35 @@ def test_evaluate_formula_writes_calc_grammar(monkeypatch):
     assert res["formula"] == "=SUM(A1;B1)"
 
 
-def test_evaluate_formula_restores_copied_formulas_before_eval():
-    from types import SimpleNamespace
+def test_evaluate_formula_restores_copied_formulas_before_eval(monkeypatch):
+    calls: list[tuple[object, object, list[str]]] = []
+    unfixed: list[str] = []
+
+    def _recorder(src, dst, **_kwargs):
+        calls.append((src, dst, list(doc.temp_cell.formulas)))
+        return list(unfixed)
+
+    monkeypatch.setattr("plugin.calc.formulas.restore_copied_formulas", _recorder)
 
     doc = _EvalDoc(undo_possible=True, modified=False)
-    live_formula_cell = _EvalCell()
-    temp_formula_cell = _EvalCell()
-    temp_formula_cell.value = 2000.0
-    events: list[tuple[str, str]] = []
-
-    class _FormulaGrid:
-        def __init__(self, formula_text: str) -> None:
-            self.formula_text = formula_text
-
-        def getFormulaArray(self):
-            return ((self.formula_text,),)
-
-    orig_temp_set = temp_formula_cell.setFormula
-
-    def _recording_restore(formula: str) -> None:
-        orig_temp_set(formula)
-        if formula == "=Src.A1":
-            temp_formula_cell.value = 20.0
-        events.append(("restore", formula))
-
-    temp_formula_cell.setFormula = _recording_restore  # type: ignore[method-assign]
-    temp_formula_cell.getFormula = lambda: temp_formula_cell.formulas[-1] if temp_formula_cell.formulas else "=Decoy.A1"  # type: ignore[attr-defined]
-
-    orig_eval_set = doc.temp_cell.setFormula
-
-    def _recording_eval(formula: str) -> None:
-        orig_eval_set(formula)
-        events.append(("eval", formula))
-        doc.temp_cell.value = temp_formula_cell.value
-
-    doc.temp_cell.setFormula = _recording_eval  # type: ignore[method-assign]
-
-    doc.live.queryContentCells = lambda _flags: SimpleNamespace(  # type: ignore[method-assign]
-        getRangeAddresses=lambda: (SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=0, EndRow=0),)
-    )
-    doc.live.getCellRangeByPosition = lambda _sc, _sr, _ec, _er: _FormulaGrid("=Src.A1")  # type: ignore[attr-defined]
-    doc.temp.getCellRangeByPosition = lambda _sc, _sr, _ec, _er: _FormulaGrid("=Decoy.A1")  # type: ignore[attr-defined]
-    doc.live.getRangeAddress = lambda: SimpleNamespace(Sheet=2, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)  # type: ignore[method-assign]
-    doc.temp.getRangeAddress = lambda: SimpleNamespace(Sheet=3, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)  # type: ignore[method-assign]
-    orig_temp_get_cell = doc.temp.getCellByPosition
-    doc.temp.getCellByPosition = lambda col, row: temp_formula_cell if (col, row) == (0, 0) else orig_temp_get_cell(col, row)  # type: ignore[method-assign]
-    orig_live_get_cell = doc.live.getCellByPosition
-    doc.live.getCellByPosition = lambda col, row: live_formula_cell if (col, row) == (0, 0) else orig_live_get_cell(col, row)  # type: ignore[method-assign]
-
     res = EvaluateFormula().execute(_eval_ctx(doc), formula="=A1", cell="C1")
-
     assert res["status"] == "ok"
-    assert res["result"] == 20.0
-    assert events == [("restore", "=Src.A1"), ("eval", "=A1")]
+    assert "warning" not in res
+    assert calls == [(doc.live, doc.temp, [])]
+    assert doc.temp_cell.formulas == ["=A1"]
     assert doc.sheets.removed
+    assert doc.undo_mgr.hidden_contexts_entered == 1
+    assert doc.undo_mgr.hidden_contexts_left == 1
+
+    calls.clear()
+    unfixed[:] = ["array formula C1:C2", "array formula D1:D2"]
+    doc = _EvalDoc(undo_possible=True, modified=False)
+    doc.sheets.raise_on_remove = RuntimeError("Lock contention")
+    warned = EvaluateFormula().execute(_eval_ctx(doc), formula="=C1", cell="E1")
+    assert warned["status"] == "ok"
+    assert calls == [(doc.live, doc.temp, [])]
+    assert "2 copied formulas" in warned["warning"]
+    assert "array formula C1:C2" in warned["warning"]
+    assert "Failed to clean up" in warned["warning"]
     assert doc.undo_mgr.hidden_contexts_entered == 1
     assert doc.undo_mgr.hidden_contexts_left == 1
