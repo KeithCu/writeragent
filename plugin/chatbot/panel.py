@@ -1191,7 +1191,7 @@ class SendButtonListener(BaseActionListener):
                 if (
                     self.stop_requested
                     and turn is not None
-                    and turn.stored_user_row()
+                    and turn.awaiting_reply()
                     and not send_outcome_is_error(self)
                 ):
                     turn.close_stopped(self)
