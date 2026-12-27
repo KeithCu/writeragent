@@ -269,10 +269,9 @@ jobs:
           if-no-files-found: warn
 
   # The UNO suites run as three parallel jobs per OS. Ubuntu splits each shard
-  # across 2 isolated LibreOffice workers (4 workers oversubscribed CPU, pushing
-  # 13-23s tests over the 30s watchdog and triggering post-return SalAbort in
-  # draw.test_draw_tables_uno); macOS and Windows keep the serial shard command. plugin/testing_runner.py packs the PR-tier *_uno.py files
-  # into one shard by recorded duration; the shard list below must match
+  # across 2 isolated LibreOffice workers while macOS and Windows keep the
+  # serial shard command. plugin/testing_runner.py packs the PR-tier *_uno.py
+  # files into one shard by recorded duration; the shard list below must match
   # UNO_SHARD_COUNT (tests/framework/test_testing_runner.py checks this).
   test-uno-shard:
     name: UNO Shard ${{ matrix.shard }}/3 (${{ matrix.os }})
@@ -377,8 +376,10 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ]; then
             # Actions signals only the step shell on timeout/cancel, so end before
             # the 25m step limit to let uno_parallel.py dump worker log tails.
-            # Keep the default 30s per-test watchdog; WORKERS=2 avoids the ~2x
-            # slowdown and draw teardown SalAbort seen with WORKERS=4.
+            # Keep the default 30s per-test watchdog. With WORKERS=4, two of two
+            # runs aborted in draw.test_draw_tables_uno after TEST returned, and
+            # some 13-23s tests took over 30s; see
+            # docs/framework/uno-test-lifecycle.md (CI shards).
             timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=2 TIER=pr
           else
             make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"

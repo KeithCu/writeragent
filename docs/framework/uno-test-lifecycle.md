@@ -1134,9 +1134,11 @@ each shard runs 2 isolated LibreOffice workers through
 `make test-uno-shard SHARD=N WORKERS=2 TIER=pr`
 (`scripts/uno_parallel.py --shard N --workers 2 --tier pr`) with the default
 30 s per-test watchdog. (Ubuntu uses 2 workers instead of 4 because 4 workers
-slowed suites ~1.6–2.5x, pushing 13–23 s tests past the 30 s watchdog, and
-aborted after `TEST returned` with `soffice_exit=134` in two consecutive runs
-of `draw.test_draw_tables_uno`.) The parent process
+slowed the longest tests by about 1.3–2.5x, taking some 13–23 s tests past
+30 s, and aborted after `TEST returned` with `soffice_exit=134` in two
+consecutive runs of `draw.test_draw_tables_uno`; that abort is a likely match
+for the teardown race described in [Automatic GC and pre-close settle during
+Draw-family close](#automatic-gc-and-pre-close-settle-during-draw-family-close).) The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
 (`plugin/testing_runner.py`), packs only those files into 2 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
