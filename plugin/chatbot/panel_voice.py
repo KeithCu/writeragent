@@ -24,7 +24,7 @@ from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.errors import NetworkError, best_effort
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
-from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.send_cancellation import is_cancelled, send_scope
 from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.tool_loop_actions import (
     assign_send_outcome,
@@ -567,7 +567,9 @@ class PanelVoiceController:
         Returns False without starting a worker if STT is already in flight or
         the send scope is already cancelled. Cleanup runs on the main thread
         before *on_done*, via an unscoped post so Stop's ``cancel_pending_work``
-        cannot drop WAV or ``_stt_inflight`` cleanup. ``on_done`` always runs,
+        cannot drop WAV or ``_stt_inflight`` cleanup; ``on_done`` runs inside
+        ``send_scope(cancel_scope)`` because it is still a callback of this
+        send. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
         still applies. After ``on_done``, ``_finish`` runs any turn close that
         a drain parked while STT was in flight.
@@ -580,7 +582,10 @@ class PanelVoiceController:
         def _finish(transcript: str, err: Exception | None) -> None:
             self._cleanup_stt(wav_path)
             try:
-                on_done(cancel_scope, transcript, err)
+                # The post is unscoped so Stop cannot drop cleanup, but on_done
+                # continues this send and must run under its scope.
+                with send_scope(cancel_scope):
+                    on_done(cancel_scope, transcript, err)
             finally:
                 close = self._panel._stt_pending_close
                 if close is not None:
