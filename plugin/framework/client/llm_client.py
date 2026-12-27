@@ -920,8 +920,8 @@ class LlmClient:
                                     )
                     if raw_tool_calls:
                         # Tool-call deltas still call on_delta, and
-                        # accumulate_delta concatenates function.name and
-                        # arguments onto a snapshot created outside the
+                        # accumulate_delta concatenates function.arguments
+                        # onto a snapshot created outside the
                         # retry loop. A socket drop after those chunks would
                         # merge a second copy of the call. Count tool-call
                         # bytes like emitted text so the retry branch raises
