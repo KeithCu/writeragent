@@ -2405,3 +2405,19 @@ def run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
         raise TimeoutError(f"Dummy thread failed to finish within {timeout} s")
     if exc:
         raise exc[0]
+
+
+def open_print_preview(ctx: Any) -> Any:
+    """Open a new Writer document in Print Preview; the caller closes it.
+
+    ``.uno:PrintPreview`` only posts the switch to the main thread, so a call right after the
+    dispatch can still find the normal view.
+    """
+    from plugin.framework.uno_context import create_property_value, get_desktop
+
+    return get_desktop(ctx).loadComponentFromURL(
+        "private:factory/swriter",
+        "_blank",
+        0,
+        (create_property_value("ViewId", 7),),  # Writer's Print Preview
+    )
