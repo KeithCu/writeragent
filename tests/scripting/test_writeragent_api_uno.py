@@ -10,7 +10,6 @@ import json
 from unittest.mock import patch
 
 import plugin.scripting.writeragent_api as api
-from plugin.framework.uno_bootstrap import register_alias_importer
 from plugin.scripting.sample_scripts import get_sample_script_templates
 from plugin.scripting.venv_worker import run_code_in_user_venv
 from plugin.testing_runner import native_test
@@ -178,7 +177,6 @@ def _run_sample_twice(
     create_keep_me: bool = True,
 ) -> list[dict]:
     """Run a sample script twice in the venv worker and verify group uniqueness."""
-    register_alias_importer()
     orig_call = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type=doc_type)
     try:
@@ -240,7 +238,6 @@ def test_sample_sunset_draw_uno(ctx, doc):
 def test_sample_sunset_rollback_draw_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
     batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
-    register_alias_importer()
     orig_call = api.call_host_tool
 
     def _fail_group(tool, **kw):

@@ -2416,9 +2416,13 @@ def open_print_preview(ctx: Any) -> Any:
     from plugin.framework.uno_context import execute_dispatch, get_desktop
 
     doc = get_desktop(ctx).loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
-    execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
-    deadline = time.monotonic() + 10
-    while hasattr(doc.getCurrentController(), "getViewCursor"):
-        assert time.monotonic() < deadline, "Print Preview did not open"
-        time.sleep(0.05)
+    try:
+        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
+        deadline = time.monotonic() + 10
+        while hasattr(doc.getCurrentController(), "getViewCursor"):
+            assert time.monotonic() < deadline, "Print Preview did not open"
+            time.sleep(0.05)
+    except BaseException:
+        TestingFactory.close_doc(doc)
+        raise
     return doc

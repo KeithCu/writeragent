@@ -1166,7 +1166,7 @@ median recorded duration and joins the lightest shard. The check names stay
 `--tier {all,pr,nightly}` partitions slow UNO tests without changing local
 runs (default `all` runs every discovered test):
 
-- `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
+- `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`)
   lists directories or single files whose tests run only under `--tier nightly`
   and are skipped in `--tier pr`.
 - `@native_test(nightly=True)` moves one slow test to `--tier nightly` while the
