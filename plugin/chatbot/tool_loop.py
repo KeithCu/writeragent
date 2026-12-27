@@ -490,6 +490,17 @@ class ToolCallingMixin:
     def _sm_state(self, value: ToolLoopState | None) -> None:  # pyright: ignore[reportPropertyTypeMismatch]  # clear session with None
         self._panel.sidebar_state = dataclasses.replace(self._panel.sidebar_state, tool_loop=value)
 
+    def _abort_before_user_row(self, text: str, *, skip_append_user: bool) -> None:
+        # _read_and_clear_query emptied Ask before this ran, and no user row
+        # was stored so _close_turn_ui's awaiting_reply() guard will not close
+        # or re-label the turn. Peer sends (skip_append_user=True) never read
+        # Ask and already wrote their user row.
+        if not skip_append_user and text:
+            self._panel._restore_query_text(text)
+        if self._panel.stop_requested:
+            assign_send_outcome(self._panel, "stopped")
+            self._panel._set_status(_("Stopped"))
+
     def _do_send_chat_with_tools(
         self,
         query_text: str,
@@ -505,6 +516,10 @@ class ToolCallingMixin:
         # turn here: a new turn would bind to the other chat and this reply
         # would be written there.
         if running_turn(self._panel) is None:
+            self._abort_before_user_row(
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
         execute_fn = build_tool_execute_fn(self._panel, doc_type_str)
 
@@ -546,6 +561,10 @@ class ToolCallingMixin:
         if started is None or started.session is None:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
+            self._abort_before_user_row(
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
         if started.model is None:
             started.model = model
