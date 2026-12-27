@@ -444,3 +444,7 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         res_rem = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
         assert res_rem.get("status") == "error" and res_rem.get("code") == "INVALID_PARAM", res_rem
         assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
+
+        res_rem_overlap = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A4:A6"], "rule_index": 0})
+        assert res_rem_overlap.get("status") == "error" and res_rem_overlap.get("code") == "INVALID_PARAM", res_rem_overlap
+        assert len(_touching_sheet_formats(loaded_sheet, "A4:A6")) == 2

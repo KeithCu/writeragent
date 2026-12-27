@@ -533,3 +533,44 @@ def test_read_conditional_format_checks_source_position():
     for sheet_formats in ([_sheet_format(), _sheet_format("A1<2")], [_sheet_format(entry_type=1)]):
         rng = _range_with_groups(mixed, [_group(based_a1), _group(split_clone)], sheet_formats)
         assert _read_conditional_format(rng) is mixed
+
+
+def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet_formats():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = SimpleNamespace(doc=doc)
+
+    formats = MagicMock()
+    formats.getCount.return_value = 1
+
+    def _touching_format() -> MagicMock:
+        fmt = MagicMock()
+        fmt.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
+        return fmt
+
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+        _touching_format(),
+        _touching_format(),
+    ]
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
+
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    tool = calc_tool("conditional_formatting_remove")
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = tool.execute_safe(ctx, range=["A4:A6"], rule_index=0)
+        assert res["status"] == "error"
+        assert res["code"] == "INVALID_PARAM"
+        formats.removeByIndex.assert_not_called()
+        cell_range.setPropertyValue.assert_not_called()
+
+        # Clear-all (no rule_index) still clears the range.
+        res_clear = tool.execute_safe(ctx, range=["A4:A6"])
+        assert res_clear["status"] == "ok"
+        assert res_clear["cleared"] is True
+        formats.clear.assert_called_once()
+        cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)

@@ -136,8 +136,8 @@ def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | N
     return tuple(out)
 
 
-def _read_conditional_format(cell_range: Any) -> Any:
-    """Read ``ConditionalFormat`` for *cell_range*, recovering split-ID ranges with identical rules.
+def _recover_conditional_format(cell_range: Any, formats: Any) -> Any:
+    """Recover *formats* for split-ID ranges whose cells share identical classic rules.
 
     After Undo of a partial-overlap edit, LibreOffice can leave cells in a range
     carrying the exact same rules under distinct ``ATTR_CONDITIONAL`` IDs, which
@@ -148,9 +148,6 @@ def _read_conditional_format(cell_range: Any) -> Any:
     ``ConditionFormatOperator`` modes the legacy view reports as ``NONE``) and
     every cell format group shares that rule list and source position.
     """
-    formats = cell_range.getPropertyValue("ConditionalFormat")
-    if formats is None or formats.getCount() > 0:
-        return formats
     signatures = {_sheet_rule_signature(fmt) for fmt in _sheet_formats_on(cell_range)}
     if len(signatures) != 1 or None in signatures:
         return formats
@@ -171,6 +168,14 @@ def _read_conditional_format(cell_range: Any) -> Any:
         elif sig != common_sig:
             return formats
     return common if common is not None else formats
+
+
+def _read_conditional_format(cell_range: Any) -> Any:
+    """Read ``ConditionalFormat`` for *cell_range*, recovering split-ID ranges with identical rules."""
+    formats = cell_range.getPropertyValue("ConditionalFormat")
+    if formats is None or formats.getCount() > 0:
+        return formats
+    return _recover_conditional_format(cell_range, formats)
 
 
 def _ensure_table_conditional_format(ctx: Any, cell_range: Any) -> Any:
@@ -406,9 +411,20 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
 
         cell_range = bridge.resolve_range_or_address(range_str)
         check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
-        formats = _read_conditional_format(cell_range)
 
         if index is not None:
+            formats = cell_range.getPropertyValue("ConditionalFormat")
+            # ScCellRangesBase::GetOnePropertyValue (sc/source/ui/unoobj/cellsuno.cxx:2406-2412)
+            # returns only rIndex[0] when a range is uniformly covered by multiple formats,
+            # while SetOnePropertyValue (cellsuno.cxx:2233-2240) strips all of them.
+            if formats is not None and formats.getCount() > 0:
+                if len(_sheet_formats_on(cell_range)) > 1:
+                    return self._tool_error(
+                        f"Multiple conditional formats touch {range_str}; cannot remove a single rule by index.",
+                        code="INVALID_PARAM",
+                    )
+            elif formats is not None:
+                formats = _recover_conditional_format(cell_range, formats)
             if formats is None or formats.getCount() == 0:
                 return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
             if 0 <= index < formats.getCount():
@@ -416,6 +432,7 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
                 _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Remove conditional format"), formats)
                 return make_tool_ok(range=range_str, removed_index=index)
             return self._tool_error(f"Rule index {index} not found on {range_str}.", code="INVALID_PARAM")
+        formats = _read_conditional_format(cell_range)
         # The guard reads the cell attribute, which every format type sets, color scales
         # included. sheet.ConditionalFormats keeps a stale row after a partial clear
         # (handleOneRange, sc/source/core/tool/rangelst.cxx:551), so a guard on that list
