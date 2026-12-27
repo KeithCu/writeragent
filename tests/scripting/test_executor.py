@@ -1884,6 +1884,8 @@ def test_thread_mode_deadline_leaves_a_stuck_script_and_refuses_the_next() -> No
 
 # Ends by itself, so that a missing time limit fails the test and does not hang it.
 _SPIN = "import time\nend = time.monotonic() + 2\nwhile time.monotonic() < end: pass"
+# For forked children only, where _run_forked kills a hung child; a scheduling stall cannot end this loop before the watchdog fires.
+_HANG = "while True: pass"
 
 
 def test_infinite_timeout_leaves_the_runner_its_time_limit() -> None:
@@ -1917,6 +1919,7 @@ def test_forked_child_has_a_time_limit() -> None:
 
     def child() -> None:
         ex.run("1")  # starts a watchdog, which the next run has to wake
+        # _next_look is set only while the watchdog waits. If the next run began before that, it would not need to wake it.
         wait_until = time.monotonic() + 10
         while True:
             with ex.runner._changed:
@@ -1926,9 +1929,8 @@ def test_forked_child_has_a_time_limit() -> None:
                 os._exit(8)
             time.sleep(0.005)
         ex.timeout = 0.1
-        # _run_forked kills a hung child, so unlike _SPIN a scheduling stall cannot end this loop early.
         try:
-            ex.run("while True: pass")
+            ex.run(_HANG)
         except CodeTimeout:
             os._exit(7)
 
@@ -1955,7 +1957,7 @@ def test_forked_child_resets_watchdog_lock_held_across_fork() -> None:
         def child() -> None:
             ex.timeout = 0.1
             try:
-                ex.run("while True: pass")
+                ex.run(_HANG)
             except CodeTimeout:
                 os._exit(7)
 
