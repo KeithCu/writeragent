@@ -3153,12 +3153,14 @@ class CellManipulator:
             # (sc/source/core/data/table7.cxx:342) refusals into an empty RuntimeException:
             # protection rules, and partial array-formula bands on unprotected sheets or on
             # protected sheets that allow inserts (:372, :388, :397).
-            bounds = (
+            start_col, start_row, end_col, end_row = (
                 (0, resolved_index, None, resolved_index + count - 1)
                 if structure_type == "rows"
                 else (resolved_index, 0, resolved_index + count - 1, None)
             )
-            hit = self._intersecting_array(target, *bounds, allow_contained=True)
+            hit = self._intersecting_array(
+                target, start_col, start_row, end_col, end_row, allow_contained=True
+            )
             if target.isProtected():
                 msg = (
                     f"Sheet '{name}' is protected and does not allow "
