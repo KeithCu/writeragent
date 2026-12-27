@@ -8132,3 +8132,26 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert tb_text.getString() == "Box target text"
         um.redo()
         assert tb_text.getString() == "Box bolded text"
+
+        # 6. all_matches=True across two plain drawing shapes uses a single Undo step.
+        _second_shape, second_text = _add_writer_rect_shape(doc, "SecondPlainShape")
+        xtext.setString("First tokx and tokx")
+        second_text.setString("Second tokx")
+        um.clear()
+
+        settle_urp()
+        res_multi = tool.execute(tctx, target="search", old_content="tokx", content="repz", all_matches=True)
+        assert res_multi.get("status") == "ok", res_multi
+        assert res_multi.get("replaced_count") == 3, res_multi
+        assert xtext.getString() == "First repz and repz"
+        assert second_text.getString() == "Second repz"
+        assert len(um.getAllUndoActionTitles()) == 1, um.getAllUndoActionTitles()
+
+        um.undo()
+        assert xtext.getString() == "First tokx and tokx"
+        assert second_text.getString() == "Second tokx"
+
+        settle_urp()
+        um.redo()
+        assert xtext.getString() == "First repz and repz"
+        assert second_text.getString() == "Second repz"

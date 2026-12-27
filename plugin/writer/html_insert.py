@@ -12,20 +12,19 @@ routes each position to them.
 
 from __future__ import annotations
 
-import itertools
 from typing import Any
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
-    ElementAnchor,
     clear_direct_numbering,
     cursor_spanning_range,
     imported_span,
     insert_start_anchor,
     iter_elements,
     live_insert_range,
+    reset_direct_char_formatting,
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
@@ -35,6 +34,54 @@ from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, rec
 from .edit_locks import open_edge_paragraph
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
 from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
+
+
+def _insert_block_at_cursor(
+    model: Any,
+    ctx: Any,
+    cursor: Any,
+    content: str,
+    *,
+    apply_styles: bool = True,
+    exit_list: bool = False,
+) -> write_report.WriteReport:
+    """Import block *content* at *cursor*, isolating a paragraph that starts with styled text.
+
+    When *cursor* is collapsed at offset 0 of a non-empty paragraph starting with bold or a
+    character style, open a fresh empty paragraph before it and keep only the direct character
+    formatting shared by the whole host paragraph (without its bold or character style), so the
+    new blocks match the surrounding paragraph look without inheriting the lead-in's bold or
+    character style. The original paragraph (with its runs, links, and bookmarks) is untouched,
+    and the opened paragraph is dropped afterward (or joined forward when nothing was added).
+    """
+    if html_import.starts_with_char_formatting(cursor):
+        text_obj = cursor.getText()
+        host = text_obj.createTextCursorByRange(cursor.getStart())
+        host.gotoEndOfParagraph(True)
+        keep = {
+            name: value
+            for name, value in html_import.uniform_direct_char_props(host).items()
+            if not name.startswith("CharWeight") and name != "CharStyleName"
+        }
+        text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.gotoPreviousParagraph(False)
+        reset_direct_char_formatting(cursor, keep)
+        leftover = text_obj.createTextCursorByRange(cursor.getStart())
+        report = html_import.insert_mixed_or_plain_html(
+            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+        )
+        if report.added_content:
+            html_import.drop_leftover_paragraph(
+                leftover,
+                merge_forward_after_table="<table" in content.lower(),
+                model=model,
+            )
+        elif leftover.goRight(1, True) and leftover.getString() in html_import.PARAGRAPH_BREAKS:
+            leftover.setString("")
+        return report
+    return html_import.insert_mixed_or_plain_html(
+        model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+    )
 
 
 def insert_html_at_cursor(
@@ -52,7 +99,7 @@ def insert_html_at_cursor(
         TablesKeptApart(model, unescaped_content),
         image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content,
     ):
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
         )
 
@@ -87,10 +134,17 @@ def insert_html_after_paragraph(
     # which is then left over empty. This cursor stays at its start through the
     # import (checked live, also with a table next and at the end of the text).
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
+    start_anchor = insert_start_anchor(text_obj, cursor)
+    skip = html_block_replace.elements_before_import(text_obj, start_anchor, cursor)
     report = insert_html_at_cursor(
         model, ctx, cursor, content, apply_styles=apply_styles, exit_list=True
     )
-    html_import.drop_leftover_paragraph(leftover, merge_forward_after_table="<table" in content.lower())
+    kept_table_tail = html_import.drop_leftover_paragraph(
+        leftover, merge_forward_after_table="<table" in content.lower()
+    )
+    # With Track Changes on, the kept paragraph stays in the style it was opened with.
+    if kept_table_tail and not record_changes.is_recording_changes(model):
+        _match_trailing_paragraph_to_last_block(model, text_obj, start_anchor, skip, leftover)
     return report
 
 
@@ -265,8 +319,8 @@ def _insert_at_caret(
       where importing at the start of an empty paragraph neither merges nor splits.
     - Inline content (no block markup and no real newline): insert inline via
       ``insert_inline_at_cursor`` so the host paragraph is not split by ``<p>`` wrapping.
-    - Block content at paragraph start: ``insert_mixed_or_plain_html`` already places new
-      blocks before the paragraph without merging.
+    - Block content at paragraph start: ``_insert_block_at_cursor`` places new blocks
+      before the paragraph without merging and isolates a bold or character-styled start.
     - Block content mid-paragraph or at paragraph end: move to after the paragraph via
       ``insert_html_after_paragraph``, marking ``snapped_to_paragraph`` when the caret
       was mid-paragraph.
@@ -276,7 +330,7 @@ def _insert_at_caret(
     if not html_import_styles.content_is_block(content):
         return insert_inline_at_cursor(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=html_import.cursor_in_list(cursor)
         )
     snapped = not cursor.isEndOfParagraph()
@@ -340,8 +394,8 @@ def _match_trailing_paragraph_to_last_block(
     model: Any,
     text: Any,
     start_anchor: Any,
-    *,
-    exit_list: bool,
+    skip: int,
+    tail: Any,
 ) -> None:
     """Give a trailing empty paragraph kept after an appended table the preceding block's follow style.
 
@@ -349,42 +403,24 @@ def _match_trailing_paragraph_to_last_block(
     paragraph behind with the style (and list numbering) inherited from before the call. When the
     call imported at least one paragraph before the trailing table, match that paragraph's
     ``FollowStyle`` (and clear direct numbering if that paragraph is not in a list) so appending
-    ``[paragraph, table]`` in one call matches appending them in two calls.
+    ``[paragraph, table]`` in one call matches the paragraph style of appending them in two calls.
     """
-    tail = text.createTextCursor()
-    tail.gotoEnd(False)
-    if not (tail.isStartOfParagraph() and tail.isEndOfParagraph()):
-        return
-    tail_para = next(iter_elements(tail.createEnumeration()), None)
-    if tail_para is None or html_import.paragraph_has_non_text_portion(tail_para, ignore_markers=True):
-        return
-    probe = text.createTextCursorByRange(tail.getStart())
-    if not probe.goLeft(1, True):
-        return
-    prev_elems = list(iter_elements(probe.createEnumeration()))
-    # Stepping left over a table selects across it, so the enumeration ends with the table.
-    if not prev_elems or not supports_service(prev_elems[-1], "com.sun.star.text.TextTable"):
-        return
-    if start_anchor is None:
-        imported = list(iter_elements(text.createEnumeration()))[:-1]
-    elif isinstance(start_anchor, ElementAnchor):
-        imported = list(itertools.islice(iter_elements(text.createEnumeration()), start_anchor.index, None))[:-1]
-    else:
-        span = text.createTextCursorByRange(start_anchor.getStart())
-        span.gotoRange(tail.getStart(), True)
-        imported = list(iter_elements(span.createEnumeration()))[1:]
     prev_para = next(
-        (el for el in reversed(imported) if supports_service(el, "com.sun.star.text.Paragraph")),
+        (
+            el
+            for el in reversed(html_block_replace.elements_in_span(text, start_anchor, tail, skip=skip))
+            if supports_service(el, "com.sun.star.text.Paragraph")
+            and text.compareRegionStarts(el.getStart(), tail.getStart()) != 0
+        ),
         None,
     )
     if prev_para is None:
         return
     prev_style = prev_para.getPropertyValue("ParaStyleName")
-    styles = model.getStyleFamilies().getByName("ParagraphStyles")
-    follow = styles.getByName(prev_style).getPropertyValue("FollowStyle")
-    if follow and tail_para.getPropertyValue("ParaStyleName") != follow:
-        tail_para.setPropertyValue("ParaStyleName", follow)
-    if exit_list and not prev_para.getPropertyValue("NumberingStyleName"):
+    follow = model.getStyleFamilies().getByName("ParagraphStyles").getByName(prev_style).getPropertyValue("FollowStyle")
+    if follow and tail.getPropertyValue("ParaStyleName") != follow:
+        html_import.set_style_keeping_direct(model, tail, follow)
+    if not prev_para.getPropertyValue("NumberingStyleName"):
         clear_direct_numbering(tail)
 
 
@@ -404,14 +440,16 @@ def _insert_at_end(
     # import_and_drop_leftover defaults to apply_styles=True. Clear inherited list
     # numbering on appended non-list blocks when the document ends in a list item.
     _open_absorb_paragraph_at_end(text, cursor, recording=recording)
-    exit_list = html_import.cursor_in_list(cursor)
-    track_table_tail = not recording and "<table" in content.lower()
-    start_anchor = insert_start_anchor(text, cursor) if track_table_tail else None
+    start_anchor = insert_start_anchor(text, cursor) if not recording else None
+    skip = html_block_replace.elements_before_import(text, start_anchor, cursor) if not recording else 0
     report = html_import.import_and_drop_leftover(
-        model, ctx, cursor, content, exit_list=exit_list
+        model, ctx, cursor, content, exit_list=html_import.cursor_in_list(cursor)
     )
-    if track_table_tail and report.added_content:
-        _match_trailing_paragraph_to_last_block(model, text, start_anchor, exit_list=exit_list)
+    # With Track Changes on, the kept paragraph stays in the style it was opened with.
+    if not recording and report.kept_table_tail:
+        tail = text.createTextCursor()
+        tail.gotoEnd(False)
+        _match_trailing_paragraph_to_last_block(model, text, start_anchor, skip, tail)
     return report
 
 
@@ -431,7 +469,7 @@ def _insert_at_beginning(
         return html_block_replace.insert_into_empty_paragraph(
             model, ctx, cursor, content, apply_styles=True, recording=recording
         )
-    return html_import.insert_mixed_or_plain_html(
+    return _insert_block_at_cursor(
         model, ctx, cursor, content, apply_styles=True, exit_list=html_import.cursor_in_list(cursor)
     )
 

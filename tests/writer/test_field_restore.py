@@ -154,6 +154,14 @@ def test_insert_restored_field_author_fullname_flag():
             "[[WA-FIELD:test1234:date|fixed=1|datetime=2020-01-02T00:00:00]]",
         ),
         (
+            '<span title="date" data-fixed="true" data-datetime="2024-03-24">3/24/24</span>',
+            "[[WA-FIELD:test1234:date|fixed=1|datetime=2024-03-24T00:00:00]]",
+        ),
+        (
+            '<span title="time" data-fixed="true" data-datetime="2024-03-24">14:30:00</span>',
+            "[[WA-FIELD:test1234:time|fixed=1]]",
+        ),
+        (
             '<span title="date" data-fixed="true" data-datetime="bad]|val">1/2/20</span>',
             "[[WA-FIELD:test1234:date|fixed=1]]",
         ),
@@ -245,7 +253,24 @@ _PAGE = '<span title="page-number">5</span>'
         ("", '<span title="date">1 May 2025</span>', None),
         # The import takes a fixed value only from the span itself.
         (_DEC, '<span title="date" data-datetime="2024-03-24T00:00:00">24 March 2024</span>', "24 March 2024"),
-        (_DEC, _DEC.replace("2024-12-24T00:00:00", "2024-03-24").replace("December", "March"), "24 March 2024"),
+        (_DEC, _DEC.replace("2024-12-24T00:00:00", "2024-03").replace("December", "March"), "24 March 2024"),
+        (_DEC, _DEC.replace("2024-12-24T00:00:00", "2024-03-24").replace("December", "March"), None),
+        (_DEC, _DEC.replace("2024-12-24T00:00:00", "2024-12-24").replace("December", "March"), "24 March 2024"),
+        (
+            '<span title="time" data-fixed="true" data-datetime="2024-03-24T14:30:00">14:30:00</span>',
+            '<span title="time" data-fixed="true" data-datetime="2024-03-24">15:45:00</span>',
+            "15:45:00",
+        ),
+        (
+            _DEC.replace("T00:00:00", "T14:30:00"),
+            '<span title="date" data-fixed="true" data-datetime="2024-12-24">24 March 2024</span>',
+            "24 March 2024",
+        ),
+        (
+            _DEC.replace("T00:00:00", "T14:30:00"),
+            '<span title="date" data-fixed="true" data-datetime="2024-12-24">24 December 2024</span><span title="date">12/27/26</span>',
+            None,
+        ),
         (_DEC, '<span title="date" data-number-format="YYYY-MM-DD">2024-12-24</span>', "2024-12-24"),
         (_DEC, '<span title="date" data-fixed="true" data-number-format="YYYY-MM-DD">2024-12-24</span>', "2024-12-24"),
         (_AUTHOR, '<span title="author-name" data-content="New">New</span>', "New"),

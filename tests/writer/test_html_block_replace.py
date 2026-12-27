@@ -217,3 +217,34 @@ def test_restore_struck_paragraphs_leaves_complex_colors_off_portions():
 
     apply_char_items.assert_called_once()
     assert apply_char_items.call_args.args[1] == [("CharWeight", 150.0)]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("<table><tr><td>a</td></tr></table>", True),
+        ("<table><tr><td>a</td></tr></TABLE>\n  </div>\n</body></html>", True),
+        (
+            "<table><tr><td>a</td></tr></table>"
+            "  <!-- first\ncomment --> </section><!-- second -- comment -->"
+            "<!----></main></aside></article>  ",
+            True,
+        ),
+        ("<table><tr><td>a</td></tr></table><!-- comment --> <p>after</p>", False),
+        ("<table><tr><td>a</td></tr></table><!-- a --> not a comment -->", False),
+        ("<table><tr><td>a</td></tr></table><!-- unclosed", False),
+        ("<p>before</p>", False),
+    ],
+)
+def test_content_ends_with_table(content, expected):
+    from plugin.writer.html_block_replace import content_ends_with_table
+
+    assert content_ends_with_table(content) is expected
+
+
+def test_content_ends_with_table_many_comments_does_not_backtrack():
+    from plugin.writer.html_block_replace import content_ends_with_table
+
+    # Adjacent comments before non-matching trailing HTML must not backtrack exponentially.
+    content = "<table><tr><td>a</td></tr></table>" + "<!--c-->" * 40 + "<p>x</p>"
+    assert content_ends_with_table(content) is False

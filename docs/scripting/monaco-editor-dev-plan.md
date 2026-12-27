@@ -47,7 +47,7 @@ Same framing as [`worker_harness.py`](../../plugin/scripting/venv/worker_harness
 |--------|-----------|---------|
 | `ready` | child → LO | GUI up (`window.events.loaded` or `shown`); safe to send `load`. **Process-level only** — no session envelope. |
 | `load` | LO → child | Buffer contents: stripped Python (never `=PY()`), optional `title`, `data_binding`, `plain_text_label`, `save_as_plain`, `run_in_flight` (true when the target session owns a deferred run), **`ui`** (see [Localization](#localization)), plus the session envelope below. |
-| `save` | child → LO | User saved/ran: `code`, optional `save_as_plain`, optional `data_binding`, optional `action`. Echoes the envelope. |
+| `save` | child → LO | User saved/ran: `code`, optional `save_as_plain`, optional `data_binding`, optional `action`, optional `script_name`. Echoes the envelope. |
 | `stop_run` | child → LO | User pressed **Stop** while a deferred Run is in flight; carries only the session envelope and invokes `DeferredEditorResult.stop`. |
 | `saved` / `error` | LO → child | Apply result in UI; `saved` may include `status_ok_text` (e.g. **Saved without =PY().**), `load_follows: true` when a `load` is about to replace the buffer, and, after an `xl()` rewrite, `code` and `data_binding`. Carries the `action` of the `save` it answers (`run`, `save`, `cell_save`). Monaco/CM6 replace the buffer only if it is unchanged since Save; the built-in dialog always replaces it. Same envelope as the `save` they answer. |
 | `request_save` | LO → child | Ask the focused buffer to click Save before a different load (any dirty mode). Addressed to that `session_id`; the shell makes the editor, Data, and plain-text checkbox read-only until `saved` (without `load_follows` and not tagged `run`), `scripts_list` (without `load_follows`), `error` (not tagged `run`), or `load` arrives. |
@@ -693,6 +693,7 @@ The architecture challenge (unaddressed pipe, one `on_save`, process-global dirt
 | Picker selection persist | User changes dropdown → `select_script` IPC → `set_config(last_python_script_name_*)` (same as native XDL `_ScriptSelectListener`). |
 | Switch script | `onDropdownChange` loads from `scriptIndex[name].code` (from `scripts_list.sections`, updated in place by `script_stored` after a Run stores a script). |
 | Save | Intercepted in `scripts_manager.js` → `save_script` IPC (user or document origin; `requested: true` during `request_save`, which locks the editor until `load_follows` + `load` or a plain `scripts_list`/error). |
+| Run | Sends `save` (`action: "run"`) with the shown script's `script_name` from `waShownScript()`; an empty name runs without storing (`persisted: false`); a name that is no longer in the list is refused by the host. |
 | New | Saved first (`save_script` IPC with the starter template); the editor switches to the new script only when `scripts_list` confirms it (and the active script and buffer are unchanged); a failure leaves script and text unchanged. |
 | Delete | Intercepted in `scripts_manager.js` → `delete_script` IPC (user or document origin) after confirmation. |
 

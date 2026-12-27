@@ -24,7 +24,6 @@ import time
 from typing import Any, Callable, TypeGuard
 
 from plugin.framework.uno_context import get_ctx, get_desktop, get_runtime_uid
-from plugin.framework.config import get_config
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.chatbot.dialogs import msgbox, msgbox_with_report
@@ -62,7 +61,6 @@ from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
     document_scripts_identity,
     get_user_scripts,
-    resolve_run_script_name_config_key,
     resolve_run_script_selection,
     run_skips_script_save,
     save_selected_script,
@@ -673,13 +671,18 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
     # empty one, and those share one key.
     doc_uid = get_runtime_uid(doc)
 
-    def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
+    def on_save(
+        code: str,
+        _save_as_plain: bool,
+        data_binding: str | None = None,
+        action: str = "run",
+        *,
+        script_name: str,
+    ) -> dict[str, Any] | DeferredEditorResult:
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
         if action != "save" and doc_uid in _monaco_run_in_flight:
             return {"type": "error", "message": _("A script is already running.")}
-        # Save the edited code back to the currently selected script
-        name_config_key = resolve_run_script_name_config_key(doc)
-        last_name = str(get_config(name_config_key) or "").strip()
+        last_name = script_name.strip()
         persisted = False
         if not last_name:
             if action == "save":

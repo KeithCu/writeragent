@@ -2202,3 +2202,128 @@ def test_snapshot_shapes_skips_annotation_pins_and_fallback_move_records_one_und
     assert locked_bridge.move_slide(1, 0) is True
     assert locked_bridge.last_move_undo_recorded is False
     assert locked_um.actions == []
+
+
+def _sorter_delete_doc(
+    names: tuple[str, ...],
+    *,
+    current_idx: int,
+    impl: str = "com.sun.star.comp.sd.SdUnoSlideView",
+    remove_error: Exception | None = None,
+) -> tuple[Any, Any, Any, list[tuple[str, str]]]:
+    events: list[tuple[str, str]] = []
+    pages_list = [_MovePage(name, []) for name in names]
+
+    class _RecordingPages:
+        def getCount(self) -> int:
+            return len(pages_list)
+
+        def getByIndex(self, index: int) -> _MovePage:
+            return pages_list[index]
+
+        def remove(self, page: _MovePage) -> None:
+            if remove_error is not None:
+                events.append(("remove_error", page.Name))
+                raise remove_error
+            events.append(("remove", page.Name))
+            pages_list.remove(page)
+
+    class _SubCtrl:
+        def getImplementationName(self) -> str:
+            return impl
+
+    class _Ctrl:
+        def __init__(self, page: _MovePage) -> None:
+            self.page = page
+
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "SubController":
+                return _SubCtrl()
+            raise AttributeError(name)
+
+        def getCurrentPage(self) -> _MovePage:
+            return self.page
+
+        def setCurrentPage(self, page: _MovePage) -> None:
+            events.append(("set_current", page.Name))
+            self.page = page
+
+    pages = _RecordingPages()
+    ctrl = _Ctrl(pages_list[current_idx])
+
+    class _Doc:
+        def getDrawPages(self) -> _RecordingPages:
+            return pages
+
+        def getCurrentController(self) -> _Ctrl:
+            return ctrl
+
+    return _Doc(), pages, ctrl, events
+
+
+def test_delete_slide_in_sorter_moves_off_last_slide_and_selects_new_last() -> None:
+    doc, pages, ctrl, events = _sorter_delete_doc(("A", "B", "C"), current_idx=2)
+    DrawBridge(doc).delete_slide(2)
+    assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["A", "B"]
+    assert events == [("set_current", "A"), ("remove", "C"), ("set_current", "B")]
+    assert ctrl.page.Name == "B"
+
+
+def test_delete_slide_in_sorter_two_slides_leaves_first_current() -> None:
+    doc, pages, ctrl, events = _sorter_delete_doc(("A", "B"), current_idx=1)
+    DrawBridge(doc).delete_slide(1)
+    assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["A"]
+    assert events == [("set_current", "A"), ("remove", "B")]
+    assert ctrl.page.Name == "A"
+
+
+def test_delete_slide_in_sorter_earlier_slide_restores_last_slide() -> None:
+    doc, pages, ctrl, events = _sorter_delete_doc(("A", "B", "C"), current_idx=2)
+    DrawBridge(doc).delete_slide(0)
+    assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["B", "C"]
+    assert events == [("set_current", "A"), ("remove", "A"), ("set_current", "C")]
+    assert ctrl.page.Name == "C"
+
+
+def test_delete_slide_in_sorter_non_last_current_skips_switch() -> None:
+    doc, pages, ctrl, events = _sorter_delete_doc(("A", "B", "C"), current_idx=1)
+    DrawBridge(doc).delete_slide(2)
+    assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["A", "B"]
+    assert events == [("remove", "C")]
+    assert ctrl.page.Name == "B"
+
+
+def test_delete_slide_in_normal_view_skips_switch() -> None:
+    doc, pages, ctrl, events = _sorter_delete_doc(
+        ("A", "B", "C"), current_idx=2, impl="com.sun.star.comp.sd.SdUnoDrawView"
+    )
+    DrawBridge(doc).delete_slide(2)
+    assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["A", "B"]
+    assert events == [("remove", "C")]
+    assert ctrl.page.Name == "C"
+
+
+def test_delete_slide_in_sorter_restores_last_slide_on_remove_error() -> None:
+    doc, _pages, ctrl, events = _sorter_delete_doc(
+        ("A", "B", "C"), current_idx=2, remove_error=RuntimeError("boom")
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        DrawBridge(doc).delete_slide(2)
+    assert events == [("set_current", "A"), ("remove_error", "C"), ("set_current", "C")]
+    assert ctrl.page.Name == "C"
+
+
+def test_delete_slide_in_sorter_skips_restore_on_disposal() -> None:
+    class _DisposedException(Exception):
+        pass
+
+    doc, _pages, ctrl, events = _sorter_delete_doc(
+        ("A", "B", "C"), current_idx=2, remove_error=_DisposedException("disposed")
+    )
+    with (
+        patch("plugin.draw.bridge.is_disposal", return_value=True),
+        pytest.raises(_DisposedException, match="disposed"),
+    ):
+        DrawBridge(doc).delete_slide(2)
+    assert events == [("set_current", "A"), ("remove_error", "C")]
+    assert ctrl.page.Name == "A"
