@@ -253,8 +253,8 @@ class SearchInDocument(ToolBase):
         shape_comment_warning = shape_sweep_skip_reason(pattern, use_regex)
         if shape_comment_warning is None:
             # Floating shapes stay edit_args=None: apply_content's shape fallback
-            # (_finish_search_miss) only runs when nothing in the body matches and
-            # review mode is off, so search's combined occurrence space does not apply.
+            # (_finish_search_miss) only runs with position='replace' when nothing in the
+            # body matches and review mode is off, so search's combined occurrence space does not apply.
             for extra, edit_via in (
                 (iter_shape_hits(doc, pattern, use_regex, case_sensitive), "shape"),
                 (iter_comment_hits(doc, pattern, use_regex, case_sensitive), "comment"),
