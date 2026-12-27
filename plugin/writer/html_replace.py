@@ -488,6 +488,7 @@ def replace_single_range_with_content(
         if inline_preserve:
             # Reached only if paragraph_format could not be read; carry hosts so this fallback
             # behaves like a normal partial plan for both host-property restore and break checks.
+            log.debug("replace_single_range_with_content: paragraph_format could not be read; using block fallback")
             plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
         else:
             plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import uno  # noqa: F401
@@ -481,54 +482,76 @@ _PARA_ADJUST_CENTER = 3
 _PARA_ADJUST_RIGHT = 1
 
 
-def _seed_formatted_paragraph(
-    para: Any,
-    style: str,
-    *,
-    adjust: int = _PARA_ADJUST_CENTER,
-    left: int = 1000,
-    top: int = 500,
-    bg: int = 0xFFEECC,
-    keep: bool = True,
-    num_style: str = "Numbering 123",
-) -> None:
+@dataclass(frozen=True)
+class _ParaLayout:
+    adjust: int = _PARA_ADJUST_CENTER
+    left: int = 1000
+    top: int = 500
+    bg: int = 0xFFEECC
+    keep: bool = True
+    num_style: str = "Numbering 123"
+
+
+_DEFAULT_LAYOUT = _ParaLayout()
+_ALT_LAYOUT = _ParaLayout(adjust=_PARA_ADJUST_RIGHT, left=2000, top=900, bg=0xCCDDEE, keep=False, num_style="")
+
+_LIST_SNAPSHOT_PROPS = (
+    "NumberingStyleName",
+    "ListId",
+    "NumberingLevel",
+    "ParaIsNumberingRestart",
+    "NumberingIsNumber",
+    "ListLabelString",
+)
+
+
+def _list_para_snapshot(target: Any) -> list[tuple[Any, ...]]:
+    return [
+        (para.getString(), *(para.getPropertyValue(name) for name in _LIST_SNAPSHOT_PROPS))
+        for para in body_paragraphs(target)
+    ]
+
+
+def _seed_formatted_paragraph(para: Any, style: str, layout: _ParaLayout = _DEFAULT_LAYOUT) -> None:
     para.setPropertyValue("ParaStyleName", style)
     set_para_props(
         para,
         {
-            "ParaAdjust": adjust,
-            "ParaLeftMargin": left,
-            "ParaTopMargin": top,
-            "ParaKeepTogether": keep,
+            "ParaAdjust": layout.adjust,
+            "ParaLeftMargin": layout.left,
+            "ParaTopMargin": layout.top,
+            "ParaKeepTogether": layout.keep,
         },
     )
-    set_paragraph_background(para, bg)
-    if num_style:
-        para.setPropertyValue("NumberingStyleName", num_style)
+    set_paragraph_background(para, layout.bg)
+    if layout.num_style:
+        para.setPropertyValue("NumberingStyleName", layout.num_style)
 
 
 def _assert_paragraph_layout(
     para: Any,
     style: str,
+    layout: _ParaLayout = _DEFAULT_LAYOUT,
     *,
-    adjust: int = _PARA_ADJUST_CENTER,
-    left: int = 1000,
-    top: int = 500,
-    bg: int = 0xFFEECC,
-    keep: bool = True,
-    num_style: str = "Numbering 123",
     ctx_label: str = "",
 ) -> None:
     assert para.getPropertyValue("ParaStyleName") == style, f"{ctx_label}: style={para.getPropertyValue('ParaStyleName')!r}"
-    assert int(para.getPropertyValue("ParaAdjust")) == adjust, f"{ctx_label}: adjust={para.getPropertyValue('ParaAdjust')!r}"
-    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - left) <= 5, f"{ctx_label}: left={para.getPropertyValue('ParaLeftMargin')!r}"
-    assert abs(int(para.getPropertyValue("ParaTopMargin")) - top) <= 5, f"{ctx_label}: top={para.getPropertyValue('ParaTopMargin')!r}"
+    assert int(para.getPropertyValue("ParaAdjust")) == layout.adjust, f"{ctx_label}: adjust={para.getPropertyValue('ParaAdjust')!r}"
+    assert abs(int(para.getPropertyValue("ParaLeftMargin")) - layout.left) <= 5, f"{ctx_label}: left={para.getPropertyValue('ParaLeftMargin')!r}"
+    assert abs(int(para.getPropertyValue("ParaTopMargin")) - layout.top) <= 5, f"{ctx_label}: top={para.getPropertyValue('ParaTopMargin')!r}"
     assert para.getPropertyValue("FillStyle").value == "SOLID", f"{ctx_label}: FillStyle={para.getPropertyValue('FillStyle')!r}"
-    assert int(para.getPropertyValue("FillColor")) == bg, f"{ctx_label}: FillColor={para.getPropertyValue('FillColor')!r}"
-    assert bool(para.getPropertyValue("ParaKeepTogether")) is keep, f"{ctx_label}: keep={para.getPropertyValue('ParaKeepTogether')!r}"
-    assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == num_style, (
+    assert int(para.getPropertyValue("FillColor")) == layout.bg, f"{ctx_label}: FillColor={para.getPropertyValue('FillColor')!r}"
+    assert bool(para.getPropertyValue("ParaKeepTogether")) is layout.keep, f"{ctx_label}: keep={para.getPropertyValue('ParaKeepTogether')!r}"
+    assert numbering_style_name(para.getPropertyValue("NumberingStyleName")) == layout.num_style, (
         f"{ctx_label}: num={para.getPropertyValue('NumberingStyleName')!r}"
     )
+    if layout.num_style:
+        assert para.getPropertyValue("NumberingIsNumber") is True, (
+            f"{ctx_label}: NumberingIsNumber={para.getPropertyValue('NumberingIsNumber')!r}"
+        )
+        assert para.getPropertyValue("ListLabelString"), (
+            f"{ctx_label}: ListLabelString={para.getPropertyValue('ListLabelString')!r}"
+        )
 
 
 def _portion_runs(para: Any) -> list[tuple[str, float, str, str]]:
@@ -585,6 +608,7 @@ def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) 
                 target = _reset_target(doc, location, ("one two three",))
                 para = body_paragraphs(target)[0]
                 _seed_formatted_paragraph(para, style)
+                _assert_paragraph_layout(para, style, ctx_label=f"{label} seed")
                 before_runs = _portion_runs(para)
                 style_weight = float(
                     doc.getStyleFamilies().getByName("ParagraphStyles").getByName(style).getPropertyValue("CharWeight")
@@ -629,6 +653,7 @@ def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) 
             label = f"{location}/anchor_one/{content}"
             target = _reset_target(doc, location, ("one two three",))
             _seed_formatted_paragraph(body_paragraphs(target)[0], "Heading 1")
+            _assert_paragraph_layout(body_paragraphs(target)[0], "Heading 1", ctx_label=f"{label} seed")
             undo_mgr.clear()
 
             res = tool.execute(tctx, target="search", start_anchor="two", end_anchor="three", content=content)
@@ -643,17 +668,22 @@ def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) 
             _assert_paragraph_layout(para, "Heading 1", ctx_label=f"{label} undo")
 
         # Anchor replace across two paragraphs keeps the first paragraph's layout and list
-        for content, expected_text in (("plain", "alpha plain delta"), ("<b>NEW</b>", "alpha NEW delta")):
-            label = f"{location}/anchor_two/{content}"
+        for start_anchor, content, expected_text in (
+            ("beta", "plain", "alpha plain delta"),
+            ("beta", "<b>NEW</b>", "alpha NEW delta"),
+            ("alpha", "plain", "plain delta"),
+            ("alpha", "<b>NEW</b>", "NEW delta"),
+        ):
+            label = f"{location}/anchor_two/{start_anchor}/{content}"
             target = _reset_target(doc, location, ("alpha beta", "gamma delta"))
             p1, p2 = body_paragraphs(target)
             _seed_formatted_paragraph(p1, "Heading 1")
-            _seed_formatted_paragraph(
-                p2, "Text body", adjust=_PARA_ADJUST_RIGHT, left=2000, top=900, bg=0xCCDDEE, keep=False, num_style=""
-            )
+            _seed_formatted_paragraph(p2, "Text body", _ALT_LAYOUT)
+            _assert_paragraph_layout(p1, "Heading 1", ctx_label=f"{label} seed p1")
+            _assert_paragraph_layout(p2, "Text body", _ALT_LAYOUT, ctx_label=f"{label} seed p2")
             undo_mgr.clear()
 
-            res = tool.execute(tctx, target="search", start_anchor="beta", end_anchor="gamma", content=content)
+            res = tool.execute(tctx, target="search", start_anchor=start_anchor, end_anchor="gamma", content=content)
             assert res.get("status") == "ok", f"{label}: {res}"
             paras = body_paragraphs(target)
             assert [p.getString() for p in paras] == [expected_text], f"{label}: {[p.getString() for p in paras]}"
@@ -663,6 +693,26 @@ def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) 
             paras = body_paragraphs(target)
             assert [p.getString() for p in paras] == ["alpha beta", "gamma delta"], f"{label} undo"
             _assert_paragraph_layout(paras[0], "Heading 1", ctx_label=f"{label} undo p1")
-            _assert_paragraph_layout(
-                paras[1], "Text body", adjust=_PARA_ADJUST_RIGHT, left=2000, top=900, bg=0xCCDDEE, keep=False, num_style="", ctx_label=f"{label} undo p2"
-            )
+            _assert_paragraph_layout(paras[1], "Text body", _ALT_LAYOUT, ctx_label=f"{label} undo p2")
+
+    # Three-item list: replacing one word or the whole text of the middle nested/restarted item keeps all items' list state
+    for old_text, expected_mid in (("middle", "item NEW two"), ("item middle two", "NEW")):
+        label = f"body/list_mid/{old_text}"
+        target = _reset_target(doc, "body", ("item one", "item middle two", "item three"))
+        paras = body_paragraphs(target)
+        for p in paras:
+            p.setPropertyValue("NumberingStyleName", "Numbering 123")
+        paras[1].setPropertyValue("NumberingLevel", 1)
+        paras[1].setPropertyValue("ParaIsNumberingRestart", True)
+        before = _list_para_snapshot(target)
+        assert before[1][3] == 1 and before[1][4] is True and before[1][6], f"{label} seed: {before}"
+        undo_mgr.clear()
+
+        res = tool.execute(tctx, target="search", old_content=old_text, content="<b>NEW</b>")
+        assert res.get("status") == "ok", f"{label}: {res}"
+        after = _list_para_snapshot(target)
+        assert [row[0] for row in after] == ["item one", expected_mid, "item three"], f"{label}: {after}"
+        assert [row[1:] for row in after] == [row[1:] for row in before], f"{label}: {after} != {before}"
+
+        undo_mgr.undo()
+        assert _list_para_snapshot(target) == before, f"{label} undo"

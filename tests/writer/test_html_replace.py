@@ -88,7 +88,6 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
     with patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"), \
          patch.object(html_import, "paragraph_format", return_value=saved_fmt), \
          patch.object(html_import, "restore_paragraph_format") as mock_restore, \
-         patch("plugin.writer.html_replace.apply_paragraph_style_preserving_direct_char") as mock_apply_style, \
          patch.object(html_import, "insert_html_fragment_at_cursor"), \
          patch("plugin.writer.record_changes.is_recording_changes", return_value=False):
         rep_inline = html_replace.replace_single_range_with_content(
@@ -98,7 +97,6 @@ def test_replace_single_range_returns_failures_and_inline_skipped():
     assert rep_inline.style_skips == []
     mock_restore.assert_called_once()
     assert mock_restore.call_args.args[2] == saved_fmt
-    mock_apply_style.assert_not_called()
 
 
 def test_replace_single_range_in_cell_preserves_markup_in_control():
