@@ -2501,20 +2501,11 @@ def test_g29_native_400_then_stt_same_drain(ctx):
     endpoint = get_current_endpoint()
     model = get_text_model()
     saved_stt = get_config("audio.stt_model")
-    def _has_audio(content):
-        if isinstance(content, dict):
-            return content.get("type") == "input_audio" or isinstance(content.get("input_audio"), dict)
-        if isinstance(content, list):
-            return any(_has_audio(item) for item in content)
-        return False
 
     chat_audio_flags: list[bool] = []
 
     def _decide(payload, _config):
-        messages = payload.get("messages") or []
-        if any("transcribe this audio" in str(m.get("content") or "").lower() for m in messages if isinstance(m, dict)):
-            return None
-        chat_audio_flags.append(any(_has_audio(m.get("content")) for m in messages if isinstance(m, dict)))
+        chat_audio_flags.append("input_audio" in str(payload["messages"]))
         return None
 
     _session.config.fail_stt = False

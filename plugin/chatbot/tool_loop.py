@@ -316,11 +316,7 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
             banner_text = _("[Transcription error: {0}]").format(str(result.error))
             outcome: SendOutcome | None = "error"
         else:
-            # Empty STT must not spawn a blank chat POST. The drain keeps running
-            # only when on_error returns SPAWNED (a replacement worker was spawned).
-            # Empty speech spawns nothing and posts no STREAM_DONE, so returning
-            # SPAWNED would leave the sidebar on Stop; END finishes this turn
-            # without showing a second API error.
+            # Empty STT must not spawn a blank chat POST.
             banner_text = _("[No speech detected.]")
             outcome = None
         partial = turn.take_open_text(host)
@@ -331,6 +327,10 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
         persist_assistant_on_turn(host, content=stored)
         assign_send_outcome(host, outcome)
+        # The drain keeps running only when on_error returns SPAWNED. Neither
+        # empty speech nor a transcription error spawns a worker or posts
+        # STREAM_DONE, so SPAWNED would leave the sidebar on Stop; END finishes
+        # the turn without showing a second API error.
         return StreamErrorOutcome.END
 
     # Start half checked both; neither is cleared on a live turn.
@@ -346,9 +346,16 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         else None
     )
     if target is not None:
-        target["content"] = combined
+        # Only the sound was refused, so any attached picture still belongs to the question.
+        content = target["content"]
+        image_parts = (
+            [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
+            if isinstance(content, list)
+            else []
+        )
+        target["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
         if turn_session.db:
-            turn_session.db.update_last_user_content(combined)
+            turn_session.db.update_last_user_content(target["content"])
     else:
         turn_session.add_user_message(combined)
     turn.active_query_text = combined

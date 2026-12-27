@@ -1407,6 +1407,40 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
     host._tool_calling.spawn_llm_worker.assert_called_once()
 
 
+def test_native_audio_stt_fallback_keeps_attached_image():
+    """Fallback STT drops input_audio but keeps an attached image_url part on the user row and in DB history."""
+    from plugin.chatbot.tool_loop import try_native_audio_stt_fallback
+
+    host = _make_audio_fallback_host()
+    image_part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    audio_msg = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "typed query"},
+            image_part,
+            {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}},
+        ],
+    }
+    host.session.messages.append(audio_msg)
+    host._voice.start_stt_worker.return_value = True
+
+    with _audio_fallback_patches():
+        started = try_native_audio_stt_fallback(host, "unsupported modality: audio")
+
+    assert started is StreamErrorOutcome.SPAWNED
+
+    finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
+    assert finished is StreamErrorOutcome.SPAWNED
+    user_rows = [m for m in host.session.messages if m.get("role") == "user"]
+    assert len(user_rows) == 1
+    expected_content = [{"type": "text", "text": "typed query\nspoken words"}, image_part]
+    assert user_rows[0]["content"] == expected_content
+    assert "input_audio" not in str(host.session.messages)
+    host.session.db.update_last_user_content.assert_called_once_with(expected_content)
+    host.session.db.add_message.assert_not_called()
+    host._tool_calling.spawn_llm_worker.assert_called_once()
+
+
 def test_native_audio_stt_fallback_stop_does_not_spawn_chat():
     """Stop during fallback STT aborts the turn so late delivery drops the result and does not spawn."""
     from plugin.chatbot.tool_loop import try_native_audio_stt_fallback
