@@ -331,7 +331,10 @@ def _run_event_chain(run: OrderRun, length: int) -> None:
                 active_since_quiet: set[str] = set()
                 for idx in range(length):
                     ev = _pick_chain_event(sched)
-                    if any(exclusion_reason(prev, ev.name) is not None for prev in active_since_quiet):
+                    # A pass restarts at most once, so repeating a session-emptying event also needs a quiet sheet.
+                    if (ev.empties_session and ev.name in active_since_quiet) or any(
+                        exclusion_reason(prev, ev.name) is not None for prev in active_since_quiet
+                    ):
                         client.wait_until_quiet()
                         active_since_quiet.clear()
                     pause_ms = sched.choose(_CHAIN_PAUSE_MAX_MS + 1, "chain_pause_ms")
@@ -486,6 +489,18 @@ def test_event_chains_20() -> None:
 
 def test_event_chains_50() -> None:
     run_orders(lambda run: _run_event_chain(run, 50), 20)
+
+
+@pytest.mark.parametrize("name", ["other_crash", "reset_session", "worker_recycle"])
+def test_chain_goes_quiet_before_repeated_session_loss(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass restarts at most once, so a chain must not land two namespace losses in one pass."""
+
+    def scenario(run: OrderRun) -> None:
+        picks = iter(("run", name, name))
+        monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: EVENTS_BY_NAME[next(picks)])
+        _run_event_chain(run, 3)
+
+    run_orders(scenario, 10, respect_env=False)
 
 
 def test_planted_no_restart_on_lost_namespace_pair() -> None:
