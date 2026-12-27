@@ -1675,7 +1675,7 @@ def starts_with_char_formatting(cursor: Any) -> bool:
     return False
 
 
-def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
+def set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
 
     Changing ``ParaStyleName`` runs ``lcl_RstAttr`` (``sw/source/core/doc/docfmt.cxx:101``),
@@ -1769,7 +1769,7 @@ def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
             for run in iter_elements(para.createEnumeration())
         ):
             return None
-    _set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
+    set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
     return host_style, tail_style
 
 
@@ -1794,7 +1794,7 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
         (text_obj.createTextCursorByRange(end.getStart()),),
     ):
         if cur.getPropertyValue("ParaStyleName") == _ROOT_PARA_STYLE:
-            _set_style_keeping_direct(model, cur, style)
+            set_style_keeping_direct(model, cur, style)
 
 
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
@@ -2001,8 +2001,8 @@ def _restore_split_start_attrs(
                     first_style = first_para.getPropertyValue("ParaStyleName")
                     if first_style and first_style != _ROOT_PARA_STYLE:
                         first_cur = text_obj.createTextCursorByRange(first.getStart())
-                        _set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
-                        _set_style_keeping_direct(model, first_cur, first_style)
+                        set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
+                        set_style_keeping_direct(model, first_cur, first_style)
                 elif is_list_rule(first_num):
                     first_cur = text_obj.createTextCursorByRange(first.getStart())
                     html_import_styles.count_in_list(first_cur)
@@ -2353,7 +2353,7 @@ def drop_leftover_paragraph(
     merge_forward_after_table: bool,
     model: Any = None,
     first_imported: Any = None,
-) -> None:
+) -> bool:
     """Drop the empty paragraph *leftover* left at the import point.
 
     ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) puts every
@@ -2380,11 +2380,14 @@ def drop_leftover_paragraph(
     Trailing content outside a block (``<table>...</table>tail``) takes over the
     paragraph at the insert point and leaves *leftover* at its end. That paragraph
     is not empty, so merging it forward would join the next paragraph onto it.
+
+    Returns True only when *leftover* was kept as the last paragraph of the text
+    after a table (``leftover.goRight(1, True)`` failed), and False otherwise.
     """
     at_paragraph_start = leftover.isStartOfParagraph()
     leftover.gotoEndOfParagraph(True)
     if leftover.getString() != "":
-        return
+        return False
     # A trailing inline (AS_CHARACTER) picture or formula stays in this paragraph and has no
     # text; an AT_CHARACTER object at a replaced paragraph edge (IsDestroyFrameAnchoredAtChar,
     # sw/source/core/undo/undobj.cxx:1690) rides along onto the joined paragraph instead.
@@ -2394,7 +2397,7 @@ def drop_leftover_paragraph(
         )
         for para in iter_elements(leftover.createEnumeration())
     ):
-        return
+        return False
     crossref_bms: list[str] = []
     if model is not None:
         for para in iter_elements(leftover.createEnumeration()):
@@ -2425,20 +2428,22 @@ def drop_leftover_paragraph(
                     bm.setName(bm_name)
                     leftover.getText().insertTextContent(target_cur, bm, False)
     if joined or not merge_forward_after_table or not at_paragraph_start:
-        return
+        return False
     # Joining backward keeps bookmarks, whereas merging forward deletes the
     # leftover paragraph and its bookmarks.
     if any(
         paragraph_has_non_text_portion(para, ignore_markers=True)
         for para in iter_elements(leftover.createEnumeration())
     ):
-        return
+        return False
     if leftover.goRight(1, True):
         following = leftover.getText().createTextCursorByRange(leftover.getEnd())
         if leftover.getString() in PARAGRAPH_BREAKS and not starts_new_page(following):
             leftover.setString("")
         else:
             leftover.collapseToStart()
+        return False
+    return True
 
 
 def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
@@ -2770,7 +2775,7 @@ def import_and_drop_leftover(
         # content has a table, the helper merges the leftover forward into the first deleted
         # paragraph, which Accept then empties: the same end state as without recording.
         with record_changes.record_changes(model, False):
-            drop_leftover_paragraph(
+            report.kept_table_tail = drop_leftover_paragraph(
                 leftover,
                 merge_forward_after_table=merge_forward_after_table and "<table" in content.lower(),
                 model=model,

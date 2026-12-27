@@ -18,6 +18,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
+    clear_direct_numbering,
     cursor_spanning_range,
     imported_span,
     insert_start_anchor,
@@ -27,6 +28,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import supports_service
 from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .edit_locks import open_edge_paragraph
@@ -132,10 +134,19 @@ def insert_html_after_paragraph(
     # which is then left over empty. This cursor stays at its start through the
     # import (checked live, also with a table next and at the end of the text).
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
+    has_table = "<table" in content.lower()
+    # drop_leftover_paragraph can keep a trailing paragraph only after a table.
+    start_anchor = insert_start_anchor(text_obj, cursor) if has_table else None
+    skip = html_block_replace.elements_before_import(text_obj, start_anchor, cursor) if has_table else 0
     report = insert_html_at_cursor(
         model, ctx, cursor, content, apply_styles=apply_styles, exit_list=True
     )
-    html_import.drop_leftover_paragraph(leftover, merge_forward_after_table="<table" in content.lower())
+    kept_table_tail = html_import.drop_leftover_paragraph(
+        leftover, merge_forward_after_table=has_table
+    )
+    # With Track Changes on, the kept paragraph stays in the style it was opened with.
+    if kept_table_tail and not record_changes.is_recording_changes(model):
+        _match_trailing_paragraph_to_last_block(model, text_obj, start_anchor, skip, leftover)
     return report
 
 
@@ -381,6 +392,40 @@ def _resolve_selection_range(model: Any, selection: Any | None) -> tuple[Any, An
     return rng, rng_text, cursor
 
 
+def _match_trailing_paragraph_to_last_block(
+    model: Any,
+    text: Any,
+    start_anchor: Any,
+    skip: int,
+    tail: Any,
+) -> None:
+    """Give a trailing empty paragraph kept after an appended table the preceding block's follow style.
+
+    A Writer text cannot end with a table, so ``drop_leftover_paragraph`` leaves the empty absorb
+    paragraph behind with the style (and list numbering) inherited from before the call. When the
+    call imported at least one paragraph before the trailing table, match that paragraph's
+    ``FollowStyle`` (and clear direct numbering if that paragraph is not in a list) so appending
+    ``[paragraph, table]`` in one call matches the paragraph style of appending them in two calls.
+    """
+    prev_para = next(
+        (
+            el
+            for el in reversed(html_block_replace.elements_in_span(text, start_anchor, tail, skip=skip))
+            if supports_service(el, "com.sun.star.text.Paragraph")
+            and text.compareRegionStarts(el.getStart(), tail.getStart()) != 0
+        ),
+        None,
+    )
+    if prev_para is None:
+        return
+    prev_style = prev_para.getPropertyValue("ParaStyleName")
+    follow = model.getStyleFamilies().getByName("ParagraphStyles").getByName(prev_style).getPropertyValue("FollowStyle")
+    if follow and tail.getPropertyValue("ParaStyleName") != follow:
+        html_import.set_style_keeping_direct(model, tail, follow)
+    if not prev_para.getPropertyValue("NumberingStyleName"):
+        clear_direct_numbering(tail)
+
+
 def _insert_at_end(
     model: Any,
     ctx: Any,
@@ -397,9 +442,17 @@ def _insert_at_end(
     # import_and_drop_leftover defaults to apply_styles=True. Clear inherited list
     # numbering on appended non-list blocks when the document ends in a list item.
     _open_absorb_paragraph_at_end(text, cursor, recording=recording)
-    return html_import.import_and_drop_leftover(
+    start_anchor = insert_start_anchor(text, cursor) if not recording else None
+    skip = html_block_replace.elements_before_import(text, start_anchor, cursor) if not recording else 0
+    report = html_import.import_and_drop_leftover(
         model, ctx, cursor, content, exit_list=html_import.cursor_in_list(cursor)
     )
+    # With Track Changes on, the kept paragraph stays in the style it was opened with.
+    if not recording and report.kept_table_tail:
+        tail = text.createTextCursor()
+        tail.gotoEnd(False)
+        _match_trailing_paragraph_to_last_block(model, text, start_anchor, skip, tail)
+    return report
 
 
 def _insert_at_beginning(

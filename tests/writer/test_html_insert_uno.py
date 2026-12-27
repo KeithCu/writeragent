@@ -1595,3 +1595,79 @@ def test_insert_before_bold_leadin_keeps_new_paragraph_plain_uno(ctx: Any, doc: 
         assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+def test_end_insert_paragraph_and_table_matches_two_calls_uno(ctx: Any) -> None:
+    """Appending [paragraph, table] in one call matches the trailing style of two calls and keeps direct formatting."""
+    para = "<p>Uniform words</p>"
+    table = "<table><tr><td>Mike</td><td>November</td></tr></table>"
+
+    def tail_state(doc: Any) -> tuple[str, str]:
+        last = body_paragraphs(doc.getText())[-1]
+        return last.getPropertyValue("ParaStyleName"), last.getPropertyValue("NumberingStyleName")
+
+    for style, numbering in (("Standard", ""), ("Quotations", ""), ("Standard", "List 1")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para + table, "end")
+            one_call = tail_state(doc)
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para, "end")
+            insert_content_at_position(doc, ctx, table, "end")
+            two_calls = tail_state(doc)
+        assert one_call == two_calls == ("Text body", ""), (style, numbering, one_call, two_calls)
+
+    # A single table with no preceding imported paragraph keeps the previous paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, table, "end")
+        assert tail_state(doc) == ("Standard", "")
+
+    # An explicit style before the table sets the trailing paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, '<p data-lo-style="Quotations">Quoted</p>' + table, "end")
+        assert tail_state(doc) == ("Quotations", "")
+
+    # Restyling the kept trailing paragraph preserves inherited direct font formatting.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "Charlie", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValues(("CharFontName", "CharHeight"), ("Arial", 10.0))
+        insert_content_at_position(doc, ctx, para + table, "end")
+        insert_content_at_position(doc, ctx, "<p>Next clause</p>", "end")
+        last = body_paragraphs(text)[-1]
+        assert (last.getPropertyValue("CharFontName"), last.getPropertyValue("CharHeight")) == ("Arial", 10.0)
+
+    # A final spacer paragraph requested by the caller keeps its own style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, para + table + '<p data-lo-style="Quotations">&nbsp;</p>', "end")
+        assert tail_state(doc) == ("Quotations", "")
+
+    # Inserting after the last paragraph matches target="end" on the kept trailing paragraph.
+    for style, numbering in (("Standard", ""), ("Standard", "List 1")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            html_insert.insert_html_after_paragraph(doc, ctx, text, cur, para + table, apply_styles=True)
+            assert tail_state(doc) == ("Text body", ""), (style, numbering, tail_state(doc))
