@@ -1596,6 +1596,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _text_fonts: Mapping[str, str]
     _automatic_color: Collection[str]
     _colored_spans: list[int]  # len(_open) at each open span whose style has a text color
+    _struck_spans: list[int]  # len(_open) at each open span whose style strikes through
     _in_link: bool
     _colored_paras: Collection[str]
     _autostyle_parents: dict[str, str]
@@ -1682,6 +1683,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._text_fonts = text_fonts or {}
         self._automatic_color = automatic_color
         self._colored_spans = []
+        self._struck_spans = []
         self._in_link = False
         self._colored_paras = colored_paras
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
@@ -2043,16 +2045,18 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_names = [c for c in names if c.startswith("text-")]
         if not text_names:
             return raw
-        in_struck_block = any(b.struck for b in self._block_stack)
+        in_struck_scope = bool(self._struck_spans) or any(b.struck for b in self._block_stack)
         underlined_block = any(b.underlined for b in self._block_stack)
         css_parts: list[str] = []
+        is_struck = False
         for c in text_names:
             decl = self._raw.get(c, "")
             suffix = c[5:]
             if suffix in self._text_line_through:
                 decl = _merge_line_through_css(decl)
-            elif in_struck_block and suffix in self._text_no_line_through:
-                # The ``none`` that cancels the block's strikethrough also cancels its underline.
+                is_struck = True
+            elif in_struck_scope and suffix in self._text_no_line_through:
+                # The ``none`` that cancels the enclosing strikethrough also cancels the block's underline.
                 # A span with no decoration of its own inherits that underline, so restate it.
                 restate = underlined_block and not _TEXT_DECORATION_DECL_RE.search(decl)
                 decl = _merge_no_line_through_css(decl)
@@ -2072,6 +2076,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 css_parts.append(decl)
         if _TEXT_COLOR_RE.search("; ".join(css_parts)):
             self._colored_spans.append(len(self._open))
+        if is_struck:
+            self._struck_spans.append(len(self._open))
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
         ins = ""
@@ -2391,6 +2397,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             closed = self._open.pop()
             if self._colored_spans and self._colored_spans[-1] > len(self._open):
                 self._colored_spans.pop()
+            if self._struck_spans and self._struck_spans[-1] > len(self._open):
+                self._struck_spans.pop()
             if closed == "label":
                 # The list label is no text of the paragraph, so it is not in space_runs either.
                 self._tail = ""

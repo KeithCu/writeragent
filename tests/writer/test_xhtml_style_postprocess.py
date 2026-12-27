@@ -2212,6 +2212,36 @@ def test_fodt_named_para_line_through_resets_child_span():
     assert '<p data-lo-style="StrikePara">b <span style="text-decoration:none">kid</span></p>' in out, out
 
 
+def test_fodt_struck_span_resets_child_span_and_ends_on_close():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="Struck" style:family="text">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="T1" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
+    xhtml = (
+        "<html><head><style></style></head>"
+        '<body><p><span class="text-Struck">a <span class="text-T1">plain</span></span>'
+        ' <span class="text-T1">after</span></p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through=text_lt,
+        text_no_line_through=text_no_lt,
+    )
+    assert (
+        '<span style="text-decoration:line-through">a <span style="text-decoration:none">plain</span></span>'
+        ' <span>after</span>'
+    ) in out, out
+
+
 def test_fodt_paragraph_background_vs_text_highlight():
     fodt = """<office:document>
  <office:automatic-styles>

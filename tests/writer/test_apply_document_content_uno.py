@@ -1971,6 +1971,7 @@ def test_full_document_write_of_dataless_ole_refused_uno(ctx, doc):
     html = document_to_content(doc, ctx, scope="full", include_images=False)
     res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="full_document", content=html)
     assert res.get("status") == "error", res
+    assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", res
     assert "embedded object" in res.get("message", ""), res
     assert doc.getEmbeddedObjects().getCount() == 1
 
@@ -4528,6 +4529,7 @@ def test_draw_layer_picture_refusal_names_draw_layer_uno(ctx, doc):
     read = GetDocumentContent().execute(tctx, scope="full")
     res = ApplyDocumentContent().execute(tctx, target="full_document", content=read["content"])
     assert res.get("status") == "error", res
+    assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", res
     msg = res.get("message", "")
     assert "RotPic" in msg and "drawing-layer picture" in msg and "target='search'" in msg, msg
 
@@ -7705,6 +7707,32 @@ def test_rewrite_keeps_underline_on_the_unstruck_word_of_a_struck_paragraph_uno(
         check.goRight(6, True)
         assert check.getPropertyValue("CharUnderline") == underline_on_word, line
         assert check.getPropertyValue("CharStrikeout") == 0, line
+
+
+@native_test
+@with_native_doc("writer")
+def test_strike_turned_off_inside_a_struck_character_style_uno(ctx, doc):
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Struck", style)
+    style.setPropertyValue("CharStrikeout", 1)
+    body = doc.getText()
+    body.setString("Options under any equity plan are out.")
+    words = body.createTextCursor()
+    words.gotoStart(False)
+    words.goRight(14, False)
+    words.goRight(15, True)
+    words.setPropertyValue("CharStyleName", "Struck")
+    words.setPropertyValue("CharStrikeout", 0)
+
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+    words = body.createTextCursor()
+    words.gotoStart(False)
+    words.goRight(20, False)
+    words.goRight(3, True)
+    assert words.getPropertyValue("CharStrikeout") == 0, html
 
 
 @native_test

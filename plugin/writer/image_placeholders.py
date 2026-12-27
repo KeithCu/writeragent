@@ -259,7 +259,8 @@ def _refuse_lost_images(
             "it with image_delete), or read with include_images=true to copy it from another document. "
             "To link the picture, put the <a> around that wrapper."
         )
-    raise ToolExecutionError(" ".join(parts))
+    code = "OBJECT_IN_REPLACE_RANGE" if embedded or draw_pics else "INVALID_PARAM"
+    raise ToolExecutionError(" ".join(parts), code=code)
 
 
 def _merged_link(source: Any, kept: dict[str, Any]) -> dict[str, str]:
