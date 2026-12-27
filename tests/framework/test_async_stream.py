@@ -165,7 +165,12 @@ def test_ui_thread_graceful_recovery():
     toolkit = DummyToolkit()
     outcome = DrainOutcome()
     applied = []
+    applied_before_error = []
     errors = []
+
+    def on_error(err):
+        applied_before_error.extend(applied)
+        errors.append(err)
 
     q.put((StreamQueueKind.CHUNK, "hello"))
     q.put((StreamQueueKind.CHUNK, "world"))
@@ -178,10 +183,11 @@ def test_ui_thread_graceful_recovery():
         lambda t, is_thinking: applied.append((t, is_thinking)),
         on_stream_done=lambda i: True,
         on_stopped=lambda: None,
-        on_error=errors.append,
+        on_error=on_error,
     )
 
     assert outcome.done is True
+    assert applied_before_error == [("helloworld", False)]
     assert applied == [("helloworld", False)]
     assert len(errors) == 1
     assert isinstance(errors[0], ValueError)
@@ -788,7 +794,6 @@ def test_run_stream_drain_loop_connection_drop():
     toolkit = DummyToolkit()
 
     chunks_received = []
-    chunks_before_error = []
     error_received = []
     status_received = []
     first_chunk_delivered = threading.Event()
@@ -808,7 +813,6 @@ def test_run_stream_drain_loop_connection_drop():
         pass
 
     def on_error(err):
-        chunks_before_error.extend(chunks_received)
         error_received.append(err)
 
     def on_status_fn(text):
@@ -845,14 +849,14 @@ def test_run_stream_drain_loop_connection_drop():
     t.join(timeout=5.0)
     assert not t.is_alive(), "Worker thread should have finished"
 
-    # Verify that each chunk was delivered in order before the error callback ran
-    assert chunks_before_error == [("Hello ", False), ("world", False)]
-    assert chunks_received == [("Hello ", False), ("world", False)]
-
-    # Verify that the error was caught and propagated
+    # Verify that the error was caught and propagated (checked first so a wait
+    # timeout in the worker surfaces directly instead of as a chunk mismatch)
     assert len(error_received) == 1
-    assert isinstance(error_received[0], ConnectionError)
+    assert isinstance(error_received[0], ConnectionError), error_received[0]
     assert str(error_received[0]) == "Connection dropped unexpectedly"
+
+    # Verify that each chunk was delivered separately and in order
+    assert chunks_received == [("Hello ", False), ("world", False)]
 
     # Verify that the job was marked as done
     assert outcome.done is True
