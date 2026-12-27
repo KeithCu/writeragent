@@ -34,19 +34,18 @@ import unohelper
 from com.sun.star.awt import XCallback
 
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_ctx
 
 _T = TypeVar("_T")
 
 # True when the checks run inside soffice (inproc_worker), already on the VCL main thread.
 _on_vcl_main = False
 _inside = threading.local()
+_ctx: Any = None
 
-# Not plugin.draw.bridge._replace_annotations: an undo replays it while soffice holds SolarMutex
-# for the undo call, so the main thread would never get to the callback.
 _UNGUARDED_HELPERS = (
     ("plugin.doc.compound_undo", "WriterCompoundUndo.close"),
     ("plugin.doc.compound_undo", "WriterCompoundUndo.rollback_if_top"),
+    ("plugin.draw.bridge", "_replace_annotations"),
     ("plugin.draw.tables", "_ensure_table_dims"),
     ("plugin.draw.tables", "edit_table_band"),
     ("plugin.draw.comments", "_run_page_comment_mutation"),
@@ -75,13 +74,11 @@ class _VclCallback(unohelper.Base, XCallback):
         self.exc: BaseException | None = None
 
     def notify(self, aData: Any) -> None:
-        _inside.active = True
         try:
             self.result = self._fn()
         except BaseException as exc:
             self.exc = exc
         finally:
-            _inside.active = False
             self.done.set()
 
 
@@ -96,7 +93,13 @@ def run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
     heap under repeated rebuilds.
     """
-    if _on_vcl_main or getattr(_inside, "active", False):
+    # LibreOffice invokes callbacks on a PyUNO _DummyThread (already on the VCL main thread or
+    # holding SolarMutex), matching MainThread.is_current().
+    if (
+        _on_vcl_main
+        or getattr(_inside, "active", False)
+        or isinstance(threading.current_thread(), threading._DummyThread)
+    ):
         return fn()
     cb = _VclCallback(fn)
     raw_ctx = unwrap_uno(ctx)
@@ -120,7 +123,7 @@ def _wrap_targets(targets: tuple[tuple[str, str], ...], wrap: Callable[[Callable
 
 def _run_on_main_wrapper(helper: Callable[..., Any]) -> Callable[..., Any]:
     def _on_main(*args: Any, **kwargs: Any) -> Any:
-        return run_on_vcl_main(get_ctx(), lambda: helper(*args, **kwargs))
+        return run_on_vcl_main(_ctx, lambda: helper(*args, **kwargs))
 
     return _on_main
 
@@ -137,7 +140,9 @@ def _solarmutex_callback_wrapper(fn: Callable[..., Any]) -> Callable[..., Any]:
     return _direct
 
 
-def run_unguarded_helpers_on_vcl_main() -> None:
+def run_unguarded_helpers_on_vcl_main(ctx: Any) -> None:
     """Send the plugin helpers around the unguarded methods through :func:`run_on_vcl_main` for the whole run."""
+    global _ctx
+    _ctx = ctx
     _wrap_targets(_UNGUARDED_HELPERS, _run_on_main_wrapper)
     _wrap_targets(_SOLARMUTEX_CALLBACKS, _solarmutex_callback_wrapper)

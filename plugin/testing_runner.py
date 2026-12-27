@@ -1749,7 +1749,7 @@ def _rebootstrap_ctx(ctx: Any) -> None:
         # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
         # listeners, re-install every office-scoped hook against the new office context.
         reinstall_office_hooks_for_tests(ctx)
-        run_unguarded_helpers_on_vcl_main()
+        run_unguarded_helpers_on_vcl_main(ctx)
 
 
 def _open_keeper(ctx: Any) -> Any:
