@@ -662,23 +662,24 @@ def _is_flipped_custom_shape(shape: Any) -> bool:
     return geom.get("MirroredX") is True or geom.get("MirroredY") is True
 
 
-def _shift(shape: Any, dx: float, dy: float, *, writer: bool = False) -> None:
+def _shift(shape: Any, dx: float, dy: float) -> None:
     rx, ry = round(dx), round(dy)
     if rx == 0 and ry == 0:
         return
     pos = shape.getPosition()
     target_x, target_y = pos.X + rx, pos.Y + ry
     shape.setPosition(Point(target_x, target_y))
-    if not writer and _is_flipped_custom_shape(shape):
-        # SvxCustomShape::getPosition (svx/source/unodraw/unoshap2.cxx:1626-1705)
-        # returns the unmirrored rect's top-left when MirroredX/MirroredY is set,
-        # whereas inherited SvxShape::setPosition (svx/source/unodraw/unoshape.cxx:1033-1055)
-        # moves relative to GetLogicRect().TopLeft(). That offset is constant under Move,
-        # so subtracting the overshoot after the first call lands on the exact delta.
-        after = shape.getPosition()
-        err_x, err_y = after.X - target_x, after.Y - target_y
-        if err_x or err_y:
-            shape.setPosition(Point(target_x - err_x, target_y - err_y))
+    # Flipped custom shapes in Draw/Impress/Calc (SvxCustomShape::getPosition,
+    # svx/source/unodraw/unoshap2.cxx:1626-1705, vs inherited SvxShape::setPosition,
+    # svx/source/unodraw/unoshape.cxx:1033-1055) and Writer group members
+    # (SwXShape::getPosition reads the member snap rect while setPosition forwards to
+    # mxShape->setPosition, sw/source/core/unocore/unodraw.cxx:2248-2284, 2286-2366)
+    # get/set with a constant offset under Move. Subtracting a miss past one twip
+    # (1.76 in 1/100 mm) lands on the exact delta without chasing Writer rounding.
+    after = shape.getPosition()
+    err_x, err_y = after.X - target_x, after.Y - target_y
+    if abs(err_x) > 2 or abs(err_y) > 2:
+        shape.setPosition(Point(target_x - err_x, target_y - err_y))
 
 
 def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, ...]) -> None:
@@ -1665,6 +1666,7 @@ def _record_shape_edit_undo(
     before_props: dict[str, Any],
     before_text: tuple[Any, ...] | None,
     after_ref: Any,
+    box_before: tuple[int, int] | None,
 ) -> None:
     """Compare *shape* before/after an edit and record one undo step when anything changed.
 
@@ -1675,6 +1677,8 @@ def _record_shape_edit_undo(
     edit is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
+    after_geom = shape_geometry(shape) if box_before is not None else None
+    box_after = (after_geom["x"], after_geom["y"]) if after_geom is not None else None
     changed_names: set[str] = set()
     undo_pairs: list[tuple[str, Any]] = []
     redo_pairs: list[tuple[str, Any]] = []
@@ -1726,6 +1730,7 @@ def _record_shape_edit_undo(
         pre_pairs: tuple[tuple[str, Any], ...],
         text_snap: tuple[Any, ...] | None,
         geo_pairs: tuple[tuple[str, Any], ...],
+        box: tuple[int, int] | None,
     ) -> None:
         live = None
         for ref in refs:
@@ -1740,14 +1745,18 @@ def _record_shape_edit_undo(
             restore_edit_text(doc, live, text_snap)
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
+        if box is not None:
+            g = shape_geometry(live)
+            if g is not None:
+                _shift(live, box[0] - g["x"], box[1] - g["y"])
         if geo_pairs:
             _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
     add_undo_action(
         um,
         _("Edit shape"),
-        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo),
-        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo),
+        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo, box_before),
+        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo, box_after),
     )
 
 
@@ -2001,9 +2010,10 @@ def _run_upsert_shape(
             )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        # Rotated shapes and flipped custom shapes (MirroredY rotates maGeo by 180 deg even
-        # when RotateAngle reads 0, svx/source/unodraw/unoshap2.cxx:1773-1780) can shift
-        # their unrotated top-left across setSize/setPosition, so realign after geometry writes.
+        # Rotated shapes and flipped custom shapes (MirroredY turns maGeo by 180 deg in
+        # SdrObjCustomShape::NbcMirror, svx/source/svdraw/svdoashp.cxx:1624-1628, while
+        # RotateAngle reads GetObjectRotation() at svx/source/unodraw/unoshap2.cxx:1795-1801)
+        # can shift their unrotated top-left across setSize/setPosition, so realign after geometry writes.
         realign = shape_geometry(shape) if cur_pos is not None else None
         if realign is not None and "rotation_angle" not in realign and (
             not _is_flipped_custom_shape(shape) or shape_is_as_character(shape)
@@ -2101,7 +2111,7 @@ def _run_upsert_shape(
             if realign is not None:
                 g = shape_geometry(shape)
                 if g is not None:
-                    _shift(shape, box_x - g["x"], box_y - g["y"], writer=writer)
+                    _shift(shape, box_x - g["x"], box_y - g["y"])
             _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
@@ -2118,6 +2128,7 @@ def _run_upsert_shape(
                 before_props,
                 before_text,
                 capture_shape_ref(page, actual_idx, shape, shape_idx),
+                (realign["x"], realign["y"]) if realign is not None else None,
             )
         if writer and _edit_moves_shape(kwargs):
             _resync_writer_connectors_for(ctx.doc, page, [shape])

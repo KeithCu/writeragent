@@ -39,7 +39,7 @@ from plugin.draw.shapes import (
     UpsertShape,
     UpsertShapesMany,
 )
-from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
+from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox, shape_geometry
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.writer.match_location import WriterHeaderFooterLookup
@@ -2905,6 +2905,7 @@ def test_rotated_summary_and_edit_draw_uno(ctx, doc):
 
 def _assert_flipped_rotated_size_edit(ctx, doc, doc_type: str) -> None:
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    um = doc.getUndoManager()
     cases = [
         ("fh_r30", {"flip_h": True, "rotation_angle": 30}),
         ("fv_r30", {"flip_v": True, "rotation_angle": 30}),
@@ -2924,16 +2925,36 @@ def _assert_flipped_rotated_size_edit(ctx, doc, doc_type: str) -> None:
             **extra,
         )
         assert created["status"] == "ok", (doc_type, name, created)
+        before = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(before["x"] - 5000) <= 3 and abs(before["y"] - 5000) <= 3, (doc_type, name, "create", before)
         resized = UpsertShape().execute(tctx, action="edit", name=name, width=5000, height=3000)
         assert resized["status"] == "ok", (doc_type, name, resized)
         row = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
-        assert abs(row["x"] - 5000) <= 3 and abs(row["y"] - 5000) <= 3, (doc_type, name, row)
+        assert abs(row["x"] - before["x"]) <= 3 and abs(row["y"] - before["y"]) <= 3, (doc_type, name, before, row)
         assert abs(row["width"] - 5000) <= 3 and abs(row["height"] - 3000) <= 3, (doc_type, name, row)
 
+        um.undo()
+        undone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(undone["x"] - before["x"]) <= 3 and abs(undone["y"] - before["y"]) <= 3, (doc_type, name, "undo", before, undone)
+        assert abs(undone["width"] - 4000) <= 3 and abs(undone["height"] - 2000) <= 3, (doc_type, name, "undo", undone)
+
+        um.redo()
+        redone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(redone["x"] - before["x"]) <= 3 and abs(redone["y"] - before["y"]) <= 3, (doc_type, name, "redo", before, redone)
+        assert abs(redone["width"] - 5000) <= 3 and abs(redone["height"] - 3000) <= 3, (doc_type, name, "redo", redone)
+
+    before_move = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
     moved = UpsertShape().execute(tctx, action="edit", name="fhv_r30", x=8000, y=7000)
     assert moved["status"] == "ok", (doc_type, moved)
     row_moved = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
     assert abs(row_moved["x"] - 8000) <= 3 and abs(row_moved["y"] - 7000) <= 3, (doc_type, row_moved)
+
+    um.undo()
+    move_undone = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(move_undone["x"] - before_move["x"]) <= 3 and abs(move_undone["y"] - before_move["y"]) <= 3, (doc_type, "move_undo", before_move, move_undone)
+    um.redo()
+    move_redone = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(move_redone["x"] - 8000) <= 3 and abs(move_redone["y"] - 7000) <= 3, (doc_type, "move_redo", move_redone)
 
 
 @native_test
@@ -2946,6 +2967,38 @@ def test_flipped_rotated_size_edit_draw_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_flipped_rotated_size_edit_calc_uno(ctx, doc):
     _assert_flipped_rotated_size_edit(ctx, doc, "calc")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_flipped_rotated_size_edit_writer_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "writer")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    mate = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="grp_mate",
+        x=12000,
+        y=5000,
+        width=2000,
+        height=2000,
+    )
+    assert mate["status"] == "ok", mate
+    grouped = GroupShapes().execute(tctx, indices=["fv_r0", "grp_mate"], name="fv_grp")
+    assert grouped["status"] == "ok", grouped
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    _, child, _, find_err = find_shape_on_page(page, name="fv_r0")
+    assert not find_err and child is not None, find_err
+    before = shape_geometry(child)
+    assert before is not None
+    resized = UpsertShape().execute(tctx, action="edit", name="fv_r0", width=6000, height=4000)
+    assert resized["status"] == "ok", resized
+    _, child, _, find_err = find_shape_on_page(page, name="fv_r0")
+    assert not find_err and child is not None, find_err
+    after = shape_geometry(child)
+    assert after is not None
+    assert abs(after["x"] - before["x"]) <= 3 and abs(after["y"] - before["y"]) <= 3, (before, after)
 
 
 @native_test

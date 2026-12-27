@@ -1943,112 +1943,39 @@ def test_apply_rotation_records_failure_when_position_unreadable():
     shape.setPropertyValue.assert_not_called()
 
 
-def test_shift_compensates_flipped_custom_shape_offset_outside_writer():
+def test_shift_compensates_large_position_offset():
     from types import SimpleNamespace
 
     from plugin.draw.shapes import _shift
 
-    # Model SvxCustomShape::getPosition returning LogicRect.TopLeft + (1500, -2500)
-    # while SvxShape::setPosition moves LogicRect.TopLeft directly.
-    logic = [4268, 6634]
-    offset = (1500, -2500)
-    calls: list[tuple[int, int]] = []
+    def _make_shape(offset: tuple[int, int]):
+        logic = [4268, 6634]
+        calls: list[tuple[int, int]] = []
+        shape = MagicMock()
+        shape.getPosition.side_effect = lambda: SimpleNamespace(X=logic[0] + offset[0], Y=logic[1] + offset[1])
 
-    shape = MagicMock()
-    shape.getPosition.side_effect = lambda: SimpleNamespace(X=logic[0] + offset[0], Y=logic[1] + offset[1])
+        def _set_pos(pt):
+            calls.append((pt.X, pt.Y))
+            logic[0], logic[1] = pt.X, pt.Y
 
-    def _set_pos(pt):
-        calls.append((pt.X, pt.Y))
-        logic[0], logic[1] = pt.X, pt.Y
+        shape.setPosition.side_effect = _set_pos
+        return shape, calls
 
-    shape.setPosition.side_effect = _set_pos
-    shape.getPropertyValue.side_effect = lambda k: [SimpleNamespace(Name="MirroredX", Value=True)] if k == "CustomShapeGeometry" else None
-
-    _shift(shape, 0, 0, writer=False)
+    shape, calls = _make_shape((1500, -2500))
+    _shift(shape, 0, 0)
     assert calls == []
 
     before = shape.getPosition()
-    _shift(shape, 300, -400, writer=False)
+    _shift(shape, 300, -400)
     after = shape.getPosition()
     assert (after.X - before.X, after.Y - before.Y) == (300, -400)
     assert len(calls) == 2
 
-    # Writer's SwXShape::setPosition uses GetAttrPosition directly and must not run the second pass.
-    calls.clear()
-    _shift(shape, 50, 60, writer=True)
-    assert len(calls) == 1
-
-
-def test_shape_upsert_size_edit_keeps_unrotated_box_for_flipped_turned_and_mirrored_y():
-    from types import SimpleNamespace
-
-    def _run_case(*, mirror_key: str, rotate_angle: int, offset_for_size) -> tuple[int, int]:
-        # Track unrotated box top-left and size; model Draw's getPosition/setPosition mismatch.
-        box = [5000, 5000]
-        size = [4000, 2000]
-        off0 = offset_for_size(size[0], size[1])
-        logic = [box[0] - off0[0], box[1] - off0[1]]
-
-        shape = MagicMock()
-        shape.Name = "FlippedBox"
-        shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
-
-        def _get_pos():
-            ox, oy = offset_for_size(size[0], size[1])
-            return SimpleNamespace(X=logic[0] + ox, Y=logic[1] + oy)
-
-        shape.getPosition.side_effect = _get_pos
-        shape.getSize.side_effect = lambda: SimpleNamespace(Width=size[0], Height=size[1])
-
-        def _set_pos(pt):
-            dx, dy = pt.X - logic[0], pt.Y - logic[1]
-            logic[0], logic[1] = pt.X, pt.Y
-            box[0] += dx
-            box[1] += dy
-
-        def _set_size(sz):
-            dw, dh = sz.Width - size[0], sz.Height - size[1]
-            size[0], size[1] = sz.Width, sz.Height
-            # Resizing a rotated or MirroredY-flipped shape shifts its unrotated top-left.
-            box[0] -= dw
-            box[1] -= dh
-
-        def _get_prop(key):
-            if key == "CustomShapeGeometry":
-                return [SimpleNamespace(Name=mirror_key, Value=True)]
-            if key == "RotateAngle":
-                return rotate_angle
-            if key == "Transformation":
-                cx = box[0] + size[0] / 2
-                cy = box[1] + size[1] / 2
-                return SimpleNamespace(
-                    Line1=SimpleNamespace(Column1=float(size[0]), Column2=0.0, Column3=cx - size[0] / 2),
-                    Line2=SimpleNamespace(Column1=0.0, Column2=float(size[1]), Column3=cy - size[1] / 2),
-                )
-            return None
-
-        shape.setPosition.side_effect = _set_pos
-        shape.setSize.side_effect = _set_size
-        shape.getPropertyValue.side_effect = _get_prop
-
-        page = MagicMock()
-        page.getCount.return_value = 1
-        page.getByIndex.return_value = shape
-        ctx = MagicMock()
-        ctx.active_page_index = 0
-        ctx.doc.supportsService.return_value = False
-        ctx.doc.getUndoManager.return_value = None
-
-        with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
-            bridge_cls.return_value.resolve_page.return_value = (page, 0)
-            out = UpsertShape().execute(ctx, action="edit", index=0, width=5000, height=3000)
-        assert out["status"] == "ok", out
-        return box[0], box[1]
-
-    # Flipped horizontally + turned (Draw/Calc mismatch offset)
-    assert _run_case(mirror_key="MirroredX", rotate_angle=33000, offset_for_size=lambda _w, _h: (1500, -2500)) == (5000, 5000)
-    # Flipped vertically with RotateAngle == 0 (MirroredY rotates maGeo by 180 deg, so pos = logic - (w, h))
-    assert _run_case(mirror_key="MirroredY", rotate_angle=0, offset_for_size=lambda w, h: (-w, -h)) == (5000, 5000)
+    # Misses within one twip (0 or 1 unit) do not trigger a second write.
+    for small_offset in ((0, 0), (1, -1)):
+        shape, calls = _make_shape(small_offset)
+        _shift(shape, 50, 60)
+        assert len(calls) == 1
 
 
 def test_shape_align_and_distribute_refuse_inline_page_shapes():
