@@ -1072,7 +1072,7 @@ _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 # test is marked where it is defined: ``@native_test(nightly=True)``.
 NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 
-_NIGHTLY_MARK_RE = re.compile(r"\bnightly=True\b")
+_NIGHTLY_MARK_RE = re.compile(r"\bnightly\s*=")
 
 
 def is_nightly_uno_file(rel_path: str) -> bool:
@@ -1965,6 +1965,17 @@ def _freeze_imported_objects() -> None:
     gc.freeze()
 
 
+def _wait_out_config_cache() -> None:
+    """Let soffice see the settings the previous suite put back.
+
+    soffice caches writeragent.json for 2 s. A suite that restores a setting on its way out
+    would otherwise leave the old value to whichever suite this worker runs next.
+    """
+    path = throwaway_writeragent_json()
+    if path is not None and path.exists():
+        time.sleep(min(2.1, max(0.0, path.stat().st_mtime + 2.1 - time.time())))
+
+
 def _call_with_ctx(fn: Any, ctx: Any) -> None:
     """Pass ctx only when that parameter exists. No-arg teardowns stay no-arg."""
     if "ctx" in inspect.signature(fn).parameters:
@@ -2461,6 +2472,7 @@ def run_all_tests(ctx: Any) -> str:
                         sys.modules[sys_module_name] = test_module
                         spec.loader.exec_module(test_module)
                         _freeze_imported_objects()
+                        _wait_out_config_cache()
 
                         # Menu-only facade (e.g. calc ``test_calc_uno``): aggregates other UNO
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not

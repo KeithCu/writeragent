@@ -139,7 +139,7 @@ def profile_setting(key: str, value: Any) -> Iterator[None]:
 def venv_in_profile(path: str) -> Iterator[None]:
     """Run soffice's =PY() with *path* as the configured venv; the previous setting is restored on exit.
 
-    No wait on exit: soffice may keep the venv for up to 2 s.
+    No wait on exit: soffice may keep the venv for up to 2 s. The runner waits before the next suite.
     """
     restore = _override_profile_key(_VENV_KEY, path)
     try:

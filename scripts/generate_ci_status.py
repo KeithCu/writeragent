@@ -55,8 +55,8 @@ GITHUB_GET_MAX_SLEEP_SEC = 30.0
 
 # Each row is the newest job whose name contains every needle. CrossHair
 # jobs are ``CrossHair (check-all, ubuntu-latest)`` / ``cover-all`` (see
-# crosshair-deep.yml). PR CI jobs are ``Test & Typecheck (os)`` or
-# ``Mock LLM Sidebar (os)`` (see pr-ci.yml); Ubuntu is ``ubuntu-26.04``.
+# crosshair-deep.yml). PR CI jobs are ``Test & Typecheck (os)``,
+# ``Typecheck & Packaging (os)`` or ``Mock LLM Sidebar (os)`` (see pr-ci.yml); Ubuntu is ``ubuntu-26.04``.
 # Release Verify jobs are ``Release Verify (os)`` (see release-verify.yml)
 # and map to the same Test & Typecheck dashboard rows. ``both`` CrossHair
 # jobs do not contain those needles and are ignored.
@@ -70,6 +70,8 @@ SUITE_SPECS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("Test & Typecheck", "ubuntu-26.04", "pr-ci.yml", ("Test & Typecheck", "ubuntu-26.04")),
     ("Test & Typecheck", "macos-latest", "pr-ci.yml", ("Test & Typecheck", "macos-latest")),
     ("Test & Typecheck", "windows-latest", "pr-ci.yml", ("Test & Typecheck", "windows-latest")),
+    ("Typecheck & Packaging", "ubuntu-26.04", "pr-ci.yml", ("Typecheck & Packaging", "ubuntu-26.04")),
+    ("Nightly UNO", "ubuntu-26.04", "nightly-uno.yml", ("Nightly UNO", "ubuntu-26.04")),
     ("Mock LLM Sidebar", "ubuntu-26.04", "pr-ci.yml", ("Mock LLM Sidebar", "ubuntu-26.04")),
     ("Mock LLM Sidebar", "macos-latest", "pr-ci.yml", ("Mock LLM Sidebar", "macos-latest")),
     ("Mock LLM Sidebar", "windows-latest", "pr-ci.yml", ("Mock LLM Sidebar", "windows-latest")),

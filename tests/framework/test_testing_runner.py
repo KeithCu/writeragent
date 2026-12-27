@@ -1042,6 +1042,18 @@ def test_nightly_mark_lengthens_the_watchdog() -> None:
     assert tr.native_test(nightly=True, timeout=300)(lambda: None)._timeout_sec == 300
 
 
+def test_next_suite_waits_for_a_setting_the_last_one_restored(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "writeragent.json"
+    config.write_text("{}", encoding="utf-8")
+    waits: list[float] = []
+    monkeypatch.setattr(tr, "throwaway_writeragent_json", lambda: config)
+    monkeypatch.setattr(tr, "time", types.SimpleNamespace(time=lambda: 1000.0, sleep=waits.append))
+    for changed_at in (999.0, 900.0):
+        os.utime(config, (changed_at, changed_at))
+        tr._wait_out_config_cache()
+    assert waits == [pytest.approx(1.1), 0.0]
+
+
 def test_slow_pr_tier_test_gets_a_ci_warning(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
