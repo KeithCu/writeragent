@@ -247,6 +247,7 @@ We chose the **lightweight, dependency-free** approach:
 - We copied **[`accumulate_delta`](https://github.com/openai/openai-python/blob/main/src/openai/lib/streaming/_deltas.py)** from the OpenAI Python SDK into **`plugin/framework/stream_delta.py`**.
 - This function handles the complex logic of merging partial tool call arguments (which can be split across many chunks) and concatenating content strings.
 - Entries without `index` (Google's OpenAI-compatible Gemini stream) merge with the earlier entry that has the same non-empty `id`, or are appended; `coalesce_split_tool_calls` then re-indexes the calls from 0.
+- Indexed `tool_calls` entries (`_merge_indexed_tool_call`) intentionally diverge from the OpenAI SDK because some OpenAI-compatible servers repeat `id` and `name` in every fragment, give parallel calls the same `index`, or start numbering above 0: they match by `index` value (not list position), preferring an entry with the same `id` and otherwise the newest one; a different `id` arriving with a `name` starts a new call; and a repeated `id` or equal `name` is not concatenated.
 - logic: `accumulate_delta(snapshot, delta)` -> updates snapshot in place.
 
 The worker starts from `on_drain_started` after the drain is armed; `get_toolkit` may be `None` on the event-driven path.
