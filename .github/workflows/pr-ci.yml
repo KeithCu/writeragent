@@ -269,7 +269,7 @@ jobs:
           if-no-files-found: warn
 
   # The UNO suites run as three parallel jobs per OS, each with its own soffice.
-  # plugin/testing_runner.py packs every *_uno.py file into one shard by
+  # plugin/testing_runner.py packs the PR-tier *_uno.py files into one shard by
   # recorded duration; the shard list below must match UNO_SHARD_COUNT
   # (tests/framework/test_testing_runner.py checks this).
   test-uno-shard:
@@ -372,7 +372,7 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          make test-uno-full FILTER="--shard ${{ matrix.shard }}"
+          make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
 
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}

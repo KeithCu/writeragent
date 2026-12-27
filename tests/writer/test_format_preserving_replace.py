@@ -255,6 +255,12 @@ class _FakeReplaceCursor:
     def gotoRange(self, _end, _expand):
         return None
 
+    def gotoStartOfParagraph(self, _expand):
+        return False
+
+    def getString(self):
+        return ""
+
     def getPropertyValue(self, _name):
         return None
 

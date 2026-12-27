@@ -8,9 +8,14 @@ import base64
 import itertools
 
 import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -43,9 +48,6 @@ from tests.writer.doc_builders import (
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
-from com.sun.star.awt import Size
-from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
 _TINY_PNG = png_bytes(1, 1)
@@ -7886,3 +7888,151 @@ def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx)
             doc.getUndoManager().undo()
             assert _paragraph_styles(doc) == before, (case, _paragraph_styles(doc))
             assert doc.getTextTables().getElementNames() == ("T1",), case
+
+
+def _shape_runs(xtext):
+    runs = []
+    penum = xtext.createEnumeration()
+    while enum_has_more(penum):
+        para = penum.nextElement()
+        renum = para.createEnumeration()
+        while enum_has_more(renum):
+            port = renum.nextElement()
+            runs.append((port.getString(), float(port.getPropertyValue("CharWeight"))))
+    return runs
+
+
+def _add_writer_rect_shape(doc, name, *, is_text_box=False):
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape.setName(name)
+    shape.setSize(Size(6000, 2000))
+    shape.setPosition(Point(1000, 1000))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getStart(), shape, False)
+    if is_text_box:
+        shape.setPropertyValue("TextBox", True)
+        return shape, shape.getPropertyValue("TextBoxContent").getText()
+    return shape, shape.getText()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx, doc):
+    """Drawing-shape replace supports Undo/Redo (preserving bold runs), all_matches, and markup warnings; text boxes stay on the Writer path."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    um = doc.getUndoManager()
+
+    with review_mode("off"):
+        # 1. Single match in a drawing shape with a bold run: Undo restores text and runs, Redo reapplies.
+        shape, xtext = _add_writer_rect_shape(doc, "PlainShape")
+        cur = xtext.createTextCursor()
+        cur.setPropertyValue("CharWeight", NORMAL)
+        xtext.insertString(cur, "Keep ", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", BOLD)
+        xtext.insertString(cur, "bold", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", NORMAL)
+        xtext.insertString(cur, " end", False)
+
+        before_runs = _shape_runs(xtext)
+        assert any(txt == "bold" and w == float(BOLD) for txt, w in before_runs), before_runs
+        um.clear()
+
+        res = tool.execute(tctx, target="search", old_content="bold", content="new")
+        assert res.get("status") == "ok", res
+        assert res.get("replaced_count") == 1, res
+        assert "warnings" not in res, res
+        assert xtext.getString() == "Keep new end"
+        assert len(um.getAllUndoActionTitles()) == 1, um.getAllUndoActionTitles()
+
+        um.undo()
+        assert xtext.getString() == "Keep bold end"
+        assert _shape_runs(xtext) == before_runs
+
+        um.redo()
+        assert xtext.getString() == "Keep new end"
+
+        # 2. all_matches=True replaces every match in the shape (last to first) in one Undo step.
+        xtext.setString("")
+        cur = xtext.createTextCursor()
+        cur.setPropertyValue("CharWeight", NORMAL)
+        xtext.insertString(cur, "Dup ", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", BOLD)
+        xtext.insertString(cur, "dup", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", NORMAL)
+        xtext.insertString(cur, " dup", False)
+
+        before_dup_runs = _shape_runs(xtext)
+        um.clear()
+
+        res_all = tool.execute(tctx, target="search", old_content="dup", content="longer", all_matches=True)
+        assert res_all.get("status") == "ok", res_all
+        assert res_all.get("replaced_count") == 3, res_all
+        assert "Replaced 3 occurrences" in res_all.get("message", ""), res_all
+        assert xtext.getString() == "longer longer longer"
+        assert len(um.getAllUndoActionTitles()) == 1, um.getAllUndoActionTitles()
+
+        um.undo()
+        assert xtext.getString() == "Dup dup dup"
+        assert _shape_runs(xtext) == before_dup_runs
+
+        um.redo()
+        assert xtext.getString() == "longer longer longer"
+
+        # 3. HTML formatting in content warns that formatting was not applied.
+        res_fmt = tool.execute(tctx, target="search", old_content="longer", content="<b>new</b>")
+        assert res_fmt.get("status") == "ok", res_fmt
+        assert res_fmt.get("replaced_count") == 1, res_fmt
+        warnings = res_fmt.get("warnings") or []
+        assert any(isinstance(w, dict) and w.get("code") == "SHAPE_FORMATTING_DROPPED" for w in warnings), res_fmt
+        assert xtext.getString() == "new longer longer"
+
+        # 4. A text field that shifts either end of any match refuses cleanly, even when an empty
+        # field and a two-character field cancel out by the last match.
+        for parts, old_content, all_matches in (
+            ([("text", "See "), ("field", "linktext"), ("text", " dup and dup end")], "dup", True),
+            ([("field", "12345"), ("text", "dup dup dup dup")], "dup", False),
+            ([("text", "dup "), ("field", ""), ("text", "dup "), ("field", "ab"), ("text", " dup")], "dup", True),
+            ([("field", "ab"), ("text", "x"), ("field", ""), ("text", "yy")], "x", False),
+        ):
+            xtext.setString("")
+            cur = xtext.createTextCursor()
+            for kind, value in parts:
+                if kind == "text":
+                    xtext.insertString(cur, value, False)
+                else:
+                    field = doc.createInstance("com.sun.star.text.TextField.URL")
+                    field.setPropertyValue("URL", "https://example.com" if value else "")
+                    field.setPropertyValue("Representation", value)
+                    xtext.insertTextContent(cur, field, False)
+                cur.gotoEnd(False)
+            expected_text = "".join(value for _kind, value in parts)
+            assert xtext.getString() == expected_text
+            um.clear()
+
+            res_field = tool.execute(
+                tctx, target="search", old_content=old_content, content="NEW", all_matches=all_matches
+            )
+            assert res_field.get("status") == "error", (expected_text, res_field)
+            assert res_field.get("code") == "SHAPE_TEXT_NEEDS_DELEGATION", (expected_text, res_field)
+            assert res_field.get("replaced_count") == 0, (expected_text, res_field)
+            assert xtext.getString() == expected_text
+
+        # 5. Word text box inside a shape stays on the Writer path (formats bold, no review_bypassed).
+        _tb_shape, tb_text = _add_writer_rect_shape(doc, "BoxShape", is_text_box=True)
+        tb_text.setString("Box target text")
+        um.clear()
+
+        res_tb = tool.execute(tctx, target="search", old_content="target", content="<b>bolded</b>")
+        assert res_tb.get("status") == "ok", res_tb
+        assert "review_bypassed" not in res_tb, res_tb
+        assert tb_text.getString() == "Box bolded text"
+        assert any(txt == "bolded" and w == float(BOLD) for txt, w in _shape_runs(tb_text)), _shape_runs(tb_text)
+        um.undo()
+        assert tb_text.getString() == "Box target text"
+        um.redo()
+        assert tb_text.getString() == "Box bolded text"

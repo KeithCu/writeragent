@@ -523,9 +523,17 @@ def _barrier_hit(barrier: _ObjectBarrier, i1: int, i2: int, new_sub: str) -> boo
 
 
 def _plan_paragraph_edits(
-    parsed: _ParsedPara, new_text: str, doomed: list[Any] | None = None
+    parsed: _ParsedPara,
+    new_text: str,
+    doomed: list[Any] | None = None,
+    *,
+    edit_span: tuple[int, int] | None = None,
 ) -> _ParaPlan:
     """Plan untracked edits for one paragraph without mutating the document.
+
+    With *edit_span* ``(start, end)``, *new_text* replaces only ``parsed.text[start:end]`` via
+    ``_changed_spans`` shifted by *start* (skipping the plain-paragraph whole-span shortcut) so
+    no edit can fall outside that slice.
 
     Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the object when a changed
     span crosses or modifies a non-text object barrier, when new text is written at a zero-width
@@ -536,25 +544,33 @@ def _plan_paragraph_edits(
     any other barrier, the note portion is appended to *doomed* and no span op is planned for
     that span so the caller can delete the note(s) and plan again.
     """
-    old_text = parsed.text
-    if old_text == new_text:
-        return _ParaPlan(parsed, [])
-    if not old_text:
-        for barrier in parsed.barriers:
-            if _barrier_hit(barrier, 0, 0, new_text):
-                raise _object_in_replace_error(barrier.label)
-        anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
-        return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
-    if not parsed.barriers and not parsed.has_bookmarks:
-        # Plain paragraph without bookmarks or object barriers: map runs by position in one span.
-        # Bookmarked paragraphs go through SequenceMatcher below so separate edits stay separate
-        # ops and do not shift inline formatting across unchanged text.
-        return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
+    if edit_span is None:
+        old_text = parsed.text
+        if old_text == new_text:
+            return _ParaPlan(parsed, [])
+        if not old_text:
+            for barrier in parsed.barriers:
+                if _barrier_hit(barrier, 0, 0, new_text):
+                    raise _object_in_replace_error(barrier.label)
+            anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
+            return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
+        if not parsed.barriers and not parsed.has_bookmarks:
+            # Plain paragraph without bookmarks or object barriers: map runs by position in one span.
+            # Bookmarked paragraphs go through SequenceMatcher below so separate edits stay separate
+            # ops and do not shift inline formatting across unchanged text.
+            return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
+        span_offset = 0
+        span_old = old_text
+    else:
+        span_offset, span_end = edit_span
+        span_old = parsed.text[span_offset:span_end]
 
     # Trim common prefix/suffix first so unchanged runs around a range bookmark stay
     # untouched and edits inside the bookmark keep its full extent.
     ops: list[_SpanOp] = []
-    for i1, i2, j1, j2 in _changed_spans(old_text, new_text):
+    for i1, i2, j1, j2 in _changed_spans(span_old, new_text):
+        i1 += span_offset
+        i2 += span_offset
         new_sub = new_text[j1:j2]
         notes: list[Any] = []
         for barrier in parsed.barriers:
@@ -1675,6 +1691,85 @@ def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
     )
 
 
+def _astral_clipped_prefix(text: Any, target_range: Any) -> str | None:
+    """Return normalized text before *target_range* in its paragraph when it contains an astral char."""
+    prefix = text.createTextCursorByRange(target_range.getStart())
+    prefix.gotoStartOfParagraph(True)
+    prefix_text = _normalize(prefix.getString())
+    return prefix_text if any(ord(ch) > 0xFFFF for ch in prefix_text) else None
+
+
+def _replace_untracked_astral_clipped(
+    text: Any,
+    target_range: Any,
+    prefix_text: str,
+    old_text: str,
+    new_text: str,
+    *,
+    remapped: list[Any] | None = None,
+    before_write: Callable[[], None] | None = None,
+) -> None:
+    """Work around LibreOffice shifting a clipped portion enumeration past astral chars before the range.
+
+    ``lcl_CreatePortions`` (``sw/source/core/unocore/unoportenum.cxx:1361``) passes UTF-16
+    ``i_nStartPos`` to ``SwUnoCursor::Right()``, which steps by Unicode code points, so each
+    supplementary-plane character (e.g. an emoji) earlier in the paragraph shifts the clipped
+    enumeration right by one character — which can skip an object at the range's start or even
+    read into the next paragraph. Enumerate the paragraph from offset 0 (where ``i_nStartPos == 0``),
+    verify only the prefix and matched slice, and reuse ``_plan_paragraph_edits`` with
+    ``edit_span`` so every barrier and bookmark rule matches the normal path and edits stay inside
+    the match. This workaround exists only for that LibreOffice bug and can be removed once
+    upstream fixes it.
+    """
+    start = len(prefix_text)
+    end = start + len(old_text)
+    full = text.createTextCursorByRange(target_range.getStart())
+    full.gotoStartOfParagraph(False)
+    full.gotoEndOfParagraph(True)
+    full_parsed = _enumerate_parsed_paragraphs(text, full, field_glyphs=False)
+    if (
+        not full_parsed
+        or len(full_parsed) != 1
+        or full_parsed[0].text[:start] != prefix_text
+        or full_parsed[0].text[start:end] != old_text
+    ):
+        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+    only = full_parsed[0]
+    # Give the planner what a correct clipped read would have given it: only runs overlapping
+    # the match, no zero-width form field sitting beside the match, and only bookmark ends
+    # strictly before the match's end (keep full text, other barriers, and bookmark spans).
+    segments: list[_TextSegment] = []
+    for seg in only.segments:
+        keep = [(r, o) for r, o in zip(seg.runs, seg.offsets) if o[0] < end and o[1] > start]
+        if keep:
+            segments.append(
+                _TextSegment(
+                    [r for r, _o in keep],
+                    [o for _r, o in keep],
+                    keep[0][1][0],
+                    keep[-1][1][1],
+                )
+            )
+
+    def _outside_form_field(b: _ObjectBarrier) -> bool:
+        return b.kind == "TextFieldStartEnd" and (
+            text.compareRegionStarts(b.portion.getStart(), target_range.getStart()) > 0
+            or text.compareRegionStarts(b.portion.getStart(), target_range.getEnd()) <= 0
+        )
+
+    only = only._replace(
+        segments=segments,
+        barriers=[b for b in only.barriers if not _outside_form_field(b)],
+        range_bookmark_ends=frozenset(o for o in only.range_bookmark_ends if o < end),
+    )
+    plan = _plan_paragraph_edits(only, new_text, edit_span=(start, end))
+    if remapped is not None and _moves_run_formatting([only]):
+        remapped.append(target_range)
+    if before_write is not None:
+        before_write()
+    _apply_para_plan(text, plan)
+
+
 def _replace_untracked(
     text: Any,
     target_range: Any,
@@ -1703,6 +1798,17 @@ def _replace_untracked(
     """
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
+    if old_text and (astral_prefix := _astral_clipped_prefix(text, target_range)) is not None:
+        _replace_untracked_astral_clipped(
+            text,
+            target_range,
+            astral_prefix,
+            old_text,
+            new_text,
+            remapped=remapped,
+            before_write=before_write,
+        )
+        return
     parsed_paras = _enumerate_parsed_paragraphs(text, target_range, field_glyphs=False)
     has_fields = any(
         b.kind == "TextFieldStartEnd" for p in parsed_paras or () for b in p.barriers

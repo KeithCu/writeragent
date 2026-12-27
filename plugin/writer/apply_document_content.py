@@ -51,6 +51,8 @@ from plugin.writer.target_resolver import (
     request_insert_range,
 )
 from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
+from plugin.draw.tree import iter_shape_addresses
+from plugin.draw.undo_helpers import ShapeRef, capture_shape_ref, edit_text_with_undo, resolve_live_shape
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
@@ -843,6 +845,14 @@ def _edit_selection(
         suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
 
 
+def _capture_writer_shape_ref(doc: Any, shape: Any) -> ShapeRef | None:
+    page = doc.getDrawPage()
+    for addr, candidate, _parent in iter_shape_addresses(page):
+        if uno_same(candidate, shape):
+            return capture_shape_ref(page, 0, shape, addr)
+    return None
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -1070,20 +1080,41 @@ class ApplyDocumentContent(ToolBase):
         # shape and returns the delegation (review wording via review=).
         if shape is not None and not params.track_reviewable:
             shape_name = shape_text_search.shape_display_name(shape)
-            # commit_or_rollback wraps shape replacement so a failed replace_text_in_shape
-            # rolls back instead of leaving a partial setString in the document.
-            def mutate() -> dict[str, Any] | None:
-                edited = replace_text_in_shape(
-                    shape, params.pattern, params.plain, case_sensitive=shape_cs, use_regex=params.regex
+            title = next_agent_edit_undo_title()
+            replaced_count = 0
+
+            def _do_replace() -> int:
+                return replace_text_in_shape(
+                    shape,
+                    params.pattern,
+                    params.plain,
+                    case_sensitive=shape_cs,
+                    use_regex=params.regex,
+                    all_matches=params.all_matches,
                 )
-                if not edited:
+
+            # LibreOffice records no undo steps for text edits inside a Writer drawing shape,
+            # so edit_text_with_undo adds a rich-text snapshot action inside commit_or_rollback.
+            # Both normal Undo/Redo and rollback after a partial failure use that action.
+            def mutate() -> dict[str, Any] | None:
+                nonlocal replaced_count
+                shape_ref = _capture_writer_shape_ref(doc, shape)
+                if shape_ref is None:
+                    return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
+                replaced_count = edit_text_with_undo(
+                    doc,
+                    title,
+                    functools.partial(resolve_live_shape, doc, shape_ref),
+                    _do_replace,
+                )
+                if not replaced_count:
                     return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
                 return None
 
             try:
                 outcome = commit_or_rollback(
                     doc,
-                    next_agent_edit_undo_title(),
+                    title,
                     mutate,
                     what=f"the edit in drawing shape '{shape_name}'",
                 )
@@ -1098,14 +1129,25 @@ class ApplyDocumentContent(ToolBase):
                 if failure is not None:
                     return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
-                    return {
+                    noun = "occurrence" if replaced_count == 1 else "occurrences"
+                    res: dict[str, Any] = {
                         "status": "ok",
-                        "message": ("Replaced 1 occurrence inside drawing shape '%s' (edited the "
+                        "message": (f"Replaced {replaced_count} {noun} inside drawing shape '{shape_name}' (edited the "
                                     "shape's own text directly — NOT a tracked change; surrounding "
-                                    "formatting preserved)." % shape_name),
-                        "replaced_count": 1,
+                                    "formatting preserved)."),
+                        "replaced_count": replaced_count,
                         "review_bypassed": True,
                     }
+                    if params.has_markup and html_import.content_has_formatting_markup(params.content):
+                        append_warnings(res, [{
+                            "code": "SHAPE_FORMATTING_DROPPED",
+                            "message": (
+                                f"Formatting in content was not applied inside drawing shape '{shape_name}'; "
+                                "plain text was written instead. To format the shape's whole text (not "
+                                "part of it), use the shapes toolset (delegate_to_subagent domain='shapes')."
+                            ),
+                        }])
+                    return res
                 # Failed shape replacement rolled back; fall through to delegation response below
             except ToolExecutionError as exc:
                 if exc.code != "UNDO_UNAVAILABLE":
