@@ -348,13 +348,11 @@ def _append_text_to_calc_active_area(doc: Any, text: str) -> None:
 
     ``getString()`` + ``setString()`` stores the displayed characters
     as text. A formula or number in the active cell becomes a
-    literal, plus the form label or the space inserted after each
-    control. ``FormCreate._insert_space`` and
-    ``FormGenerate._insert_text`` both call this for spreadsheet
-    documents. VALUE and FORMULA cells are left unchanged. EMPTY and
-    TEXT cells still take the append, which is where a Calc form
-    label belongs. An unknown type is left unchanged too — guessing
-    would risk the same rewrite.
+    literal, plus the form label. ``FormGenerate._insert_text`` calls
+    this for spreadsheet documents. VALUE and FORMULA cells are left
+    unchanged. EMPTY and TEXT cells still take the append, which is
+    where a Calc form label belongs. An unknown type is left unchanged
+    too — guessing would risk the same rewrite.
     """
     controller = doc.getCurrentController()
     sheet = controller.ActiveSheet
@@ -725,10 +723,7 @@ class FormCreate(ToolWriterFormBase):
 
     def _insert_space(self, ctx: Any) -> None:
         doc = ctx.doc
-        if is_calc(doc):
-            _append_text_to_calc_active_area(doc, " ")
-            return
-        if is_draw(doc):
+        if is_calc(doc) or is_draw(doc):
             return
         rng = require_selection_range(ctx)
         rng.getText().insertString(rng, " ", False)

@@ -114,14 +114,24 @@ def test_append_text_without_selection_uses_a1():
     cell.setString.assert_called_once_with("Label")
 
 
-def test_insert_space_and_insert_text_skip_formula_cells(monkeypatch):
+@pytest.mark.parametrize(("kind", "displayed"), [("EMPTY", ""), ("TEXT", "Item")])
+def test_insert_space_leaves_calc_cells_unchanged(monkeypatch, kind, displayed):
+    monkeypatch.setattr("plugin.writer.specialized.forms.is_calc", lambda doc: True)
+    cell = _cell(kind, displayed)
+    doc, _sheet = _doc_with_cell(cell)
+
+    FormCreate()._insert_space(SimpleNamespace(doc=doc))
+
+    doc.getCurrentController.assert_not_called()
+    cell.setString.assert_not_called()
+
+
+def test_insert_text_skips_formula_cells(monkeypatch):
     monkeypatch.setattr("plugin.writer.specialized.forms.is_calc", lambda doc: True)
     cell = _cell("FORMULA", "=B2")
     doc, _sheet = _doc_with_cell(cell)
-    ctx = SimpleNamespace(doc=doc)
 
-    FormCreate()._insert_space(ctx)
-    FormGenerate()._insert_text(ctx, "<b>Name</b> extra", page_cursors=None)
+    FormGenerate()._insert_text(SimpleNamespace(doc=doc), "<b>Name</b> extra", page_cursors=None)
 
     cell.setString.assert_not_called()
 
