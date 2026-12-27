@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 import json
 import random
 import socket
-import struct
 import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -34,10 +33,10 @@ from plugin.framework.client.request_controls import (
     reset_local_unverified_hosts_for_tests,
 )
 from plugin.framework.send_cancellation import SendCancellation
+from tests.harness.compute_raw_client import reset_socket
 
 DIALECTS: tuple[str, ...] = ("chat_completions", "anthropic", "responses")
 FRAMINGS: tuple[str, ...] = ("chunked", "content_length", "close")
-MODES: tuple[str, ...] = ("whole", "cut", "cut_late", "reset", "stop")
 
 _NORMAL_WORDS: tuple[str, ...] = (
     "alpha",
@@ -159,8 +158,8 @@ class WirePlan:
     usage_line_end: int | None
     cut_byte: int | None
     cut_in_http_chunk: bool
+    cut_in_chunk_size_line: bool
     tcp_writes: tuple[int, ...]
-    chunk_sizes: tuple[int, ...]
 
     def describe(self) -> str:
         cut_info = "none"
@@ -171,7 +170,8 @@ class WirePlan:
             around = self.wire_bytes[lo:hi]
             cut_info = (
                 f"byte {self.cut_byte}/{len(self.wire_bytes)} "
-                f"(in_chunk={self.cut_in_http_chunk}, header_end={self.header_end}, "
+                f"(in_chunk={self.cut_in_http_chunk}, in_size_line={self.cut_in_chunk_size_line}, "
+                f"header_end={self.header_end}, "
                 f"finish_payload_end={self.finish_payload_end}, finish_line_end={self.finish_line_end})"
             )
         return (
@@ -882,7 +882,7 @@ def _frame_http_response(
     rng: random.Random,
     body_bytes: bytes,
     framing: str,
-) -> tuple[bytes, int, list[_ChunkSpan], tuple[int, ...]]:
+) -> tuple[bytes, int, list[_ChunkSpan]]:
     if framing == "chunked":
         header = (
             b"HTTP/1.1 200 OK\r\n"
@@ -894,11 +894,9 @@ def _frame_http_response(
         wire_pos = len(header)
         body_pos = 0
         spans: list[_ChunkSpan] = []
-        chunk_sizes: list[int] = []
         while body_pos < len(body_bytes):
             sz = _pick_chunk_size(rng)
             piece = body_bytes[body_pos : body_pos + sz]
-            chunk_sizes.append(len(piece))
             size_hdr = f"{len(piece):x}\r\n".encode("ascii")
             chunk_hdr_start = wire_pos
             wire_data_start = wire_pos + len(size_hdr)
@@ -918,7 +916,7 @@ def _frame_http_response(
             body_pos += len(piece)
             wire_pos = chunk_wire_end
         parts.append(b"0\r\n\r\n")
-        return b"".join(parts), len(header), spans, tuple(chunk_sizes)
+        return b"".join(parts), len(header), spans
 
     if framing == "content_length":
         header = (
@@ -927,7 +925,7 @@ def _frame_http_response(
             + f"Content-Length: {len(body_bytes)}\r\n".encode("ascii")
             + b"\r\n"
         )
-        return header + body_bytes, len(header), [], ()
+        return header + body_bytes, len(header), []
 
     header = (
         b"HTTP/1.1 200 OK\r\n"
@@ -935,7 +933,7 @@ def _frame_http_response(
         b"Connection: close\r\n"
         b"\r\n"
     )
-    return header + body_bytes, len(header), [], ()
+    return header + body_bytes, len(header), []
 
 
 def _body_offset_to_wire(offset: int, header_end: int, spans: Sequence[_ChunkSpan]) -> int:
@@ -954,6 +952,13 @@ def _is_inside_http_chunk(cut_byte: int, spans: Sequence[_ChunkSpan]) -> bool:
     return False
 
 
+def _is_in_chunk_size_line(cut_byte: int, spans: Sequence[_ChunkSpan]) -> bool:
+    for span in spans:
+        if span.wire_header_start < cut_byte < span.wire_data_start:
+            return True
+    return False
+
+
 def _pick_cut_byte(
     rng: random.Random,
     *,
@@ -961,9 +966,9 @@ def _pick_cut_byte(
     framing: str,
     wire_len: int,
     spans: Sequence[_ChunkSpan],
-) -> tuple[int | None, bool]:
+) -> tuple[int | None, bool, bool]:
     if mode == "whole":
-        return None, False
+        return None, False, False
     lo = (wire_len * 2) // 3 if mode == "cut_late" else 0
     hi = max(lo + 1, wire_len)
     if framing == "chunked" and spans:
@@ -972,17 +977,21 @@ def _pick_cut_byte(
             for span in spans
             for b in range(max(lo, span.wire_header_start + 1), min(hi, span.wire_end))
         ]
-        boundaries = [
+        borders = [
             b
-            for b in range(lo, hi)
-            if not _is_inside_http_chunk(b, spans)
+            for b in ([span.wire_header_start for span in spans] + [spans[-1].wire_end])
+            if lo <= b < hi
         ]
-        if rng.random() < 0.5 and inside:
-            return rng.choice(inside), True
-        if boundaries:
-            return rng.choice(boundaries), False
+        roll = rng.random()
+        if roll < 0.5 and inside:
+            cut = rng.choice(inside)
+            return cut, True, _is_in_chunk_size_line(cut, spans)
+        if roll < 0.9 and borders:
+            return rng.choice(borders), False, False
     cut = rng.randrange(lo, hi)
-    return cut, _is_inside_http_chunk(cut, spans) if framing == "chunked" else False
+    if framing == "chunked":
+        return cut, _is_inside_http_chunk(cut, spans), _is_in_chunk_size_line(cut, spans)
+    return cut, False, False
 
 
 def build_wire_plan(
@@ -1136,7 +1145,7 @@ def build_wire_plan(
             body_offset += len(nl)
 
     body_bytes = b"".join(body_parts)
-    wire_bytes, header_end, spans, chunk_sizes = _frame_http_response(rng, body_bytes, framing)
+    wire_bytes, header_end, spans = _frame_http_response(rng, body_bytes, framing)
     finish_payload_end = _body_offset_to_wire(finish_payload_body_end, header_end, spans)
     finish_line_end = _body_offset_to_wire(finish_line_body_end, header_end, spans)
     usage_line_end = (
@@ -1145,7 +1154,7 @@ def build_wire_plan(
         else None
     )
 
-    cut_byte, cut_in_http_chunk = _pick_cut_byte(
+    cut_byte, cut_in_http_chunk, cut_in_chunk_size_line = _pick_cut_byte(
         rng,
         mode=mode,
         framing=framing,
@@ -1182,8 +1191,8 @@ def build_wire_plan(
         usage_line_end=usage_line_end,
         cut_byte=cut_byte,
         cut_in_http_chunk=cut_in_http_chunk,
+        cut_in_chunk_size_line=cut_in_chunk_size_line,
         tcp_writes=tcp_writes,
-        chunk_sizes=chunk_sizes,
     )
 
 
@@ -1241,7 +1250,7 @@ class StreamSimServer:
         self._conn_threads: list[threading.Thread] = []
         self._active_conns: set[socket.socket] = set()
         self.requests: list[ReceivedRequest] = []
-        self.sent_bytes: list[bytes] = []
+        self.sent_writes: list[list[bytes]] = []
         self.port: int = 0
 
     def slot(self, index: int) -> _PlanSlot:
@@ -1338,32 +1347,33 @@ class StreamSimServer:
                 if popped is None:
                     return
                 idx, slot = popped
+                writes: list[bytes] = []
                 with self._lock:
                     self.requests.append(ReceivedRequest(method, path, headers, body, idx))
+                    self.sent_writes.append(writes)
                 plan = slot.plan
                 payload = plan.wire_bytes if plan.cut_byte is None else plan.wire_bytes[: plan.cut_byte]
-                with self._lock:
-                    self.sent_bytes.append(payload)
 
                 pos = 0
                 try:
                     for sz in plan.tcp_writes:
                         if pos >= len(payload):
                             break
-                        conn.sendall(payload[pos : pos + sz])
+                        piece = payload[pos : pos + sz]
+                        conn.sendall(piece)
+                        writes.append(piece)
                         pos += sz
                     if pos < len(payload):
-                        conn.sendall(payload[pos:])
+                        tail = payload[pos:]
+                        conn.sendall(tail)
+                        writes.append(tail)
                 except OSError:
                     # Client closed early (e.g. Stop).
                     slot.silent_event.set()
                     return
 
                 if plan.mode == "reset":
-                    try:
-                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                    except OSError:
-                        pass
+                    reset_socket(conn)
                     return
                 if plan.mode in ("cut", "cut_late"):
                     return

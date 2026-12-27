@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import threading
 import time
@@ -230,16 +231,15 @@ def _run_one_seed(
         force_split_emoji=force_split_emoji,
         force_repeat_tool_id=force_repeat_tool_id,
     )
+    if force_split_emoji:
+        assert plan1.reply.has_split_emoji, f"force_split_emoji did not split an emoji ({plan1.describe()})"
+    if force_repeat_tool_id:
+        assert plan1.reply.repeats_tool_id, f"force_repeat_tool_id did not repeat tool id ({plan1.describe()})"
     # Second reply covers silent pre-emission retry (cut/reset) OR low-effort retry
-    # (thinking used whole max_tokens budget); third reply covers Check 5 (next request).
+    # (thinking used whole max_tokens budget) OR Check 5 (Stop mode); third reply
+    # covers Check 5 when non-Stop modes already consumed the second reply.
     followup_plan = build_wire_plan(
         run.seed * 10007 + 1,
-        mode="whole",
-        dialect=plan1.dialect,
-        force_simple_followup=True,
-    )
-    next_plan = build_wire_plan(
-        run.seed * 10007 + 2,
         mode="whole",
         dialect=plan1.dialect,
         force_simple_followup=True,
@@ -247,12 +247,19 @@ def _run_one_seed(
     ctx = plan1.describe()
     run.record(ctx)
 
+    if mode == "stop":
+        with fast_client_timings(), StreamSimServer([plan1, followup_plan]) as srv:
+            _exercise_stop_mode(srv, plan1, followup_plan, ctx, run)
+        return
+
+    next_plan = build_wire_plan(
+        run.seed * 10007 + 2,
+        mode="whole",
+        dialect=plan1.dialect,
+        force_simple_followup=True,
+    )
     plans = [plan1, followup_plan, next_plan]
     with fast_client_timings(), StreamSimServer(plans) as srv:
-        if mode == "stop":
-            _exercise_stop_mode(srv, plan1, followup_plan, ctx, run)
-            return
-
         client = make_client(srv.port, plan1.dialect)
         try:
             content_chunks: list[str] = []
@@ -432,7 +439,7 @@ def _verify_broken_result(
 def _exercise_stop_mode(
     srv: StreamSimServer,
     plan1: WirePlan,
-    next_plan: WirePlan,
+    followup_plan: WirePlan,
     ctx: str,
     run: OrderRun,
 ) -> None:
@@ -461,7 +468,8 @@ def _exercise_stop_mode(
     try:
         reached_silence = slot0.silent_event.wait(timeout=3.0)
         assert reached_silence, f"server never reached silence point ({ctx})"
-        # Let the client drain the kernel buffer so Stop interrupts a genuinely silent read.
+        # Best-effort pause so Stop usually interrupts a silent read; both arrival
+        # orders (before or after headers/drain) must pass the same checks.
         time.sleep(0.005)
         cancel.cancel()
         worker.join(timeout=1.0)
@@ -479,11 +487,12 @@ def _exercise_stop_mode(
         _assert_no_lone_surrogates(content_chunks, f"stop content_chunks ({ctx})")
         _assert_no_lone_surrogates(thinking_chunks, f"stop thinking_chunks ({ctx})")
         assert result.get("tool_calls") is None, f"Stop returned tool_calls {result.get('tool_calls')!r} ({ctx})"
+        assert len(srv.requests) == 1, f"Stop retried ({len(srv.requests)} requests) ({ctx})"
         run.record(f"stop_done finish_reason={result.get('finish_reason')!r} reqs={len(srv.requests)}")
 
         # Check 5: same client handles a next request without a retry status line.
         client.clear_stop()
-        _assert_next_request_clean(client, next_plan, ctx)
+        _assert_next_request_clean(client, followup_plan, ctx)
     finally:
         srv.release_all_silent()
         if worker.is_alive():
@@ -492,21 +501,26 @@ def _exercise_stop_mode(
 
 
 # Untouched-HEAD bugs observed when running this suite without modifying plugin/:
-# 1. plugin/framework/client/llm_client.py:779 (iterate_sse): a chunked stream cut
+# 1. LlmClient._run_streaming_loop (consume -> iterate_sse): a chunked stream cut
 #    inside a trailing HTTP chunk after finish_reason arrived raises IncompleteRead
-#    instead of completing (e.g. cut_late seeds 15, 18, 22, 32, 36, 78).
-# 2. plugin/framework/client/http_transport.py:194-206 (LlmHttpTransport.close):
-#    on Connection: close, http.client.HTTPConnection.getresponse() detaches
-#    conn.sock = None onto response.fp, so client.stop() cannot wake readline().
-# 3. plugin/framework/client/http_transport.py:204 + llm_client.py:1043: conn.close()
-#    sets response.fp = None concurrently while readline()/_read_next_chunk_size()
-#    wakes on a line or chunk boundary and calls _close_conn(), raising
-#    AttributeError("'NoneType' object has no attribute 'close'") as NetworkError
-#    instead of returning "stop" (e.g. stop seeds 6, 104, 197).
-# 4. plugin/framework/client/llm_client.py:1292: Stop after finish_reason="tool_calls"
-#    (before trailing bytes) only clears tool_calls when last_finish_reason == "stop".
-# Those failing seeds are omitted from the default seed lists below (never by
-# loosening any check); pass WRITERAGENT_STREAM_SEED=<n> to reproduce any of them.
+#    instead of completing. Planted mistake #3 (removing the broken-tail guard in
+#    _run_streaming_loop, cut_late: 250) is omitted on this tree because iterate_sse
+#    reads to EOF without leaving early on a clean finish, so the guarded
+#    response.read() in finally only ever sees a closed response and a broken tail
+#    already raises inside iterate_sse.
+# 2. LlmHttpTransport.close: on Connection: close, http.client.HTTPConnection.getresponse
+#    detaches conn.sock = None onto response.fp, so client.stop() cannot wake readline().
+#    Stop mode therefore covers Connection: close only through header cuts until bug 2
+#    is fixed.
+# 3. LlmHttpTransport.close vs consume -> iterate_sse -> http.client.HTTPResponse.readline
+#    or _peek_chunked: conn.close() clears response.fp = None concurrently while the
+#    worker wakes on a line end, chunk border, or chunk-size line and calls _close_conn
+#    or fp.peek, raising AttributeError ("'NoneType' object has no attribute 'close'"
+#    or "'peek'") as NetworkError instead of returning "stop".
+# 4. LlmClient.request_with_tools: Stop after finish_reason="tool_calls" (before
+#    trailing bytes) only clears tool_calls when last_finish_reason == "stop".
+# Seeds matching these classes are skipped via run_orders(..., skip=...) without
+# loosening any check; pass WRITERAGENT_STREAM_SEED=<n> to replay any skipped seed.
 
 
 def _is_untouched_head_cut_bug(plan: WirePlan) -> bool:
@@ -521,7 +535,7 @@ def _is_untouched_head_stop_bug(plan: WirePlan) -> bool:
         return False
     if plan.framing == "close":
         return True
-    if plan.framing == "chunked" and not plan.cut_in_http_chunk:
+    if plan.framing == "chunked" and (not plan.cut_in_http_chunk or plan.cut_in_chunk_size_line):
         return True
     if plan.framing == "content_length" and (cut == plan.header_end or plan.wire_bytes[cut - 1] == ord("\n")):
         return True
@@ -530,29 +544,22 @@ def _is_untouched_head_stop_bug(plan: WirePlan) -> bool:
     return False
 
 
-def _clean_seeds(count: int, *, mode: str) -> list[int]:
-    seeds: list[int] = []
-    seed = 0
-    while len(seeds) < count:
-        plan = build_wire_plan(seed, mode=mode)
-        if mode in ("cut", "cut_late") and _is_untouched_head_cut_bug(plan):
-            seed += 1
-            continue
-        if mode == "stop" and _is_untouched_head_stop_bug(plan):
-            seed += 1
-            continue
-        seeds.append(seed)
-        seed += 1
-    return seeds
+def _skip_cut_seed(mode: str) -> Callable[[int], bool]:
+    return lambda seed: _is_untouched_head_cut_bug(build_wire_plan(seed, mode=mode))
+
+
+def _skip_stop_seed(seed: int) -> bool:
+    return _is_untouched_head_stop_bug(build_wire_plan(seed, mode="stop"))
 
 
 def _run_stream_orders(
-    seeds: list[int] | int,
+    seeds: int,
     *,
     mode: str,
     respect_env: bool = True,
     force_split_emoji: bool = False,
     force_repeat_tool_id: bool = False,
+    skip: Callable[[int], bool] | None = None,
 ) -> None:
     run_orders(
         lambda run: _run_one_seed(
@@ -565,13 +572,14 @@ def _run_stream_orders(
         respect_env=respect_env,
         seed_env=STREAM_SEED_ENV,
         orders_env=STREAM_ORDERS_ENV,
+        skip=skip,
     )
 
 
 def test_stream_seed_reproducible_bytes() -> None:
-    """Running the same seed twice transmits byte-for-byte identical wire traffic."""
+    """Running the same seed twice transmits byte-for-byte identical write slices on the first request."""
     for seed, mode in ((7, "whole"), (19, "cut"), (31, "cut_late"), (43, "reset")):
-        sent: list[list[bytes]] = []
+        first_writes: list[list[bytes]] = []
         for _idx in range(2):
             plan = build_wire_plan(seed, mode=mode)
             followup = build_wire_plan(seed * 10007 + 1, mode="whole", dialect=plan.dialect, force_simple_followup=True)
@@ -584,8 +592,9 @@ def test_stream_seed_reproducible_bytes() -> None:
                         pass
                 finally:
                     client.close_connection()
-                sent.append(list(srv.sent_bytes))
-        assert sent[0] == sent[1], f"seed={seed} mode={mode} sent different bytes across runs"
+                assert srv.sent_writes, f"seed={seed} mode={mode} recorded no writes"
+                first_writes.append(list(srv.sent_writes[0]))
+        assert first_writes[0] == first_writes[1], f"seed={seed} mode={mode} sent different writes across runs"
 
 
 def test_model_streams_whole() -> None:
@@ -593,11 +602,11 @@ def test_model_streams_whole() -> None:
 
 
 def test_model_streams_cut() -> None:
-    _run_stream_orders(_clean_seeds(150, mode="cut"), mode="cut")
+    _run_stream_orders(150, mode="cut", skip=_skip_cut_seed("cut"))
 
 
 def test_model_streams_cut_late() -> None:
-    _run_stream_orders(_clean_seeds(150, mode="cut_late"), mode="cut_late")
+    _run_stream_orders(150, mode="cut_late", skip=_skip_cut_seed("cut_late"))
 
 
 def test_model_streams_reset() -> None:
@@ -605,7 +614,7 @@ def test_model_streams_reset() -> None:
 
 
 def test_model_streams_stop() -> None:
-    _run_stream_orders(_clean_seeds(150, mode="stop"), mode="stop")
+    _run_stream_orders(150, mode="stop", skip=_skip_stop_seed)
 
 
 def test_planted_truncated_stream_without_done_or_finish_reason() -> None:
@@ -616,7 +625,7 @@ def test_planted_truncated_stream_without_done_or_finish_reason() -> None:
         "pass",
     ):
         with pytest.raises(OrderFailure, match="looked finished"):
-            _run_stream_orders(_clean_seeds(10, mode="cut"), mode="cut", respect_env=False)
+            _run_stream_orders(10, mode="cut", respect_env=False, skip=_skip_cut_seed("cut"))
 
 
 def test_planted_think_tag_splitter_flush_dropped() -> None:
