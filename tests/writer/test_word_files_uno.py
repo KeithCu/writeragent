@@ -23,11 +23,15 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-import uno
-
-from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
-from tests.writer.roundtrip import block_span_for, content_str, differences, snapshot, visible
+from tests.writer.roundtrip import (
+    _refresh_fields_and_layout,
+    block_span_for,
+    content_str,
+    differences,
+    snapshot,
+    visible,
+)
 from tests.writer.test_corpus_uno import _opened, _tool
 
 _PARAGRAPHS_PER_FILE = 8
@@ -64,12 +68,8 @@ def _opened_and_read(ctx: Any, path: Path) -> Iterator[tuple[Any, str, dict[str,
     with _opened(ctx, path) as doc:
         # With Track Changes on, the old text of a write rightly stays beside the new.
         doc.setPropertyValue("RecordChanges", False)
-        # A page number follows the layout, which the first write brings up to date.
-        for field in iter_elements(doc.getTextFields().createEnumeration()):
-            if field.supportsService("com.sun.star.text.TextField.PageNumber"):
-                field.setPropertyValue("NumberingType", uno.getConstantByName("com.sun.star.style.NumberingType.NUMBER_NONE"))
-        # Cross-references show what Word saved until the first write.
-        doc.getTextFields().refresh()
+        # Cross-references and page numbers can be out of date until the fields and layout are refreshed.
+        _refresh_fields_and_layout(doc)
         read = _tool(ctx, doc, "get_content")
         assert read.get("status") == "ok", read
         # Taken after the read, because reading a chart changes its size a little.
@@ -96,6 +96,7 @@ def _without_theme_links(value: Any) -> Any:
 
 
 def _outcome(before: dict[str, Any], doc: Any, wrote: dict[str, Any]) -> tuple[str, str]:
+    _refresh_fields_and_layout(doc)
     after = snapshot(doc)
     seen = differences(_without_theme_links(visible(before)), _without_theme_links(visible(after)))
     if seen:
