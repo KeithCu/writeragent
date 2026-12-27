@@ -68,7 +68,7 @@ def test_resolve_field_miss_and_ambiguous_hint():
 def test_apply_fill_value_setstring_and_checkbox_state():
     shape = MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-    ok, detail = apply_fill_value(shape, "Widget-7")
+    ok, detail = apply_fill_value(shape, "Widget-7", doc=None)
     assert ok
     shape.setString.assert_called_once_with("Widget-7")
     assert "text" in detail
@@ -83,14 +83,14 @@ def test_apply_fill_value_setstring_and_checkbox_state():
             return "com.sun.star.drawing.ControlShape"
 
     box = _CheckShape()
-    ok, detail = apply_fill_value(box, "yes")
+    ok, detail = apply_fill_value(box, "yes", doc=None)
     assert ok
     assert box.Control.State == 1
     assert "state" in detail
 
     # Bad state input expects checkbox/radio in error message
     bad_box = _CheckShape()
-    ok_bad, detail_bad = apply_fill_value(bad_box, "invalid_val")
+    ok_bad, detail_bad = apply_fill_value(bad_box, "invalid_val", doc=None)
     assert not ok_bad
     assert "checkbox/radio" in detail_bad
 
@@ -107,7 +107,7 @@ def test_apply_fill_value_prefers_text_over_state():
             return "com.sun.star.drawing.ControlShape"
 
     shape = _TextAndStateShape()
-    ok, detail = apply_fill_value(shape, "new text")
+    ok, detail = apply_fill_value(shape, "new text", doc=None)
     assert ok
     assert shape.Control.Text == "new text"
     assert shape.Control.State == 0
@@ -194,7 +194,7 @@ def test_resolve_field_node_disambiguation_and_path_index():
 def test_apply_fill_value_none_clears_text():
     shape = MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-    ok, detail = apply_fill_value(shape, None)
+    ok, detail = apply_fill_value(shape, None, doc=None)
     assert ok
     shape.setString.assert_called_once_with("")
     assert "text" in detail
@@ -210,7 +210,7 @@ def test_apply_fill_value_runtime_vs_disposed_exception():
     shape_rt = MagicMock()
     shape_rt.getShapeType.return_value = "com.sun.star.drawing.TextShape"
     shape_rt.setString.side_effect = CustomRuntimeException("bridge error")
-    ok, detail = apply_fill_value(shape_rt, "test")
+    ok, detail = apply_fill_value(shape_rt, "test", doc=None)
     assert not ok
     assert "bridge error" in detail
 
@@ -218,7 +218,7 @@ def test_apply_fill_value_runtime_vs_disposed_exception():
     shape_disp.getShapeType.return_value = "com.sun.star.drawing.TextShape"
     shape_disp.setString.side_effect = CustomDisposedException("disposed")
     with pytest.raises(CustomDisposedException):
-        apply_fill_value(shape_disp, "test")
+        apply_fill_value(shape_disp, "test", doc=None)
 
 
 def test_fill_draw_fields_group_child_path_index():
@@ -308,143 +308,7 @@ def test_apply_fill_value_control_without_text_or_state_does_not_call_set_string
             return "com.sun.star.drawing.ControlShape"
 
     shape = _ControlWithSetString()
-    ok, detail = apply_fill_value(shape, "hello")
+    ok, detail = apply_fill_value(shape, "hello", doc=None)
     assert ok is False
     assert "Control cannot accept" in detail
     shape.setString.assert_not_called()
-
-
-def test_fill_draw_fields_records_one_undo_step_binding_each_shape():
-    class _FakeUndoManager:
-        def __init__(self):
-            self.depth = 0
-            self.current: list = []
-            self.stack: list[tuple[str, list]] = []
-            self.open_titles: list[str] = []
-
-        def isLocked(self):
-            return False
-
-        def getParent(self):
-            return None
-
-        def getAllUndoActionTitles(self):
-            return tuple(title for title, _actions in reversed(self.stack))
-
-        def enterUndoContext(self, title):
-            self.depth += 1
-            self.open_titles.append(title)
-            if self.depth == 1:
-                self.current = []
-
-        def leaveUndoContext(self):
-            self.depth -= 1
-            title = self.open_titles.pop()
-            if self.depth == 0 and self.current:
-                self.stack.append((title, self.current))
-                self.current = []
-
-        def addUndoAction(self, action):
-            if self.depth > 0:
-                self.current.append(action)
-            else:
-                self.stack.append((action.Title, [action]))
-
-        def undo(self):
-            _title, actions = self.stack.pop()
-            for action in reversed(actions):
-                action.undo()
-            return actions
-
-        def redo(self, actions):
-            for action in actions:
-                action.redo()
-
-    class _FakeTextShape:
-        def __init__(self, name, text):
-            self.Name = name
-            self._text = text
-
-        def getShapeType(self):
-            return "com.sun.star.drawing.TextShape"
-
-        def getString(self):
-            return self._text
-
-        def setString(self, value):
-            self._text = value
-
-        def getText(self):
-            return self
-
-        def createEnumeration(self):
-            return None
-
-        def getPropertySetInfo(self):
-            return None
-
-    class _FakeControlModel:
-        def __init__(self, **props):
-            for key, value in props.items():
-                setattr(self, key, value)
-
-        def getPropertyValue(self, name):
-            return getattr(self, name)
-
-        def setPropertyValue(self, name, value):
-            setattr(self, name, value)
-
-    class _FakeControlShape:
-        def __init__(self, model):
-            self.Control = model
-
-        def getShapeType(self):
-            return "com.sun.star.drawing.ControlShape"
-
-    tb1 = _FakeTextShape("box_a", "old A")
-    tb2 = _FakeTextShape("box_b", "old B")
-    chk = _FakeControlShape(_FakeControlModel(State=1))
-    inp = _FakeControlShape(_FakeControlModel(Text="old input"))
-    shapes = [tb1, tb2, chk, inp]
-
-    page = MagicMock()
-    page.getCount.return_value = len(shapes)
-    page.getByIndex.side_effect = lambda i: shapes[i]
-
-    um = _FakeUndoManager()
-    ctx = MagicMock()
-    ctx.active_page_index = 0
-    ctx.doc = MagicMock()
-    ctx.doc.getUndoManager.return_value = um
-
-    tree = [
-        {"type": "TextShape", "index": 0, "name": "box_a", "fillable": True},
-        {"type": "TextShape", "index": 1, "name": "box_b", "fillable": True},
-        {"type": "ControlShape", "index": 2, "name": "chk", "control": {"type": "checkbox", "name": "chk", "state": 1}},
-        {"type": "ControlShape", "index": 3, "name": "inp", "control": {"type": "text", "name": "inp", "text": "old input"}},
-    ]
-
-    with patch("plugin.draw.field_fill.DrawBridge") as bridge_cls, patch("plugin.draw.field_fill.build_shape_tree", return_value=tree):
-        bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        out = FillDrawFields().execute(
-            ctx,
-            fields=[
-                {"name": "box_a", "value": "new A"},
-                {"name": "missing", "value": "x"},
-                {"name": "box_b", "value": "new B"},
-                {"name": "chk", "value": 0},
-                {"name": "inp", "value": "new input"},
-            ],
-        )
-
-    assert out["status"] == "partial"
-    assert out["ok_count"] == 4
-    assert out["fail_count"] == 1
-    assert len(um.stack) == 1
-    assert (tb1.getString(), tb2.getString(), chk.Control.State, inp.Control.Text) == ("new A", "new B", 0, "new input")
-
-    actions = um.undo()
-    assert (tb1.getString(), tb2.getString(), chk.Control.State, inp.Control.Text) == ("old A", "old B", 1, "old input")
-
-    um.redo(actions)
-    assert (tb1.getString(), tb2.getString(), chk.Control.State, inp.Control.Text) == ("new A", "new B", 0, "new input")

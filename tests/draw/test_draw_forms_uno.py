@@ -275,6 +275,27 @@ def test_fill_draw_fields_undo_redo(ctx, doc):
     assert edited_input["status"] == "ok", edited_input
     input_model = settled_shape(page, page.getCount() - 1).Control
 
+    created_radio1 = _exec_tool(doc, ctx, "form_create_control", {
+        "control": "radio",
+        "name": "fld_radio1",
+        "group_name": "grp",
+        "label": "Yes",
+    })
+    assert created_radio1["status"] == "ok", created_radio1
+    edited_radio1 = _exec_tool(doc, ctx, "form_edit_control", {"name": "fld_radio1", "state": 1})
+    assert edited_radio1["status"] == "ok", edited_radio1
+    radio1_model = settled_shape(page, page.getCount() - 1).Control
+
+    created_radio2 = _exec_tool(doc, ctx, "form_create_control", {
+        "control": "radio",
+        "name": "fld_radio2",
+        "group_name": "grp",
+        "label": "No",
+    })
+    assert created_radio2["status"] == "ok", created_radio2
+    radio2_model = settled_shape(page, page.getCount() - 1).Control
+    assert (radio1_model.State, radio2_model.State) == (1, 0)
+
     um = doc.getUndoManager()
     titles_before = tuple(um.getAllUndoActionTitles() or ())
 
@@ -285,18 +306,25 @@ def test_fill_draw_fields_undo_redo(ctx, doc):
             {"name": "no_such_field", "value": "x"},
             {"name": "fld_check", "value": 0},
             {"name": "fld_input", "value": "new input"},
+            {"name": "fld_radio2", "value": 1},
         ],
     })
     assert res["status"] == "partial", res
-    assert res["ok_count"] == 3, res
+    assert res["ok_count"] == 4, res
     assert res["fail_count"] == 1, res
 
     titles_after = tuple(um.getAllUndoActionTitles() or ())
     assert len(titles_after) == len(titles_before) + 1, f"before={titles_before!r} after={titles_after!r}"
-    assert (text_shape.getString(), check_model.State, input_model.Text) == ("new text", 0, "new input")
+    assert (text_shape.getString(), check_model.State, input_model.Text, radio1_model.State, radio2_model.State) == (
+        "new text", 0, "new input", 0, 1
+    )
 
     um.undo()
-    assert (text_shape.getString(), check_model.State, input_model.Text) == ("old text", 1, "old input")
+    assert (text_shape.getString(), check_model.State, input_model.Text, radio1_model.State, radio2_model.State) == (
+        "old text", 1, "old input", 1, 0
+    )
 
     um.redo()
-    assert (text_shape.getString(), check_model.State, input_model.Text) == ("new text", 0, "new input")
+    assert (text_shape.getString(), check_model.State, input_model.Text, radio1_model.State, radio2_model.State) == (
+        "new text", 0, "new input", 0, 1
+    )

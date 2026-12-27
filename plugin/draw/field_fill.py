@@ -29,7 +29,13 @@ from plugin.doc.compound_undo import WriterCompoundUndo, edit_with_property_undo
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from plugin.draw.bridge import DrawBridge, shape_has_text
 from plugin.draw.shapes import set_shape_string
-from plugin.draw.tree import build_shape_tree, coerce_control_state, find_shape_on_page, is_control_shape_type
+from plugin.draw.tree import (
+    build_shape_tree,
+    coerce_control_state,
+    find_shape_on_page,
+    is_control_shape_type,
+    readable_control_type,
+)
 from plugin.draw.undo_helpers import edit_text_with_undo
 from plugin.framework.errors import is_disposal, uno_read
 from plugin.framework.i18n import _
@@ -154,12 +160,17 @@ def _text_value(value: Any) -> str:
 
 def _write_prop(doc: Any, model: Any, prop: str, value: Any, ok: str, fail: str) -> tuple[bool, str]:
     write = partial(_write, lambda: setattr(model, prop, value), ok, fail)
-    if doc is None:
-        return write()
-    return edit_with_property_undo(doc, _("WriterAgent: Fill field"), [(model, (prop,))], write)
+    # Selecting a radio button clears the others in its group (ORadioButtonModel::_propertyChanged,
+    # forms/source/component/RadioButton.cxx:320), so watch State on every control in the form.
+    if prop == "State" and readable_control_type(model) == "radio":
+        form = model.getParent()
+        targets = [(form.getByIndex(i), ("State",)) for i in range(form.getCount())]
+    else:
+        targets = [(model, (prop,))]
+    return edit_with_property_undo(doc, _("WriterAgent: Fill fields"), targets, write)
 
 
-def apply_fill_value(shape: Any, value: Any, *, doc: Any = None) -> tuple[bool, str]:
+def apply_fill_value(shape: Any, value: Any, *, doc: Any) -> tuple[bool, str]:
     """Write *value* onto a paper-form shape or ControlShape model."""
     shape_type = uno_read(lambda: shape.getShapeType(), "")
 
@@ -168,13 +179,11 @@ def apply_fill_value(shape: Any, value: Any, *, doc: Any = None) -> tuple[bool, 
 
     if shape_has_text(shape):
         write = partial(_write, lambda: set_shape_string(shape, _text_value(value)), "set text", "setString failed: %s")
-        if doc is None:
-            return write()
-        return edit_text_with_undo(doc, _("WriterAgent: Fill field"), lambda: shape, write)
+        return edit_text_with_undo(doc, _("WriterAgent: Fill fields"), lambda: shape, write)
     return False, "Shape cannot hold text."
 
 
-def _apply_control_value(shape: Any, value: Any, *, doc: Any = None) -> tuple[bool, str]:
+def _apply_control_value(shape: Any, value: Any, *, doc: Any) -> tuple[bool, str]:
     try:
         model = shape.Control
     except Exception as exc:
@@ -256,6 +265,8 @@ class FillDrawFields(ToolDrawShapeBase):
 
         tree = build_shape_tree(page)
         results: list[dict[str, Any]] = []
+        # LibreOffice records nothing for these writes; each field adds its own undo entry,
+        # and this group makes the whole call one Undo even when some fields fail.
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Fill fields")):
             for i, raw in enumerate(fields):
                 if not isinstance(raw, dict):
