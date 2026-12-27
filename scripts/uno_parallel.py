@@ -311,6 +311,10 @@ def _summarize_unfinished_from_log(
         elif m := _TEST_TIMEOUT_RE.match(line):
             timed_out[m.group(1)] = None
 
+    # A suite that hit a per-test watchdog still emits SUITE end after breaking
+    # out, leaving later tests in that file unrun.
+    finished_suites -= {q.rsplit(".", 1)[0] for q in timed_out if "." in q}
+
     unfinished_files: list[str] = []
     if saw_suite:
         for rel in files:

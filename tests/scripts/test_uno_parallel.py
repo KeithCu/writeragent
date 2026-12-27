@@ -359,6 +359,7 @@ def test_report_worker_results_lists_unfinished_files_and_timed_out_tests(
     assert "unfinished file(s):" in err
     unfinished_section = err.split("unfinished file(s):\n", 1)[1]
     assert unfinished_section.splitlines() == [
+        "  tests/writer/test_wd_uno.py",
         "  tests/writer/test_hung_uno.py",
         "  tests/writer/test_never_started_uno.py",
     ]

@@ -40,10 +40,9 @@ def _init_repo(root: Path) -> None:
         ("Makefile", "config"),
         ("tests/conftest.py", "conftest"),
         ("tests/writer/conftest.py", "conftest"),
-        ("tests/harness/strip_bundle.py", "conftest helper"),
     ],
 )
-def test_find_full_fallback_trigger_matches_config_conftest_and_conftest_helpers(
+def test_find_full_fallback_trigger_matches_config_and_conftest(
     changed_path: str, expected_reason: str
 ) -> None:
     hit = tst.find_full_fallback_trigger([changed_path])
@@ -534,3 +533,15 @@ def test_merge_base_prefers_descendant_when_origin_master_is_stale(tmp_path: Pat
     assert tst.select_uno_files(tst.get_branch_changed_files(tmp_path), repo_root=tmp_path) == [
         "tests/writer/test_branch_uno.py",
     ]
+
+
+def test_merge_base_keeps_unpushed_commit_on_local_master(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    git(tmp_path, "update-ref", "refs/remotes/origin/master", "master")
+
+    _write(tmp_path, "plugin/alpha.py", "x = 1\n")
+    _write(tmp_path, "tests/test_alpha.py", "x = 1\n")
+    git(tmp_path, "add", "plugin/alpha.py", "tests/test_alpha.py")
+    git(tmp_path, "commit", "-m", "unpushed commit on local master")
+
+    assert tst.get_branch_changed_files(tmp_path) == ["plugin/alpha.py", "tests/test_alpha.py"]

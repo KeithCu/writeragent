@@ -279,16 +279,15 @@ def find_full_fallback_trigger(
             conftest_text = ""
         if conftest_text:
             helper_texts = _collect_helper_texts(repo_root)
-            for helper_rel in changed_helpers:
-                affected = _expand_test_helpers([helper_rel], helper_texts)
-                target_modules = frozenset(_helper_rel_to_module(rel) for rel in affected)
-                if _text_references_modules(
-                    "tests/conftest.py",
-                    conftest_text,
-                    target_modules,
-                    _stem_pattern(affected),
-                ):
-                    return ("conftest helper", helper_rel)
+            affected = _expand_test_helpers(changed_helpers, helper_texts)
+            target_modules = frozenset(_helper_rel_to_module(rel) for rel in affected)
+            if _text_references_modules(
+                "tests/conftest.py",
+                conftest_text,
+                target_modules,
+                _stem_pattern(affected),
+            ):
+                return ("conftest helper", ", ".join(changed_helpers))
     return None
 
 
@@ -412,8 +411,11 @@ def merge_base(repo_root: Path, refs: tuple[str, ...] = _BASE_REFS) -> str | Non
 
     Picking the descendant merge-base avoids pulling in unrelated master changes
     when ``origin/master`` is stale relative to a newer local ``master`` that
-    was merged into the branch.
+    was merged into the branch. A later ref whose merge-base is ``HEAD`` itself
+    does not replace an earlier base, so unpushed commits on local ``master``
+    stay in the branch diff.
     """
+    head = _git_stdout(repo_root, ["rev-parse", "HEAD"])
     best: str | None = None
     for ref in refs:
         if _git_stdout(repo_root, ["rev-parse", "--verify", ref]) is None:
@@ -424,7 +426,7 @@ def merge_base(repo_root: Path, refs: tuple[str, ...] = _BASE_REFS) -> str | Non
         if best is None:
             best = base
             continue
-        if _git_stdout(repo_root, ["merge-base", "--is-ancestor", best, base]) is not None:
+        if base != head and _git_stdout(repo_root, ["merge-base", "--is-ancestor", best, base]) is not None:
             best = base
     return best
 
@@ -432,10 +434,12 @@ def merge_base(repo_root: Path, refs: tuple[str, ...] = _BASE_REFS) -> str | Non
 def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     """Return repo-relative paths changed on this branch plus uncommitted/untracked files.
 
-    Uses ``git diff --diff-filter=ACMR`` against the merge-base with
-    ``origin/master`` (falling back to ``master``, then to ``get_changed_files``
-    for uncommitted/untracked files only) so branch diffs exclude later commits on
-    the base ref and omit deleted paths.
+    Uses ``git diff --diff-filter=ACMR`` against the most recent merge-base
+    across ``origin/master`` and ``master`` (without letting a later ref's
+    merge-base of ``HEAD`` replace an earlier base, and falling back to
+    ``get_changed_files`` for uncommitted/untracked files only when neither ref
+    exists) so branch diffs exclude later commits on the base ref and omit
+    deleted paths.
     """
     paths: set[str] = set()
     base = merge_base(repo_root)
