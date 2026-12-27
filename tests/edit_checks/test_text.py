@@ -231,6 +231,8 @@ def _replace_in_part(obj, phrase: str, tok: str):
         return [_replace_in_part(value, phrase, tok) for value in obj]
     if isinstance(obj, tuple):
         return tuple(_replace_in_part(value, phrase, tok) for value in obj)
+    if isinstance(obj, str):
+        return obj.replace(phrase, tok)
     return obj
 
 
@@ -246,6 +248,9 @@ def test_part_searches_check_the_whole_part() -> None:
         tok = call.args["content"]
         after = copy.deepcopy(before)
         after["parts"][part] = _replace_in_part(before["parts"][part], phrase, tok)
+        if part == "notes":
+            # A note's mark in the body records the note's text.
+            after["body"] = _replace_in_part(before["body"], phrase, tok)
         assert call.landed(before, after) is True, name
 
     before, call = _call("search in the header")
@@ -279,16 +284,20 @@ def test_part_searches_check_the_whole_part() -> None:
         ("search in a frame", "frames", "Frame caption", None),
     ):
         before = sample_writer_snapshot()
-        idx = next(i for i, block in enumerate(before["body"]) if "cells" not in block and block["text"])
-        if run is not None:
-            before["body"][idx]["runs"].append(run)
+        # The sample body already holds the footnote's mark, which records the note's text.
+        idx = next(
+            i
+            for i, block in enumerate(before["body"])
+            if "cells" not in block and (run in block["runs"] if run is not None else block["text"])
+        )
         call = ACTIONS_BY_NAME[name].make(before, random.Random(3))
         assert call is not None, name
         tok = call.args["content"]
         good = copy.deepcopy(before)
         good["parts"][part] = _replace_in_part(before["parts"][part], phrase, tok)
         if run is not None:
-            good["body"][idx]["runs"][-1] = ("Footnote", run[1].replace(phrase, tok, 1))
+            runs = good["body"][idx]["runs"]
+            runs[runs.index(run)] = ("Footnote", run[1].replace(phrase, tok, 1))
         assert call.landed(before, good) is True, name
         wiped = copy.deepcopy(good)
         wiped["body"][idx] = _plain_para("WIPED")

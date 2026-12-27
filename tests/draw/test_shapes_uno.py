@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.doc.undo import Undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
+from plugin.draw.tables import insert_draw_table
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -4202,9 +4203,9 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
     upsert = UpsertShape()
     connect = ConnectShapes()
 
-    # Stacked pair: vertical exit is right live and after .odt (LibreOffice's .docx export turns vertical exits sideways).
+    # Stacked pair: one shape straight above the other.
     assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackTop", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
-    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1000, y=5500, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="StackBot", x=1005, y=5500, width=3000, height=1500)["status"] == "ok"
     stack_conn = connect.execute(tctx, start="StackTop", end="StackBot", line_end="arrow")
     assert stack_conn["status"] == "ok", stack_conn
 
@@ -4227,6 +4228,12 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
     dp = doc.getDrawPage()
     v_conns = [str(dp.getByIndex(c["index"]).getName()) for c in vdiag["connections"]]
 
+    # Same centres again, with the connector running from the lower shape up.
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="UpTop", x=9000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="UpBot", x=9000, y=5500, width=3000, height=1500)["status"] == "ok"
+    up_conn = connect.execute(tctx, start="UpBot", end="UpTop", line_end="arrow")
+    assert up_conn["status"] == "ok", up_conn
+
     # Page-2 shapes: connector inherits AnchorPageNo == 2 from its start shape.
     assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Left", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
     assert upsert.execute(tctx, action="create", shape_type="rectangle", name="P2Right", x=7000, y=1500, width=3000, height=1500)["status"] == "ok"
@@ -4238,31 +4245,54 @@ def test_writer_vertical_connectors_and_page2_anchor_uno(ctx, doc):
     p2_conn_shape = dp.getByIndex(p2_conn["index"])
     assert p2_conn_shape.getPropertyValue("AnchorPageNo") == 2
 
-    def _check_live_and_odt(target_doc, tag):
+    def _check_all(target_doc, tag):
         rects = _writer_frame_rects_by_name(target_doc)
         _assert_vertical_connector_touches(rects, stack_conn["name"], "StackTop", "StackBot", label=f"{tag} stacked")
+        _assert_vertical_connector_touches(rects, up_conn["name"], "UpTop", "UpBot", label=f"{tag} upwards")
         _assert_vertical_connector_touches(rects, v_conns[0], v_nodes[0], v_nodes[1], label=f"{tag} vflow v1->v2")
         _assert_vertical_connector_touches(rects, v_conns[1], v_nodes[1], v_nodes[2], label=f"{tag} vflow v2->v3")
         _assert_horizontal_connector_touches(rects, p2_conn["name"], "P2Left", "P2Right", label=f"{tag} page2")
 
-    _check_live_and_odt(doc, "LIVE")
+    _check_all(doc, "LIVE")
 
-    odt_doc, odt_path = _roundtrip_writer(ctx, doc, ".odt", "writer8")
-    try:
-        _check_live_and_odt(odt_doc, "ODT")
-    finally:
-        TestingFactory.close_doc(odt_doc)
-        if os.path.exists(odt_path):
-            os.unlink(odt_path)
+    for tag, suffix, filt in (("ODT", ".odt", "writer8"), ("DOCX", ".docx", "MS Word 2007 XML")):
+        reloaded, path = _roundtrip_writer(ctx, doc, suffix, filt)
+        try:
+            _check_all(reloaded, tag)
+        finally:
+            TestingFactory.close_doc(reloaded)
+            if os.path.exists(path):
+                os.unlink(path)
 
-    docx_doc, docx_path = _roundtrip_writer(ctx, doc, ".docx", "MS Word 2007 XML")
-    try:
-        rects_docx = _writer_frame_rects_by_name(docx_doc)
-        _assert_horizontal_connector_touches(rects_docx, p2_conn["name"], "P2Left", "P2Right", label="DOCX page2")
-    finally:
-        TestingFactory.close_doc(docx_doc)
-        if os.path.exists(docx_path):
-            os.unlink(docx_path)
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_connector_turned_upright_by_a_move_uno(ctx, doc):
+    """A move that leaves a standard connector straight up and down makes it a LINE, and Undo restores the kind."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="A", x=1000, y=1000, width=3000, height=1500)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="B", x=7000, y=5500, width=3000, height=1500)["status"] == "ok"
+    res = ConnectShapes().execute(tctx, start="A", end="B")
+    assert res["status"] == "ok", res
+    conn = doc.getDrawPage().getByIndex(res["index"])
+    assert conn.getPropertyValue("EdgeKind").value == "STANDARD"
+    curve_res = ConnectShapes().execute(tctx, start="A", end="B")
+    assert curve_res["status"] == "ok", curve_res
+    curve = doc.getDrawPage().getByIndex(curve_res["index"])
+    curve.setPropertyValue("EdgeKind", uno.Enum("com.sun.star.drawing.ConnectorType", "CURVE"))
+
+    assert upsert.execute(tctx, action="edit", name="B", x=1000, y=5500)["status"] == "ok"
+    assert conn.getPropertyValue("EdgeKind").value == "LINE"
+    assert curve.getPropertyValue("EdgeKind").value == "CURVE"
+    _assert_docx_rect_matches_live(ctx, doc, res["name"])
+
+    um = doc.getUndoManager()
+    um.undo()
+    assert conn.getPropertyValue("EdgeKind").value == "STANDARD"
+    um.redo()
+    assert conn.getPropertyValue("EdgeKind").value == "LINE"
+    _assert_vertical_connector_touches(_writer_frame_rects_by_name(doc), res["name"], "A", "B", label="after redo")
 
 
 def _setup_writer_grouped_connector(ctx, doc):
@@ -5264,3 +5294,70 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert res["status"] == "error", res
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
+
+
+def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:
+    upsert = UpsertShape()
+    empty_res = upsert.execute(tctx, action="edit", index=shape_idx, text="")
+    assert empty_res["status"] == "ok", f"{kind} empty text: {empty_res!r}"
+    assert not empty_res.get("warnings"), f"{kind} empty text warned: {empty_res!r}"
+
+    for prop, value in (
+        ("text", "hello"),
+        ("gradient", ["#ff0000", "#0000ff"]),
+        ("transparency", 50),
+        ("line_width", 100),
+        ("line_style", "solid"),
+    ):
+        res = upsert.execute(tctx, action="edit", index=shape_idx, **{prop: value})
+        assert res["status"] == "ok", f"{kind} {prop}: {res!r}"
+        warnings = " ".join(res.get("warnings", []))
+        assert prop in warnings, f"{kind} {prop} missing from warnings: {res!r}"
+        if prop == "text":
+            assert hint in warnings, f"{kind} {prop} missing hint {hint!r}: {res!r}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing a Writer group with unsupported properties reports each one."""
+    _page, start, _grouped = _group_two_rectangles(ctx, doc, "writer")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    _assert_unsupported_edit_warnings(
+        tctx,
+        start,
+        kind="writer group",
+        hint="index (such as 2.0) or name",
+    )
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_group_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing an Impress group with unsupported properties reports each one."""
+    _page, start, _grouped = _group_two_rectangles(ctx, doc, "impress")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    _assert_unsupported_edit_warnings(
+        tctx,
+        start,
+        kind="impress group",
+        hint="index (such as 2.0) or name",
+    )
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_table_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing an Impress table shape with unsupported properties reports each one."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    table = insert_draw_table(tctx, rows=2, columns=2, data=[["A", "B"], ["C", "D"]])
+    assert table["status"] == "ok", table
+    _assert_unsupported_edit_warnings(
+        tctx,
+        table["index"],
+        kind="impress table",
+        hint="table_set_cell",
+    )
+    rot_res = UpsertShape().execute(tctx, action="edit", index=table["index"], rotation_angle=30)
+    assert rot_res["status"] == "ok", f"impress table rotation_angle: {rot_res!r}"
+    assert "rotation_angle" in " ".join(rot_res.get("warnings", [])), f"impress table rotation_angle missing from warnings: {rot_res!r}"

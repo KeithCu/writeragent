@@ -12,7 +12,7 @@ from plugin.testing_runner import native_test
 from tests.edit_checks import two_ways
 from tests.edit_checks.core import classify_known_failures
 
-# Few enough to take under a minute. "centered" is the rule 1 content that shows the known bug.
+# Few enough to take under a minute. "centered" shows bold lost next to a neighbor with its own formatting.
 _RULE1_CONTENTS = ("paragraph", "bullet list", "centered")
 _RULE3_CONTENTS = ("paragraph", "bullet list")
 

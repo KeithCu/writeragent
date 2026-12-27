@@ -1,0 +1,93 @@
+name: Nightly UNO
+
+on:
+  schedule:
+    # Daily after ci-cache-seed (06:00 UTC Mondays).
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      ci_debug:
+        description: "Opt-in hang diagnostics (nodeid trail, faulthandler, process dump, artifacts). Off by default."
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly-uno:
+    name: Nightly UNO (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    # ~25m of edit checks plus the moved >30s tests on median runners; leave headroom for slow runners and setup.
+    timeout-minutes: 70
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      WRITERAGENT_CI_DEBUG: ${{ inputs.ci_debug == true && '1' || '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install LibreOffice (Ubuntu apt cache)
+        timeout-minutes: 10
+        uses: ./.github/actions/ubuntu-libreoffice-apt
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Python dependencies
+        run: uv sync --frozen --dev
+
+      - name: Prepare build artifacts (manifest, vendor, translations)
+        run: |
+          make vendor manifest compile-translations
+
+      - name: Build & install WriterAgent extension
+        run: |
+          make build
+          make register-built-oxt
+          # grep -q + pipefail: unopkg dies of SIGPIPE (exit 141) after the first match.
+          unopkg list > "$RUNNER_TEMP/unopkg-list.txt"
+          grep "org.extension.writeragent" "$RUNNER_TEMP/unopkg-list.txt"
+
+      - name: Run nightly UNO tests
+        timeout-minutes: 60
+        run: |
+          export WRITERAGENT_CI_DEBUG_DIR="$RUNNER_TEMP/pytest-ci-debug"
+          if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
+            mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
+          fi
+          make test-uno-full FILTER="--tier nightly"
+
+      - name: Dump leftover processes (CI debug)
+        if: ${{ always() && inputs.ci_debug == true }}
+        run: |
+          export WRITERAGENT_CI_DEBUG_DIR="$RUNNER_TEMP/pytest-ci-debug"
+          mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
+          ps -ef > "$WRITERAGENT_CI_DEBUG_DIR/processes.txt" || true
+          echo "=== harper-ls / soffice.bin ==="
+          grep -E 'harper-ls|soffice(\.bin)?' "$WRITERAGENT_CI_DEBUG_DIR/processes.txt" || echo "(none)"
+
+      - name: Upload CI debug artifacts
+        if: ${{ always() && inputs.ci_debug == true }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-debug-nightly-uno-${{ github.run_id }}
+          path: ${{ runner.temp }}/pytest-ci-debug/
+          if-no-files-found: warn
