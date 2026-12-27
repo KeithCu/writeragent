@@ -151,3 +151,31 @@ When a live run fails on a workbook, replay that workbook's recorded syncs, rese
 ```
 
 Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record`, the planted-fault replay check, and a 10 s `@pytest.mark.slow` / `@pytest.mark.integration` run live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+
+## Overnight Multi-Process Fuzzing
+
+`make compute-fuzz` runs [`scripts/fuzz_compute_service.py`](../../scripts/fuzz_compute_service.py) across `spawn` worker processes (`MINUTES=480` by default, `JOBS` defaulting to cores minus one). It reuses the scenarios from `test_event_pairs.py`, `test_pass_orders.py`, and `test_pool_orders.py` through `run_orders`:
+
+1. Sweeps every non-excluded event pair at every landing step `k`.
+2. Repeats rounds of `pass orders`, `pool orders`, and chains of 10, 20, and 50 events with fresh seeds until time runs out or you press Ctrl+C. One in ten runs enables `Scheduler` `line_files`.
+
+```bash
+make compute-fuzz                # 8 hours, cores - 1 processes
+make compute-fuzz MINUTES=15     # shorter run (same as nightly CI)
+make compute-fuzz MINUTES=2 JOBS=2
+```
+
+When a run finds a failure, it keeps going and exits `1` at the end. Failures are grouped by scenario, exception class, and message with numbers stripped. Each distinct failure is written once to `build/compute-fuzz/<scenario>-<seed>.json` (or `event-pairs-<A>-<B>-<step>.json`) with its seed, configuration, request/reply log, trailing trace, and replay command, then shrunk for up to 60 seconds (fewer events, then fewer threads) and updated on disk if a smaller reproducer matches the same failure key.
+
+To handle a failure printed in the report:
+
+1. Replay the saved file to confirm it still fails:
+   ```bash
+   make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json
+   ```
+2. Inspect `events`, `trace`, and `overrides` in the JSON file to see the minimal event count, thread count, and interleaving.
+3. Fix the bug, add a regression test (or planted-fault test), and confirm the replay command passes (exit code `0`).
+
+The nightly workflow ([`.github/workflows/nightly-uno.yml`](../../.github/workflows/nightly-uno.yml)) runs a separate `compute-fuzz` job (`make compute-fuzz MINUTES=15`, no LibreOffice), writes the report to the job summary, and uploads `build/compute-fuzz/` on failure.
+
+Deep Hypothesis runs for `tests/compute_service/test_parsers_verification.py` and `test_pass_orders.py::test_pass_orders_hypothesis` are included in `make vhs`.

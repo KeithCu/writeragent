@@ -272,19 +272,32 @@ def _run_pool_order_scenario(
     *,
     mode: RunMode,
     fault_pct: int | None = None,
+    workers_override: int | None = None,
+    clients_override: int | None = None,
+    calls_override: int | None = None,
+    line_files: tuple[str, ...] = (),
+    line_share: float = 0.0,
+    line_seed: int = 0,
 ) -> None:
     sched_kwargs: dict[str, Any] = {"max_steps": 50_000, "max_virtual_sec": 120.0}
     if mode == "line_trace":
         sched_kwargs["line_files"] = _LINE_FILES
         sched_kwargs["line_share"] = 0.25
         sched_kwargs["line_seed"] = run.seed
+    elif line_files:
+        sched_kwargs["line_files"] = line_files
+        sched_kwargs["line_share"] = line_share
+        sched_kwargs["line_seed"] = line_seed
 
     with Scheduler(random_chooser(run.seed), **sched_kwargs) as sched:
         run.scheduler = sched
-        n_workers = 1 + sched.choose(3, "workers")
+        drawn_workers = 1 + sched.choose(3, "workers")
+        n_workers = drawn_workers if workers_override is None else workers_override
         max_tasks = 1 if mode == "recycling" else 3
-        n_clients = 3 + sched.choose(2, "clients")
-        calls_per_client = 6 if mode == "recycling" else 4
+        drawn_clients = 3 + sched.choose(2, "clients")
+        n_clients = drawn_clients if clients_override is None else clients_override
+        default_calls = 6 if mode == "recycling" else 4
+        calls_per_client = default_calls if calls_override is None else calls_override
         idle_ttl = _IDLE_TTL_SEC if mode == "idle" else 0.0
         shutdown_during_run = mode == "shutdown"
 

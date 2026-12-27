@@ -100,9 +100,18 @@ def _run_pass_order_scenario(
     workers: int | None = None,
     separate_poller: bool | None = None,
     mirror_idle_sec: float | None = None,
+    steps_override: int | None = None,
+    line_files: tuple[str, ...] = (),
+    line_share: float = 0.0,
+    line_seed: int = 0,
 ) -> list[tuple[float, str, str]]:
     """Run one complete simulated sheet session and check all invariants."""
-    with Scheduler(choose, max_steps=10_000, max_virtual_sec=60.0) as sched:
+    sched_kwargs: dict[str, Any] = {"max_steps": 10_000, "max_virtual_sec": 60.0}
+    if line_files:
+        sched_kwargs["line_files"] = line_files
+        sched_kwargs["line_share"] = line_share
+        sched_kwargs["line_seed"] = line_seed
+    with Scheduler(choose, **sched_kwargs) as sched:
         run.scheduler = sched
         picked_mode: RunMode = mode if mode is not None else ("healthy", "other_wb", "other_crash", "external_reset", "own_faults")[sched.choose(5, "mode")]
         picked_workers = workers if workers is not None else (1 + sched.choose(2, "workers"))
@@ -169,7 +178,8 @@ def _run_pass_order_scenario(
                 elif picked_mode == "external_reset":
                     helper_handle = sched.spawn(external_reset_worker, "external-reset")
 
-                n_steps = 6 + sched.choose(7, "n_steps")
+                drawn_steps = 6 + sched.choose(7, "n_steps")
+                n_steps = drawn_steps if steps_override is None else steps_override
                 for _idx in range(n_steps):
                     delay = _STEP_DELAYS_SEC[sched.choose(len(_STEP_DELAYS_SEC), "step_delay")]
                     if delay > 0.0:

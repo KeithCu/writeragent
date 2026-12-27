@@ -324,10 +324,22 @@ def _pick_chain_event(sched: Scheduler) -> EventSpec:
     return _CHAIN_EVENTS[-1]
 
 
-def _run_event_chain(run: OrderRun, length: int) -> None:
+def _run_event_chain(
+    run: OrderRun,
+    length: int,
+    *,
+    line_files: tuple[str, ...] = (),
+    line_share: float = 0.0,
+    line_seed: int = 0,
+) -> None:
     """Run a weighted random chain of *length* events with 0–200 ms pauses."""
     env_box: list[EventEnv] = []
-    with Scheduler(random_chooser(run.seed), max_steps=40_000, max_virtual_sec=120.0) as sched:
+    sched_kwargs: dict[str, Any] = {"max_steps": 40_000, "max_virtual_sec": 120.0}
+    if line_files:
+        sched_kwargs["line_files"] = line_files
+        sched_kwargs["line_share"] = line_share
+        sched_kwargs["line_seed"] = line_seed
+    with Scheduler(random_chooser(run.seed), **sched_kwargs) as sched:
         run.scheduler = sched
         with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
             def driver() -> None:
