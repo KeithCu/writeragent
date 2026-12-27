@@ -85,6 +85,20 @@ def test_main_profile_and_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         lo_kill.main([])
 
 
+def test_main_all_ignores_permission_error_but_profile_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def deny(_pids: list[int]) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    profile = tmp_path / "p"
+    monkeypatch.setattr(lo_kill, "_processes", lambda: [(20, "soffice.bin", ["soffice.bin", "-env:UserInstallation=" + lo_paths.profile_url(profile)])])
+    monkeypatch.setattr(lo_kill, "kill", deny)
+    assert lo_kill.main(["--all"]) == 0
+    with pytest.raises(PermissionError):
+        lo_kill.main(["--profile", str(profile)])
+
+
 def test_parse_ps() -> None:
     text = "  101 /usr/lib/libreoffice/program/soffice.bin -env:UserInstallation=file:///t/a --headless\n  7 init\nbogus\n"
     assert lo_kill._parse_ps(text) == [(101, "soffice.bin", ["/usr/lib/libreoffice/program/soffice.bin", "-env:UserInstallation=file:///t/a", "--headless"]), (7, "init", ["init"])]

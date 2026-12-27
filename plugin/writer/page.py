@@ -45,8 +45,10 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import (
     ToolExecutionError,
+    WriterAgentException,
     append_warnings,
     best_effort,
+    format_error_payload,
     is_disposal,
     make_tool_error,
     resolve_exception_message,
@@ -607,6 +609,25 @@ def flag_page_style_undo_cleared(
     if cleared or page_style_write_cleared_undo(doc, undo_before):
         result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
     return result
+
+
+def page_style_error(
+    exc: BaseException,
+    label: str,
+    doc: Any,
+    undo_before: tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """Format a failure from a page-style write, attaching the undo-cleared warning if needed.
+
+    Preserves ``WriterAgentException`` code, message, details, and ``suggested_call``.
+    Other failures become ``TOOL_EXECUTION_ERROR`` prefixed with *label* and a non-empty reason.
+    """
+    err = (
+        format_error_payload(exc)
+        if isinstance(exc, WriterAgentException)
+        else make_tool_error(f"{label}: {resolve_exception_message(exc)}")
+    )
+    return flag_page_style_undo_cleared(err, doc, undo_before)
 
 
 def set_header_footer_auto_height(style: Any, region: str, enabled: bool) -> bool:
@@ -1228,10 +1249,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         try:
             raise_if_unrestorable_field_spans(content)
         except ToolExecutionError as e:
-            return self._tool_error(
-                f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=e.code,
-            )
+            return format_error_payload(e)
 
         undo_before = undo_titles(ctx.doc)
         try:
@@ -1328,12 +1346,12 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                     lambda: style.setPropertyValue(is_on_prop, False),
                     "page_set_header_footer_text: rollback %s failed" % is_on_prop,
                 )
-            err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
-            err = self._tool_error(
-                f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=err_code,
+            return page_style_error(
+                e,
+                f"Error writing to {region} text on page style '{style_name}'",
+                ctx.doc,
+                undo_before,
             )
-            return flag_page_style_undo_cleared(err, ctx.doc, undo_before)
 
 
 # One \x01 per field and per struck character: a field shows digits the reader sees, and

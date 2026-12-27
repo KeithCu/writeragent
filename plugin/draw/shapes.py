@@ -1973,22 +1973,28 @@ def _run_upsert_shape(
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
 
-        if (
-            (has_pos or has_size or kwargs.get("rotation_angle") is not None)
-            and shape.getShapeType() == "FrameShape"
-            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
-        ):
+        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape.getShapeType() == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
-            # (sw/source/core/unocore/unoframe.cxx:3123-3126); Writer text frames are resized
-            # and positioned through frame_set_properties rather than draw-shape geometry.
-            frame_label = old_name or str(shape_idx)
-            return make_tool_error(
-                f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
-                "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
-                "Its position is set only through its anchor and orientation, and it cannot be rotated.",
-                code="TEXT_FRAME_OBJECT",
-                frame_name=old_name or None,
-            )
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame and SwXTextGraphicObject
+            # inherit SwXFrame and are edited through their own tools rather than draw-shape geometry.
+            if uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False):
+                frame_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
+                    "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
+                    "Its position is set only through its anchor and orientation, and it cannot be rotated.",
+                    code="TEXT_FRAME_OBJECT",
+                    frame_name=old_name or None,
+                )
+            if (has_pos or has_size) and _is_writer_graphic(shape):
+                pic_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{pic_label}' is a Writer picture, not a drawing shape, so shape_upsert cannot move or resize it. "
+                    "Edit it with image_set_properties (images toolset; width_mm/height_mm in millimetres, "
+                    "anchor_type, hori_orient, vert_orient).",
+                    code="TEXT_GRAPHIC_OBJECT",
+                    image_name=old_name or None,
+                )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
         turned = shape_geometry(shape) if cur_pos is not None else None
@@ -2470,6 +2476,20 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     dup_err = _reject_duplicate_shapes(resolved_indices)
     if dup_err is not None:
         return dup_err
+    # Check Writer pictures before _x_follows_text so inline pictures also point to image_set_properties.
+    pictures = [
+        _child_name(shape) or str(addr)
+        for addr, shape in zip(resolved_indices, shapes)
+        if shape.getShapeType() == "FrameShape" and _is_writer_graphic(shape)
+    ]
+    if pictures:
+        return make_tool_error(
+            "Writer pictures are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; place them with image_set_properties "
+            "(images toolset; anchor_type, hori_orient, vert_orient)." % ", ".join(pictures),
+            code="TEXT_GRAPHIC_OBJECT",
+            parameter="indices",
+        )
     # An inline shape's X reads 0, not its place on the page, so it would also give the other shapes a wrong edge: refuse before moving any.
     inline = [addr for addr, shape in zip(resolved_indices, shapes) if _x_follows_text(addr, shape)] if moves_x else []
     if inline:

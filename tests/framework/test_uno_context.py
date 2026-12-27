@@ -424,11 +424,12 @@ def test_resolve_document_by_url_reraises_disposed_on_nextelement():
     comps.createEnumeration.return_value = enum
     enum.hasMoreElements.return_value = True
 
-    # Simulate nextElement raising a disposed-like exception.
+    # Simulate nextElement raising a disposed-like exception on a dead desktop.
     # We construct a mock exception that has "disposed" in its string representation or is com.sun.star.lang.DisposedException
     exc = DisposedException("com.sun.star.lang.DisposedException: document is closed")
     # Actually, _reraise_document_disposed in errors.py looks for "disposed" or DisposedException type.
     enum.nextElement.side_effect = exc
+    desktop.getFrames.side_effect = exc
 
     # Save ``uc._fallback_ctx`` before overriding it for this test and restore
     # it in ``finally``. Otherwise a teardown that calls ``set_fallback_ctx``
@@ -709,6 +710,71 @@ def test_iter_open_models_propagate_enum_errors():
         list(iter_open_models(desktop, propagate_enum_errors=True))
 
 
+def _make_frame(model=None, error=None):
+    frame = MagicMock()
+    if error is not None:
+        frame.getController.side_effect = error
+    elif model is None:
+        frame.getController.return_value = None
+    else:
+        frame.getController.return_value.getModel.return_value = model
+    return frame
+
+
+def _make_frames_container(frames):
+    container = MagicMock()
+    container.getCount.return_value = len(frames)
+    container.getByIndex.side_effect = lambda idx: frames[idx]
+    return container
+
+
+def test_iter_open_models_falls_back_to_frames_on_create_enumeration_disposal():
+    from plugin.framework.uno_context import iter_open_models
+
+    good_first = MagicMock(name="doc_a")
+    good_first.getURL.return_value = "file:///tmp/a.odt"
+    good_second = MagicMock(name="doc_b")
+    good_second.getURL.return_value = "file:///tmp/b.odt"
+
+    desktop = MagicMock()
+    desktop.getComponents.return_value.createEnumeration.side_effect = DisposedException("Frame disposed")
+    desktop.getFrames.return_value = _make_frames_container(
+        [
+            _make_frame(good_first),
+            _make_frame(error=DisposedException("Frame disposed")),
+            _make_frame(),
+            _make_frame(good_second),
+        ]
+    )
+
+    assert list(iter_open_models(desktop, propagate_enum_errors=True)) == [good_first, good_second]
+
+
+def test_iter_open_models_falls_back_to_frames_on_next_element_disposal_without_duplicates():
+    from plugin.framework.uno_context import iter_open_models
+
+    good_first = MagicMock(name="doc_a")
+    good_first.getURL.return_value = "file:///tmp/a.odt"
+    good_second = MagicMock(name="doc_b")
+    good_second.getURL.return_value = "file:///tmp/b.odt"
+
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, True, False]
+    enum.nextElement.side_effect = [good_first, DisposedException("Frame disposed")]
+
+    desktop = MagicMock()
+    desktop.getComponents.return_value.createEnumeration.return_value = enum
+    desktop.getFrames.return_value = _make_frames_container(
+        [
+            _make_frame(good_first),
+            _make_frame(error=DisposedException("Frame disposed")),
+            _make_frame(good_second),
+        ]
+    )
+
+    assert list(iter_open_models(desktop, propagate_enum_errors=True)) == [good_first, good_second]
+
+
 def test_resolve_document_by_url_skips_scratch_document(monkeypatch):
     import plugin.framework.scratch_writer as scratch_writer
     from plugin.framework.thread_guard import unwrap_uno
@@ -967,6 +1033,7 @@ def test_resolve_reraises_when_enumeration_is_disposed():
     enum = MagicMock()
     enum.hasMoreElements.side_effect = DisposedException("enum dead")
     desktop.getComponents.return_value.createEnumeration.return_value = enum
+    desktop.getFrames.side_effect = DisposedException("desktop dead")
     with patch("plugin.framework.uno_context.get_desktop", return_value=desktop):
         with pytest.raises(DocumentDisposedError):
             resolve_document_by_url(MagicMock(), "file:///tmp/note.odt")
@@ -1003,6 +1070,7 @@ def test_resolve_reraises_when_next_element_is_disposed():
     enum.hasMoreElements.side_effect = has_more
     enum.nextElement.side_effect = next_elem
     desktop.getComponents.return_value.createEnumeration.return_value = enum
+    desktop.getFrames.side_effect = DisposedException("desktop dead")
     with patch("plugin.framework.uno_context.get_desktop", return_value=desktop):
         with pytest.raises(DocumentDisposedError):
             resolve_document_by_url(MagicMock(), "file:///docs/a.odt")

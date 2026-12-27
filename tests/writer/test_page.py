@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _ as tr
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import write_report
@@ -132,6 +133,7 @@ def _portion(kind, field=None):
 
 def _paragraph(portions, anchored=()):
     para = MagicMock()
+    para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
     para.createEnumeration.side_effect = lambda: _enum_of(portions)
     para.createContentEnumeration.side_effect = lambda _service: _enum_of(anchored)
     return para
@@ -1763,6 +1765,40 @@ def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
     res_cols = PageSetColumns().execute(ctx, style="Standard", column_count=2, spacing_mm=5)
     assert res_cols["status"] == "ok"
     assert res_cols["warning"] == expected
+
+
+def test_page_set_header_footer_text_error_keeps_reason_and_details() -> None:
+    expected = tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+    undo_stack: list[str] = ["Typing"]
+    style = MagicMock()
+    style.getPropertyValue.side_effect = lambda name: (
+        False if name == "HeaderIsOn" else None if name == "HeaderIsDynamicHeight" else MagicMock()
+    )
+    style.setPropertyValue.side_effect = lambda name, val: undo_stack.clear() if name == "HeaderIsOn" and val else None
+    doc = MagicMock()
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = lambda: tuple(undo_stack)
+    doc.getStyleFamilies().getByName().hasByName.return_value = True
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+
+    with patch("plugin.writer.page.replace_xtext_with_html", side_effect=RuntimeError()):
+        res_empty = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H</p>")
+    assert res_empty["status"] == "error"
+    assert res_empty["code"] == "TOOL_EXECUTION_ERROR"
+    assert res_empty["message"].endswith("RuntimeError")
+    assert res_empty["warning"] == expected
+
+    undo_stack[:] = ["Typing"]
+    with patch(
+        "plugin.writer.page.replace_xtext_with_html",
+        side_effect=ToolExecutionError("refused", code="INVALID_PARAM", details={"x": 1}),
+    ):
+        res_domain = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H</p>")
+    assert res_domain["status"] == "error"
+    assert res_domain["code"] == "INVALID_PARAM"
+    assert res_domain["details"] == {"x": 1}
+    assert res_domain["message"] == "refused"
+    assert res_domain["warning"] == expected
 
 
 def test_page_set_style_properties_skips_equal_values() -> None:

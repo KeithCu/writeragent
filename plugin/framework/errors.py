@@ -219,7 +219,13 @@ def resolve_exception_message(e: Any) -> str:
     if not msg:
         cause = None
         try:
-            cause = getattr(e, "__cause__", None) or getattr(e, "__context__", None)
+            # SwXStyle::setPropertyValues (unostyle.cxx) rethrows an unknown property
+            # as a WrappedTargetException with no message of its own.
+            cause = (
+                getattr(e, "TargetException", None)
+                or getattr(e, "__cause__", None)
+                or getattr(e, "__context__", None)
+            )
         except Exception as exc:
             log.debug("resolve_exception_message: cause lookup failed (%s)", type(exc).__name__)
         if cause is not None and cause is not e:
