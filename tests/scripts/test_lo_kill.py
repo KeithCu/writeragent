@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -129,6 +130,41 @@ def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
+
+
+def _pid_running(pid: int) -> bool:
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
+def test_kill_stops_descendants_on_posix() -> None:
+    """Killing only a parent PID also kills a child it spawned (oosplash -> soffice.bin)."""
+    script = (
+        "import subprocess, sys, time; "
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
+        "print(c.pid, flush=True); "
+        "time.sleep(120)"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    child_pid: int | None = None
+    try:
+        assert parent.stdout is not None
+        pid = int(parent.stdout.readline().strip())
+        child_pid = pid
+        assert _pid_running(pid)
+        lo_kill.kill([parent.pid])
+        assert parent.wait(timeout=10) != 0
+        assert _wait_for(lambda: not _pid_running(pid), timeout=10)
+    finally:
+        if child_pid is not None:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if parent.poll() is None:
+            parent.kill()
+        parent.wait(timeout=10)
 
 
 @pytest.mark.integration

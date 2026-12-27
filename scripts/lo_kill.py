@@ -34,6 +34,7 @@ from scripts.lo_paths import profile_url  # noqa: E402
 _NAMES = frozenset({"soffice", "soffice.bin", "soffice.exe", "oosplash"})
 
 _PS_ARGS = ["ps", "-axww", "-o", "pid=", "-o", "args="]
+_PS_PPID_ARGS = ["ps", "-ax", "-o", "pid=", "-o", "ppid="]
 # Single quotes only: double quotes do not survive the Windows command line into powershell -Command.
 _CIM_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { '{0}{3}{1}{3}{2}' -f $_.ProcessId, $_.Name, $_.CommandLine, [char]9 }"
 
@@ -82,11 +83,48 @@ def office_pids_under(parent_dir: Path | str) -> list[int]:
     ]
 
 
+def _ppid_children() -> dict[int, list[int]]:
+    out = subprocess.run(_PS_PPID_ARGS, capture_output=True, text=True, check=True).stdout
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():
+            children.setdefault(int(fields[1]), []).append(int(fields[0]))
+    return children
+
+
 def kill(pids: list[int]) -> None:
-    for pid in pids:
-        if sys.platform == "win32":
+    if not pids:
+        return
+    if sys.platform == "win32":
+        for pid in pids:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
-        else:
+        return
+    # On POSIX, SIGSTOP each target before reading children so oosplash cannot fork a
+    # replacement soffice.bin between scanning and killing (desktop/unx/source/start.c:828-873,
+    # EXITHELPER_NORMAL_RESTART / EXITHELPER_CRASH_WITH_RESTART). This matches taskkill /T.
+    targets: list[int] = []
+    seen: set[int] = set()
+    frontier = list(pids)
+    try:
+        while frontier:
+            newly_stopped: list[int] = []
+            for pid in frontier:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                try:
+                    os.kill(pid, signal.SIGSTOP)
+                except ProcessLookupError:
+                    continue
+                targets.append(pid)
+                newly_stopped.append(pid)
+            if not newly_stopped:
+                break
+            children = _ppid_children()
+            frontier = [child for pid in newly_stopped for child in children.get(pid, ()) if child not in seen]
+    finally:
+        for pid in targets:
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
