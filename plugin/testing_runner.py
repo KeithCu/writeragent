@@ -1067,8 +1067,7 @@ NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
 
 def is_nightly_uno_file(rel_path: str) -> bool:
     """True if every suite test in *rel_path* belongs to the nightly tier."""
-    norm = rel_path.replace("\\", "/")
-    return any(norm == p or norm.startswith(p + "/") for p in NIGHTLY_UNO_PATHS)
+    return any(rel_path == p or rel_path.startswith(p + "/") for p in NIGHTLY_UNO_PATHS)
 
 
 def _suite_rel_path(suite_name: str) -> str:
@@ -1079,27 +1078,23 @@ def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
-    norm = rel_path.replace("\\", "/")
-    if is_nightly_uno_file(norm):
+    if is_nightly_uno_file(rel_path):
         return tier == "nightly"
     if tier == "pr":
         return True
-    return norm in NIGHTLY_UNO_TESTS
+    return rel_path in NIGHTLY_UNO_TESTS
 
 
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
-    """Filter a module's ``@native_test`` functions by *tier* (``all`` / ``pr`` / ``nightly``)."""
-    if tier == "all":
+    """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
+
+    Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
+    so only a file listed in ``NIGHTLY_UNO_TESTS`` is split here.
+    """
+    nightly_names = NIGHTLY_UNO_TESTS.get(rel_path)
+    if nightly_names is None:
         return list(test_funcs)
-    norm = rel_path.replace("\\", "/")
-    if is_nightly_uno_file(norm):
-        return list(test_funcs) if tier == "nightly" else []
-    nightly_names = NIGHTLY_UNO_TESTS.get(norm)
-    if not nightly_names:
-        return [] if tier == "nightly" else list(test_funcs)
-    if tier == "nightly":
-        return [tf for tf in test_funcs if tf.__name__ in nightly_names]
-    return [tf for tf in test_funcs if tf.__name__ not in nightly_names]
+    return [tf for tf in test_funcs if (tf.__name__ in nightly_names) == (tier == "nightly")]
 
 
 # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run

@@ -822,6 +822,8 @@ def test_nightly_uno_tests_exist_on_disk() -> None:
 
     repo_root = Path(__file__).resolve().parents[2]
     for rel_path, names in tr.NIGHTLY_UNO_TESTS.items():
+        # A file in both lists would run only its named tests at night and the rest in neither tier.
+        assert not tr.is_nightly_uno_file(rel_path), f"{rel_path} is also covered by NIGHTLY_UNO_PATHS"
         path = repo_root / rel_path
         assert path.is_file(), f"Missing file in NIGHTLY_UNO_TESTS: {rel_path}"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

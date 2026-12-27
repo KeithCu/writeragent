@@ -1,6 +1,6 @@
 # Edit checks (`tests/edit_checks/`)
 
-`tests/edit_checks/` judges single tool edits and short edit chains across five invariants so tests notice collateral damage outside the targeted spot, not just whether the requested text appeared. The `*_uno.py` suites here run in the nightly workflow (`--tier nightly`), not in PR CI; run one locally with `make test-uno-full FILTER=tests/edit_checks/<file>`.
+`tests/edit_checks/` judges single tool edits and short edit chains across five invariants so tests notice collateral damage outside the targeted spot, not just whether the requested text appeared. The `*_uno.py` suites here run in the nightly workflow (`--tier nightly`), not in PR CI; run one locally with `~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh <file>`, which uses its own LibreOffice.
 
 ## Layout
 
