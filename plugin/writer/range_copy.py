@@ -1759,8 +1759,11 @@ def copy_table(
 
     Rebuilds the atomic column grid from ``TableColumnSeparators`` and replays
     horizontal/vertical merges from ``RowSpan`` before copying cells by
-    ``getCellNames()``, so merged headers and irregular rows keep their
-    ``colspan``/``rowspan`` layout in scratch reads and page-style clones.
+    ``getCellNames()``, so merged headers and irregular rows keep their column
+    widths and ``colspan``/``rowspan`` layout in scratch reads and page-style
+    clones. A table without a merge plan copies column widths from its first
+    row's separators because the table-level property returns ``None`` when
+    rows are slightly misaligned.
     """
     dest_rows, dest_cols, names = _writer_table_copy_layout(src_table)
     merge_plan = _table_merge_plan(src_table, dest_rows, names)
@@ -1772,6 +1775,13 @@ def copy_table(
     if merge_plan is not None:
         n_grid_cols, x_grid, rel_sum, merges = merge_plan
         _apply_table_merges(dest_table, dest_rows, n_grid_cols, x_grid, rel_sum, merges)
+    else:
+        best_effort(
+            lambda: set_table_column_separators(
+                dest_table, src_table.getRows().getByIndex(0).getPropertyValue("TableColumnSeparators")
+            ),
+            "copy_table: set TableColumnSeparators failed",
+        )
     # Table tools take the name the HTML carries; a clone inside the same document keeps its automatic name.
     name = src_table.getName()
     if not dest_doc.getTextTables().hasByName(name):
