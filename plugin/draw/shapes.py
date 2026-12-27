@@ -1745,6 +1745,13 @@ def _record_shape_edit_undo(
             restore_edit_text(doc, live, text_snap)
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
+            # A flipped custom shape stores a mirrored angle (SdrObjCustomShape::NbcRotate,
+            # svx/source/svdraw/svdoashp.cxx:1565-1607), and the mirroring is its own inverse,
+            # so writing the value read back gives the recorded angle.
+            if pname == "RotateAngle":
+                back = live.getPropertyValue("RotateAngle")
+                if back != pval:
+                    write_shape_property(live, pname, back)
         if box is not None:
             g = shape_geometry(live)
             if g is not None:
@@ -2010,13 +2017,15 @@ def _run_upsert_shape(
             )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        # Rotated shapes and flipped custom shapes (MirroredY turns maGeo by 180 deg in
+        # Rotated shapes, flipped custom shapes, and custom shapes this edit flips can shift
+        # their unrotated top-left across geometry writes (MirroredY turns maGeo by 180 deg in
         # SdrObjCustomShape::NbcMirror, svx/source/svdraw/svdoashp.cxx:1624-1628, while
-        # RotateAngle reads GetObjectRotation() at svx/source/unodraw/unoshap2.cxx:1795-1801)
-        # can shift their unrotated top-left across setSize/setPosition, so realign after geometry writes.
-        realign = shape_geometry(shape) if cur_pos is not None else None
+        # RotateAngle reads GetObjectRotation() at svx/source/unodraw/unoshap2.cxx:1795-1801).
+        # Keep the unrotated box for the realign step and for Undo/Redo.
+        realign = shape_geometry(shape) if cur_pos is not None or kwargs.get("rotation_angle") is not None else None
         if realign is not None and "rotation_angle" not in realign and (
-            not _is_flipped_custom_shape(shape) or shape_is_as_character(shape)
+            not (_is_flipped_custom_shape(shape) or (custom_shape_geometry(shape) and (kwargs.get("flip_h") or kwargs.get("flip_v"))))
+            or shape_is_as_character(shape)
         ):
             realign = None
         cur_x = realign["x"] if realign is not None else (cur_pos.X if cur_pos is not None else 0)
@@ -2108,7 +2117,7 @@ def _run_upsert_shape(
                     _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
                 else:
                     shape.setSize(Size(target_w, target_h))
-            if realign is not None:
+            if realign is not None and cur_pos is not None:
                 g = shape_geometry(shape)
                 if g is not None:
                     _shift(shape, box_x - g["x"], box_y - g["y"])

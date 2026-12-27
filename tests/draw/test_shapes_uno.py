@@ -2956,6 +2956,44 @@ def _assert_flipped_rotated_size_edit(ctx, doc, doc_type: str) -> None:
     move_redone = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
     assert abs(move_redone["x"] - 8000) <= 3 and abs(move_redone["y"] - 7000) <= 3, (doc_type, "move_redo", move_redone)
 
+    undo_cases = [
+        ("rot_fh", {"flip_h": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("rot_fv", {"flip_v": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("rot_fhv", {"flip_h": True, "flip_v": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("plain_fv", {}, {"width": 5000, "height": 3000, "flip_v": True}),
+    ]
+    for name, create_extra, edit_extra in undo_cases:
+        created = UpsertShape().execute(
+            tctx,
+            action="create",
+            shape_type="right-triangle",
+            name=name,
+            x=5000,
+            y=5000,
+            width=4000,
+            height=2000,
+            **create_extra,
+        )
+        assert created["status"] == "ok", (doc_type, name, created)
+        before = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        edited = UpsertShape().execute(tctx, action="edit", name=name, **edit_extra)
+        assert edited["status"] == "ok", (doc_type, name, edited)
+        after = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        # Writer rounding moves a rotated box by up to 5.
+        assert abs(after["x"] - before["x"]) <= 6 and abs(after["y"] - before["y"]) <= 6, (doc_type, name, "edit", before, after)
+
+        um.undo()
+        undone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        for key in ("x", "y", "width", "height"):
+            assert abs(undone[key] - before[key]) <= 3, (doc_type, name, "undo", key, before, undone)
+        assert undone.get("rotation_angle", 0) == before.get("rotation_angle", 0), (doc_type, name, "undo_angle", before, undone)
+
+        um.redo()
+        redone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        for key in ("x", "y", "width", "height"):
+            assert abs(redone[key] - after[key]) <= 3, (doc_type, name, "redo", key, after, redone)
+        assert redone.get("rotation_angle", 0) == after.get("rotation_angle", 0), (doc_type, name, "redo_angle", after, redone)
+
 
 @native_test
 @with_native_doc("draw", reuse=False)
