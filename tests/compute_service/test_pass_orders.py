@@ -102,6 +102,7 @@ class _FaultSwitch:
         sid = payload.get("session_id")
         if self.mode == "other_crash" and sid == _OTHER_SESSION and self.other_crashes_left > 0:
             # Mostly wait until edits end: a later edit starts a new pass and hides a lost namespace.
+            # 1 in 32 per call still lands the crash during edits in about one run in five.
             if self.editor_done() or self.scheduler.choose(32, "other_crash_now") == 0:
                 self.other_crashes_left -= 1
                 return ec.WORKER_CRASHED if self.scheduler.choose(2, "fault_kind") == 0 else ec.EXECUTION_TIMEOUT
@@ -569,6 +570,8 @@ def test_pass_orders_other_workbook() -> None:
 
 
 def test_pass_orders_other_workbook_crash() -> None:
+    # One worker: on two, the pool gives the other workbook its own worker (_pick_new_shared_worker),
+    # so its crash never costs the main workbook its namespace and no pass restarts.
     run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_crash", workers=1), _DEFAULT_ORDERS)
 
 

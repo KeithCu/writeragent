@@ -51,7 +51,7 @@ See [`tests/harness/test_thread_scheduler.py`](../../tests/harness/test_thread_s
 - `simulated_service(scheduler, worker_factory)` wraps `patched(...)` over `compute_service.formula_mirror`, `compute_service.formula_pool`, `compute_service.worker_base`, and `plugin.framework.child_runtime` (virtualizing `Deadline`'s clock) and swaps `worker_base.BaseProcessWorker` for `FakeWorker`.
 - `FakeWorker` implements the pool-facing worker contract in memory: per-child session tables, `reset_session`, `reset_to_init`, `init_script` changes, scheduler-driven 10–60 ms execution latency, optional fault injection (`WORKER_CRASHED` / `EXECUTION_TIMEOUT` with no `result_json`), and single-thread / kill-safety assertions.
 - `run_orders(scenario, seeds)` drives a scenario across many seeds and stops at the first failure with the seed, failed check, request/reply log, last 40 trace steps, and a copy-pasteable replay command.
-- [`tests/compute_service/test_pass_orders.py`](../../tests/compute_service/test_pass_orders.py) exercises `GeometricSessionManager` on `FormulaProcessPool` across random edit, move, delete, poll, lost-reply, multi-workbook, external-reset, and own-fault interleavings, plus a shrinking Hypothesis test (`test_pass_orders_hypothesis`).
+- [`tests/compute_service/test_pass_orders.py`](../../tests/compute_service/test_pass_orders.py) exercises `GeometricSessionManager` on `FormulaProcessPool` across random edit, move, delete, poll, lost-reply, multi-workbook, external-reset, own-fault, and idle-eviction interleavings, plus a shrinking Hypothesis test (`test_pass_orders_hypothesis`).
 
 ### Replaying a Failing Seed
 
@@ -65,7 +65,7 @@ Planted-fault tests pass `respect_env=False` to `run_orders`, so setting `WRITER
 
 ### Running More Orders
 
-By default each scenario test runs 200 seeds. Set `WRITERAGENT_COMPUTE_ORDERS` to sweep more interleavings, and pass `--timeout=0` so pytest's default 60 s per-test timeout (`pyproject.toml`) does not abort a long sweep mid-run:
+By default each scenario test runs 200 seeds (30 for `test_pass_orders_idle_eviction`). Set `WRITERAGENT_COMPUTE_ORDERS` to sweep more interleavings, and pass `--timeout=0` so pytest's default 60 s per-test timeout (`pyproject.toml`) does not abort a long sweep mid-run:
 
 ```bash
 WRITERAGENT_COMPUTE_ORDERS=5000 .venv/bin/python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py
@@ -84,8 +84,8 @@ from tests.harness.compute_sim import OrderFailure, planted, run_orders
 
 def test_planted_my_bug() -> None:
     with planted(GeometricSessionManager, "sync", "old_line", "broken_line"):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(scenario, 200, respect_env=False)
 ```
 
-Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.
+`match` names the check the fault must fail, because `run_orders` reports any exception as an `OrderFailure`. Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.

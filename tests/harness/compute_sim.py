@@ -362,7 +362,7 @@ def _replay_command(seed: int, replay: str | None) -> str:
 
 
 def run_orders(
-    scenario: Callable[[OrderRun], None],
+    scenario: Callable[[OrderRun], object],
     seeds: Iterable[int] | int,
     *,
     respect_env: bool = True,
