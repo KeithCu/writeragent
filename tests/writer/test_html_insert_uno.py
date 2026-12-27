@@ -1403,3 +1403,48 @@ def test_beginning_before_leading_table_with_protected_section_after_uno(ctx: An
         assert res_rec_fld["status"] == "error" and res_rec_fld["code"] == "PROTECTED_SECTION", res_rec_fld
     finally:
         sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+def test_end_insert_paragraph_and_table_matches_two_calls_uno(ctx: Any) -> None:
+    """Appending [paragraph, table] in one end insert matches two calls on the trailing paragraph."""
+    para = "<p>Uniform words</p>"
+    table = "<table><tr><td>Mike</td><td>November</td></tr></table>"
+
+    def tail_state(doc: Any) -> tuple[str, str]:
+        last = body_paragraphs(doc.getText())[-1]
+        return last.getPropertyValue("ParaStyleName"), last.getPropertyValue("NumberingStyleName")
+
+    for style, numbering in (("Standard", ""), ("Quotations", ""), ("Standard", "List 1")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para + table, "end")
+            one_call = tail_state(doc)
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para, "end")
+            insert_content_at_position(doc, ctx, table, "end")
+            two_calls = tail_state(doc)
+        assert one_call == two_calls == ("Text body", ""), (style, numbering, one_call, two_calls)
+
+    # A single table with no preceding imported paragraph keeps the previous paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, table, "end")
+        assert tail_state(doc) == ("Standard", "")
+
+    # An explicit style before the table sets the trailing paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, '<p data-lo-style="Quotations">Quoted</p>' + table, "end")
+        assert tail_state(doc) == ("Quotations", "")

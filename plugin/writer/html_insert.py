@@ -12,12 +12,15 @@ routes each position to them.
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
+    ElementAnchor,
+    clear_direct_numbering,
     cursor_spanning_range,
     imported_span,
     insert_start_anchor,
@@ -26,6 +29,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import supports_service
 from . import field_restore, html_block_replace, html_import, html_import_styles, image_placeholders, record_changes, write_report
 from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, recorded_range_bookmarks, struck_bookmark_names
 from .edit_locks import open_edge_paragraph
@@ -332,6 +336,58 @@ def _resolve_selection_range(model: Any, selection: Any | None) -> tuple[Any, An
     return rng, rng_text, cursor
 
 
+def _match_trailing_paragraph_to_last_block(
+    model: Any,
+    text: Any,
+    start_anchor: Any,
+    *,
+    exit_list: bool,
+) -> None:
+    """Give a trailing empty paragraph kept after an appended table the preceding block's follow style.
+
+    A Writer text cannot end with a table, so ``drop_leftover_paragraph`` leaves the empty absorb
+    paragraph behind with the style (and list numbering) inherited from before the call. When the
+    call imported at least one paragraph before the trailing table, match that paragraph's
+    ``FollowStyle`` (and clear direct numbering if that paragraph is not in a list) so appending
+    ``[paragraph, table]`` in one call matches appending them in two calls.
+    """
+    tail = text.createTextCursor()
+    tail.gotoEnd(False)
+    if not (tail.isStartOfParagraph() and tail.isEndOfParagraph()):
+        return
+    tail_para = next(iter_elements(tail.createEnumeration()), None)
+    if tail_para is None or html_import.paragraph_has_non_text_portion(tail_para, ignore_markers=True):
+        return
+    probe = text.createTextCursorByRange(tail.getStart())
+    if not probe.goLeft(1, True):
+        return
+    prev_elems = list(iter_elements(probe.createEnumeration()))
+    # Stepping left over a table selects across it, so the enumeration ends with the table.
+    if not prev_elems or not supports_service(prev_elems[-1], "com.sun.star.text.TextTable"):
+        return
+    if start_anchor is None:
+        imported = list(iter_elements(text.createEnumeration()))[:-1]
+    elif isinstance(start_anchor, ElementAnchor):
+        imported = list(itertools.islice(iter_elements(text.createEnumeration()), start_anchor.index, None))[:-1]
+    else:
+        span = text.createTextCursorByRange(start_anchor.getStart())
+        span.gotoRange(tail.getStart(), True)
+        imported = list(iter_elements(span.createEnumeration()))[1:]
+    prev_para = next(
+        (el for el in reversed(imported) if supports_service(el, "com.sun.star.text.Paragraph")),
+        None,
+    )
+    if prev_para is None:
+        return
+    prev_style = prev_para.getPropertyValue("ParaStyleName")
+    styles = model.getStyleFamilies().getByName("ParagraphStyles")
+    follow = styles.getByName(prev_style).getPropertyValue("FollowStyle")
+    if follow and tail_para.getPropertyValue("ParaStyleName") != follow:
+        tail_para.setPropertyValue("ParaStyleName", follow)
+    if exit_list and not prev_para.getPropertyValue("NumberingStyleName"):
+        clear_direct_numbering(tail)
+
+
 def _insert_at_end(
     model: Any,
     ctx: Any,
@@ -348,9 +404,15 @@ def _insert_at_end(
     # import_and_drop_leftover defaults to apply_styles=True. Clear inherited list
     # numbering on appended non-list blocks when the document ends in a list item.
     _open_absorb_paragraph_at_end(text, cursor, recording=recording)
-    return html_import.import_and_drop_leftover(
-        model, ctx, cursor, content, exit_list=html_import.cursor_in_list(cursor)
+    exit_list = html_import.cursor_in_list(cursor)
+    track_table_tail = not recording and "<table" in content.lower()
+    start_anchor = insert_start_anchor(text, cursor) if track_table_tail else None
+    report = html_import.import_and_drop_leftover(
+        model, ctx, cursor, content, exit_list=exit_list
     )
+    if track_table_tail and report.added_content:
+        _match_trailing_paragraph_to_last_block(model, text, start_anchor, exit_list=exit_list)
+    return report
 
 
 def _insert_at_beginning(
