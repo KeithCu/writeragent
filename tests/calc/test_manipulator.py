@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from com.sun.star.uno import RuntimeException
+
 from plugin.calc.array_formula import CellRect
 from plugin.framework.errors import CalcError, UnoObjectError
 from plugin.calc.manipulator import (
@@ -2271,13 +2273,12 @@ def test_commit_clears_multiple_arrays_with_one_clearcontents_call() -> None:
 
 
 def test_structure_mutate_translates_protected_runtime_exception() -> None:
-    from com.sun.star.uno import RuntimeException
-
     sheet = MagicMock()
     sheet.getName.return_value = "Locked"
     sheet.isProtected.return_value = True
     sheet.getRows.return_value.getCount.return_value = 1048576
     sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
+    sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(EndColumn=0, EndRow=0)
     manipulator = CellManipulator(MagicMock())
 
     with pytest.raises(CalcError) as exc_info:
@@ -2324,16 +2325,16 @@ def test_structure_mutate_refuses_range_past_sheet_end_even_when_protected() -> 
 
 
 def test_structure_mutate_names_crossing_array_formula() -> None:
-    from com.sun.star.uno import RuntimeException
-
     def _sheet_with_arrays(
         used_end: tuple[int, int],
         formula_addrs: tuple[Any, ...],
-        blocks: dict[tuple[int, int], Any],
+        texts: tuple[tuple[str, ...], ...],
+        *,
+        protected: bool = False,
     ) -> tuple[MagicMock, CellManipulator]:
         sheet = MagicMock()
         sheet.getName.return_value = "Sheet1"
-        sheet.isProtected.return_value = False
+        sheet.isProtected.return_value = protected
         sheet.getRows.return_value.getCount.return_value = 1048576
         sheet.getColumns.return_value.getCount.return_value = 16384
         sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
@@ -2342,45 +2343,91 @@ def test_structure_mutate_names_crossing_array_formula() -> None:
         sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
             EndColumn=used_end[0], EndRow=used_end[1]
         )
-        sheet.getCellRangeByPosition.return_value.queryContentCells.return_value.getRangeAddresses.return_value = (
-            formula_addrs
-        )
-        manipulator = CellManipulator(MagicMock())
-        manipulator._array_block = lambda _s, c, r: blocks.get((c, r))  # type: ignore[method-assign]
-        return sheet, manipulator
+        rng = sheet.getCellRangeByPosition.return_value
+        rng.queryContentCells.return_value.getRangeAddresses.return_value = formula_addrs
+        rng.getFormulaArray.return_value = texts
+        return sheet, CellManipulator(MagicMock())
 
-    # Row insert crossing B2:B5 ignores contained 1-row array A3:A3 and names B2:B5.
+    # Row insert crossing B2:B5 ignores plain formula C3 (no _array_block call) and contained A3:A3, naming B2:B5.
     contained = SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=0, EndRow=2)
     crossing_row = SimpleNamespace(StartColumn=1, StartRow=1, EndColumn=1, EndRow=4)
+    row_blocks = {(0, 2): contained, (1, 2): crossing_row}
     sheet, manip = _sheet_with_arrays(
         (2, 4),
-        (SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=1, EndRow=2),),
-        {(0, 2): contained, (1, 2): crossing_row},
+        (SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=2, EndRow=2),),
+        (("{=A3}", "{=A1:A4*2}", "=1+1"),),
     )
-    with pytest.raises(CalcError) as ins_row:
-        manip.insert_structure("rows", 3, count=1, sheet=sheet)
-    assert ins_row.value.code == "INVALID_PARAM"
-    assert "insert rows" in str(ins_row.value)
-    assert "B3" in str(ins_row.value)
-    assert "B2:B5" in str(ins_row.value)
+    with patch.object(manip, "_array_block", side_effect=lambda _s, c, r: row_blocks.get((c, r))) as mock_block:
+        with pytest.raises(CalcError) as ins_row:
+            manip.insert_structure("rows", 3, count=1, sheet=sheet)
+        assert ins_row.value.code == "INVALID_PARAM"
+        assert "insert 1 row(s)" in str(ins_row.value)
+        assert "B3" in str(ins_row.value)
+        assert "B2:B5" in str(ins_row.value)
+        assert "overlap the array" in str(ins_row.value)
 
-    with pytest.raises(CalcError) as del_row:
-        manip._structure_mutate("rows", 3, 1, insert=False, sheet=sheet)
-    assert del_row.value.code == "INVALID_PARAM"
-    assert "delete rows" in str(del_row.value)
-    assert "B2:B5" in str(del_row.value)
+        with pytest.raises(CalcError) as del_row:
+            manip._structure_mutate("rows", 3, 1, insert=False, sheet=sheet)
+        assert del_row.value.code == "INVALID_PARAM"
+        assert "delete 1 row(s)" in str(del_row.value)
+        assert "B2:B5" in str(del_row.value)
+
+    # Plain formula cell C3 (2, 2) must be skipped by the bulk-read filter before _array_block.
+    plain_only_sheet, plain_only_manip = _sheet_with_arrays(
+        (2, 2),
+        (SimpleNamespace(StartColumn=2, StartRow=2, EndColumn=2, EndRow=2),),
+        (("=1+1",),),
+    )
+    with patch.object(plain_only_manip, "_array_block") as plain_block:
+        with pytest.raises(RuntimeException):
+            plain_only_manip.insert_structure("rows", 3, count=1, sheet=plain_only_sheet)
+        plain_block.assert_not_called()
+    assert all(call.args[1:] != (2, 2) for call in mock_block.call_args_list)
+
+    # Multi-row insert starting outside B5:B8 (row 4, count=2) names the count and the array.
+    crossing_multi = SimpleNamespace(StartColumn=1, StartRow=4, EndColumn=1, EndRow=7)
+    sheet_m, manip_m = _sheet_with_arrays(
+        (1, 7),
+        (SimpleNamespace(StartColumn=1, StartRow=4, EndColumn=1, EndRow=4),),
+        (("{=A5:A8*2}",),),
+    )
+    with patch.object(manip_m, "_array_block", return_value=crossing_multi):
+        with pytest.raises(CalcError) as ins_multi:
+            manip_m.insert_structure("rows", 4, count=2, sheet=sheet_m)
+    assert ins_multi.value.code == "INVALID_PARAM"
+    assert "insert 2 row(s) starting at row 4" in str(ins_multi.value)
+    assert "B5" in str(ins_multi.value)
+    assert "B5:B8" in str(ins_multi.value)
+    assert "2 row(s) overlap the array" in str(ins_multi.value)
+
+    # Protected sheet with a crossing array keeps CELLS_PROTECTED and appends the array warning.
+    sheet_p, manip_p = _sheet_with_arrays(
+        (1, 4),
+        (SimpleNamespace(StartColumn=1, StartRow=2, EndColumn=1, EndRow=2),),
+        (("{=A1:A4*2}",),),
+        protected=True,
+    )
+    with patch.object(manip_p, "_array_block", return_value=crossing_row):
+        with pytest.raises(CalcError) as prot_exc:
+            manip_p.insert_structure("rows", 3, count=1, sheet=sheet_p)
+    assert prot_exc.value.code == "CELLS_PROTECTED"
+    assert "sheet_protect" in str(prot_exc.value)
+    assert "B3" in str(prot_exc.value)
+    assert "B2:B5" in str(prot_exc.value)
+    assert "after unprotecting" in str(prot_exc.value)
 
     # Column insert crossing D2:F4 names D2:F4.
     crossing_col = SimpleNamespace(StartColumn=3, StartRow=1, EndColumn=5, EndRow=3)
     sheet_c, manip_c = _sheet_with_arrays(
         (5, 3),
         (SimpleNamespace(StartColumn=4, StartRow=1, EndColumn=4, EndRow=3),),
-        {(4, 1): crossing_col, (4, 2): crossing_col, (4, 3): crossing_col},
+        (("{=TRANSPOSE(A1:C3)}",), ("{=TRANSPOSE(A1:C3)}",), ("{=TRANSPOSE(A1:C3)}",)),
     )
-    with pytest.raises(CalcError) as ins_col:
-        manip_c.insert_structure("columns", "E", count=1, sheet=sheet_c)
+    with patch.object(manip_c, "_array_block", return_value=crossing_col):
+        with pytest.raises(CalcError) as ins_col:
+            manip_c.insert_structure("columns", "E", count=1, sheet=sheet_c)
     assert ins_col.value.code == "INVALID_PARAM"
-    assert "insert columns" in str(ins_col.value)
+    assert "insert 1 column(s)" in str(ins_col.value)
     assert "E2" in str(ins_col.value)
     assert "D2:F4" in str(ins_col.value)
 
@@ -2388,17 +2435,18 @@ def test_structure_mutate_names_crossing_array_formula() -> None:
     sheet_ok, manip_ok = _sheet_with_arrays(
         (0, 2),
         (SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=0, EndRow=2),),
-        {(0, 2): contained},
+        (("{=A3}",),),
     )
-    with pytest.raises(RuntimeException):
-        manip_ok.insert_structure("rows", 3, count=1, sheet=sheet_ok)
+    with patch.object(manip_ok, "_array_block", return_value=contained):
+        with pytest.raises(RuntimeException):
+            manip_ok.insert_structure("rows", 3, count=1, sheet=sheet_ok)
 
     # Disposal during the probe propagates instead of being swallowed.
     class _Disposed(RuntimeException):
         pass
 
     _Disposed.__name__ = "DisposedException"
-    sheet_disp, manip_disp = _sheet_with_arrays((0, 0), (), {})
+    sheet_disp, manip_disp = _sheet_with_arrays((0, 0), (), ())
     sheet_disp.createCursor.side_effect = _Disposed()
     with pytest.raises(_Disposed):
         manip_disp.insert_structure("rows", 3, count=1, sheet=sheet_disp)

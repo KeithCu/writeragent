@@ -1606,11 +1606,15 @@ class CellManipulator:
         formula_ranges = sheet.getCellRangeByPosition(start_col, start_row, c1, r1).queryContentCells(CELL_FLAG_FORMULA)
         covered: set[tuple[int, int]] = set()
         for fa in formula_ranges.getRangeAddresses():
+            texts = sheet.getCellRangeByPosition(fa.StartColumn, fa.StartRow, fa.EndColumn, fa.EndRow).getFormulaArray()
             for r in range(fa.StartRow, fa.EndRow + 1):
+                row_texts = texts[r - fa.StartRow]
                 for c in range(fa.StartColumn, fa.EndColumn + 1):
                     if changed is not None and (c, r) not in changed:
                         continue
                     if (c, r) in covered:
+                        continue
+                    if not row_texts[c - fa.StartColumn].startswith("{="):
                         continue
                     existing = self._array_block(sheet, c, r)
                     if not existing:
@@ -3145,39 +3149,36 @@ class CellManipulator:
         except RuntimeException as exc:
             if is_disposal(exc):
                 raise
-            # ScTableRowsObj/ScTableColumnsObj throw an empty RuntimeException when
-            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:342) refuses
-            # a row or column edit on a protected sheet.
+            # ScTableRowsObj/ScTableColumnsObj turn ScTable::IsEditActionAllowed
+            # (sc/source/core/data/table7.cxx:342) refusals into an empty RuntimeException:
+            # protection rules, and partial array-formula bands on unprotected sheets or on
+            # protected sheets that allow inserts (:372, :388, :397).
+            bounds = (
+                (0, resolved_index, None, resolved_index + count - 1)
+                if structure_type == "rows"
+                else (resolved_index, 0, resolved_index + count - 1, None)
+            )
+            hit = self._intersecting_array(target, *bounds, allow_contained=True)
             if target.isProtected():
-                raise CalcError(
+                msg = (
                     f"Sheet '{name}' is protected and does not allow "
                     f"{'inserting' if insert else 'deleting'} {structure_type} here. "
-                    "Ask the user before unprotecting it with sheet_protect.",
-                    code="CELLS_PROTECTED",
-                ) from exc
-            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:372) rejects
-            # partial array-formula bands on unprotected sheets too, and ScTableRowsObj /
-            # ScTableColumnsObj turn that refusal into an empty RuntimeException.
-            try:
-                if structure_type == "rows":
-                    hit = self._intersecting_array(
-                        target, 0, resolved_index, None, resolved_index + count - 1, allow_contained=True
+                    "Ask the user before unprotecting it with sheet_protect."
+                )
+                if hit is not None:
+                    cell_name, arr_name = hit
+                    msg += (
+                        f" {cell_name} is also part of array formula {arr_name}, "
+                        "so this edit would still be refused after unprotecting."
                     )
-                else:
-                    hit = self._intersecting_array(
-                        target, resolved_index, 0, resolved_index + count - 1, None, allow_contained=True
-                    )
-            except Exception as probe_exc:
-                if is_disposal(probe_exc):
-                    raise
-                log.debug("array-formula intersection probe failed on %s", name, exc_info=True)
-                hit = None
+                raise CalcError(msg, code="CELLS_PROTECTED") from exc
             if hit is not None:
                 cell_name, arr_name = hit
                 action = "insert" if insert else "delete"
                 raise CalcError(
-                    f"Cannot {action} {structure_type} starting at {kind} {where} on sheet {name}: "
-                    f"{cell_name} is part of array formula {arr_name}.",
+                    f"Cannot {action} {count} {kind}(s) starting at {kind} {where} on sheet {name}: "
+                    f"{cell_name} is part of array formula {arr_name}. "
+                    f"Choose a start where none of the {count} {kind}(s) overlap the array, or clear the whole array first.",
                     code="INVALID_PARAM",
                 ) from exc
             raise
