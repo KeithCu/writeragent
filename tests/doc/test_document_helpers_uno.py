@@ -1,6 +1,6 @@
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, open_print_preview, with_native_doc
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
@@ -173,13 +173,10 @@ def test_scratch_documents_excluded_from_open_documents_and_events_uno(ctx):
 def test_page_count_in_print_preview_uno(ctx):
     from plugin.doc.document_helpers import DocumentService
     from plugin.framework.errors import UnoObjectError, best_effort
-    from plugin.framework.uno_context import execute_dispatch, get_desktop
 
-    desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    doc = open_print_preview(ctx)
     try:
         doc.getText().setString("Hello preview")
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
         assert not hasattr(doc.getCurrentController(), "getViewCursor")
         ds = DocumentService()
         assert ds.get_page_count(doc) == 1

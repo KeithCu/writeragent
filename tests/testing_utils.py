@@ -336,7 +336,6 @@ _WINDOWS_CROSS_APP_LEFTOVER_MAX = 2
 
 def _raise_windows_skip(log_line: str, skip_msg: str) -> None:
     """Print a leftover skip breadcrumb and raise unittest.SkipTest."""
-    import unittest
 
     print(log_line, file=sys.stderr, flush=True)
     raise unittest.SkipTest(skip_msg)
@@ -2353,7 +2352,6 @@ def linked_logo_for_test(logo: str | None = None) -> tuple[str, str | None]:
     """
     import shutil
     import tempfile
-    import unittest
 
     from plugin.writer.images.image_tools import _should_link_image_path
 
@@ -2409,10 +2407,22 @@ def run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
         raise exc[0]
 
 
-def skip_if_py_worker_unavailable(doc: Any, sheet: Any, col: int = 9) -> None:
-    """Skip the test when the headless ``=PY()`` worker cannot import numpy."""
-    probe = sheet.getCellByPosition(col, 0)
-    probe.setFormula('=PY("import numpy; result = 1")')
-    doc.calculateAll()
-    if probe.getValue() != 1.0:
-        raise unittest.SkipTest("numpy unavailable in headless =PY() worker")
+def open_print_preview(ctx: Any) -> Any:
+    """Open a new Writer document and switch it to Print Preview; the caller closes it.
+
+    ``.uno:PrintPreview`` only posts the switch (``SwDocShell::Execute``, sw/source/uibase/app/docsh2.cxx),
+    so a busy soffice can still show the normal view when the dispatch returns.
+    """
+    from plugin.framework.uno_context import execute_dispatch, get_desktop
+
+    doc = get_desktop(ctx).loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    try:
+        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
+        deadline = time.monotonic() + 10
+        while hasattr(doc.getCurrentController(), "getViewCursor"):
+            assert time.monotonic() < deadline, "Print Preview did not open"
+            time.sleep(0.05)
+    except BaseException:
+        TestingFactory.close_doc(doc)
+        raise
+    return doc

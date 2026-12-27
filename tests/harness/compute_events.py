@@ -94,13 +94,12 @@ class EventEnv:
         """Send a zero-wait ``manager.results`` probe while holding ``self.client.lock``.
 
         Bypasses ``SheetClient._poll_lock`` safely: ``GeometricSessionManager.results`` only refuses a
-        second poller when ``after < trimmed_before_seq`` or ``after >= next_seq``
-        (``compute_service/formula_mirror.py:560``). Because the caller holds ``self.client.lock``—
-        the only lock under which ``self.client.after`` moves in ``_poll_once_serialized`` and
-        ``_full_resend_locked``—sending ``self.client.after`` with ``Deadline(0.0)`` repeats the
-        in-flight poll's cursor (or ``0`` right after a full resend that reset
-        ``trimmed_before_seq``, ``formula_mirror.py:536-539``) and never trims unapplied rows.
-        Returns ``None`` if the manager shut down after ``shutdown_started``.
+        second poller when ``after < trimmed_before_seq`` or ``after >= next_seq``.
+        Because the caller holds ``self.client.lock``—the only lock under which ``self.client.after``
+        moves in ``_poll_once_serialized`` and ``_full_resend_locked``—sending ``self.client.after``
+        with ``Deadline(0.0)`` repeats the in-flight poll's cursor (or ``0`` right after a full resend
+        that reset ``trimmed_before_seq`` in ``GeometricSessionManager.sync``) and never trims
+        unapplied rows. Returns ``None`` if the manager shut down after ``shutdown_started``.
         """
         try:
             reply, _raw = self.manager.results(
@@ -268,7 +267,9 @@ def _ev_idle_worker_evict(env: EventEnv) -> None:
     # Keep the mirror session alive with zero-wait polls while letting the worker sit idle
     # past idle_worker_ttl_sec so the pool's idle reaper evicts it.
     step_sec = min(0.18, env.settings.mirror_idle_sec * 0.4)
-    total_sec = env.settings.idle_worker_ttl_sec + 0.22
+    # The idle reaper only looks every ttl / 6 (BaseProcessPool.__init__), so wait one interval past the TTL.
+    ttl = env.settings.idle_worker_ttl_sec
+    total_sec = ttl + ttl / 6.0 + 0.22
     steps = max(2, int(total_sec / step_sec) + 1)
     with env.client.lock:
         if env.client.shutdown_started:

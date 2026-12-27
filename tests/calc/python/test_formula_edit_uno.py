@@ -16,11 +16,13 @@ from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
 from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
+from plugin.tests.testing_utils import with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 from tests.testing_utils import TestingFactory
 
 
-@native_test
+@native_test(nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("calc")
 def test_long_multiline_py_runs_and_reloads_in_xlsx_document(ctx, doc):
     """Long tab-indented =PY() code with quotes, emoji, and if-block runs and reloads in an .xlsx doc."""
@@ -47,7 +49,6 @@ def test_long_multiline_py_runs_and_reloads_in_xlsx_document(ctx, doc):
         reloaded = None
         try:
             sheet = xlsx_doc.getSheets().getByIndex(0)
-            skip_if_py_worker_unavailable(xlsx_doc, sheet, col=25)
 
             sheet.getCellByPosition(0, 0).setValue(7)  # A1
             c1 = sheet.getCellByPosition(2, 0)

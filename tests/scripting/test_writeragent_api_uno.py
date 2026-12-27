@@ -7,16 +7,14 @@
 # (at your option) any later version.
 
 import json
-import os
-import unittest
+from unittest.mock import patch
 
 import plugin.scripting.writeragent_api as api
-from plugin.framework.uno_bootstrap import register_alias_importer
 from plugin.scripting.sample_scripts import get_sample_script_templates
-from plugin.scripting.venv.sandbox_request import SandboxRequest
-from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+from plugin.scripting.venv_worker import run_code_in_user_venv
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 
 
 def _assert_raises(exc_type, fn):
@@ -25,6 +23,14 @@ def _assert_raises(exc_type, fn):
     except exc_type as exc:
         return exc
     raise AssertionError(f"Expected {exc_type.__name__} to be raised")
+
+
+def _run_in_venv(code: str) -> dict:
+    """Run *code* as Run Python Script does, in the venv worker, with its tool calls on ``api.call_host_tool``."""
+    with patch(
+        "plugin.scripting.host_rpc.execute_tool", lambda tool, args=None, **_kw: api.call_host_tool(tool, **(args or {}))
+    ):
+        return run_code_in_user_venv(code, timeout_sec=55)
 
 
 @native_test
@@ -130,15 +136,10 @@ def test_writer_comments_pythonic_uno(ctx, doc):
         api.call_host_tool = orig
 
 
-@native_test
+@native_test(nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("draw", reuse=False)
 def test_image_get_array_draw_page_uno(ctx, doc):
-    try:
-        import numpy as np
-        from PIL import Image  # noqa: F401
-    except ModuleNotFoundError as exc:
-        raise unittest.SkipTest(f"{exc.name} unavailable in headless LibreOffice python") from exc
-
     orig = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
     try:
@@ -153,26 +154,19 @@ def test_image_get_array_draw_page_uno(ctx, doc):
             fill_color="#FF0000",
             line_style="none",
         )
-        rgba = api.image.get_array(page=0)
-        assert rgba.ndim == 3 and rgba.shape[2] == 4, rgba.shape
-        assert rgba.dtype == np.uint8, rgba.dtype
-        red = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
-        assert bool(red.any()), "Expected red pixels from rendered rectangle"
+        res = _run_in_venv(
+            "import writeragent as wa\n"
+            "rgba = wa.image.get_array(page=0)\n"
+            "red = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)\n"
+            "result = [rgba.ndim, rgba.shape[2], str(rgba.dtype), bool(red.any())]"
+        )
+        assert res["status"] == "ok", res
+        assert res["result"] == [3, 4, "uint8", True], "Expected red pixels from the rendered rectangle: %s" % res
     finally:
         api.call_host_tool = orig
 
 
-def _run_sample_in_sandbox(code: str) -> dict:
-    """Run sample code in the sandbox; skip the test when the sandbox Python lacks numpy."""
-    res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
-    # The sunset sample tests are intentionally local-only: CI's sandbox Python has
-    # no numpy, so they are skipped there.
-    if res["status"] == "error" and "No module named 'numpy'" in str(res.get("message", "")):
-        raise unittest.SkipTest("numpy unavailable in the sandbox Python")
-    return res
-
-
-def _run_sample_twice_in_sandbox(
+def _run_sample_twice(
     ctx,
     doc,
     doc_type: str,
@@ -182,8 +176,7 @@ def _run_sample_twice_in_sandbox(
     *,
     create_keep_me: bool = True,
 ) -> list[dict]:
-    """Run a sample script twice through the Run Python Script sandbox and verify group uniqueness."""
-    register_alias_importer()
+    """Run a sample script twice in the venv worker and verify group uniqueness."""
     orig_call = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type=doc_type)
     try:
@@ -201,7 +194,7 @@ def _run_sample_twice_in_sandbox(
             )
         runs: list[dict] = []
         for _run_idx in range(2):
-            res = _run_sample_in_sandbox(code)
+            res = _run_in_venv(code)
             assert res["status"] == "ok", res
             assert res.get("result") == expected_result, res
             runs.append(res)
@@ -213,11 +206,12 @@ def _run_sample_twice_in_sandbox(
         api.call_host_tool = orig_call
 
 
-@native_test(timeout=180)
+@native_test(timeout=180, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("draw", reuse=False)
 def test_sample_sunset_draw_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "draw", sunset_code, "LowPolySunset", "188 triangles")
+    runs = _run_sample_twice(ctx, doc, "draw", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
@@ -227,7 +221,7 @@ def test_sample_sunset_draw_uno(ctx, doc):
 
     # Extra case: batch upsert_many path replaces the same group cleanly.
     batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
-    batch_runs = _run_sample_twice_in_sandbox(
+    batch_runs = _run_sample_twice(
         ctx, doc, "draw", batch_code, "LowPolySunset", "188 triangles", create_keep_me=False
     )
     for run in batch_runs:
@@ -238,12 +232,12 @@ def test_sample_sunset_draw_uno(ctx, doc):
         assert summary["pieces_created"] == 188, summary
 
 
-@native_test(timeout=90)
+@native_test(timeout=90, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("draw", reuse=False)
 def test_sample_sunset_rollback_draw_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
     batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
-    register_alias_importer()
     orig_call = api.call_host_tool
 
     def _fail_group(tool, **kw):
@@ -264,7 +258,7 @@ def test_sample_sunset_rollback_draw_uno(ctx, doc):
             height=1000,
             fill_color="#00AA00",
         )
-        res = _run_sample_in_sandbox(batch_code)
+        res = _run_in_venv(batch_code)
         assert res["status"] == "ok", res
         assert res.get("result") == "0 triangles", res
         summary = json.loads(res["stdout"])
@@ -277,24 +271,20 @@ def test_sample_sunset_rollback_draw_uno(ctx, doc):
         api.call_host_tool = orig_call
 
 
-def _skip_unless_roundtrip_full() -> None:
-    if os.environ.get("WRITERAGENT_ROUNDTRIP_FULL") != "1":
-        raise unittest.SkipTest("set WRITERAGENT_ROUNDTRIP_FULL=1")
-
-
-@native_test(timeout=90)
+@native_test(timeout=90, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("draw", reuse=False)
 def test_sample_penguin_draw_uno(ctx, doc):
-    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
-    _run_sample_twice_in_sandbox(ctx, doc, "draw", penguin_code, "PenguinFoldingEBike")
+    _run_sample_twice(ctx, doc, "draw", penguin_code, "PenguinFoldingEBike")
 
 
-@native_test(timeout=180)
+@native_test(timeout=180, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("writer", reuse=False)
 def test_sample_sunset_writer_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "writer", sunset_code, "LowPolySunset", "188 triangles")
+    runs = _run_sample_twice(ctx, doc, "writer", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
@@ -303,19 +293,20 @@ def test_sample_sunset_writer_uno(ctx, doc):
         assert summary["pieces_created"] == 188, summary
 
 
-@native_test(timeout=90)
+@native_test(timeout=90, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("writer", reuse=False)
 def test_sample_penguin_writer_uno(ctx, doc):
-    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
-    _run_sample_twice_in_sandbox(ctx, doc, "writer", penguin_code, "PenguinFoldingEBike")
+    _run_sample_twice(ctx, doc, "writer", penguin_code, "PenguinFoldingEBike")
 
 
-@native_test(timeout=180)
+@native_test(timeout=180, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("calc", reuse=False)
 def test_sample_sunset_calc_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    runs = _run_sample_twice_in_sandbox(ctx, doc, "calc", sunset_code, "LowPolySunset", "188 triangles")
+    runs = _run_sample_twice(ctx, doc, "calc", sunset_code, "LowPolySunset", "188 triangles")
     for run in runs:
         summary = json.loads(run["stdout"])
         assert summary["batch"] is False, summary
@@ -324,9 +315,9 @@ def test_sample_sunset_calc_uno(ctx, doc):
         assert summary["pieces_created"] == 188, summary
 
 
-@native_test(timeout=90)
+@native_test(timeout=90, nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("calc", reuse=False)
 def test_sample_penguin_calc_uno(ctx, doc):
-    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
-    _run_sample_twice_in_sandbox(ctx, doc, "calc", penguin_code, "PenguinFoldingEBike")
+    _run_sample_twice(ctx, doc, "calc", penguin_code, "PenguinFoldingEBike")
