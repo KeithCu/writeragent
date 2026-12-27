@@ -228,3 +228,26 @@ def test_parse_provider_envelope_replaces_lone_surrogates():
     assert exc_info.value.code == "STREAM_ERROR"
     assert str(exc_info.value) == "bad \ufffd"
     str(exc_info.value).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('{"error":{"message":"bad char \\ud83c in input"}}', "HTTP Error 400 from AI Provider: Bad Request. bad char \ufffd in input"),
+        ('{"error":"plain \\ud83c string"}', "HTTP Error 400 from AI Provider: Bad Request. plain \ufffd string"),
+    ],
+)
+def test_format_http_error_response_replaces_lone_surrogates(body, expected):
+    msg = format_http_error_response(400, "Bad Request", body)
+    assert msg == expected
+    msg.encode("utf-8")
+
+
+def test_parse_provider_envelope_deep_surrogate_raises_bad_response():
+    from plugin.framework.client.errors import parse_provider_envelope
+    from plugin.framework.errors import NetworkError
+
+    raw = ('{"choices":[{"message":{"content":"x"}}],"x":' + "[" * 3000 + r'"\ud83c"' + "]" * 3000 + "}").encode("utf-8")
+    with pytest.raises(NetworkError) as exc_info:
+        parse_provider_envelope(raw, "/v1/chat/completions")
+    assert exc_info.value.code == "BAD_RESPONSE"

@@ -1201,7 +1201,7 @@ class TestSplitSurrogates:
     def test_thinking_and_usage_chunks_between_content_halves(self):
         lines = [
             rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
-            rb'data: {"choices":[{"delta":{"reasoning_content":"pause"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"","reasoning_content":"pause"}}]}' + b"\n",
             rb'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}' + b"\n",
             rb'data: {"choices":[{"delta":{"content":"\udf89 time"}}]}' + b"\n",
             rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
@@ -1214,38 +1214,87 @@ class TestSplitSurrogates:
         assert "".join(thinking_parts) == "pause"
         assert result["usage"]["prompt_tokens"] == 3
 
-    @pytest.mark.parametrize(
-        "lines",
-        [
-            [
-                rb'data: {"choices":[{"delta":{"content":"a\ud83cb"}}]}' + b"\n",
-                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
-                b"data: [DONE]\n",
-            ],
-            [
-                rb'data: {"choices":[{"delta":{"content":"a\udf89b"}}]}' + b"\n",
-                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
-                b"data: [DONE]\n",
-            ],
-            [
-                rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
-                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
-                b"data: [DONE]\n",
-            ],
-            [
-                rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
-                rb'data: {"choices":[{"delta":{"content":" ok"}}]}' + b"\n",
-                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
-                b"data: [DONE]\n",
-            ],
-        ],
-    )
-    def test_lone_surrogate_encodes_to_utf8(self, lines):
+    def test_responses_trailing_high_half_does_not_leak_into_tool_arguments(self):
+        config = {"endpoint": "https://api.openai.com/v1", "api_key": "k", "model": "gpt-6", "request_timeout": 60}
+        client = LlmClient(config, self.ctx)
+        lines = [
+            rb'data: {"type":"response.output_text.delta","output_index":0,"delta":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_text.done","output_index":0,"text":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.done","output_index":1,"arguments":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+        ]
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=content_parts.append,
+        )
+
+        assert "".join(content_parts) == "Done "
+        assert result["content"] == "Done"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"a":1}'
+
+    def test_deeply_nested_chunk_with_surrogate_escape_is_skipped(self):
+        deep = b'{"choices":[{"delta":{"content":"hi \\ud83c\\udf89"}}],"x":' + b"[" * 3000 + b"]" * 3000 + b"}"
+        lines = [
+            b"data: " + deep + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
         content_parts, _thinking, result = self._stream(lines)
 
-        "".join(content_parts).encode("utf-8")
+        assert "".join(content_parts) == "ok"
+        assert result["content"] == "ok"
+
+    @pytest.mark.parametrize(
+        ("lines", "expected"),
+        [
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\ud83cb"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\udf89b"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party ",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{"content":" ok"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party  ok",
+            ),
+        ],
+    )
+    def test_lone_surrogate_encodes_to_utf8(self, lines, expected):
+        content_parts, _thinking, result = self._stream(lines)
+
+        cb = "".join(content_parts)
+        cb.encode("utf-8")
         result["content"].encode("utf-8")
-        if b"a\\" in lines[0]:
-            assert result["content"] == "a\ufffdb"
-        elif b" ok" in lines[1]:
-            assert result["content"] == "Party \ufffd ok"
+        assert cb == expected
+        # strip_think_tags strips leading/trailing whitespace on the assembled result.
+        assert result["content"] == expected.strip()

@@ -787,6 +787,8 @@ class LlmClient:
                         # truncated SSE line is skipped, not repaired into
                         # a finished chunk.
                         chunk = parse_strict_json(payload)
+                        if type(chunk) is dict and (has_surrogate_escape(payload) or surrogate_joiner.has_pending):
+                            chunk = surrogate_joiner.clean(chunk)
                     except NetworkError as decode_err:
                         if decode_err.code != "BAD_RESPONSE":
                             raise
@@ -799,9 +801,6 @@ class LlmClient:
                     # well-formed chunks can still apply.
                     if type(chunk) is not dict:
                         continue
-
-                    if has_surrogate_escape(payload) or surrogate_joiner.has_pending:
-                        chunk = surrogate_joiner.clean(chunk)
 
                     if native_anthropic:
                         diag = self._note_anthropic_cache_facts(chunk, cache_session_id)

@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from plugin.framework.deal_shim import DEAL_MAX_SHAPE_DIM, deal
+from plugin.framework.errors import NetworkError
+from plugin.framework.json_utils import replace_lone_surrogates
 from .response_normalizers import text_of
 
 log = logging.getLogger(__name__)
@@ -522,10 +524,6 @@ def has_surrogate_escape(raw: str | bytes | bytearray) -> bool:
     return "\\ud" in raw or "\\uD" in raw
 
 
-def _replace_lone_surrogates(text: str) -> str:
-    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-
-
 class SurrogateJoiner:
     """Join UTF-16 surrogate halves split across streamed JSON chunks and replace lone halves with U+FFFD.
 
@@ -547,7 +545,10 @@ class SurrogateJoiner:
 
     def _clean_str(self, text: str, path: tuple[Any, ...], *, allow_hold: bool = True) -> str:
         held = self._held.pop(path, "") if allow_hold else ""
-        if held:
+        # Join a held high half only to a following low half; keep it held across an
+        # empty string (providers send "content":"" beside reasoning/tool-call deltas),
+        # and otherwise drop it. A half still held when the response ends is dropped.
+        if held and (not text or "\udc00" <= text[0] <= "\udfff"):
             text = held + text
         if not text:
             return text
@@ -555,11 +556,9 @@ class SurrogateJoiner:
         if self._hold and allow_hold and "\ud800" <= text[-1] <= "\udbff":
             self._held[path] = text[-1]
             text = text[:-1]
-            if not text:
-                return ""
         if _SURROGATE_RE.search(text) is None:
             return text
-        return _replace_lone_surrogates(text)
+        return replace_lone_surrogates(text)
 
     def _walk(self, value: Any, path: tuple[Any, ...]) -> Any:
         if isinstance(value, str):
@@ -583,4 +582,7 @@ class SurrogateJoiner:
 
     def clean(self, value: Any) -> Any:
         """Walk *value* (strings, dicts, lists), joining split pairs and replacing lone surrogates with U+FFFD."""
-        return self._walk(value, ())
+        try:
+            return self._walk(value, ())
+        except RecursionError as exc:
+            raise NetworkError("LLM response was not JSON", code="BAD_RESPONSE") from exc

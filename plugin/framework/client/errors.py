@@ -19,7 +19,7 @@ import urllib.parse
 
 from plugin.framework.i18n import _
 from plugin.framework.errors import NetworkError, http_status_message
-from plugin.framework.json_utils import safe_json_loads
+from plugin.framework.json_utils import replace_lone_surrogates, safe_json_loads
 from plugin.framework.client.http_security import log_target, public_target, redact_secrets, secrets_from_target
 
 log = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ def format_http_error_response(
         err = data.get("error")
         detail = (err.get("message") or err.get("msg") or err.get("error") or "") if isinstance(err, dict) else (str(err) if err else "")
         if detail:
-            return _join_http_error_body(base, str(detail))
+            return _join_http_error_body(base, replace_lone_surrogates(str(detail)))
     snippet = body.replace("\n", " ")[:400]
     return _join_http_error_body(base, snippet, is_snippet=True)
 
