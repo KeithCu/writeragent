@@ -5,7 +5,6 @@
 """The 'tables' specialized domain: list/get/set cells + insert/delete + table_manage_structure.
 Fakes implement the minimal XTextTable protocol; no LibreOffice required."""
 from types import SimpleNamespace
-
 from unittest.mock import MagicMock
 
 import pytest

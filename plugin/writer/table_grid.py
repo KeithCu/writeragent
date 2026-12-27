@@ -759,7 +759,7 @@ def prepare_formulas_for_band_delete(
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
     ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``. Surviving
-    unrelated Word totals are snapshotted in the same pass so totals turned into
+    unrelated Word totals are snapshotted in a second pass over the fields so totals turned into
     ``0`` by field recalculation are named in a warning, without adding an undo
     action when nothing referred to *edited_table*.
     """
@@ -916,7 +916,7 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
 def warnings_after_refused_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> list[str]:
     """Recalculate and warn when a rolled-back native ``setFormula`` rewrite zeroed Word totals.
 
-    ``SwTableBoxFormat::SwClientNotify`` (``sw/source/core/table/swtable.cxx:2808``) calls
+    ``SwTableBoxFormat::SwClientNotify`` (``sw/source/core/table/swtable.cxx``) calls
     ``SetFieldsDirty(true)`` on ``setFormula``, so a refused delete that already rewrote a
     native formula still lets LibreOffice's idle job recalculate Word totals when
     ``FieldAutoUpdate`` is on.

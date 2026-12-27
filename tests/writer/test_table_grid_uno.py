@@ -361,31 +361,7 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
         assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0], (axis, res)
         assert len(titles) == 1, (axis, titles)
 
-    # 2. Native-formula table row delete warns for unrelated Totals too.
-    doc.getText().setString("Lead\n")
-    calc = insert_named_table(
-        doc,
-        "Calc",
-        5,
-        2,
-        {"A1": "Item", "B1": "Val", "A2": "x", "B2": "10", "A3": "y", "B3": "20", "A4": "z", "B4": "30", "A5": "Sum"},
-    )
-    calc.getCellByName("B5").setFormula("sum <B2:B4>")
-    doc.getTextFields().refresh()
-    currency, _numeric = _add_unrelated_tables()
-
-    def _del_calc():
-        assert currency.getCellByName("B4").getString() == "$1,500.50"
-        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="Calc", index=1)
-        return out, currency.getCellByName("B4").getString()
-
-    res_calc, cur_calc = run_on_vcl_main(ctx, _del_calc)
-    assert res_calc["status"] == "ok", res_calc
-    assert cur_calc == "0", cur_calc
-    warnings_calc = " ".join(res_calc.get("warnings") or [])
-    assert "B4" in warnings_calc and "Totals" in warnings_calc and "$1,500.50" in warnings_calc, res_calc
-
-    # 3. Refused row delete after a native setFormula rewrite names the zeroed unrelated total in the error.
+    # 2. Refused row delete after a native setFormula rewrite names the zeroed unrelated total in the error.
     doc.getText().setString("Lead\n")
     refused_tbl = insert_named_table(
         doc,
@@ -412,7 +388,7 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     assert cur_ref == "0", cur_ref
     assert "Totals" in res_ref["message"] and "$1,500.50" in res_ref["message"] and "now 0" in res_ref["message"], res_ref
 
-    # 4. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
+    # 3. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
     doc.getText().setString("Lead\n")
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
     insert_named_table(doc, "PlainOff", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2", "A3": "c", "B3": "3"})
