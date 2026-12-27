@@ -601,6 +601,7 @@ def test_get_open_documents_disposed_desktop_is_not_an_empty_list():
     enum = MagicMock()
     enum.hasMoreElements.side_effect = DisposedException("enum dead")
     desktop.getComponents.return_value.createEnumeration.return_value = enum
+    desktop.getFrames.side_effect = DisposedException("desktop dead")
     with patch("plugin.doc.document_research.get_desktop", return_value=desktop):
         with pytest.raises(ListenerBoundary) as exc_info:
             get_open_documents(MagicMock())
@@ -610,6 +611,7 @@ def test_get_open_documents_disposed_desktop_is_not_an_empty_list():
 def test_get_open_documents_disposed_component_access_is_not_empty():
     desktop = MagicMock()
     desktop.getComponents.side_effect = DisposedException("desktop gone")
+    desktop.getFrames.side_effect = DisposedException("desktop gone")
     with patch("plugin.doc.document_research.get_desktop", return_value=desktop):
         with pytest.raises(ListenerBoundary) as exc_info:
             get_open_documents(MagicMock())

@@ -47,6 +47,7 @@ from plugin.framework.constants import (
 )
 from plugin.framework.errors import (
     best_effort,
+    is_disposal,
     reraise_if_disposed,
     suppress_disposed,
     uno_call,
@@ -533,6 +534,28 @@ def enum_has_more(enum: Any) -> bool:
     return enum.hasMoreElements() is True
 
 
+def _usable_open_model(elem: Any, *, strict: bool, is_scratch_document: Any, label: str) -> Any | None:
+    try:
+        # The enumeration yields a model, or a controller or window for a frame with no model
+        # (OComponentAccess::impl_getFrameComponent, framework/source/helper/ocomponentaccess.cxx);
+        # only models are documents.
+        if not (hasattr(elem, "getURL") and callable(getattr(elem, "getURL"))):
+            return None
+        if is_scratch_document(elem):
+            return None
+        if not strict:
+            elem.getCurrentController()
+        return elem
+    except Exception as e:
+        # Leftover hidden HTML-paste Writers can stay on the desktop, and
+        # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
+        # Skip the component so one broken entry does not abort the walk.
+        # Do not log exc_info: formatting a UNO exception can raise the same
+        # traceback-conversion RuntimeException.
+        log.debug("%s element error: %s", label, type(e).__name__)
+        return None
+
+
 def iter_open_models(
     desktop: Any,
     *,
@@ -545,7 +568,11 @@ def iter_open_models(
     LibreOffice's desktop enumeration is a finite snapshot
     (``OComponentAccess::createEnumeration``, ``OComponentEnumeration::nextElement``
     in ``framework/source/helper``), so the walk needs no limit. A failed
-    ``nextElement`` ends the walk.
+    ``nextElement`` ends the walk unless it is a disposal: a closing frame
+    disposes the enumeration while the desktop stays alive, so a disposal
+    falls back to ``desktop.getFrames()`` by index and skips frames that raise
+    or models already yielded. If the desktop itself is disposed,
+    ``getFrames()`` raises too.
 
     Guards against truthy mock loops.
     Registered scratch documents (see ``plugin.framework.scratch_writer``) are
@@ -564,6 +591,7 @@ def iter_open_models(
     # Breaks uno_context <-> scratch_writer import cycle.
     from plugin.framework.scratch_writer import is_scratch_document
 
+    seen: list[Any] = []
     try:
         comps = desktop.getComponents()
         # An empty desktop is [] rather than an error (get_open_documents contract).
@@ -572,33 +600,43 @@ def iter_open_models(
         enum = comps.createEnumeration()
         while enum_has_more(enum):
             elem = enum.nextElement()
-            try:
-                model = None
-                # The enumeration yields a model, or a controller or window for a frame with no model
-                # (OComponentAccess::impl_getFrameComponent, framework/source/helper/ocomponentaccess.cxx);
-                # only models are documents.
-                if hasattr(elem, "getURL") and callable(getattr(elem, "getURL")):
-                    model = elem
-                if model is not None and is_scratch_document(model):
-                    continue
-                if model is not None and not strict:
-                    model.getCurrentController()
-            except Exception as e:
-                # Leftover hidden HTML-paste Writers can stay on the desktop, and
-                # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
-                # Skip the component so one broken entry does not abort the walk.
-                # Do not log exc_info: formatting a UNO exception can raise the same
-                # traceback-conversion RuntimeException.
-                log.debug("%s element error: %s", label, type(e).__name__)
-                continue
+            model = _usable_open_model(elem, strict=strict, is_scratch_document=is_scratch_document, label=label)
             if model is not None:
+                seen.append(model)
                 yield model
     except Exception as e:
-        if propagate_enum_errors:
-            raise
-        if strict:
-            reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
-        return
+        if not is_disposal(e):
+            if propagate_enum_errors:
+                raise
+            if strict:
+                reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
+            return
+        # A closing sibling frame raises DisposedException while the desktop stays alive
+        # (OComponentAccess::impl_getFrameComponent, framework/source/helper/ocomponentaccess.cxx).
+        # Walk desktop.getFrames() directly so one dying frame does not abort the walk;
+        # if the desktop itself is disposed, getFrames() raises too.
+        try:
+            frames = desktop.getFrames()
+            count = frames.getCount()
+        except Exception as frames_exc:
+            if propagate_enum_errors:
+                raise
+            if strict:
+                reraise_if_disposed(frames_exc, uno_disposal_message(frames_exc), object_type="Desktop")
+            return
+        for idx in range(count):
+            try:
+                frame = frames.getByIndex(idx)
+                controller = frame.getController() if frame is not None else None
+                raw_model = controller.getModel() if controller is not None else None
+            except Exception as frame_exc:
+                log.debug("%s frame %d error: %s", label, idx, type(frame_exc).__name__)
+                continue
+            if raw_model is None:
+                continue
+            model = _usable_open_model(raw_model, strict=strict, is_scratch_document=is_scratch_document, label=label)
+            if model is not None and not any(uno_same(prev, model) for prev in seen):
+                yield model
 
 
 @main_thread_only

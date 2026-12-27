@@ -2405,3 +2405,34 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
 
     assert len(captured_ctx) == 1
     assert captured_ctx[0][1].approval_callback is not None
+
+
+def test_spawn_tool_worker_listener_boundary_enqueues_error_tool_done():
+    import json
+
+    from plugin.framework.uno_listeners import ListenerBoundary
+
+    host = FakeHost()
+    turn = current_turn(host)
+    assert turn is not None
+    turn.active_execute_tool_fn = Mock(side_effect=ListenerBoundary("disposed", RuntimeError("Frame disposed")))
+    interpreter = ToolLoopEffectInterpreter(host)
+
+    interpreter.execute(
+        SpawnToolWorkerEffect(
+            call_id="call_boundary",
+            func_name="apply_content",
+            func_args_str='{"content": "hi"}',
+            func_args={"content": "hi"},
+            is_async=False,
+        )
+    )
+
+    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get(timeout=2)
+    assert kind == StreamQueueKind.TOOL_DONE
+    assert call_id == "call_boundary"
+    assert func_name == "apply_content"
+    assert func_args_str == '{"content": "hi"}'
+    payload = json.loads(payload_json)
+    assert payload["status"] == "error"
+    assert payload["details"]["type"] == "ListenerBoundary"

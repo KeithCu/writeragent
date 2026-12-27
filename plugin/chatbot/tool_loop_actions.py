@@ -66,6 +66,7 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
+from plugin.framework.uno_listeners import ListenerBoundary
 from plugin.framework.worker_pool import run_in_background
 
 log = logging.getLogger(__name__)
@@ -1269,7 +1270,7 @@ class ToolLoopEffectInterpreter:
                 if not effect.is_async:
                     log.debug("sync tool done name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 turn.put((StreamQueueKind.TOOL_DONE, effect.call_id, effect.func_name, effect.func_args_str, res))
-            except Exception as e:
+            except (Exception, ListenerBoundary) as e:
                 if not effect.is_async:
                     log.debug("sync tool failed name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 _queue_tool_failure(effect.call_id, effect.func_name, effect.func_args_str, e, turn)
