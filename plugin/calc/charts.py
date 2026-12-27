@@ -1117,10 +1117,11 @@ class WriterEmbeds:
     def create(self, ctx: ToolContext, rect: Any, service: str, **kwargs: Any) -> dict[str, Any]:
         """Insert a chart as inline ``TextEmbeddedObject`` (Writer body text) as one undo step.
 
-        The group spans the bounded wait for the chart model too: while the embedded model starts,
-        Writer can add a "Change style" step for the object on its own, which would otherwise leave
-        the first Ctrl+Z undoing only that. A keystroke during that wait joins the step as well
-        (the same limitation as streamed edits, see ``WriterCompoundUndo``).
+        The group also spans the bounded wait for the chart model and a full document layout.
+        In both, Writer can add a "Change style" step for the object on its own. Outside the
+        group, that step would sit on top of the insert, and Ctrl+Z would undo only it, or never
+        get past it. A keystroke during that wait joins the step as well (the same limitation as
+        streamed edits, see ``WriterCompoundUndo``).
         """
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Insert chart")):
             return self._create(ctx, rect, service, **kwargs)
@@ -1285,6 +1286,11 @@ class WriterEmbeds:
             log.debug("Failed direct chart_doc model update: %s", e)
 
         _process_events(ctx.ctx, deadline=time.monotonic() + _WRITER_CHART_MODEL_WAIT_SEC)
+        # Lay the whole document out before the undo group closes. Left to idle time, laying out an
+        # off-screen or hidden chart resizes its frame with undo recording on
+        # (SwOleClient::ViewChanged, sw/source/uibase/uiview/swcli.cxx:97), adding a "Change style"
+        # step that Undo cannot get past.
+        flush_writer_layout(doc)
         result = make_tool_ok(
             message=f"Chart '{actual_name}' inserted in Writer.",
             name=actual_name,

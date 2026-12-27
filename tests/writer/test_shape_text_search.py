@@ -41,47 +41,40 @@ def test_shape_text_spans_and_hits_regex():
     from plugin.writer.shape_text_search import (
         iter_shape_text_spans,
         shape_text_hits,
-        shape_text_span,
     )
 
     assert list(iter_shape_text_spans("say hello!", "hel+o", case_sensitive=False, use_regex=True)) == [(4, 9)]
-    assert shape_text_span("say hello!", "hel+o", case_sensitive=False, use_regex=True) == (4, 9)
     assert shape_text_hits("say hello!", "hel+o", True, False) == ["hello"]
 
     assert list(iter_shape_text_spans("say hello!", "h.+o", case_sensitive=False, use_regex=True)) == [(4, 9)]
-    assert shape_text_span("say hello!", "h.+o", case_sensitive=False, use_regex=True) == (4, 9)
     assert shape_text_hits("say hello!", "h.+o", True, False) == ["hello"]
 
-    assert shape_text_span("say hello!", "Hel+o", case_sensitive=True, use_regex=True) is None
+    assert list(iter_shape_text_spans("say hello!", "Hel+o", case_sensitive=True, use_regex=True)) == []
     assert shape_text_hits("say hello!", "Hel+o", True, True) == []
-    assert shape_text_span("say hello!", "Hel+o", case_sensitive=False, use_regex=True) == (4, 9)
+    assert list(iter_shape_text_spans("say hello!", "Hel+o", case_sensitive=False, use_regex=True)) == [(4, 9)]
     assert shape_text_hits("say hello!", "Hel+o", True, False) == ["hello"]
 
     assert list(iter_shape_text_spans("ab", r"a*", case_sensitive=True, use_regex=True)) == [(0, 1)]
-    assert shape_text_span("ab", r"a*", case_sensitive=True, use_regex=True) == (0, 1)
 
     assert list(iter_shape_text_spans("ab", r"b*", case_sensitive=True, use_regex=True)) == [(1, 2)]
-    assert shape_text_span("ab", r"b*", case_sensitive=True, use_regex=True) == (1, 2)
     assert shape_text_hits("ab", r"b*", True, True) == ["b"]
 
     assert list(iter_shape_text_spans("hello", r"x*", case_sensitive=True, use_regex=True)) == []
-    assert shape_text_span("hello", r"x*", case_sensitive=True, use_regex=True) is None
     assert shape_text_hits("hello", r"x*", True, True) == []
 
     assert list(iter_shape_text_spans("hello", r"^", case_sensitive=True, use_regex=True)) == []
-    assert shape_text_span("hello", r"^", case_sensitive=True, use_regex=True) is None
     assert shape_text_hits("hello", r"^", True, True) == []
 
     assert shape_text_hits("İstanbul", "i", True, False) == ["İ"]
-    assert shape_text_span("İstanbul", "i", case_sensitive=False, use_regex=True) == (0, 1)
+    assert list(iter_shape_text_spans("İstanbul", "i", case_sensitive=False, use_regex=True)) == [(0, 1)]
 
     assert shape_text_hits("He said \u201cHi,\u201d", '"Hi,"', True, False) == []
-    assert shape_text_span("He said \u201cHi,\u201d", '"Hi,"', case_sensitive=False, use_regex=True) is None
+    assert list(iter_shape_text_spans("He said \u201cHi,\u201d", '"Hi,"', case_sensitive=False, use_regex=True)) == []
 
 
 def test_shape_text_hits_folds_quotes_and_returns_document_text():
     from plugin.writer.search_normalize import _DOUBLE_QUOTE_CODEPOINTS, _SINGLE_QUOTE_CODEPOINTS
-    from plugin.writer.shape_text_search import shape_text_hits, shape_text_span
+    from plugin.writer.shape_text_search import iter_shape_text_spans, shape_text_hits
 
     assert shape_text_hits("He said \u201cHi,\u201d", '"hi,"', False, False) == ["\u201cHi,\u201d"]
     assert shape_text_hits("He said \u201cHi,\u201d", '"Hi,"', False, True) == ["\u201cHi,\u201d"]
@@ -91,10 +84,10 @@ def test_shape_text_hits_folds_quotes_and_returns_document_text():
     assert shape_text_hits("end\u2014ash", "end-ash", False, True) == []
     assert shape_text_hits("İ“x”", '"X"', False, False) == ["“x”"]
 
-    assert shape_text_span("He said \u201cHi,\u201d", '"hi,"', False) == (8, 13)
-    assert shape_text_span("He said \u201cHi,\u201d", '"Hi,"', True) == (8, 13)
-    assert shape_text_span("He said \u201cHi,\u201d", '"hi,"', True) is None
-    assert shape_text_span("İ“x”", '"X"', False) == (1, 4)
+    assert list(iter_shape_text_spans("He said \u201cHi,\u201d", '"hi,"', False)) == [(8, 13)]
+    assert list(iter_shape_text_spans("He said \u201cHi,\u201d", '"Hi,"', True)) == [(8, 13)]
+    assert list(iter_shape_text_spans("He said \u201cHi,\u201d", '"hi,"', True)) == []
+    assert list(iter_shape_text_spans("İ“x”", '"X"', False)) == [(1, 4)]
 
     for cp in _SINGLE_QUOTE_CODEPOINTS:
         ch = chr(cp)
@@ -167,57 +160,83 @@ def test_replace_text_in_shape_reraises_disposal():
         replace_text_in_shape(shape, "a", "b")
 
 
-def test_replace_text_in_shape_returns_false_on_ordinary_error():
+def test_replace_text_in_shape_returns_zero_on_ordinary_error():
     shape = MagicMock()
     shape.getText.side_effect = RuntimeError("boom")
-    assert replace_text_in_shape(shape, "a", "b") is False
+    assert replace_text_in_shape(shape, "a", "b") == 0
+
+
+def _fake_shape_text(initial: str, *, field_span: tuple[int, int] | None = None):
+    """Build a fake drawing shape whose cursor behaves like EditEngine's goRight/getString/setString.
+
+    When *field_span* is given, that expanded text slice counts as a single cursor unit for goRight,
+    matching LibreOffice's text-field cursor behavior.
+    """
+    buf = initial
+
+    def _end_index(start: int, units: int) -> int:
+        pos = start
+        left = units
+        while left > 0 and pos < len(buf):
+            if field_span is not None and pos == field_span[0]:
+                pos = field_span[1]
+                left -= 1
+            else:
+                step = len(buf[pos].encode("utf-16-le")) // 2
+                pos += 1
+                left -= step
+        return pos
+
+    class _FakeCursor:
+        def __init__(self):
+            self._start = 0
+            self._end = 0
+
+        def goRight(self, count, expand):
+            if expand:
+                self._end = _end_index(self._end, count)
+            else:
+                self._start = _end_index(self._start, count)
+                self._end = self._start
+
+        def getString(self):
+            return buf[self._start : self._end]
+
+        def setString(self, value):
+            nonlocal buf
+            buf = buf[: self._start] + value + buf[self._end :]
+
+    xtext = MagicMock()
+    xtext.getString.side_effect = lambda: buf
+    xtext.createTextCursorByRange.side_effect = lambda _r: _FakeCursor()
+    shape = MagicMock()
+    shape.getText.return_value = xtext
+    return shape, lambda: buf
 
 
 def test_replace_text_in_shape_folds_quotes():
-    xtext = MagicMock()
-    xtext.getString.return_value = "He said \u201cHi,\u201d"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, '"Hi,"', "Bye") is True
-    cursor.goRight.assert_any_call(8, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Bye")
+    shape, get_buf = _fake_shape_text("He said \u201cHi,\u201d")
+    assert replace_text_in_shape(shape, '"Hi,"', "Bye") == 1
+    assert get_buf() == "He said Bye"
 
 
 def test_replace_text_in_shape_case_sensitivity():
-    xtext = MagicMock()
-    xtext.getString.return_value = "Hello World"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
+    shape, get_buf = _fake_shape_text("Hello World")
+    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=False) == 1
+    assert get_buf() == "Hello Universe"
 
-    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=False) is True
-    cursor.goRight.assert_any_call(6, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("Universe")
-
-    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=True) is False
+    shape, get_buf = _fake_shape_text("Hello World")
+    assert replace_text_in_shape(shape, "world", "Universe", case_sensitive=True) == 0
+    assert get_buf() == "Hello World"
 
 
 def test_replace_text_in_shape_regex():
-    xtext = MagicMock()
-    xtext.getString.return_value = "say hello!"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, "h.+o", "goodbye", use_regex=True) is True
-    cursor.goRight.assert_any_call(4, False)
-    cursor.goRight.assert_any_call(5, True)
-    cursor.setString.assert_called_once_with("goodbye")
+    shape, get_buf = _fake_shape_text("say hello!")
+    assert replace_text_in_shape(shape, "h.+o", "goodbye", use_regex=True) == 1
+    assert get_buf() == "say goodbye!"
 
 
-def test_replace_text_in_shape_regex_empty_match_returns_false():
+def test_replace_text_in_shape_regex_empty_match_returns_zero():
     xtext = MagicMock()
     xtext.getString.return_value = "hello"
     cursor = MagicMock()
@@ -226,37 +245,47 @@ def test_replace_text_in_shape_regex_empty_match_returns_false():
     shape.getText.return_value = xtext
 
     for pat in ("x*", "^"):
-        assert replace_text_in_shape(shape, pat, "bar", use_regex=True) is False
+        assert replace_text_in_shape(shape, pat, "bar", use_regex=True) == 0
     cursor.setString.assert_not_called()
     cursor.goRight.assert_not_called()
 
 
 def test_replace_text_in_shape_regex_skips_leading_empty():
-    xtext = MagicMock()
-    xtext.getString.return_value = "ab"
-    cursor = MagicMock()
-    xtext.createTextCursorByRange.return_value = cursor
-    shape = MagicMock()
-    shape.getText.return_value = xtext
-
-    assert replace_text_in_shape(shape, "b*", "B", use_regex=True) is True
-    cursor.goRight.assert_any_call(1, False)
-    cursor.goRight.assert_any_call(1, True)
-    cursor.setString.assert_called_once_with("B")
+    shape, get_buf = _fake_shape_text("ab")
+    assert replace_text_in_shape(shape, "b*", "B", use_regex=True) == 1
+    assert get_buf() == "aB"
 
 
 def test_replace_text_in_shape_normalizes_echoed_nbsp():
-    from plugin.writer.shape_text_search import replace_text_in_shape
+    shape, get_buf = _fake_shape_text("Hello old world")
+    assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") == 1
+    assert get_buf() == "Hello new  value and\xa0nbsp world"
 
-    shape = MagicMock()
-    xtext = MagicMock()
-    cursor = MagicMock()
-    shape.getText.return_value = xtext
-    xtext.getString.return_value = "Hello old world"
-    xtext.createTextCursorByRange.return_value = cursor
 
-    assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") is True
-    cursor.setString.assert_called_once_with("new  value and\xa0nbsp")
+def test_replace_text_in_shape_all_matches_replaces_last_to_first():
+    shape, get_buf = _fake_shape_text("Dup dup dup")
+    assert replace_text_in_shape(shape, "dup", "longer", case_sensitive=False, all_matches=True) == 3
+    assert get_buf() == "longer longer longer"
+
+
+def test_replace_text_in_shape_all_matches_false_replaces_first_only():
+    shape, get_buf = _fake_shape_text("Dup dup dup")
+    assert replace_text_in_shape(shape, "dup", "new", case_sensitive=False, all_matches=False) == 1
+    assert get_buf() == "new dup dup"
+
+
+def test_replace_text_in_shape_all_matches_nbsp_does_not_leak():
+    shape, get_buf = _fake_shape_text("aold and old")
+    # Processed last to first: the second "old" follows a space (so leading \xa0 becomes " "),
+    # while the first follows "a" (so leading \xa0 must stay).
+    assert replace_text_in_shape(shape, "old", "\xa0x", all_matches=True) == 2
+    assert get_buf() == "a\xa0x and  x"
+
+
+def test_replace_text_in_shape_refuses_when_field_shifts_prefix():
+    shape, get_buf = _fake_shape_text("12345dup dup dup dup", field_span=(0, 5))
+    assert replace_text_in_shape(shape, "dup", "NEW", all_matches=False) == 0
+    assert get_buf() == "12345dup dup dup dup"
 
 
 # --- drawing_shape_containing (C7): actionable "text is inside a shape" diagnostic -----------

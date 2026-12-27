@@ -20,6 +20,7 @@ import shutil
 import tempfile
 
 import uno  # noqa: F401
+from com.sun.star.table.CellContentType import EMPTY, TEXT
 
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 from plugin.app import get_tools
@@ -595,8 +596,46 @@ def _calc_a1(doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
-def test_calc_form_create_then_undo_restores_cell_uno(ctx, doc):
+def test_calc_form_create_leaves_selected_cells_unchanged_uno(ctx, doc):
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    controller = doc.getCurrentController()
+    sheet = controller.ActiveSheet
+    form_create = get_tools().get("form_create")
+
+    text_cell = sheet.getCellByPosition(0, 0)
+    text_cell.setString("Item")
+    controller.select(text_cell)
+    res_text = form_create.execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": "txt_f1"},
+            {"control": "checkbox", "name": "txt_f2"},
+        ],
+    )
+    assert res_text["status"] == "ok", res_text
+    assert text_cell.getString() == "Item"
+    assert text_cell.getType() == TEXT
+
+    empty_cell = sheet.getCellByPosition(1, 0)
+    controller.select(empty_cell)
+    res_empty = form_create.execute(
+        tctx,
+        fields=[
+            {"control": "text", "name": "empty_f1"},
+            {"control": "checkbox", "name": "empty_f2"},
+        ],
+    )
+    assert res_empty["status"] == "ok", res_empty
+    assert empty_cell.getString() == ""
+    assert empty_cell.getType() == EMPTY
+    assert sheet.getDrawPage().getCount() == 4
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_create_then_undo_uno(ctx, doc):
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
     res = get_tools().get("form_create").execute(
         tctx,
         fields=[
@@ -605,17 +644,23 @@ def test_calc_form_create_then_undo_restores_cell_uno(ctx, doc):
         ],
     )
     assert res["status"] == "ok", res
-    assert _calc_a1(doc) == "  "
+    assert _calc_a1(doc) == ""
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
 
     um.redo()
-    assert _calc_a1(doc) == "  "
+    assert _calc_a1(doc) == ""
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
 
 
 @native_test
@@ -666,17 +711,16 @@ def test_calc_form_create_field_error_leaves_sheet_unchanged_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
-def test_calc_form_create_unnamed_controls_then_undo_uno(ctx, doc):
+def test_calc_form_generate_unnamed_controls_then_undo_uno(ctx, doc):
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
-    res = get_tools().get("form_create").execute(
-        tctx,
-        fields=[
-            {"control": "text", "name": ""},
-            {"control": "checkbox", "name": " pad "},
-        ],
+    content = (
+        "<p>A</p>{FIELD:control='text',name=''}"
+        "<p>B</p>{FIELD:control='checkbox',name=' pad '}"
     )
+    res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
-    assert _calc_a1(doc) == "  "
+    assert res["warnings"]
+    assert _calc_a1(doc) == "A B "
 
     um = doc.getUndoManager()
     um.undo()
@@ -686,12 +730,12 @@ def test_calc_form_create_unnamed_controls_then_undo_uno(ctx, doc):
     assert len(um.getAllRedoActionTitles()) == 1
 
     um.redo()
-    assert _calc_a1(doc) == "  "
+    assert _calc_a1(doc) == "A B "
 
 
 @native_test
 @with_native_doc("calc", reuse=False)
-def test_calc_form_create_name_used_on_other_sheet_then_undo_uno(ctx, doc):
+def test_calc_form_generate_name_used_on_other_sheet_then_undo_uno(ctx, doc):
     sheets = doc.getSheets()
     sheets.insertNewByName("Other", 1)
     assert doc.getCurrentController().ActiveSheet.Name != "Other"
@@ -702,14 +746,15 @@ def test_calc_form_create_name_used_on_other_sheet_then_undo_uno(ctx, doc):
     um.clear()
 
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
-    res = get_tools().get("form_create").execute(tctx, fields=[{"control": "text", "name": "dup"}])
+    content = "<p>D</p>{FIELD:control='text',name='dup'}"
+    res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
-    assert _calc_a1(doc) == " "
+    assert _calc_a1(doc) == "D "
 
     um.undo()
     assert _calc_a1(doc) == ""
     um.redo()
-    assert _calc_a1(doc) == " "
+    assert _calc_a1(doc) == "D "
 
 
 @native_test
