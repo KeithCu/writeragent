@@ -115,7 +115,8 @@ def test_summary_and_filter_use_the_two_ways_known_list() -> None:
     case_id = "rule2/before/Heading 1/centered"
     failure = {"check": "neighbours", "action": case_id, "details": "'Papa' lacks bold=True"}
     record = run.SequenceRecord(names=[case_id], failures=[failure], seconds=1.0, skipped=[])
-    filtered, omitted = run.filter_known_failures([record])
+    with patch.dict(two_ways.KNOWN_FAILURES, {(case_id, "neighbours"): "an open bug"}):
+        filtered, omitted = run.filter_known_failures([record])
     assert omitted == 1 and not filtered[0].failures
 
 
@@ -123,7 +124,8 @@ def test_summary_and_filter_use_the_two_ways_known_list() -> None:
 def test_run_names_a_known_case_that_passes(extra: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     case_id = "rule2/before/Heading 1/centered"
     record = run.SequenceRecord(names=[case_id], failures=[], seconds=1.0, skipped=[])
-    with patch.object(run, "run_two_ways", return_value=([record], 0)):
+    known = patch.dict(two_ways.KNOWN_FAILURES, {(case_id, "neighbours"): "an open bug"})
+    with known, patch.object(run, "run_two_ways", return_value=([record], 0)):
         assert run.main(["--two-ways", "--case", case_id, *extra]) == 0
     assert f"remove it from KNOWN_FAILURES: {case_id}" in capsys.readouterr().out
 
