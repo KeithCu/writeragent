@@ -16,7 +16,7 @@ the protection guard (``table_protection.py``) share these.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -640,14 +640,24 @@ def rewrite_formula_for_band_delete(
 
 @dataclass
 class BandDeleteFormulaState:
-    """Formulas that referred to the edited table, captured around an untracked band delete.
+    """Formulas captured around an untracked band delete.
 
-    ``deleted`` is set once the band is gone, so Undo runs the field refresh only after a real
-    delete (see ``_recalculate_after_band_change``).
+    ``word_fields`` holds Word ``TableFormula`` fields referring to the edited table;
+    ``unrelated_word_fields`` holds surviving non-zero ``TableFormula`` fields in the
+    document that do not refer to it (``SwDoc::DeleteRowCol`` in
+    ``sw/source/core/docnode/ndtbl.cxx`` and ``SwTableBoxFormat::SwClientNotify`` in
+    ``sw/source/core/table/swtable.cxx`` call ``SetFieldsDirty(true)``, so with
+    ``FieldAutoUpdate`` on LibreOffice recalculates them too and can turn currency
+    totals into ``0``). ``has_referring`` gates Undo/Redo formula actions;
+    ``native_rewrote`` records whether ``setFormula`` ran so a refused delete can still
+    warn when rollback dirtied fields; ``deleted`` is set once the band is gone.
     """
 
     native_broken: list[tuple[Any, str]]
     word_fields: list[tuple[Any, str, bool]]
+    unrelated_word_fields: list[tuple[Any, str]] = dataclass_field(default_factory=list)
+    has_referring: bool = True
+    native_rewrote: bool = False
     deleted: bool = False
 
 
@@ -736,78 +746,113 @@ def prepare_formulas_for_band_delete(
     axis: str,
     band_names: list[str],
 ) -> BandDeleteFormulaState | None:
-    """Shrink ranges that will lose an end, then record formula restore and recalculation for Undo.
+    """Shrink ranges that will lose an end, snapshot surviving Word totals, and record Undo restore.
 
     Runs inside the delete's undo group, in the current cell names. LibreOffice
     then deletes the band and renames the surviving refs. Word totals keep their
     TableFormula field: only ``Content`` changes, on every field in the cell.
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
-    ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``.
+    ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``. Surviving
+    unrelated Word totals are snapshotted in the same pass so totals turned into
+    ``0`` by field recalculation are named in a warning, without adding an undo
+    action when nothing referred to *edited_table*.
     """
     band = set(band_names)
     native_rewrites: list[tuple[str, str, str]] = []
     word_rewrites: list[tuple[Any, str]] = []
     native_broken: list[tuple[Any, str]] = []
     word_fields: list[tuple[Any, str, bool]] = []
+    unrelated_word_fields: list[tuple[Any, str]] = []
     native_originals: list[tuple[str, str, str]] = []
     geom: _TableGeom | None = None
-    found = False
-    for table_name, cell_name, cell, formula, word_field, field in _iter_formulas_referring_to(doc, edited_table):
-        found = True
+    has_referring = False
+
+    for table_name, cell_name, cell in _iter_native_formula_cells(doc):
+        formula = str(cell.getFormula())
+        if not _formula_refers_to(formula, table_name, edited_table):
+            continue
+        has_referring = True
         if table_name == edited_table and cell_name in band:
             continue
-        old_display = str(field.getPresentation(False)) if word_field else ""
         if geom is None:
             geom = _table_geom(table)
         new_text, is_broken = rewrite_formula_for_band_delete(
             formula, table_name, edited_table, axis, band, geom
         )
         if is_broken:
-            if word_field:
-                word_fields.append((field, old_display, True))
-                # Writing the unchanged Content records the original formula in this
-                # undo step. Without that write, Undo cannot restore the formula after
-                # the total cell is retyped or its row is deleted, because a new field
-                # then sits in the cell.
-                word_rewrites.append((field, formula))
-            else:
-                native_broken.append((cell, table_name))
-                native_originals.append((table_name, cell_name, formula))
+            native_broken.append((cell, table_name))
+            native_originals.append((table_name, cell_name, formula))
+        elif new_text != formula:
+            native_rewrites.append((table_name, cell_name, new_text))
+            native_originals.append((table_name, cell_name, formula))
+
+    for tf in _iter_table_formula_fields(doc):
+        host = _word_field_host(tf)
+        if host is None:
             continue
-        if word_field:
-            word_fields.append((field, old_display, False))
-        if new_text == formula:
+        table_name, cell_name, _cell = host
+        formula = str(tf.Content)
+        refers = _formula_refers_to(formula, table_name, edited_table)
+        if refers:
+            has_referring = True
+        if table_name == edited_table and cell_name in band:
             continue
-        if word_field:
-            word_rewrites.append((field, new_text))
+        old_display = str(tf.getPresentation(False))
+        if not refers:
+            if old_display.strip() != "0":
+                unrelated_word_fields.append((tf, old_display))
             continue
-        native_rewrites.append((table_name, cell_name, new_text))
-        native_originals.append((table_name, cell_name, formula))
-    if not found:
-        return None
-    state = BandDeleteFormulaState(native_broken, word_fields)
-    um = uno_read(lambda: doc.getUndoManager(), None)
-    if um is not None and not is_undo_locked(um):
-        add_undo_action(
-            um,
-            _("WriterAgent: Update table formulas"),
-            on_undo=partial(restore_table_formulas, doc, native_originals, state),
+        if geom is None:
+            geom = _table_geom(table)
+        new_text, is_broken = rewrite_formula_for_band_delete(
+            formula, table_name, edited_table, axis, band, geom
         )
+        if is_broken:
+            word_fields.append((tf, old_display, True))
+            # Writing the unchanged Content records the original formula in this
+            # undo step. Without that write, Undo cannot restore the formula after
+            # the total cell is retyped or its row is deleted, because a new field
+            # then sits in the cell.
+            word_rewrites.append((tf, formula))
+            continue
+        word_fields.append((tf, old_display, False))
+        if new_text != formula:
+            word_rewrites.append((tf, new_text))
+
+    if not has_referring and not unrelated_word_fields:
+        return None
+    state = BandDeleteFormulaState(
+        native_broken,
+        word_fields,
+        unrelated_word_fields,
+        has_referring=has_referring,
+        native_rewrote=bool(native_rewrites),
+    )
+    if has_referring:
+        um = uno_read(lambda: doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            add_undo_action(
+                um,
+                _("WriterAgent: Update table formulas"),
+                on_undo=partial(restore_table_formulas, doc, native_originals, state),
+            )
     tables = text_tables(doc)
     for table_name, cell_name, new_text in native_rewrites:
         tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
-    for field, new_text in word_rewrites:
-        field.Content = new_text
+    for tf, new_text in word_rewrites:
+        tf.Content = new_text
     return state
 
 
 def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
-    """Mark the band deleted, then recalculate totals referring to the edited table now and on Redo."""
+    """Mark the band deleted, recalculate totals when ``FieldAutoUpdate`` is on, and register Redo when needed."""
     if state is None:
         return
     state.deleted = True
     _recalculate_after_band_change(doc)
+    if not state.has_referring:
+        return
     um = uno_read(lambda: doc.getUndoManager(), None)
     if um is not None and not is_undo_locked(um):
         add_undo_action(
@@ -815,6 +860,18 @@ def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | 
             _("WriterAgent: Update table formulas"),
             on_redo=partial(_recalculate_after_band_change, doc),
         )
+
+
+def _word_total_zero_warning(tf: Any, old_display: str) -> str | None:
+    """Warning when a Word ``TableFormula`` field changed from non-zero to ``0``."""
+    if str(tf.getPresentation(False)).strip() != "0" or old_display.strip() == "0":
+        return None
+    loc = _word_field_host(tf)
+    cell_name = loc[1] if loc is not None else ""
+    table_name = loc[0] if loc is not None else ""
+    return _(
+        "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+    ) % (cell_name, table_name, old_display, str(tf.Content))
 
 
 def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) -> list[str]:
@@ -830,27 +887,51 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
             )
             % (str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
         )
-    for field, old_display, broken in state.word_fields:
-        loc = _word_field_host(field)
-        cell_name = loc[1] if loc is not None else ""
-        table_name = loc[0] if loc is not None else ""
-        leftover = str(field.Content)
-        new_display = str(field.getPresentation(False)).strip()
+    for tf, old_display, broken in state.word_fields:
         # A Word SUM whose only cell was deleted shows 0, so that warning is the true one.
-        if new_display == "0" and old_display.strip() != "0":
-            warnings.append(
-                _(
-                    "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-                )
-                % (cell_name, table_name, old_display, leftover)
-            )
+        zero_warning = _word_total_zero_warning(tf, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
         elif broken:
+            loc = _word_field_host(tf)
+            cell_name = loc[1] if loc is not None else ""
+            table_name = loc[0] if loc is not None else ""
             warnings.append(
                 _(
                     "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
                 )
-                % (cell_name, table_name, leftover, axis_word)
+                % (cell_name, table_name, str(tf.Content), axis_word)
             )
+    for tf, old_display in state.unrelated_word_fields:
+        zero_warning = _word_total_zero_warning(tf, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
+    return warnings
+
+
+def warnings_after_refused_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> list[str]:
+    """Recalculate and warn when a rolled-back native ``setFormula`` rewrite zeroed Word totals.
+
+    ``SwTableBoxFormat::SwClientNotify`` (``sw/source/core/table/swtable.cxx:2808``) calls
+    ``SetFieldsDirty(true)`` on ``setFormula``, so a refused delete that already rewrote a
+    native formula still lets LibreOffice's idle job recalculate Word totals when
+    ``FieldAutoUpdate`` is on.
+    """
+    if state is None or not state.native_rewrote:
+        return []
+    candidates = [
+        (tf, old_display)
+        for tf, old_display, _broken in state.word_fields
+        if old_display.strip() != "0"
+    ] + list(state.unrelated_word_fields)
+    if not candidates:
+        return []
+    _recalculate_after_band_change(doc)
+    warnings: list[str] = []
+    for tf, old_display in candidates:
+        zero_warning = _word_total_zero_warning(tf, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
     return warnings
 
 
