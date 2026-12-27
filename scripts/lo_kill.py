@@ -23,6 +23,7 @@ import sys
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from pathlib import Path
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,7 @@ from scripts.lo_paths import profile_url  # noqa: E402
 _NAMES = frozenset({"soffice", "soffice.bin", "soffice.exe", "oosplash"})
 
 _PS_ARGS = ["ps", "-axww", "-o", "pid=", "-o", "args="]
+_PS_PPID_ARGS = ["ps", "-axww", "-o", "ppid=", "-o", "pid=", "-o", "args="]
 # Single quotes only: double quotes do not survive the Windows command line into powershell -Command.
 _CIM_SCRIPT = "Get-CimInstance Win32_Process | ForEach-Object { '{0}{3}{1}{3}{2}' -f $_.ProcessId, $_.Name, $_.CommandLine, [char]9 }"
 
@@ -82,15 +84,50 @@ def office_pids_under(parent_dir: Path | str) -> list[int]:
     ]
 
 
-def kill(pids: list[int]) -> None:
+def _office_children(pids: list[int]) -> list[int]:
+    parent_set = set(pids)
+    out = subprocess.run(_PS_PPID_ARGS, capture_output=True, text=True, check=True).stdout
+    children: list[int] = []
+    for line in out.splitlines():
+        ppid, _sep, rest = line.strip().partition(" ")
+        if ppid.isdigit() and int(ppid) in parent_set:
+            children += [pid for pid, name, _args in _parse_ps(rest) if name in _NAMES]
+    return children
+
+
+def _signal(pids: Iterable[int], sig: signal.Signals) -> None:
+    """Signal every pid; a PermissionError (another user's office) is raised only after the last one."""
+    denied: PermissionError | None = None
     for pid in pids:
-        if sys.platform == "win32":
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            denied = exc
+    if denied is not None:
+        raise denied
+
+
+def kill(pids: list[int]) -> None:
+    if not pids:
+        return
+    if sys.platform == "win32":
+        for pid in pids:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
-        else:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        return
+    # On POSIX, SIGSTOP the targets before scanning direct children so oosplash cannot fork a
+    # replacement soffice.bin between the scan and the kill (desktop/unx/source/start.c:828-873,
+    # EXITHELPER_NORMAL_RESTART / EXITHELPER_CRASH_WITH_RESTART). oosplash spawns soffice.bin
+    # directly (sal/osl/unx/process.cxx:169), so one scan catches it, including between fork()
+    # and exec(). Non-office children are left alone because LibreOffice can be the parent of
+    # the user's editor or of the process running this script.
+    targets = set(pids)
+    try:
+        _signal(pids, signal.SIGSTOP)
+        targets.update(_office_children(pids))
+    finally:
+        _signal(targets, signal.SIGKILL)
 
 
 def main(argv: list[str]) -> int:

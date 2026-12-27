@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -106,14 +107,19 @@ def _wait_for(pred: Callable[[], bool], timeout: float = 30.0) -> bool:
     return False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinked stand-in")
-def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
-    """Two stand-in 'soffice' processes on different profiles: only ours dies."""
+def _fake_soffice(tmp_path: Path) -> Path:
     fake = tmp_path / "soffice"
     # macOS framework python3 re-execs into Python.app, so ps would show "Python", not
     # "soffice". Link straight to that inner binary so argv[0] stays our name.
     app_python = os.path.join(sys.base_prefix, "Resources", "Python.app", "Contents", "MacOS", "Python")
     fake.symlink_to(app_python if sys.platform == "darwin" and os.path.isfile(app_python) else os.path.realpath(sys.executable))
+    return fake
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinked stand-in")
+def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
+    """Two stand-in 'soffice' processes on different profiles: only ours dies."""
+    fake = _fake_soffice(tmp_path)
     url_a, url_b = lo_paths.profile_url(tmp_path / "a"), lo_paths.profile_url(tmp_path / "a2")
     sleep = "import time; time.sleep(120)"
     ours = subprocess.Popen([str(fake), "-c", sleep, "-env:UserInstallation=" + url_a])
@@ -129,6 +135,91 @@ def test_kills_only_our_profile_real_processes(tmp_path: Path) -> None:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
+
+
+def _pid_running(pid: int) -> bool:
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+def _sigkill_if_present(pid_file: Path) -> None:
+    if pid_file.is_file():
+        text = pid_file.read_text().strip()
+        if text.isdigit():
+            try:
+                os.kill(int(text), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
+def test_kill_stops_descendants_on_posix(tmp_path: Path) -> None:
+    """Killing a parent 'soffice' kills its office child but leaves non-office children (including the caller) running."""
+    fake = _fake_soffice(tmp_path)
+    office_pid_file = tmp_path / "office.pid"
+    caller_pid_file = tmp_path / "caller.pid"
+    marker = tmp_path / "caller-done"
+    caller_script = (
+        f"import os, pathlib, sys; "
+        f"sys.path.insert(0, {lo_kill.PROJECT_ROOT!r}); "
+        f"pathlib.Path({str(caller_pid_file)!r}).write_text(str(os.getpid())); "
+        f"from scripts import lo_kill; "
+        f"lo_kill.kill([os.getppid()]); "
+        f"pathlib.Path({str(marker)!r}).write_text('ok')"
+    )
+    parent_script = (
+        f"import pathlib, subprocess, sys, time; "
+        f"a = subprocess.Popen([{str(fake)!r}, '-c', 'import time; time.sleep(120)']); "
+        f"pathlib.Path({str(office_pid_file)!r}).write_text(str(a.pid)); "
+        f"subprocess.Popen([{sys.executable!r}, '-c', {caller_script!r}]); "
+        f"time.sleep(120)"
+    )
+    parent = subprocess.Popen([str(fake), "-c", parent_script])
+    try:
+        assert parent.wait(timeout=10) != 0
+        assert _wait_for(marker.exists, timeout=10)
+        office_pid = int(office_pid_file.read_text().strip())
+        assert _wait_for(lambda: not _pid_running(office_pid), timeout=10)
+    finally:
+        # SIGKILL every process because a broken walk can leave them stuck in SIGSTOP.
+        _sigkill_if_present(caller_pid_file)
+        _sigkill_if_present(office_pid_file)
+        try:
+            os.kill(parent.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        parent.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_reaches_every_pid_when_one_is_not_permitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another user's office (``--all``) raises, but none of our own stays suspended in SIGSTOP."""
+    last_signal: dict[int, int] = {}
+
+    def fake_kill(pid: int, sig: int) -> None:
+        if pid == 10:
+            raise PermissionError(1, "Operation not permitted")
+        last_signal[pid] = sig
+
+    monkeypatch.setattr(os, "kill", fake_kill)
+    with pytest.raises(PermissionError):
+        lo_kill.kill([9, 11, 10])
+    assert last_signal == {9: signal.SIGKILL, 11: signal.SIGKILL}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_stops_parents_before_scanning_for_children(monkeypatch: pytest.MonkeyPatch) -> None:
+    """oosplash must be suspended during the child scan, or it can fork a new soffice.bin that the scan misses."""
+    last_signal: dict[int, int] = {}
+
+    def fake_children(pids: list[int]) -> list[int]:
+        assert [last_signal.get(pid) for pid in pids] == [signal.SIGSTOP] * len(pids)
+        return [12]
+
+    monkeypatch.setattr(os, "kill", last_signal.__setitem__)
+    monkeypatch.setattr(lo_kill, "_office_children", fake_children)
+    lo_kill.kill([10, 11])
+    assert last_signal == dict.fromkeys([10, 11, 12], signal.SIGKILL)
 
 
 @pytest.mark.integration
