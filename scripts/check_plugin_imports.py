@@ -3,11 +3,17 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify every module under plugin/ compiles and imports on the oldest supported Python.
+"""Verify runtime modules under plugin/ compile and import on the oldest supported Python.
+
+The dev venv and the other CI steps run 3.13, where code such as ``Generator[Any]``
+is fine; on 3.11, the ``requires-python`` floor, it raises at import and stops the
+module loading in LibreOffice.
 
 Run with Python 3.11 after ``make manifest`` (and optionally ``make vendor``).
 Uses lightweight stubs for PyUNO (``uno``, ``unohelper``, ``com.sun.star.*``) so
 the check runs without LibreOffice and still executes module bodies past UNO imports.
+Skips ``plugin/lib``, ``plugin/scripting/samples`` and ``plugin/tests`` entirely;
+compiles ``plugin/scripting/venv/calc_functions*.py`` without requiring ``numpy``.
 """
 
 from __future__ import annotations
@@ -25,10 +31,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.plugin_import_graph import dotted_module_name
 
+# Vendored wheels (lib), sample scripts (samples), and test modules (tests) are not plugin runtime code.
 _SKIP_PARTS: frozenset[str] = frozenset({"lib", "samples", "tests"})
-# User-venv modules (plugin/scripting/venv/calc_functions*.py) import numpy unconditionally;
-# they still pass compile() above so syntax errors are caught.
-_OPTIONAL_USER_VENV_MODULES: frozenset[str] = frozenset({"numpy"})
 
 
 class _MockUnoBase:
@@ -121,8 +125,9 @@ def check_plugin_imports(plugin_dir: Path, repo_root: Path) -> tuple[int, list[t
         try:
             importlib.import_module(mod_name)
         except ModuleNotFoundError as exc:
-            top = (exc.name or "").split(".", 1)[0]
-            if top in _OPTIONAL_USER_VENV_MODULES:
+            # User-venv calc_functions*.py modules import numpy unconditionally; compile()
+            # already checked their syntax, so allow missing numpy only for those modules.
+            if exc.name == "numpy" and mod_name.startswith("plugin.scripting.venv.calc_functions"):
                 continue
             failures.append((mod_name, f"{type(exc).__name__}: {exc}"))
         except Exception as exc:
