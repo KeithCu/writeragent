@@ -482,6 +482,6 @@ def test_hypothesis_dumps_cells_results_preserves_each_entry(data: st.DataObject
         reply["id"] = req_id
 
     encoded = dumps_cells_results(reply, raw_list)
-    decoded = json.loads(encoded.decode("utf-8"))
     expected = [{**entry, "result": value} if raw_bytes else entry for entry, raw_bytes, value in zip(entries, raw_list, expected_values)]
-    assert decoded == {**reply, "results": expected}
+    # Compare bytes: json.loads keeps the last duplicate key, so it would hide a "result" written twice.
+    assert encoded == json.dumps({**reply, "results": expected}, allow_nan=False).encode("utf-8")
