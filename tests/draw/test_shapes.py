@@ -295,47 +295,6 @@ def test_apply_shape_properties_edit_clamps_text_autogrow_when_required(
     assert ("TextFitToSize" in names) is expect_autofit
 
 
-@pytest.mark.parametrize(("requested_h", "expected_h"), [(3000, 3000), (600, 1187)])
-def test_upsert_create_text_shape_clamps_before_restoring_size(requested_h: int, expected_h: int) -> None:
-    """Creating a non-Writer TextShape turns AutoGrow off before restoring at least one line's height."""
-    from com.sun.star.awt import Size
-
-    doc = MagicMock()
-    doc.supportsService.return_value = False
-    page = MagicMock()
-    page.getCount.return_value = 1
-    ctx = MagicMock()
-    ctx.doc = doc
-    ctx.active_page_index = 0
-
-    shape = MagicMock()
-    shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-    shape.getSize.return_value = Size(9000, 1187)
-    shape.setString = MagicMock()
-
-    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch("plugin.draw.shapes.create_shape", return_value=shape):
-        bridge_cls.return_value.resolve_page.return_value = (page, 0)
-        res = UpsertShape().execute(
-            ctx,
-            action="create",
-            shape_type="text",
-            x=100,
-            y=200,
-            width=9000,
-            height=requested_h,
-            text="Line 1\nLine 2\nLine 3",
-        )
-
-    assert res["status"] == "ok"
-    shape.setPropertyValue.assert_any_call("TextAutoGrowHeight", False)
-    shape.setPropertyValue.assert_any_call("TextAutoGrowWidth", False)
-    shape.setSize.assert_called_once_with(Size(9000, expected_h))
-    clamp_idx = next(i for i, c in enumerate(shape.mock_calls) if c[0] == "setPropertyValue" and c[1][0] == "TextAutoGrowHeight")
-    resize_idx = next(i for i, c in enumerate(shape.mock_calls) if c[0] == "setSize")
-    assert clamp_idx < resize_idx
-
-
-
 def test_shape_group_uses_service_manager_not_document_factory() -> None:
     """ShapeCollection is a global service. Document factories reject it (LO 26).
 

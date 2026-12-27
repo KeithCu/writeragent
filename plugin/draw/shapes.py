@@ -801,6 +801,21 @@ def set_shape_string(shape: Any, text: str) -> None:
             shape.setPropertyValue("ParaAdjust", shape.getPropertyValue("ParaAdjust"))
 
 
+def _keeps_text_autogrow(shape: Any, kwargs: dict[str, Any]) -> bool:
+    """True when a text-only edit should leave a growing ``TextShape`` able to grow.
+
+    A text box that grows with its text should keep doing so when only its text changes;
+    passing ``width`` or ``height`` fixes the box size instead.
+    """
+    return (
+        kwargs.get("action") == "edit"
+        and "width" not in kwargs
+        and "height" not in kwargs
+        and shape.getShapeType() == _TEXT_SHAPE_TYPE
+        and uno_read(lambda: shape.getPropertyValue("TextAutoGrowHeight"), False) is True
+    )
+
+
 def _clamp_shape_text_autogrow(shape: Any, *, apply_autofit: bool = True) -> None:
     """Keep explicit Size after setString; default TextFitToSize=AUTOFIT.
 
@@ -1003,18 +1018,11 @@ def _apply_shape_properties(
         def _apply_text() -> None:
             text_str = "" if kwargs["text"] is None else str(kwargs["text"])
             # Schema already exposes font_size/font_name; explicit font_size opts out of AUTOFIT.
-            if kwargs.get("action") == "edit":
-                has_size = "width" in kwargs or "height" in kwargs
-                keep_autogrow = (
-                    not has_size
-                    and shape.getShapeType() == _TEXT_SHAPE_TYPE
-                    and uno_read(lambda: shape.getPropertyValue("TextAutoGrowHeight"), False) is True
-                )
-                apply_autofit = ("font_size" not in kwargs) and has_size
-            else:
-                keep_autogrow = False
-                apply_autofit = "font_size" not in kwargs
-            if not keep_autogrow:
+            if not _keeps_text_autogrow(shape, kwargs):
+                if kwargs.get("action") == "edit":
+                    apply_autofit = ("font_size" not in kwargs) and ("width" in kwargs or "height" in kwargs)
+                else:
+                    apply_autofit = "font_size" not in kwargs
                 _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
             if preserve_tb_frame is not None:
                 _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
@@ -1568,7 +1576,12 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
         # Writing Transformation back re-routes no connector, and in Writer it leaves the anchor
         # offsets where they were, so the box goes through XShape. A turn moves the box, so the
         # angle is written first.
-        add("RotateAngle", "Size", "Position")
+        if "text" in kwargs and _keeps_text_autogrow(shape, kwargs):
+            # Restoring the text brings a growing box's height back; writing Size back while
+            # AutoGrow is on raises TextMinimumFrameHeight (SdrTextObj::AdaptTextMinSize).
+            add("RotateAngle", "Position")
+        else:
+            add("RotateAngle", "Size", "Position")
     return tuple(props)
 
 
@@ -1822,8 +1835,10 @@ def _run_upsert_shape(
                 _clamp_shape_text_autogrow(shape, apply_autofit=False)
             elif not writer and shape.getShapeType() == _TEXT_SHAPE_TYPE:
                 # LibreOffice shrinks a newly added empty TextShape to one line while AutoGrow is on.
-                # Turn AutoGrow off first, then restore the requested size without shrinking below one line.
-                _clamp_shape_text_autogrow(shape, apply_autofit=False)
+                # Re-applying setSize after page.add (at least one line) also stores the requested
+                # height as the box's minimum (SdrTextObj::AdaptTextMinSize,
+                # svx/source/svdraw/svdotext.cxx:460) while leaving AutoGrow on when no text is
+                # given; when text is passed, _apply_text turns AutoGrow off.
                 shape.setSize(Size(width, max(height, shape.getSize().Height)))
 
             if points is not None:

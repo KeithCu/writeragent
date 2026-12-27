@@ -54,7 +54,7 @@ The `shape_upsert` tool unifies the simple and CustomShape UNO APIs into a singl
 When `shape_upsert` or `shape_connect` cannot apply a requested property to a shape (such as `text`, `gradient`, `transparency`, `line_width`, `line_style`, `line_transparency`, or `rotation_angle`), it names the property in `warnings`; `text: ""` on a shape without text stays quiet. A `text` failure on a slide table points to `table_set_cell`, and a failure on a group points to editing the shapes inside it by their own `index` (such as `2.0`) or `name`.
 
 When the user requests a `shape_type`:
-1. **Base Aliases**: `text`, `line`, and `connector` map to the corresponding base UNO shape (`TextShape`, `LineShape`, `ConnectorShape`).
+1. **Base Aliases**: `text`, `line`, and `connector` map to the corresponding base UNO shape (`TextShape`, `LineShape`, `ConnectorShape`). Outside Writer, a new text box gets the requested height, but at least one line (`SdrTextObj::AdaptTextMinSize`, `svx/source/svdraw/svdotext.cxx:460`). With `text`, it stays that size (with `TextFitToSize=AUTOFIT` unless `font_size` is given); without `text`, it can still grow, and a text-only `edit` leaves `TextAutoGrowHeight` on.
 2. **UNO Classes**: If it matches a specific UNO class name, it instantiates that class directly.
 3. **Custom Shapes**: If it's none of the above (including `"rectangle"`, `"ellipse"`, `"round-rectangle"`, `"octagon"`, or `"smiley"`), the tool instantiates a `CustomShape` and applies the requested string to the `Type` geometry property. Empty custom shapes are created with autogrow off (`TextAutoGrowHeight=False`, `TextAutoGrowWidth=False`) so later text writes do not resize the box.
 
