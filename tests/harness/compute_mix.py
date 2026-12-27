@@ -889,6 +889,7 @@ def run_mix(
     finally:
         writer.close()
 
+    print(f"Checking record {record_path}...", flush=True)
     failures = check_record(record_path)
     with pid_lock:
         distinct_pids = len(seen_worker_pids)
@@ -1004,44 +1005,59 @@ def _check_shared_names(
     failures: list[CheckFailure] = []
     shared_calls = [c for c in session_exec_calls if c.workbook == shared_session]
     ok_shared = [c for c in shared_calls if c.ok]
+    kill_by_start = sorted(kill_windows)
+    reset_reps = sorted(c.rep_counter for c in shared_calls if c.session_reset)
+    kill_idx = 0
+    reset_idx = 0
+    # Largest end counter of any kill window starting before call_b.rep_counter,
+    # or rep_counter of any session_reset reply before call_b.rep_counter.
+    # Because call_b.rep_counter is non-decreasing across ok_shared, this floor
+    # only advances, so earlier calls starting below it never need checking again.
+    last_loss_end: int | None = None
+    survivors: list[_SharedCall] = []
 
-    def _reset_between(start_c: int, end_c: int) -> bool:
-        for w_start, w_end in kill_windows:
-            if w_end > start_c and w_start < end_c:
-                return True
-        for mid in shared_calls:
-            if start_c < mid.rep_counter < end_c and mid.session_reset:
-                return True
-        return False
+    for call_b in ok_shared:
+        prev_loss_end = last_loss_end
+        while kill_idx < len(kill_by_start) and kill_by_start[kill_idx][0] < call_b.rep_counter:
+            w_end = kill_by_start[kill_idx][1]
+            if last_loss_end is None or w_end > last_loss_end:
+                last_loss_end = w_end
+            kill_idx += 1
+        while reset_idx < len(reset_reps) and reset_reps[reset_idx] < call_b.rep_counter:
+            r_rep = reset_reps[reset_idx]
+            if last_loss_end is None or r_rep > last_loss_end:
+                last_loss_end = r_rep
+            reset_idx += 1
+        if last_loss_end is not None and last_loss_end != prev_loss_end:
+            survivors = [c for c in survivors if c.req_counter >= last_loss_end]
 
-    for idx_b, call_b in enumerate(ok_shared):
-        if call_b.session_reset:
-            continue
-        for call_a in ok_shared[:idx_b]:
-            if call_a.rep_counter >= call_b.req_counter:
-                continue
-            if call_a.defined_name in call_b.seen_names:
-                continue
-            if _reset_between(call_a.req_counter, call_b.rep_counter):
-                continue
-            slice_lines = [
-                line
-                for c in shared_calls
-                if call_a.req_counter <= c.rep_counter <= call_b.rep_counter
-                for line in (c.req_rec, c.rep_rec)
-            ]
-            failures.append(
-                CheckFailure(
-                    check="check3_shared_names",
-                    workbook=shared_session,
-                    message=(
-                        f"Shared call {call_b.req_rec['req_id']} missed name {call_a.defined_name!r} "
-                        f"from earlier finished call {call_a.req_rec['req_id']} without session_reset or kill"
-                    ),
-                    relevant_lines=slice_lines[-_MAX_FAILURE_LINES:],
+        if not call_b.session_reset:
+            for call_a in survivors:
+                if call_a.rep_counter >= call_b.req_counter:
+                    continue
+                if call_a.defined_name in call_b.seen_names:
+                    continue
+                slice_lines = [
+                    line
+                    for c in shared_calls
+                    if call_a.req_counter <= c.rep_counter <= call_b.rep_counter
+                    for line in (c.req_rec, c.rep_rec)
+                ]
+                failures.append(
+                    CheckFailure(
+                        check="check3_shared_names",
+                        workbook=shared_session,
+                        message=(
+                            f"Shared call {call_b.req_rec['req_id']} missed name {call_a.defined_name!r} "
+                            f"from earlier finished call {call_a.req_rec['req_id']} without session_reset or kill"
+                        ),
+                        relevant_lines=slice_lines[-_MAX_FAILURE_LINES:],
+                    )
                 )
-            )
-            break
+                break
+
+        if last_loss_end is None or call_b.req_counter >= last_loss_end:
+            survivors.append(call_b)
     return failures
 
 
