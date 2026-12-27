@@ -1139,8 +1139,8 @@ PR CI runs the PR-tier UNO set as two parallel `UNO Shard N/2 (<os>)` jobs
 each shard runs 3 isolated LibreOffice workers through
 `make test-uno-shard SHARD=N WORKERS=3 TIER=pr`
 (`scripts/uno_parallel.py --shard N --workers 3 --tier pr`) with the default
-30 s per-test watchdog. The runner has 4 CPUs. A fourth worker saves only about 20 s per
-shard and keeps the CPUs busier, which makes soffice races show up;
+30 s per-test watchdog. The runner has 4 CPUs. With three PR shards, a fourth worker saved
+only about 20 s per shard and kept the CPUs busier, which makes soffice races show up;
 see [Methods without SolarMutex](#methods-without-solarmutex). The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
 (`plugin/testing_runner.py`), packs only those files into 3 duration-balanced
