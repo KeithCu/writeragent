@@ -21,6 +21,7 @@ from plugin.tests.testing_utils import (
     TestingFactory,
     logo_32_path,
     native_writer_tool_context,
+    open_print_preview,
     pinned_writer_tool_context,
     png_bytes,
     with_native_doc,
@@ -1158,13 +1159,10 @@ def test_selection_object_and_cell_block_refuse_uno(ctx, doc):
 @native_test
 def test_selection_in_print_preview_refuses_uno(ctx):
     from plugin.framework.errors import best_effort
-    from plugin.framework.uno_context import execute_dispatch, get_desktop
 
-    desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    doc = open_print_preview(ctx)
     try:
         doc.getText().setString("Hello preview")
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
             target="selection",

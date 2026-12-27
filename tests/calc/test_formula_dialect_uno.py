@@ -11,9 +11,9 @@ from plugin.framework.text_tokens import utf16_units
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
-    skip_if_py_worker_unavailable,
     with_native_doc,
 )
+from tests.harness.uno_profile_config import repo_venv_in_profile
 
 
 @native_test
@@ -326,11 +326,11 @@ def test_excel_py_formula_string_roundtrip_uno(ctx, doc):
     assert formula.upper().startswith("=PY(") or "PYTHONFUNCTION.PY(" in formula.upper(), formula
 
 
-@native_test
+@native_test(nightly=True)
+@repo_venv_in_profile()
 @with_native_doc("calc")
 def test_excel_py_long_code_is_split_then_translated_uno(ctx, doc):
     sheet = doc.getCurrentController().getActiveSheet()
-    skip_if_py_worker_unavailable(doc, sheet, col=25)
     sheet.getCellByPosition(0, 0).setValue(7)
     code = "pad = '" + "x" * 1100 + "'\nresult = data * 6"
     assert utf16_units(code) > MAX_LITERAL_UNITS
