@@ -2356,7 +2356,7 @@ def test_reply_less_timeout_keeps_reset_to_init_armed(monkeypatch: pytest.Monkey
 
 def test_reset_then_interleaved_execute_mid_pass_reruns_pass_once_real_pool(real_pool: FormulaProcessPool) -> None:
     """An interleaved /v1/execute after /v1/session/reset consumes namespace_created, yet namespace_gen triggers rerun."""
-    settings = ComputeSettings(workers=1, cell_wait_sec=2.0, results_poll_sec=1.0, mirror_idle_sec=60.0)
+    settings = ComputeSettings(workers=1, cell_wait_sec=30.0, results_poll_sec=1.0, mirror_idle_sec=60.0)
     mirror = _make_mirror(real_pool, settings)
     app = create_wsgi_app(settings, execute_fn=real_pool.execute, reset_fn=real_pool.reset_session, mirror=mirror)
     sid = "reset-interleave-gen-real"

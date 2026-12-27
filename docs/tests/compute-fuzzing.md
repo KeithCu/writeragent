@@ -90,7 +90,7 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - **The process itself, on the scheduler.** Starting, reading from and killing a Python process are pretend there. Only the real mix has them, in whatever order they happen.
 - **OCR workers.** They use the same pool, but no run gives them work.
 - **Cells that read a cell below them.** The clients only read upward.
-- **Two known limits of the service.** Only the first caller after a loss is told that a workbook's names are gone. If a direct `/v1/execute` on the same session gets there first, the recalculation doesn't start over. And a recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
+- **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Days of uptime:** memory, and speed under load.
 
 ## Ideas for later
@@ -102,7 +102,6 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - `[eng S few]` In the real mix, compare the sheets without `run: true` after a stretch that only had resets. Now the recalculation repairs a sheet that went wrong before anyone looks.
 - `[eng M few]` Bring the scheduler run of the real worker handling into the repository.
 - `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
-- `[eng S few]` Let each reply say which set of names it ran in. Then a sheet would notice every loss itself, and the event pairs left out today could run.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
 - `[eng M few]` A run of many hours that watches memory and speed.
 

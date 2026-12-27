@@ -73,7 +73,9 @@ class FormulaPoolLike(Protocol):
         deadline: Deadline,
         reset_to_init: bool = False,
         calc_settings: dict[str, Any] | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any]:
+        """Run one cell; a worker reply for a sticky session carries ``namespace_gen``, an int that changes whenever the session's namespace was recreated."""
+        ...
 
     def reset_session(self, session_id: str, *, deadline: Deadline) -> dict[str, Any]: ...
 
@@ -911,7 +913,7 @@ class GeometricSessionManager:
                     continue
                 assert cur_pos is not None
                 self._publish_unlocked(session, pass_obj, cur_pos, cell_status, raw_result_bytes, error_text, images)
-                if cell_ran and pass_obj.namespace_gen is None and isinstance(namespace_gen, int):
+                if cell_ran and pass_obj.namespace_gen is None:
                     pass_obj.namespace_gen = namespace_gen
                 pass_obj.done.add(cur_pos)
                 pass_obj.next_index += 1
