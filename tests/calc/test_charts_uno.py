@@ -425,6 +425,7 @@ def test_writer_chart_insert_offscreen_is_one_undo_step_uno(ctx):
         assert out["embeds_after_undo"] == 0, out
         assert out["titles_after_undo"] == [], out
         assert out["embeds_after_redo"] == 1, out
+        assert out["titles_after_redo"] == ["WriterAgent: Insert chart"], out
 
 
 def _word_chart_file(ctx, doc, folder):

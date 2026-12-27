@@ -1117,11 +1117,11 @@ class WriterEmbeds:
     def create(self, ctx: ToolContext, rect: Any, service: str, **kwargs: Any) -> dict[str, Any]:
         """Insert a chart as inline ``TextEmbeddedObject`` (Writer body text) as one undo step.
 
-        The group spans the bounded wait for the chart model and the full document layout too:
-        while the embedded model starts or lays out off-screen, Writer can add a "Change style"
-        step for the object on its own, which would otherwise leave the first Ctrl+Z undoing only
-        that (or stuck on it). A keystroke during that wait joins the step as well (the same
-        limitation as streamed edits, see ``WriterCompoundUndo``).
+        The group also spans the bounded wait for the chart model and a full document layout.
+        In both, Writer can add a "Change style" step for the object on its own. Outside the
+        group, that step would sit on top of the insert, and Ctrl+Z would undo only it, or never
+        get past it. A keystroke during that wait joins the step as well (the same limitation as
+        streamed edits, see ``WriterCompoundUndo``).
         """
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Insert chart")):
             return self._create(ctx, rect, service, **kwargs)
