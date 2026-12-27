@@ -170,7 +170,9 @@ def do_calc_extend_edit(
         _tell(_("Formula cells are skipped.") if sidebar is not None and skipped_formula else _("Select one or more non-empty cells."))
         return
 
-    if not _is_editable(cell_range):
+    # Check each cell that will be written: skipped formula cells and empty cells
+    # are usually locked on a protected sheet and are not written.
+    if not all(_is_editable(sheet.getCellByPosition(col, row)) for col, row, _text in cells):
         return
 
     if len(tasks) >= _MAX_CELLS:

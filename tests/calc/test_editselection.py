@@ -202,7 +202,7 @@ def test_calc_edit_number_cell_stays_numeric():
 
     model, sheet = _model_for_data(((42,),))
     # Calc's getFormulaArray returns "42" for a number cell; the stub returns "".
-    sheet.getCellRangeByPosition = MagicMock(return_value=MagicMock(getFormulaArray=MagicMock(return_value=(("42",),)), getSpreadsheet=MagicMock(return_value=sheet)))
+    sheet.getCellRangeByPosition = MagicMock(return_value=MagicMock(getFormulaArray=MagicMock(return_value=(("42",),))))
     input_box = MagicMock(return_value=("change", "extra system"))
 
     def fake_run_stream(ctx, client, prompt, system_prompt, max_tokens, apply_chunk_fn, on_done_fn, on_error_fn, stop_checker=None, **_unused):
@@ -680,17 +680,6 @@ def test_calc_extend_translates_formula_via_to_api():
     assert sheet.getCellByPosition(0, 0).getFormula() == "=SUM(A1;B1)"
 
 
-def _lock_range(cell_range, locked: bool = True) -> None:
-    from types import SimpleNamespace
-
-    group = MagicMock()
-    group.getPropertyValue.return_value = SimpleNamespace(IsLocked=locked, IsHidden=False)
-    groups = MagicMock()
-    groups.getCount.return_value = 1
-    groups.getByIndex.return_value = group
-    cell_range.getUniqueCellFormatRanges = MagicMock(return_value=groups)
-
-
 def test_calc_edit_refuses_readonly_before_prompt():
     from plugin.calc.editselection import do_calc_extend_edit
 
@@ -713,12 +702,11 @@ def test_calc_edit_refuses_readonly_before_prompt():
 
 def test_calc_extend_refuses_protected_range_before_client():
     from plugin.calc.editselection import do_calc_extend_edit
+    from tests.doc_stubs import set_stub_locked
 
     model, sheet = _model_for_data((("hello",),))
     sheet.isProtected = lambda: True
-    locked_range = sheet.getCellRangeByPosition(0, 0, 0, 0)
-    _lock_range(locked_range, locked=True)
-    sheet.getCellRangeByPosition = MagicMock(return_value=locked_range)
+    set_stub_locked(sheet.getCellByPosition(0, 0), True)
 
     with patch("plugin.calc.editselection.get_config", side_effect=_config), \
          patch("plugin.calc.editselection.create_validated_client") as make_client, \
@@ -735,12 +723,11 @@ def test_calc_extend_refuses_protected_range_before_client():
 
 def test_calc_slash_edit_refuses_protected_range_via_sidebar():
     from plugin.calc.editselection import do_calc_extend_edit
+    from tests.doc_stubs import set_stub_locked
 
     model, sheet = _model_for_data((("hello",),))
     sheet.isProtected = lambda: True
-    locked_range = sheet.getCellRangeByPosition(0, 0, 0, 0)
-    _lock_range(locked_range, locked=True)
-    sheet.getCellRangeByPosition = MagicMock(return_value=locked_range)
+    set_stub_locked(sheet.getCellByPosition(0, 0), True)
     sidebar_lines: list[str] = []
 
     with patch("plugin.calc.editselection.get_config", side_effect=_config), \
@@ -760,3 +747,41 @@ def test_calc_slash_edit_refuses_protected_range_via_sidebar():
     box.assert_not_called()
     assert len(sidebar_lines) == 1
     assert "protected" in sidebar_lines[0].lower()
+
+
+def test_calc_edit_mixed_protected_selection_edits_only_unlocked_cells():
+    from plugin.calc.editselection import do_calc_extend_edit
+    from tests.doc_stubs import set_stub_locked
+
+    model, sheet = _model_for_data((("teh cat", ""), ("=COUNTA(A1:A1)", "ok")))
+    sheet.isProtected = lambda: True
+    set_stub_locked(sheet.getCellByPosition(0, 0), False)
+    set_stub_locked(sheet.getCellByPosition(1, 0), True)  # empty, locked by default
+    set_stub_locked(sheet.getCellByPosition(0, 1), True)  # skipped formula
+    set_stub_locked(sheet.getCellByPosition(1, 1), False)
+    sidebar_lines: list[str] = []
+
+    def fake_run_stream(ctx, client, prompt, system_prompt, max_tokens, apply_chunk_fn, on_done_fn, on_error_fn, stop_checker=None, **_unused):
+        apply_chunk_fn("EDITED", False)
+        on_done_fn()
+
+    with patch("plugin.calc.editselection.get_config", side_effect=_config), \
+         patch("plugin.calc.editselection.create_validated_client", return_value=object()), \
+         patch("plugin.calc.editselection.msgbox") as box, \
+         patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()), \
+         patch("plugin.chatbot.selection.run_stream_completion_async", side_effect=fake_run_stream):
+        do_calc_extend_edit(
+            MagicMock(),
+            model,
+            is_edit=True,
+            preset_instruction="proofread",
+            sidebar_notify=sidebar_lines.append,
+        )
+        _pump_idle()
+
+    box.assert_not_called()
+    assert sidebar_lines == []
+    assert sheet.getCellByPosition(0, 0).getString() == "EDITED"
+    assert sheet.getCellByPosition(1, 1).getString() == "EDITED"
+    assert sheet.getCellByPosition(0, 1).getFormula() == "=COUNTA(A1:A1)"
+    assert sheet.getCellByPosition(1, 0).getString() == ""

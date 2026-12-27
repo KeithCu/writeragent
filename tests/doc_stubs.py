@@ -622,6 +622,16 @@ class _CalcNamedRangesStub:
         del self._items[name]
 
 
+def set_stub_locked(target: Any, locked: bool = True) -> None:
+    """Attach a ``CellProtection`` format-group stub to a cell or range stub."""
+    group = MagicMock()
+    group.getPropertyValue.return_value = SimpleNamespace(IsLocked=locked, IsHidden=False)
+    groups = MagicMock()
+    groups.getCount.return_value = 1
+    groups.getByIndex.return_value = group
+    target.getUniqueCellFormatRanges = MagicMock(return_value=groups)
+
+
 class CalcDocStub:
     """Stateful SpreadsheetDocument stub for pure pytest (no live LibreOffice).
 
