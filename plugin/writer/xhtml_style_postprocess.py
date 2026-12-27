@@ -649,8 +649,8 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
             parents[name] = parent
         if css := _case_css(text_props):
             own_case[name] = css
-        if (css := _underline_kind_css(text_props)) is not None:
-            own_underline[name] = css
+        if (underline := _underline_kind_css(text_props)) is not None:
+            own_underline[name] = underline
         names.append(name)
     spans: dict[str, str] = {}
     for name in names:
