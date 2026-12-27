@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -18,13 +17,13 @@ from com.sun.star.beans import PropertyValue
 from plugin.calc.python.image_egress import _cell_address_key, _insert_image_result_on_sheet_impl, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
-from tests.draw.draw_tool_helpers import settled_shapes
+from tests.draw.draw_tool_helpers import settle_urp, settled_shapes
 
 
 def _place_plot(*args: Any, **kwargs: Any) -> None:
     """Insert a plot, then wait until its URP shape proxies are released: see ``settled_shape``."""
     _insert_image_result_on_sheet_impl(*args, **kwargs)
-    time.sleep(0.05)
+    settle_urp()
 
 
 @native_test
@@ -438,7 +437,7 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
 
     um.undo()
     assert draw_page.getCount() == 1
-    assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
+    assert settled_shapes(draw_page)[0].getPropertyValue("Name").startswith("WriterAgentPlot ")
 
     um.undo()
     assert draw_page.getCount() == 0
@@ -446,17 +445,18 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
     um.redo()
     um.redo()
     assert draw_page.getCount() == 2
-    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    assert [shape_facts(s) for s in settled_shapes(draw_page)] == orig
 
     # Shrinking to 1 slot sweeps WriterAgentPlot_2; undoing restores both slots unchanged.
     _place_plot(p0, doc=doc, image_index=0, image_count=1)
     assert draw_page.getCount() == 1
     um.undo()
     assert draw_page.getCount() == 2
-    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    restored = settled_shapes(draw_page)
+    assert [shape_facts(s) for s in restored] == orig
 
     # Dragging a tool plot and refreshing it updates its Name anchor without adding an undo entry.
-    draw_page.getByIndex(0).setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
+    restored[0].setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
     titles_before = list(um.getAllUndoActionTitles())
     _place_plot(p0, doc=doc, image_index=0, image_count=2)
     assert list(um.getAllUndoActionTitles()) == titles_before
@@ -881,7 +881,7 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
             # Drop the proxy before the refresh walks the page, or its release can
             # detach the shape the slot scan is about to fetch.
             kept = None
-            time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+            settle_urp()
 
             refreshed = run(bad)
             assert isinstance(refreshed, str) and refreshed.startswith("Error:")
@@ -932,7 +932,7 @@ def test_py_empty_plot_removed_on_failed_refresh_uno(ctx, doc):
         # Drop the proxy before the refresh walks the page, or its release can
         # detach the shape the slot scan is about to fetch.
         empty = None
-        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+        settle_urp()
 
         with patch("plugin.calc.python.function.run_code_in_user_venv", return_value=bad):
             cell_text = execute_python_addin(ctx, code, doc=doc)

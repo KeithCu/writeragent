@@ -29,7 +29,7 @@ from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.style_apply import ApplyStyle
-from tests.draw.draw_tool_helpers import settled_text
+from tests.draw.draw_tool_helpers import settle_urp, settled_text
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -8034,6 +8034,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert any(txt == "bold" and w == float(BOLD) for txt, w in before_runs), before_runs
         um.clear()
 
+        settle_urp()
         res = tool.execute(tctx, target="search", old_content="bold", content="new")
         assert res.get("status") == "ok", res
         assert res.get("replaced_count") == 1, res
@@ -8045,6 +8046,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert xtext.getString() == "Keep bold end"
         assert _shape_runs(xtext) == before_runs
 
+        settle_urp()
         um.redo()
         assert xtext.getString() == "Keep new end"
 
@@ -8063,6 +8065,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         before_dup_runs = _shape_runs(xtext)
         um.clear()
 
+        settle_urp()
         res_all = tool.execute(tctx, target="search", old_content="dup", content="longer", all_matches=True)
         assert res_all.get("status") == "ok", res_all
         assert res_all.get("replaced_count") == 3, res_all
@@ -8074,6 +8077,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert xtext.getString() == "Dup dup dup"
         assert _shape_runs(xtext) == before_dup_runs
 
+        settle_urp()
         um.redo()
         assert xtext.getString() == "longer longer longer"
 
