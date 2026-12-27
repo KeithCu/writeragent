@@ -51,12 +51,16 @@ def _cell_and_docs():
     cell = MagicMock()
     cell.getText.return_value = MagicMock()
     cell.getPropertyValues.side_effect = lambda names: ("",) * len(names)
+    cell.getCellAddress.return_value.Column = 0
+    cell.getCellAddress.return_value.Row = 0
 
     calc_ctrl = MagicMock()
     active_sheet = MagicMock()
     active_sheet.isProtected.return_value = False
     active_sheet.NamedRanges.hasByName.return_value = False
     active_sheet.getCellByPosition.return_value = cell
+    active_sheet.getColumns.return_value.getCount.return_value = 1024
+    active_sheet.getRows.return_value.getCount.return_value = 1048576
     active_sheet.createCursorByRange.return_value.getIsMerged.return_value = False
     cell.getSpreadsheet.return_value = active_sheet
     calc_ctrl.getActiveSheet.return_value = active_sheet
@@ -452,8 +456,13 @@ def test_paste_footprint_counts_paragraphs_and_leading_table():
     from plugin.calc.rich_html import _paste_footprint
 
     para1, para2, tbl = MagicMock(), MagicMock(), MagicMock()
-    tbl.getRows.return_value.getCount.return_value = 3
-    tbl.getColumns.return_value.getCount.return_value = 4
+    row_first, row_wide, row_mid = MagicMock(), MagicMock(), MagicMock()
+    row_first.getPropertyValue.return_value = ()
+    row_wide.getPropertyValue.return_value = (object(), object(), object())
+    row_mid.getPropertyValue.return_value = (object(),)
+    rows = [row_first, row_wide, row_mid]
+    tbl.getRows.return_value.getCount.return_value = len(rows)
+    tbl.getRows.return_value.getByIndex.side_effect = lambda i: rows[i]
 
     with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: el is tbl):
         assert _paste_footprint([]) == (1, 1)
