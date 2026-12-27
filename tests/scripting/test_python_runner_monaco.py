@@ -294,6 +294,7 @@ def test_run_python_monaco_on_save_persists_and_executes():
                         assert enriched["ui"]["script_label"]
 
                         response = captured["on_save"]("result = 2", False, "A1:B2", "run")
+                        assert response.stored is True
                         mock_save.assert_called_with("Prime Numbers", "result = 2")
                         mock_execute.assert_not_called()
                         busy = captured["on_save"]("result = 9", False, None, "run")
@@ -1154,6 +1155,7 @@ def test_run_python_monaco_missing_sample_keeps_buffer_dirty(tmp_path):
 
         res = captured["on_save"]("edited = 2", False, None, "run")
         assert isinstance(res, DeferredEditorResult)
+        assert res.stored is False
         payload, _ = _complete_monaco_run(res, {"ok": True, "status_ok_text": "done"})
         assert payload == {
             "type": "saved",

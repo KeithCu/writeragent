@@ -1235,3 +1235,28 @@ def test_editor_shell_run_error_markers_skip_replaced_script_but_apply_on_reload
     )
     assert reloaded["markers"] == [{"line": 1}]
     assert reloaded["runLabel"] == "Run"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_scripts_list_keeps_new_text_across_switch() -> None:
+    sections_old = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a0", "b": "b0"}}]
+    sections_new = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a1", "b": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_old)}, selected_script_name: "a"}});
+        type("a1");
+        el("btn-run").click();
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_new)}, selected_script_name: "a"}});
+        await deliver({{type: "saved", action: "run", ok: true, status_ok_text: "done", session_id: "s1"}});
+        el("script-select").value = "b";
+        el("script-select").trigger("change");
+        snap("on_b");
+        el("script-select").value = "a";
+        el("script-select").trigger("change");
+        """,
+        include_scripts_manager=True,
+    )
+    assert out["snaps"]["on_b"]["text"] == "b0"
+    assert out["text"] == "a1"
+    assert out["dirty"] is False

@@ -3297,3 +3297,43 @@ def test_stop_run_calls_the_deferred_stop_until_delivered():
 
     pe._dispatch_incoming({"type": "stop_run", "session_id": "sid"})
     stop_mock.assert_called_once()
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_deferred_run_sends_scripts_list_only_when_stored(stored: bool) -> None:
+    """A Run that stored the script refreshes scripts_list before its reply."""
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    doc = object()
+    pe.run_script_doc = doc
+    pe.run_script_doc_url = "file:///tmp/a.odt"
+    sent: list[tuple[dict[str, Any], Any]] = []
+    pe.send = lambda payload, session=None: sent.append((dict(payload), session))  # type: ignore[method-assign]
+
+    def _on_save(_code, _plain, _binding, _action):
+        return launch_mod.DeferredEditorResult(
+            lambda deliver: deliver({"type": "saved", "ok": True, "status_ok_text": "done"}),
+            stored=stored,
+        )
+
+    state = launch_mod.EditorSessionState(
+        session_id="sid",
+        mode="run_script",
+        target={"resource": "run_script"},
+        on_save=_on_save,
+    )
+    pe.register_session(state)
+    list_msg = {"type": "scripts_list", "sections": [{"id": "user", "scripts": {"a": "x = 2"}}]}
+
+    with patch("plugin.scripting.editor_host.build_scripts_list_message", return_value=list_msg) as mock_build:
+        pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "x = 2", "action": "run"})
+
+    if stored:
+        mock_build.assert_called_once_with(session_doc=doc, session_doc_url="file:///tmp/a.odt")
+        assert [(m["type"], s) for m, s in sent] == [("scripts_list", state), ("saved", state)]
+        assert sent[0][0] == list_msg
+    else:
+        mock_build.assert_not_called()
+        assert [(m["type"], s) for m, s in sent] == [("saved", state)]
