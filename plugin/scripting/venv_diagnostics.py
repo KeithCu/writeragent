@@ -358,9 +358,7 @@ _UI_PROBE_SCRIPT = _import_probe_script(
     *(_import_try_block(name, name) for name in _UI_PACKAGE_KEYS)
 )
 
-# Not a _package_probe_script target: duckdb is off the venv AST allowlist.
-# A sandbox import raises InterpreterError, which is not ImportError, so the
-# worker probe would fail the package instead of reporting it missing.
+# Probed in a one-shot subprocess, not in the warm =PY() worker.
 _DUCKDB_PROBE_SCRIPT = _import_probe_script(
     _import_try_block("duckdb", "duckdb"),
 )
@@ -477,6 +475,8 @@ result = {'v': platform.python_version(), 'arch': platform.machine()}
 # SandboxExecutor. Do NOT use dynamic execution primitives like
 # __import__(), eval(), or exec(). The sandbox rejects them with
 # InterpreterError. Use an explicit import statement inside try/except ImportError.
+# A package the sandbox refuses also raises ImportError and would be reported as
+# missing, so list only packages the import rule allows.
 # The one-shot subprocess scripts above this note use an explicit import
 # inside their own try/except; do not switch them to __import__ or to one
 # try around every import.

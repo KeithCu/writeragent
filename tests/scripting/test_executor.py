@@ -3598,3 +3598,16 @@ def test_relative_import_still_refused_statically_before_execution() -> None:
         ex.run("x = 1\nprint('should not run')\nfrom .os import x")
     assert "x" not in ex.state
     assert ex.stdout == ""
+
+
+def test_shared_runner_enforces_each_policy_import_rule() -> None:
+    runner = Runner()
+    code = "import json\njson.dumps({'shared_runner_policy_check': 1})"
+    refused = Executor(policy=Policy(imports=Allow()), runner=runner)
+    allowed = Executor(policy=Policy(imports=Allow("json")), runner=runner)
+
+    with pytest.raises(CodeError, match="Import of json is not allowed"):
+        refused.run(code)
+    assert allowed.run(code).value == '{"shared_runner_policy_check": 1}'
+    with pytest.raises(CodeError, match="Import of json is not allowed"):
+        refused.run(code)

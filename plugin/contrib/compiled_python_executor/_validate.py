@@ -35,7 +35,9 @@ def validate_sandbox_ast(
 ) -> tuple[str, int | None] | None:
     """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``.
 
-    *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``.
+    *extra_syntax* is what the calling engine runs beyond ``BASE_SYNTAX``. Import permissions
+    are left to ``_gates.evaluate_import``, because an import inside ``try`` or in a branch
+    that never runs must not refuse the whole script.
     """
     for node in ast.walk(module):
         if isinstance(node, (ast.stmt, ast.expr)):
@@ -94,6 +96,7 @@ def _cache_key(
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> str:
     # Sort node names so the same extra_syntax set hits the cache regardless of iteration order.
+    # Node names contain no NUL, so the last NUL always ends the source.
     syntax = "\n".join(sorted(node_type.__name__ for node_type in extra_syntax))
     material = code + "\0" + syntax
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
