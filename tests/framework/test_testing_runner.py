@@ -725,6 +725,84 @@ def test_typo_filter_fails_the_run(monkeypatch, tmp_path) -> None:
     assert discovery_suites[0]["failed"] == 1
 
 
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        "tests/test_typo_uno.py",
+        "tests/test_typo_uno.test_missing",
+        "test_typo_uno",
+    ],
+)
+def test_unmatched_path_filter_beside_matching_suite_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_filter: str
+) -> None:
+    plugin_dir = tmp_path / "plugin"
+    tests_dir = tmp_path / "tests"
+    plugin_dir.mkdir()
+    tests_dir.mkdir()
+    ok_suite = tests_dir / "test_ok_uno.py"
+    ok_suite.write_text(
+        "from plugin.testing_runner import native_test\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
+    monkeypatch.setattr(tr.current_office().options, "filters", [str(ok_suite), bad_filter])
+    monkeypatch.setattr(tr.current_office().options, "soak_repeat", 1)
+    monkeypatch.setattr(tr.current_office().options, "shard", 0)
+    monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
+    monkeypatch.setattr("plugin.framework.uno_context.set_fallback_ctx", lambda _ctx: None)
+    monkeypatch.setattr("plugin.framework.config.init_config", lambda _ctx=None: "")
+    monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
+    monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
+
+    summary = json.loads(tr.run_all_tests(object()))
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 0
+    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    assert bad_filter in summary["suites"][0]["log"][0]
+
+
+def test_matching_path_filter_with_function_filter_runs_suite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plugin_dir = tmp_path / "plugin"
+    tests_dir = tmp_path / "tests"
+    plugin_dir.mkdir()
+    tests_dir.mkdir()
+    ok_suite = tests_dir / "test_ok_uno.py"
+    ok_suite.write_text(
+        "from plugin.testing_runner import native_test\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
+    monkeypatch.setattr(tr.current_office().options, "filters", ["test_ok_uno.py", "test_ok"])
+    monkeypatch.setattr(tr.current_office().options, "soak_repeat", 1)
+    monkeypatch.setattr(tr.current_office().options, "shard", 0)
+    monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
+    monkeypatch.setattr("plugin.framework.uno_context.set_fallback_ctx", lambda _ctx: None)
+    monkeypatch.setattr("plugin.framework.config.init_config", lambda _ctx=None: "")
+    monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
+    monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
+
+    try:
+        ctx = types.SimpleNamespace(getServiceManager=lambda: object())
+        summary = json.loads(tr.run_all_tests(ctx))
+    finally:
+        sys.modules.pop("plugin.tests.test_ok_uno", None)
+
+    assert summary.get("total_failed", 0) == 0
+    assert summary.get("total_passed") == 1
+    assert [s["name"] for s in summary["suites"]] == ["test_ok_uno"]
+
+
 def test_missing_tests_tree_fails_the_run(monkeypatch, tmp_path) -> None:
     plugin_dir = tmp_path / "plugin"
     plugin_dir.mkdir()

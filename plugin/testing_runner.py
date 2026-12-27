@@ -2409,16 +2409,31 @@ def run_all_tests(ctx: Any) -> str:
                     for path in test_candidates
                     if os.path.relpath(path, repo_root).replace(os.sep, "/") in selected
                 ]
-            test_candidates = [
-                path for path in test_candidates if _module_matches_filters(path, options.filters)
-            ]
+            unmatched_path_filters: list[str] = []
+            if options.filters and not bare_err:
+                func_filters = _test_function_filters(options.filters)
+                path_filters = [f for f in options.filters if f not in func_filters]
+                unmatched_path_filters = [
+                    token
+                    for token in path_filters
+                    if not any(_module_matches_filters(path, [token]) for path in test_candidates)
+                ]
+            if unmatched_path_filters:
+                test_candidates = []
+            else:
+                test_candidates = [
+                    path for path in test_candidates if _module_matches_filters(path, options.filters)
+                ]
 
             if not test_candidates:
-                reason = bare_err or (
-                    "No native test suites matched filters %r" % (options.filters,)
-                    if options.filters
-                    else "No native test suites found under %s" % tests_root
-                )
+                if bare_err:
+                    reason = bare_err
+                elif unmatched_path_filters:
+                    reason = "No native test suites matched path filter(s) %r" % (unmatched_path_filters,)
+                elif options.filters:
+                    reason = "No native test suites matched filters %r" % (options.filters,)
+                else:
+                    reason = "No native test suites found under %s" % tests_root
                 _progress("SUITE discovery miss: %s" % reason)
                 suites.append({"name": "discovery", "failed": 1, "log": [reason]})
                 total_failed += 1
