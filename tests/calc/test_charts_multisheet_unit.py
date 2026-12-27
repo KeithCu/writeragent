@@ -1273,6 +1273,43 @@ def test_writer_create_reports_host_assigned_name():
     assert "'Object 1'" in res["message"]
 
 
+def test_writer_create_flushes_layout_after_process_events_inside_undo_group():
+    """Off-screen/hidden chart layout must run inside the insert undo group (SwOleClient::ViewChanged)."""
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    doc.getEmbeddedObjects.return_value.getElementNames.return_value = ()
+    doc.createInstance.return_value = _RenamedChartHost()
+    um = doc.getUndoManager.return_value
+    um.isUndoPossible.return_value = False
+    depth = 0
+    events: list[tuple[str, int]] = []
+
+    def _enter(_t: str) -> None:
+        nonlocal depth
+        depth += 1
+
+    def _leave() -> None:
+        nonlocal depth
+        depth -= 1
+
+    um.enterUndoContext.side_effect = _enter
+    um.leaveUndoContext.side_effect = _leave
+    chart_doc = MagicMock()
+    chart_doc.createInstance.return_value = MagicMock()
+    ctx: Any = SimpleNamespace(doc=doc, ctx=MagicMock())
+    with (
+        patch("plugin.calc.charts.uno.createUnoStruct", side_effect=_empty_uno_struct),
+        patch("plugin.calc.charts._await_writer_chart_document", return_value=chart_doc),
+        patch("plugin.calc.charts._apply_chart_styling", return_value=[]),
+        patch("plugin.calc.charts._process_events", side_effect=lambda *_a, **_kw: events.append(("pump", depth))),
+        patch("plugin.calc.charts.flush_writer_layout", side_effect=lambda _d: events.append(("flush", depth))),
+    ):
+        res = _tool("chart_upsert").execute_safe(ctx, chart_type="bar", headers=["Cat", "A"], rows=[["x", 1]])
+    assert res["status"] == "ok"
+    assert events == [("pump", 1), ("flush", 1)]
+    assert depth == 0
+
+
 def test_writer_create_rollback_targets_host_assigned_name():
     doc = MagicMock()
     doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
