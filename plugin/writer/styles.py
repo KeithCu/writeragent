@@ -41,6 +41,7 @@ from plugin.framework.errors import (
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
+    resolve_exception_message,
     similar_names,
     suggest_call,
 )
@@ -240,7 +241,7 @@ def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
     (``SwXStyle::SetPropertyValue<FN_UNO_PARA_STYLE_CONDITIONS>`` at
     ``sw/source/core/unocore/unostyle.cxx:1876`` requires ``Sequence<NamedValue>``).
     """
-    if prop_name in ("ParaTabStops", "ParaStyleConditions") and isinstance(value, tuple):
+    if isinstance(value, tuple):
         set_para_props(style, {prop_name: value})
         return
     style.setPropertyValue(prop_name, value)
@@ -293,7 +294,7 @@ def _apply_style_updates(
             close = close_style_names(prop_name, list(_UPDATE_SCHEMA_PROPERTIES))
             if close and close[0] != prop_name:
                 hint = " Did you mean '%s'?" % close[0]
-            failed[prop_name] = "%s%s" % (e, hint)
+            failed[prop_name] = "%s%s" % (resolve_exception_message(e), hint)
 
     # Style tools accept any style property, so an explicit CharColorTheme must win
     # regardless of key order in property_updates.

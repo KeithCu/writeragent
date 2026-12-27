@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import os
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -1061,3 +1062,27 @@ def test_style_update_char_color_clears_char_color_theme():
     style.setPropertyValue.assert_any_call("CharColorTheme", 5)
     style.setPropertyValue.assert_any_call("CharColor", 0xED7D31)
     assert not any(c.args == ("CharColorTheme", -1) for c in style.setPropertyValue.call_args_list)
+
+
+def test_style_update_reports_wrapped_target_exception_message():
+    class _Wrapped(Exception):
+        TargetException = type("_Target", (Exception,), {"Message": "Unknown property: ParaTabStops"})()
+
+    style = MagicMock()
+    style.getPropertyState.side_effect = RuntimeError("unknown")
+    ctx = _ctx_with_families(CharacterStyles=_style_family({"Emphasis": style}))
+    tab_stop = SimpleNamespace(Position=0, Alignment=None, FillChar=" ", DecimalChar=".")
+
+    with (
+        patch("uno.createUnoStruct", return_value=tab_stop),
+        patch("uno.invoke", side_effect=_Wrapped("")),
+    ):
+        res = StyleUpdate().execute(
+            ctx,
+            style="Emphasis",
+            family="CharacterStyles",
+            property_updates={"ParaTabStops": [{"Position": 2000, "Alignment": "right", "FillChar": "."}]},
+        )
+
+    assert res["status"] == "error"
+    assert "Unknown property: ParaTabStops" in res["failed_properties"]["ParaTabStops"]

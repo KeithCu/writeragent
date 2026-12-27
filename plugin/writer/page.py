@@ -1189,10 +1189,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         try:
             raise_if_unrestorable_field_spans(content)
         except ToolExecutionError as e:
-            return self._tool_error(
-                f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=e.code,
-            )
+            return format_error_payload(e)
 
         undo_before = undo_titles(ctx.doc)
         try:
