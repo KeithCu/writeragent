@@ -3475,9 +3475,10 @@ def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
     assert created.get("status") == "ok", created
     shape_idx = created["index"]
 
+    shape = settled_shape(page, shape_idx)
+
     def _run_fmt() -> tuple[str, float, float, int]:
-        s = settled_shape(page, shape_idx)
-        port = settled_text(s)[0][1][0]
+        port = settled_text(shape)[0][1][0]
         return (
             port.getString(),
             float(port.getPropertyValue("CharHeight")),

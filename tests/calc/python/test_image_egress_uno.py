@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -18,13 +17,13 @@ from com.sun.star.beans import PropertyValue
 from plugin.calc.python.image_egress import _cell_address_key, _insert_image_result_on_sheet_impl, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
-from tests.draw.draw_tool_helpers import settled_shapes
+from tests.draw.draw_tool_helpers import settle_urp, settled_shapes
 
 
 def _place_plot(*args: Any, **kwargs: Any) -> None:
     """Insert a plot, then wait until its URP shape proxies are released: see ``settled_shape``."""
     _insert_image_result_on_sheet_impl(*args, **kwargs)
-    time.sleep(0.05)
+    settle_urp()
 
 
 @native_test
@@ -882,7 +881,7 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
             # Drop the proxy before the refresh walks the page, or its release can
             # detach the shape the slot scan is about to fetch.
             kept = None
-            time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+            settle_urp()
 
             refreshed = run(bad)
             assert isinstance(refreshed, str) and refreshed.startswith("Error:")
@@ -933,7 +932,7 @@ def test_py_empty_plot_removed_on_failed_refresh_uno(ctx, doc):
         # Drop the proxy before the refresh walks the page, or its release can
         # detach the shape the slot scan is about to fetch.
         empty = None
-        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+        settle_urp()
 
         with patch("plugin.calc.python.function.run_code_in_user_venv", return_value=bad):
             cell_text = execute_python_addin(ctx, code, doc=doc)

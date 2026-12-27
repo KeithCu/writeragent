@@ -272,6 +272,7 @@ def test_undo_helpers_imports_without_writer_cycle() -> None:
 
 def test_snapshot_edit_text_holds_paragraphs_and_portions_until_return() -> None:
     dropped: list[str] = []
+    dropped_at_enum: list[list[str]] = []
 
     class _Enum:
         def __init__(self, items: list[Any]) -> None:
@@ -328,7 +329,7 @@ def test_snapshot_edit_text_holds_paragraphs_and_portions_until_return() -> None
             return None
 
         def createEnumeration(self) -> _Enum:
-            assert dropped == [], f"proxies dropped before enumeration: {dropped}"
+            dropped_at_enum.append(list(dropped))
             return _Enum([_Portion(f"{self._label}:p{idx}", text) for idx, text in enumerate(self._texts)])
 
         def __del__(self) -> None:
@@ -339,6 +340,7 @@ def test_snapshot_edit_text_holds_paragraphs_and_portions_until_return() -> None
             return _Enum([_Para("p0", ("a", "b")), _Para("p1", ("c", "d"))])
 
     snap = snapshot_edit_text(_Text())
+    assert dropped_at_enum == [[], []], dropped_at_enum
     assert snap[0] == "rich"
     assert len(dropped) == 6, dropped
 

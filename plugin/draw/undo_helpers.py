@@ -302,9 +302,10 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
     para_names: tuple[str, ...] | None = None
     char_names: tuple[str, ...] | None = None
     paras: list[tuple[Any, ...]] = []
-    # Keep every paragraph and portion referenced until the snapshot finishes so
-    # URP bridge releases cannot mutate EditEngine's range vector mid-walk
-    # (mirrors held_redlines in plugin/doc/text_helpers.py).
+    # UNO tests run this over a bridge that releases dropped proxies on another thread.
+    # ~SvxUnoTextRangeBase (editeng/source/uno/unotext.cxx) then edits the text's range
+    # list without the SolarMutex while the next createEnumeration walks it (unotext2.cxx).
+    # Hold every paragraph and portion so this walk releases none before it ends.
     held: list[Any] = []
     while enum_has_more(penum):
         para = penum.nextElement()

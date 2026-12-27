@@ -18,10 +18,9 @@ import json
 import sys
 import unittest
 
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool_json, settled_shapes
+from tests.draw.draw_tool_helpers import exec_tool_json, settle_urp, settled_shapes, settled_text
 
 
 @native_test
@@ -86,6 +85,9 @@ def test_speaker_notes(ctx, doc):
 @native_test
 @with_native_doc("impress")
 def test_speaker_notes_multiline_roundtrip(ctx, doc):
+    from plugin.draw.bridge import find_notes_shape
+    page = doc.getDrawPages().getByIndex(0)
+    notes_shape = find_notes_shape(page.getNotesPage())
     text = "one\ntwo\nthree"
     result = exec_tool_json(doc, ctx, "slide_set_notes", {"page": 0, "text": text})
     assert json.loads(result).get("status") == "ok", result
@@ -94,21 +96,14 @@ def test_speaker_notes_multiline_roundtrip(ctx, doc):
     notes = got.get("notes")
     assert notes.splitlines() == ["one", "two", "three"], notes
     assert "\r" not in notes, notes
-    from plugin.draw.bridge import find_notes_shape
-    page = doc.getDrawPages().getByIndex(0)
-    enum = find_notes_shape(page.getNotesPage()).getText().createEnumeration()
-    paras = []
-    while enum_has_more(enum):
-        paras.append(enum.nextElement().getString())
+    paras = [para.getString() for para, _portions in settled_text(notes_shape.getText())]
     assert paras == ["one", "two", "three"], paras
 
+    settle_urp()
     result = exec_tool_json(doc, ctx, "slide_set_notes",
                         {"page": 0, "text": "four", "append": True})
     assert json.loads(result).get("status") == "ok", result
-    enum = find_notes_shape(page.getNotesPage()).getText().createEnumeration()
-    paras = []
-    while enum_has_more(enum):
-        paras.append(enum.nextElement().getString())
+    paras = [para.getString() for para, _portions in settled_text(notes_shape.getText())]
     assert paras == ["one", "two", "three", "four"], paras
 
 
