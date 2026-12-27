@@ -781,8 +781,7 @@ class SheetClient:
             self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> transport_error")
             return False
         self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> {reply['status']} pass={reply['pass_id']} started={reply['started']}")
-        # No step produces out_of_order; highest_seq is kept for it because a full resend on a live
-        # session keeps next_seq (formula_mirror.py:547-551), while a new session restarts at 1 (formula_mirror.py:470-471).
+        # No step produces out_of_order; reset highest_seq only for unknown_session (see _full_resend_locked).
         if reply["status"] in ("unknown_session", "out_of_order"):
             if reply["status"] == "unknown_session":
                 self.highest_seq = 0
@@ -832,8 +831,8 @@ class SheetClient:
             self._needs_full_resend = True
             self._pass_pending = False
             return False
-        # Only a new session assigns pass_id 1 (formula_mirror.py:470-471) and restarts seq at 1;
-        # a full resend on a live session keeps next_seq (formula_mirror.py:547-551).
+        # Only a new session assigns pass_id 1 and restarts seq at 1; a full resend on a live
+        # session keeps next_seq (GeometricSessionManager.sync).
         if reply["pass_id"] == 1:
             self.highest_seq = 0
         self._needs_full_resend = False

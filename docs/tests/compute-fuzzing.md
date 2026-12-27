@@ -105,7 +105,7 @@ Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
 WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
 ```
 
-Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
+Run every non-excluded pair across all steps of A and print the full pair table (about 4 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
 
 ```bash
 WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs

@@ -553,7 +553,11 @@ def test_event_chains_50() -> None:
     ],
 )
 def test_event_chain_regression_seeds(seed: int, length: int, line_trace: bool) -> None:
-    """Seeds from nightly compute-fuzz runs covering idle eviction and post-expiry full resend."""
+    """Nightly compute-fuzz seeds that raised the two false alarms.
+
+    The first three pin the TTL raise; post-expiry full resend is pinned by
+    ``test_full_resend_after_expiry_accepts_restarted_seq``.
+    """
 
     def scenario(run: OrderRun) -> None:
         if line_trace:
@@ -562,6 +566,31 @@ def test_event_chain_regression_seeds(seed: int, length: int, line_trace: bool) 
             run_event_chain(run, length)
 
     run_orders(scenario, [seed], respect_env=False)
+
+
+def test_idle_worker_evict_evicts_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``idle_worker_evict`` must wait past a reaper tick so the worker is actually evicted."""
+
+    def action(env: EventEnv) -> None:
+        child = env.pool.workers[0].child
+        EVENTS_BY_NAME["idle_worker_evict"].action(env)
+        assert env.pool.workers[0].child is not child, "idle_worker_evict left the worker running"
+
+    ev = EventSpec("evict_check", action, weight=0)
+    monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: ev)
+    run_orders(lambda run: run_event_chain(run, 1), 10, respect_env=False)
+
+
+def test_full_resend_after_expiry_accepts_restarted_seq(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Full resend against a real expired session restarts ``seq`` at 1 and is accepted."""
+
+    def action(env: EventEnv) -> None:
+        env.sched.sleep(env.settings.mirror_idle_sec + env.settings.results_poll_sec + 0.1)
+        env.client.full_resend()
+
+    ev = EventSpec("expire_full_resend", action, weight=0)
+    monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: ev)
+    run_orders(lambda run: run_event_chain(run, 1), 10, respect_env=False)
 
 
 @pytest.mark.parametrize("name", ["other_crash", "reset_session", "worker_recycle"])
