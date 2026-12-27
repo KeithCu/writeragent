@@ -1838,6 +1838,87 @@ def _drop_leading_block_guard(
         restore_numbering(guard, guard_num)
 
 
+def _capture_split_start_attrs(cursor: Any) -> dict[str, Any]:
+    """Capture target attributes that ``SwHTMLParser::CallParser`` moves off offset 0.
+
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) splits the
+    target node twice at the insert point. ``SwTextNode::SplitContentNode`` and
+    ``SwTextNode::MakeNewTextNode`` (``sw/source/core/txtnode/ndtxt.cxx:474-476``,
+    ``:3148-3155``, ``:3205-3206``) copy these items to the new preceding node and reset or
+    clear them on the original node.
+    """
+    para = next(iter_elements(cursor.createEnumeration()), None)
+    target = para if para is not None else cursor
+    saved: dict[str, Any] = {}
+    if target.getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE":
+        saved["ParaKeepTogether"] = bool(target.getPropertyValue("ParaKeepTogether"))
+    if target.getPropertyValue("NumberingStyleName") or target.getPropertyValue("ListId"):
+        if not bool(target.getPropertyValue("NumberingIsNumber")):
+            saved["NumberingIsNumber"] = False
+        if bool(target.getPropertyValue("ParaIsNumberingRestart")):
+            saved["ParaIsNumberingRestart"] = True
+        # IsNodeNumStart (sw/source/core/unocore/unocrsrhelper.cxx) returns -1 when unset.
+        start = int(target.getPropertyValue("NumberingStartValue"))
+        if start >= 0:
+            saved["NumberingStartValue"] = start
+    return saved
+
+
+def _restore_split_start_attrs(
+    model: Any,
+    text_obj: Any,
+    first: Any,
+    tail: Any,
+    saved: Mapping[str, Any],
+    *,
+    clear_first: bool,
+) -> None:
+    """Restore target attributes moved off offset 0 by ``SwHTMLParser::CallParser``'s splits.
+
+    When *clear_first* is True (no sacrificial guard node absorbed the split copies) and
+    content was added before *tail*, remove those copies from the first imported paragraph so
+    numbering restarts, uncounted flags, and direct keep-with-next overrides stay on the target
+    paragraph instead of moving to the first added block.
+    """
+    if clear_first and text_obj.compareRegionStarts(first, tail.getStart()) != 0:
+        first_para = paragraph_at(text_obj, first)
+        if first_para is not None:
+            if (
+                "ParaKeepTogether" in saved
+                and first_para.getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+                and bool(first_para.getPropertyValue("ParaKeepTogether")) == saved["ParaKeepTogether"]
+            ):
+                first_para.setPropertyToDefault("ParaKeepTogether")
+            if (
+                "NumberingStartValue" in saved
+                and int(first_para.getPropertyValue("NumberingStartValue")) == saved["NumberingStartValue"]
+            ):
+                # lcl_SetNodeNumStart (sw/source/core/unocore/unoobj.cxx:314-339) resets the start
+                # value for -1 and sets ParaIsNumberingRestart=True, so clear the restart afterwards.
+                first_para.setPropertyValue("NumberingStartValue", -1)
+                first_para.setPropertyValue("ParaIsNumberingRestart", False)
+            elif saved.get("ParaIsNumberingRestart") and bool(first_para.getPropertyValue("ParaIsNumberingRestart")):
+                first_para.setPropertyValue("ParaIsNumberingRestart", False)
+            if saved.get("NumberingIsNumber") is False and not bool(first_para.getPropertyValue("NumberingIsNumber")):
+                first_num = str(first_para.getPropertyValue("NumberingStyleName") or "")
+                if first_num == "Outline":
+                    # Outline headings ignore NumberingIsNumber=True (unoobj.cxx:509); cycling
+                    # through _ROOT_PARA_STYLE resets RES_PARATR_LIST_ISCOUNTED.
+                    first_style = first_para.getPropertyValue("ParaStyleName")
+                    if first_style and first_style != _ROOT_PARA_STYLE:
+                        first_cur = text_obj.createTextCursorByRange(first.getStart())
+                        _set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
+                        _set_style_keeping_direct(model, first_cur, first_style)
+                elif html_import_styles.is_list_rule(first_num):
+                    first_cur = text_obj.createTextCursorByRange(first.getStart())
+                    html_import_styles.count_in_list(first_cur)
+    tail_para = paragraph_at(text_obj, tail)
+    if tail_para is not None:
+        if "ParaKeepTogether" in saved:
+            tail_para.setPropertyValue("ParaKeepTogether", saved["ParaKeepTogether"])
+        restore_numbering(tail_para, saved)
+
+
 def import_at_unstyled_target(
     model: Any,
     text_obj: Any,
@@ -1867,6 +1948,14 @@ def import_at_unstyled_target(
     *post_walk* False and nothing stamped, *cursor* itself moves past the import and
     *imported_end* is None. *missing_pictures* is what ``insert_html_fragment_at_cursor`` returned.
     """
+    split_saved = (
+        _capture_split_start_attrs(cursor)
+        if cursor.isStartOfParagraph()
+        and cursor.isCollapsed()
+        and not cursor.isEndOfParagraph()
+        and not record_changes.is_recording_changes(model)
+        else {}
+    )
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
         capture_absorb_style_stamp(model, cursor)
@@ -1883,7 +1972,7 @@ def import_at_unstyled_target(
             html = guarded
             guard_marker = candidate
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
-    imported_end = _parked_cursor(cursor) if post_walk or stamped else None
+    imported_end = _parked_cursor(cursor) if post_walk or stamped or split_saved else None
     try:
         missing_pictures = insert_html_fragment_at_cursor(
             cursor, html, wrap=False, advance=imported_end is None, model=model
@@ -1909,6 +1998,15 @@ def import_at_unstyled_target(
             insert_start_from_anchor(text_obj, start_anchor, cursor),
             imported_end or cursor,
             unstyled[1],
+        )
+    if split_saved:
+        _restore_split_start_attrs(
+            model,
+            text_obj,
+            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            imported_end or cursor,
+            split_saved,
+            clear_first=guard_marker is None,
         )
     return stamp_source, stamped, imported_end, missing_pictures
 
