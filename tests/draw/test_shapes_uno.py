@@ -4919,10 +4919,10 @@ def test_writer_shape_group_and_ungroup_refuse_grouped_text_boxes_uno(ctx, doc):
         undo_before = undo_titles(reloaded)
 
         res = GroupShapes().execute(tctx, indices=["Grp", "Plain"])
-        _assert_text_box_refused(reloaded, res, ["(0.0)", "(0.1)"], undo_before, 2)
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
 
         res = UngroupShape().execute(tctx, name="Grp")
-        _assert_text_box_refused(reloaded, res, ["(0.0)", "(0.1)"], undo_before, 2)
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
     finally:
         close_scratch_document(reloaded)
         if os.path.exists(docx_path):

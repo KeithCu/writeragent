@@ -2146,11 +2146,14 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
-def _text_box_group_refusal(action: str, addressed: list[tuple[int | str, Any]]) -> dict[str, Any] | None:
+def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
     """Refuse to group or ungroup Writer shapes that are, or hold at any depth, a Word text box.
 
-    LibreOffice's Undo does not handle a box's hidden TextFrame here, so it crashes when the undo
-    list is next emptied or the document closed. Locking the undo manager does not avoid it.
+    LibreOffice's undo step for grouping (SwUndoDrawGroup / SwUndoDrawUnGroup,
+    sw/source/core/undo/undraw.cxx) keeps the old shape formats, which still list the boxes'
+    hidden TextFrames. Dropping the step deletes those frames while the document uses them, so
+    LibreOffice crashes when the undo list is next emptied or the document closed (seen on 26.8.3).
+    Locking the undo manager does not avoid it.
     """
     boxes = [
         f"{shape_name(box)} ({address})"
@@ -2163,6 +2166,7 @@ def _text_box_group_refusal(action: str, addressed: list[tuple[int | str, Any]])
         f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
         "so move, align or edit the shapes one by one instead.",
         code="INVALID_PARAM",
+        **details,
     )
 
 
@@ -2250,7 +2254,7 @@ class GroupShapes(_AnyDocumentShapeTool):
                 parameter="indices",
             )
         if is_writer(ctx.doc):
-            refusal = _text_box_group_refusal("group", list(zip(addresses, resolved_shapes)))
+            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
             if refusal is not None:
                 return refusal
             # A group takes one anchor, so members from other places would move there: a body shape
@@ -3095,7 +3099,7 @@ class UngroupShape(_AnyDocumentShapeTool):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
         if is_writer(ctx.doc):
-            refusal = _text_box_group_refusal("ungroup", [(addr, shape)])
+            refusal = _group_crash_refusal("ungroup", [(addr, shape)])
             if refusal is not None:
                 return refusal
         names = [_child_name(child) for _idx, child in iter_children(shape)]
