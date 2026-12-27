@@ -84,7 +84,6 @@ _TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
 _FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + _TAG_BODY + r'>', re.IGNORECASE)
 _SPAN_TAG_RE = re.compile(r'<span\b' + _TAG_BODY + r'>|</span\s*>', re.IGNORECASE)
 _ATTR_RE = re.compile(r'([\w:.-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
-_DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _FIELD_TOKEN_RE = re.compile(
     r"\[\[WA-FIELD:([a-zA-Z0-9]+):([a-z-]+)(?:\|([^\]]+))?\]\]",
     re.IGNORECASE,
@@ -134,6 +133,9 @@ def _parse_enum_attr(
     return default
 
 
+_DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
     props: list[str] = []
     spec = HEADER_FIELD_SPECS.get(title)
@@ -154,7 +156,10 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                     props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
                 else:
                     dt_raw = raw.strip()
-                    if _DATE_ONLY_RE.fullmatch(dt_raw):
+                    if title == "date" and _DATE_ONLY_RE.fullmatch(dt_raw):
+                        # A date alone means midnight. Without a value LibreOffice fills a
+                        # fixed date with the current day (SwDateTimeField constructor,
+                        # sw/source/core/fields/flddat.cxx:57-61).
                         dt_raw = f"{dt_raw}T00:00:00"
                     if UNO_DATETIME_RE.fullmatch(dt_raw):
                         props.append(f"{prop.token_key}={dt_raw}")
@@ -264,6 +269,8 @@ def _asks_for_live_field(span: CarriedField, live: CarriedField) -> bool:
     span, so a span that carries no usable value cannot ask for one. Beside a fixed live field it
     counts as the same field whatever else it changes, unless it turns ``data-fixed`` off, and
     beside a live field that is not fixed its bare ``data-fixed`` is no change.
+    A date-only ``data-datetime`` for *live*'s own day stands for *live*'s value,
+    because *live* may carry a time of day that a date alone does not mention.
     """
     if span.title != live.title:
         return False
@@ -279,6 +286,9 @@ def _asks_for_live_field(span: CarriedField, live: CarriedField) -> bool:
         if "|fixed=1" in live_token:
             return True
         sent = {name: value for name, value in sent.items() if name != "data-fixed"}
+    day = sent.get("data-datetime", "").strip()
+    if span.title == "date" and _DATE_ONLY_RE.fullmatch(day) and live.attrs.get("data-datetime", "").startswith(day + "T"):
+        sent = {**sent, "data-datetime": live.attrs["data-datetime"]}
     return _field_token("", live.title, {**live.attrs, **sent}) == live_token
 
 
