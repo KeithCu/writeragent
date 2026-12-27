@@ -1276,6 +1276,9 @@ def test_loose_tail_or_br_before_heading_keeps_heading_uno(ctx: Any, doc: Any) -
     cases = (
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], False),
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], True),
+        ({"target": "beginning"}, "<p>a</p>tail</div>", ["a", "tail"], False),
+        ({"target": "beginning"}, "<p>a</p>tail</div>", ["a", "tail"], True),
+        ({"target": "beginning"}, "<dl><dd>tail</dd>", ["tail"], False),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], False),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], True),
         ({"target": "beginning"}, "a<br>", ["a\n"], False),

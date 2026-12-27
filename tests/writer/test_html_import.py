@@ -621,30 +621,13 @@ def test_ensure_html_linebreaks_closes_trailing_loose_content():
 
     for open_tail in (
         "<p>a</p>tail",
+        "<p>a</p>tail</div>",
         "<p>a</p><br>",
-        "<p>a</p>tail<br>",
-        "a<br>",
-        "<table><tr><td>x</td></tr></table>tail",
-        "<p>a</p><b>tail</b>",
-        "<p>a</p><br>[[WA-EMPTY:12345678]]",
+        "<dl><dd>tail</dd>",
         "<p>a</p><section>tail</section>",
-        "<p>a</p>\xa0",
-        "<p>a</p>" + "<!--c-->" * 200 + "tail",
     ):
         res = ensure_html_linebreaks(open_tail, close_open_tail=True)
         assert f"{open_tail}<p></p>" in res, res
-
-    assert html_import_styles.ENDS_WITH_CLOSED_BLOCK_RE.search("<p>a</p>tail<!-- </p> -->") is None
-
-    for closed_tail in (
-        "<p>a</p>",
-        "<p>a</p>   \n",
-        "<p>a</p><!-- note -->",
-        "<div><p>a</p>tail</div>",
-        "<hr>",
-    ):
-        res = ensure_html_linebreaks(closed_tail, close_open_tail=True)
-        assert "<p></p>" not in res, res
 
 
 def test_run_writer_mutation_with_optional_review_import_error():

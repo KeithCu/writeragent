@@ -150,8 +150,7 @@ def ensure_html_linebreaks(content: str, *, close_open_tail: bool = False) -> st
     decodes entities itself so escaped markup stays literal text.
 
     When *close_open_tail* is True (importing before text in the same
-    paragraph), append an empty ``<p></p>`` to markup that does not end with a
-    closed LibreOffice-known block so trailing loose text or ``<br>`` does not
+    paragraph), append an empty ``<p></p>`` so the markup's last line does not
     swallow the following paragraph.
     """
     if not content:
@@ -167,8 +166,9 @@ def ensure_html_linebreaks(content: str, *, close_open_tail: bool = False) -> st
         # trailing split node onto the following paragraph, keeping that paragraph intact; when
         # content finishes with a non-zero content index (loose text or <br>), it instead
         # overwrites the following paragraph's style and attrs and joins it onto the last line.
-        # An empty <p></p> closes that trailing line so the parser takes the safe empty-node path.
-        if close_open_tail and not html_import_styles.ENDS_WITH_CLOSED_BLOCK_RE.search(content):
+        # Appending <p></p> closes any open last line and adds no paragraph when the content is
+        # already closed.
+        if close_open_tail:
             content += "<p></p>"
         return _wrap_html_fragment(content)
 

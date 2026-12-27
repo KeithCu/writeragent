@@ -1097,31 +1097,16 @@ class _BlockSummarizer(_BlockLoStyleExtractor):
 
 # HTML block-level elements that define paragraphs. <br> is separate: it breaks a line but
 # does not make the content block-level for routing.
-# Block elements LibreOffice's HTML parser knows (include/svtools/htmlkywd.hxx); closing these
-# (or <hr>) leaves no open trailing text node in SwHTMLParser::Continue.
-_LO_BLOCK_TAGS = (
+_BLOCK_TAGS = (
     "p|div|h[1-6]|ul|ol|li|dl|dt|dd|caption"
     "|table|thead|tbody|tfoot|tr|td|th"
-    "|blockquote|pre|hr|address|form"
+    "|blockquote|pre|hr|section|article|aside|header|footer|nav|main"
+    "|figure|figcaption|address|details|summary|form|fieldset|legend|hgroup"
 )
-# HTML5 block tags without keywords in include/svtools/htmlkywd.hxx: SwHTMLParser::NextToken
-# ignores them (sw/source/filter/html/swhtml.cxx:2136-2148), so text inside them is loose text.
-_HTML5_BLOCK_TAGS = (
-    "section|article|aside|header|footer|nav|main"
-    "|figure|figcaption|details|summary|fieldset|legend|hgroup"
-)
-_BLOCK_TAGS = f"{_LO_BLOCK_TAGS}|{_HTML5_BLOCK_TAGS}"
 BLOCK_MARKUP_RE = re.compile(r"<(?:%s)\b" % _BLOCK_TAGS, re.IGNORECASE)
 _LIST_ITEM_RE = re.compile(r"<li\b", re.IGNORECASE)
 # Same tags plus closing forms and <br>: anything here already defines its own paragraphs.
 LINEBREAK_MARKUP_RE = re.compile(r"</?(?:%s|br)\b" % _BLOCK_TAGS, re.IGNORECASE)
-# A fragment ending with a LibreOffice-known block close tag or <hr> (past ASCII whitespace and
-# comments) leaves no open trailing text node. Use [ \t\r\n\f] so U+00A0 (from &nbsp;) counts as
-# text, and match comments with a non-backtracking loop so many adjacent comments stay linear.
-ENDS_WITH_CLOSED_BLOCK_RE = re.compile(
-    r"(?:</(?:%s)\s*>|<hr\b[^>]*>)(?:[ \t\r\n\f]|<!--(?:(?!-->)[\s\S])*-->)*$" % _LO_BLOCK_TAGS,
-    re.IGNORECASE,
-)
 _COMPLETE_ENTITY_RE = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});")
 
 
