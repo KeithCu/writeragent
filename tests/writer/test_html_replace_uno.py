@@ -716,3 +716,87 @@ def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) 
 
         undo_mgr.undo()
         assert _list_para_snapshot(target) == before, f"{label} undo"
+
+
+def _select_paragraph(doc: Any, para: Any) -> None:
+    cur = para.getText().createTextCursorByRange(para.getStart())
+    cur.gotoEndOfParagraph(True)
+    doc.getCurrentController().select(cur)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_inline_replace_selected_paragraph_no_blank_line_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a window-selected paragraph with inline HTML adds no blank paragraph and preserves format."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+    target_text = "Please remedy this."
+    contents = (
+        ("bold", "<b>x</b>", "x", "bold"),
+        ("bold_trail_ws", "<b>x</b> ", "x ", "bold"),
+        ("link", '<a href="https://example.com/">x</a>', "x", "link"),
+    )
+    locations = (
+        ("body_mid", "body", ("Before", target_text, "After"), 1),
+        ("body_last", "body", ("Before", target_text), 1),
+        ("cell", "cell", (target_text,), 0),
+    )
+
+    for loc_name, loc_kind, lines, para_idx in locations:
+        for kind, content, expected_text, run_kind in contents:
+            label = f"{loc_name}/{kind}"
+            target = _reset_target(doc, loc_kind, lines)
+            paras = body_paragraphs(target)
+            _seed_formatted_paragraph(paras[para_idx], "Heading 1")
+            _assert_paragraph_layout(paras[para_idx], "Heading 1", ctx_label=f"{label} seed")
+            _select_paragraph(doc, paras[para_idx])
+            undo_mgr.clear()
+
+            res = tool.execute(tctx, target="search", old_content=target_text, content=content)
+            assert res.get("status") == "ok", f"{label}: {res}"
+
+            after = body_paragraphs(target)
+            assert len(after) == len(lines), f"{label}: {[p.getString() for p in after]}"
+            assert after[para_idx].getString() == expected_text, f"{label}: {after[para_idx].getString()!r}"
+            _assert_paragraph_layout(after[para_idx], "Heading 1", ctx_label=label)
+            runs = _portion_runs(after[para_idx])
+            if run_kind == "bold":
+                assert any(t == "x" and w >= 150.0 for t, w, _pos, _url in runs), f"{label}: {runs}"
+            else:
+                assert any(t == "x" and url == "https://example.com/" for t, _w, _pos, url in runs), (
+                    f"{label}: {runs}"
+                )
+
+    # Bold edit -> Undo (Writer selects the undone paragraph on default style) -> link edit keeps count and style.
+    for loc_name, loc_kind, lines, para_idx in locations:
+        label = f"undo_then_link/{loc_name}"
+        target = _reset_target(doc, loc_kind, lines)
+        orig_style = body_paragraphs(target)[para_idx].getPropertyValue("ParaStyleName")
+        doc.getCurrentController().select(target.getStart())
+        undo_mgr.clear()
+
+        res = tool.execute(tctx, target="search", old_content=target_text, content=f"<b>{target_text}</b>")
+        assert res.get("status") == "ok", f"{label} bold: {res}"
+        undo_mgr.undo()
+
+        sel = doc.getCurrentController().getSelection()
+        assert sel.supportsService("com.sun.star.text.TextRanges"), f"{label} sel: {sel}"
+        assert sel.getByIndex(0).getString() == target_text, f"{label} sel: {sel.getByIndex(0).getString()!r}"
+
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content=target_text,
+            content='<a href="https://example.com/">x</a>',
+        )
+        assert res.get("status") == "ok", f"{label} link: {res}"
+
+        after = body_paragraphs(target)
+        assert len(after) == len(lines), f"{label}: {[p.getString() for p in after]}"
+        assert after[para_idx].getString() == "x", f"{label}: {after[para_idx].getString()!r}"
+        assert after[para_idx].getPropertyValue("ParaStyleName") == orig_style, (
+            f"{label}: style={after[para_idx].getPropertyValue('ParaStyleName')!r}"
+        )
+        runs = _portion_runs(after[para_idx])
+        assert any(t == "x" and url == "https://example.com/" for t, _w, _pos, url in runs), f"{label}: {runs}"
