@@ -76,20 +76,28 @@ def _apply_slide_specs(
     doc: Any,
     ctx: Any,
     specs: list[tuple[int, Any]],
-) -> tuple[int, list[dict[str, Any]], list[Any]]:
+) -> tuple[int, list[dict[str, Any]], list[tuple[Any, Any | None]]]:
     """Insert slides for *specs*, assign layouts, and fill placeholders under ``UndoLock``."""
     bridge = DrawBridge(doc, ctx=ctx)
     impress_doc = is_impress(doc)
-    created_pages: list[Any] = []
+    tracked_pages: list[tuple[Any, Any | None]] = []
     filled = 0
     unmatched: list[dict[str, Any]] = []
     try:
         for offset, (lid, replacements) in enumerate(specs):
             page, _landed = bridge.create_slide(offset, switch=False)
-            created_pages.append(page)
+            # Track the page before the layout step, so rollback removes it if that step raises.
+            tracked_pages.append((page, None))
             if impress_doc:
                 inherit_master_from_neighbor(bridge.get_pages(), page, offset)
                 apply_slide_layout(page, lid)
+            # Hold the first shape from here on, so later getByIndex(0) calls return this same wrapper.
+            # Over URP a dropped wrapper is destroyed on another thread, and a late ~SvxShape detaches
+            # the wrapper that replaced it (svx/source/unodraw/unoshape.cxx:194-199,
+            # SdrObject::setUnoShape in svx/source/svdraw/svdobj.cxx). getParent() is then None, and
+            # undo falls back to `page`, which holds the user's slide after a fallback exchange.
+            if uno_read(lambda: int(page.getCount()), 0) > 0:
+                tracked_pages[-1] = (page, page.getByIndex(0))
             if isinstance(replacements, dict):
                 for key, text in replacements.items():
                     if not text:
@@ -113,22 +121,13 @@ def _apply_slide_specs(
         if is_disposal(exc):
             raise
         try:
-            _remove_pages_by_identity(bridge.get_pages(), created_pages)
+            _remove_pages_by_identity(bridge.get_pages(), [page for page, _anchor in tracked_pages])
         except Exception as rm_exc:
             if is_disposal(rm_exc):
                 raise
             log.debug("template fill rollback remove failed", exc_info=True)
         raise
-    return filled, unmatched, created_pages
-
-
-def _track_pages(created_pages: list[Any]) -> list[tuple[Any, Any | None]]:
-    """Pair each created page with its first shape so undo follows contents across fallback exchanges."""
-    tracked: list[tuple[Any, Any | None]] = []
-    for page in created_pages:
-        anchor = page.getByIndex(0) if uno_read(lambda: int(page.getCount()), 0) > 0 else None
-        tracked.append((page, anchor))
-    return tracked
+    return filled, unmatched, tracked_pages
 
 
 def _remove_inserted_slides(doc: Any, tracked_pages: list[tuple[Any, Any | None]]) -> None:
@@ -154,8 +153,8 @@ def _reapply_inserted_slides(
     tracked_pages: list[tuple[Any, Any | None]],
 ) -> None:
     with UndoLock(doc):
-        _filled, _unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
-        tracked_pages[:] = _track_pages(created_pages)
+        _filled, _unmatched, new_tracked = _apply_slide_specs(doc, ctx, specs)
+        tracked_pages[:] = new_tracked
 
 
 def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> dict[str, Any]:
@@ -179,9 +178,8 @@ def apply_fill_plan_to_doc(doc: Any, plan: dict[str, Any], ctx: Any = None) -> d
         return format_error_payload(ToolExecutionError("fill_plan must contain a non-empty slides list."))
 
     with UndoLock(doc):
-        filled, unmatched, created_pages = _apply_slide_specs(doc, ctx, specs)
+        filled, unmatched, tracked_pages = _apply_slide_specs(doc, ctx, specs)
 
-    tracked_pages = _track_pages(created_pages)
     um = uno_read(lambda: unwrap_uno(doc).getUndoManager(), None)
     if um is not None:
         add_undo_action(
