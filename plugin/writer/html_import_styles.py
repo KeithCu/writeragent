@@ -1506,7 +1506,7 @@ _LIST_POSITION_PROPS = (
 )
 
 
-def _count_in_list(cursor: Any) -> None:
+def count_in_list(cursor: Any) -> None:
     """Make *cursor*'s list paragraph a numbered entry again, keeping its list, level and restart.
 
     UNO applies only ``NumberingIsNumber=False`` (``SwUnoCursorHelper::SetCursorPropertyValue``,
@@ -1990,7 +1990,7 @@ def apply_block_lo_styles(
                         if is_unnumbered:
                             walk_cur.setPropertyValue("NumberingIsNumber", False)
                         elif walk_cur.getPropertyValue("NumberingIsNumber") is False:
-                            _count_in_list(walk_cur)
+                            count_in_list(walk_cur)
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     log.debug("data-lo-list: failed to apply (%r, %r)", list_style, list_id, exc_info=True)
