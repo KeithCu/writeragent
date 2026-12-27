@@ -45,7 +45,7 @@ The real files are everyday documents saved by Microsoft Word, from seven public
 
 What is in them: numbered or bulleted lists (148 files), tables (134), links (113), headers (107), several sections (83), fields such as page numbers (69), pictures (51), content controls (30), a contents list (25), comments (15), text boxes (11), footnotes (8), tracked changes (4) and formulas (3). A typical file has 128 paragraphs, and the longest has 13,000.
 
-On December 27, 2026, in LibreOffice 26.8.3, all of them ran but the two longest, whose 13,000 paragraphs take too long to write back at once. 22 of 225 files (10%) showed a change a reader could see, nearly always in one spot: the size of a single blank, a link that turned blue and underlined, a double underline that became single. That run hid page numbers, which turned out to produce false alarms when a field stood in body text, so a few of the 22 may not be real. On December 22, 125 files picked at random from nearly the same set ran while the problems found were being fixed; more than half showed a change at first, and 9 (7%) after the last fixes, before the false alarms above were left out. Things the runs found that small made-up documents had missed:
+On December 27, 2026, in LibreOffice 26.8.3, all of them ran but the two longest, whose 13,000 paragraphs take too long to write back at once. 22 of 225 files (10%) showed a change a reader could see, nearly always in one spot: the size of a single blank, a link that turned blue and underlined, a double underline that became single. That run hid page numbers, which turned out to produce false alarms when a field stood in body text, so a few of the 22 may not be real. On December 22, 125 files picked at random from nearly the same set ran while the problems found were being fixed; more than half showed a change at first, and 9 (7%) after the last fixes, with a test that still counted lost theme links and out-of-date fields as changes. Things the runs found that small made-up documents had missed:
 
 - a paragraph in a table cell that came back with other spacing
 - words that took the size of their style instead of their own
@@ -69,7 +69,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 
-The test fails on `VISIBLE` and `FAILED`. Only copies are opened. Keep the files out of the repository unless their license allows it.
+The test fails on `VISIBLE` and `FAILED`. A field that shows the time, or a count of characters, can change by itself between the two snapshots, so a `VISIBLE` line about only such a field is a false alarm. Only copies are opened. Keep the files out of the repository unless their license allows it.
 
 **Adding to the other suites.** A new small document is a `Case` in `test_roundtrip_uno.py`. A new built document is a builder in [`corpus_fixture.py`](../../tests/writer/corpus_fixture.py) and a test that calls `_check`. `@roundtrip` on any Writer test adds a whole-document round trip of the document it ends with.
 
