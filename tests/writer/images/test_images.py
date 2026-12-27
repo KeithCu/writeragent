@@ -1329,6 +1329,42 @@ def test_image_crop_and_highlight_keeps_stretched_size():
         assert (res["width_mm"], res["height_mm"]) == (40.0, 13.33)
 
 
+@pytest.mark.parametrize(
+    ("frame", "crop", "call_kwargs", "expected"),
+    [
+        # Top/bottom padding in 60x80 mm frame (undistorted 60x40 mm shown): mark drops padding.
+        ((6000, 8000), (0, 0, -2000, -2000), {"highlights": [{"box": [10, 10, 50, 20]}]}, (60.0, 40.0)),
+        # Same padded frame, crop half of height -> 60x20 mm.
+        ((6000, 8000), (0, 0, -2000, -2000), {"crop_box": [0, 0, 300, 100]}, (60.0, 20.0)),
+        # Left/right padding in 120x40 mm frame: keeps frame width -> 120x80 mm, as on master.
+        ((12000, 4000), (-3000, -3000, 0, 0), {"highlights": [{"box": [10, 10, 50, 20]}]}, (120.0, 80.0)),
+        # Stretched and padded top/bottom in 40x120 mm frame: keeps stretch -> 40x60 mm.
+        ((4000, 12000), (0, 0, -2000, -2000), {"highlights": [{"box": [10, 10, 50, 20]}]}, (40.0, 60.0)),
+    ],
+)
+def test_image_crop_and_highlight_drops_negative_crop_padding(frame, crop, call_kwargs, expected):
+    ctx = TestingFactory.create_context(doc_type="writer")
+    obj = MagicMock()
+    obj.getSize.return_value = SimpleNamespace(Width=frame[0], Height=frame[1])
+    props = {
+        "GraphicCrop": SimpleNamespace(Left=crop[0], Right=crop[1], Top=crop[2], Bottom=crop[3]),
+        "ActualSize": SimpleNamespace(Width=6000, Height=4000),
+    }
+    obj.getPropertyValue.side_effect = props.get
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=obj),
+        patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
+        patch("plugin.doc.visual_helpers.pixel_size", return_value=(300, 200)),
+        patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
+        patch("plugin.writer.images.images.commit_or_rollback_mutation", return_value=None),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", lambda w, h: SimpleNamespace(Width=w, Height=h)),
+    ):
+        res = ImageCropAndHighlight().execute(ctx, name="Pic", units="px", **call_kwargs)
+    assert res["status"] == "ok", res
+    assert (res["width_mm"], res["height_mm"]) == expected
+
+
 def test_image_crop_reports_frame_failures():
     ctx = TestingFactory.create_context(doc_type="writer")
     obj = MagicMock()

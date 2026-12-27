@@ -11,6 +11,8 @@ import struct
 import tempfile
 from typing import Any
 
+from com.sun.star.text import GraphicCrop
+
 from plugin.doc import visual_helpers
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
@@ -132,11 +134,10 @@ def _check_stretched_picture_mark_and_crop(ctx: Any, doc: Any, doc_type: str) ->
         assert size.Width == before.Width, size.Width
         assert abs(size.Height - before.Height / 2) <= 2, size.Height
     finally:
-        if os.path.exists(tmp_png):
-            try:
-                os.unlink(tmp_png)
-            except OSError:
-                pass
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass
 
 
 @native_test
@@ -149,3 +150,44 @@ def test_image_mark_stretched_picture_writer(ctx: Any, doc: Any) -> None:
 @with_native_doc("impress")
 def test_image_mark_stretched_picture_impress(ctx: Any, doc: Any) -> None:
     _check_stretched_picture_mark_and_crop(ctx, doc, "impress")
+
+
+@native_test
+@with_native_doc("writer")
+def test_image_mark_padded_picture_writer(ctx: Any, doc: Any) -> None:
+    png = png_bytes(300, 200, (255, 255, 255))
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tf.write(png)
+        tmp_png = tf.name
+    try:
+        tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+        ins = ImageInsert().execute(tctx, path=tmp_png, width_mm=60, height_mm=80, target="body", style="Standard")
+        assert ins.get("status") == "ok", ins
+        name = ins["image_name"]
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        actual = obj.getPropertyValue("ActualSize")
+        crop = GraphicCrop()
+        crop.Top = -int(actual.Height / 2)
+        crop.Bottom = -int(actual.Height / 2)
+        obj.setPropertyValue("GraphicCrop", crop)
+
+        marked = ImageCropAndHighlight().execute(
+            tctx,
+            name=name,
+            highlights=[{"box": [100, 60, 50, 20]}],
+            units="px",
+        )
+        assert marked.get("status") == "ok", marked
+        assert abs(marked["width_mm"] - 60.0) <= 0.05, marked
+        assert abs(marked["height_mm"] - 40.0) <= 0.05, marked
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        size = obj.getSize()
+        assert abs(size.Width - 6000) <= 5, size.Width
+        assert abs(size.Height - 4000) <= 5, size.Height
+    finally:
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass

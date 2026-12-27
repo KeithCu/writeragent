@@ -1177,17 +1177,22 @@ class ImageCropAndHighlight(ToolWriterImageBase):
                 extra["height_px"] = height_px
             return self._tool_error(msg, code="INVALID_PARAM", **extra)
 
+        crop = visual_helpers.safe_get_property(obj, "GraphicCrop")
+        actual_size = visual_helpers.safe_get_property(obj, "ActualSize")
         try:
             width_px, height_px = visual_helpers.pixel_size(source)
-            visible: image_mark.Box | None = None
+            try:
+                visible: image_mark.Box | None = image_mark.visible_region(crop, actual_size, source)
+            except ValueError:
+                if crop_box is None:
+                    raise
+                # Existing crop may be unmeasurable on a picture with no ActualSize/Size100thMM;
+                # fall back to the region's own aspect instead of failing after crop_box was passed.
+                visible = None
             if crop_box is not None:
                 region = image_mark.to_pixel_box(crop_box, units, width_px, height_px)
             else:
-                visible = image_mark.visible_region(
-                    visual_helpers.safe_get_property(obj, "GraphicCrop"),
-                    visual_helpers.safe_get_property(obj, "ActualSize"),
-                    source,
-                )
+                assert visible is not None
                 region = visible
             marks = image_mark.parse_marks(highlights, units, width_px, height_px, region)
         except ValueError as e:
@@ -1203,21 +1208,8 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         else:
             width_100mm = old_w
         region_w, region_h = region[2], region[3]
-        if crop_box is None and width_mm is None:
-            height_100mm = old_h
-        else:
-            if visible is None:
-                # Existing crop may be unmeasurable on a picture with no ActualSize/Size100thMM;
-                # fall back to the region's own aspect instead of failing after crop_box was passed.
-                try:
-                    visible = image_mark.visible_region(
-                        visual_helpers.safe_get_property(obj, "GraphicCrop"),
-                        visual_helpers.safe_get_property(obj, "ActualSize"),
-                        source,
-                    )
-                except ValueError:
-                    visible = None
-            height_100mm = image_mark.display_height(width_100mm, region, (old_w, old_h), visible)
+        shown = image_mark.shown_size((old_w, old_h), crop, actual_size, source)
+        height_100mm = image_mark.display_height(width_100mm, region, shown, visible)
         # Bake failures propagate. The picture is not written until bake returns.
         # execute_safe logs once and maps the error, including disposal.
         try:
