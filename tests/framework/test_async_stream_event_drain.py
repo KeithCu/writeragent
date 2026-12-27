@@ -1010,3 +1010,88 @@ def test_arm_failed_runs_under_the_drains_own_send() -> None:
         assert get_current_send_cancellation() is None
     finally:
         _clear_event_drain()
+
+
+def test_event_drain_ends_on_listener_boundary_from_batch() -> None:
+    from plugin.framework import async_stream
+    from plugin.framework.async_drain_guard import get_drain_owner
+    from plugin.framework.uno_listeners import ListenerBoundary
+
+    rearm = _RecordingRearm()
+    q: StreamQueue = StreamQueue()
+    q.put((StreamQueueKind.STATUS, "refresh"))
+    outcome = DrainOutcome()
+    errors: list[Any] = []
+    epilogues: list[str] = []
+
+    def _raise_boundary(_msg: str) -> None:
+        raise ListenerBoundary("disposed", RuntimeError("Frame disposed"))
+
+    try:
+        run_stream_drain_loop(
+            q,
+            None,
+            outcome,
+            lambda _t, _k: None,
+            on_stream_done=lambda _i: True,
+            on_stopped=lambda: None,
+            on_error=errors.append,
+            on_status_fn=_raise_boundary,
+            rearm=rearm,
+        )
+        async_stream.defer_until_drain_done(lambda: epilogues.append("ran"))
+        rearm.pump()
+
+        assert outcome.done is True
+        assert outcome.reason == "error"
+        assert len(errors) == 1
+        assert errors[0]["details"]["type"] == "ListenerBoundary"
+        assert get_drain_owner() is None
+        assert epilogues == ["ran"]
+        assert async_stream._event_drain is None
+        assert rearm.pending == []
+    finally:
+        _clear_event_drain()
+
+
+def test_event_drain_ends_on_listener_boundary_from_slice_stop() -> None:
+    from plugin.framework import async_stream
+    from plugin.framework.async_drain_guard import get_drain_owner
+    from plugin.framework.uno_listeners import ListenerBoundary
+
+    rearm = _RecordingRearm()
+    scope = SendCancellation()
+    scope.cancel()
+    outcome = DrainOutcome()
+    errors: list[Any] = []
+    epilogues: list[str] = []
+
+    def _raise_boundary() -> None:
+        raise ListenerBoundary("disposed", RuntimeError("Frame disposed"))
+
+    try:
+        run_stream_drain_loop(
+            StreamQueue(),
+            None,
+            outcome,
+            lambda _t, _k: None,
+            on_stream_done=lambda _i: True,
+            on_stopped=lambda: None,
+            on_error=errors.append,
+            cancel=scope,
+            flush_pending=_raise_boundary,
+            rearm=rearm,
+        )
+        async_stream.defer_until_drain_done(lambda: epilogues.append("ran"))
+        rearm.pump()
+
+        assert outcome.done is True
+        assert outcome.reason == "error"
+        assert len(errors) == 1
+        assert errors[0]["details"]["type"] == "ListenerBoundary"
+        assert get_drain_owner() is None
+        assert epilogues == ["ran"]
+        assert async_stream._event_drain is None
+        assert rearm.pending == []
+    finally:
+        _clear_event_drain()
