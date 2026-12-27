@@ -280,13 +280,13 @@ jobs:
             ~/AppData/Roaming/LibreOffice/4/user/config/writeragent_debug.log*
           if-no-files-found: warn
 
-  # The UNO suites run as three parallel jobs per OS. Ubuntu splits each shard
-  # across isolated LibreOffice workers (one per CPU) while macOS and Windows
-  # keep the serial shard command. plugin/testing_runner.py packs the PR-tier
-  # *_uno.py files into one shard by recorded duration; the shard list below
-  # must match UNO_SHARD_COUNT (tests/framework/test_testing_runner.py checks this).
+  # The UNO suites run as two parallel jobs per OS. Ubuntu splits each shard
+  # across 3 isolated LibreOffice workers while macOS and Windows keep the
+  # serial shard command. plugin/testing_runner.py packs the PR-tier *_uno.py
+  # files into one shard by recorded duration; the shard list below must match
+  # UNO_SHARD_COUNT (tests/framework/test_testing_runner.py checks this).
   test-uno-shard:
-    name: UNO Shard ${{ matrix.shard }}/3 (${{ matrix.os }})
+    name: UNO Shard ${{ matrix.shard }}/2 (${{ matrix.os }})
     if: ${{ inputs.test_mock_sidebar != true }}
     runs-on: ${{ matrix.os }}
     # UNO-only job: Windows step is 40m; job timeout leaves room for install + dump.
@@ -302,7 +302,7 @@ jobs:
             (inputs.os == 'all' && fromJSON('["ubuntu-26.04", "macos-latest", "windows-latest"]') ||
             fromJSON(format('["{0}"]', inputs.os || 'ubuntu-26.04')))
           }}
-        shard: [1, 2, 3]
+        shard: [1, 2]
 
     defaults:
       run:

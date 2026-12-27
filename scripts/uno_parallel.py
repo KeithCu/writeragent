@@ -5,17 +5,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run UNO tests in one process (<=6 files) or across parallel LibreOffice workers.
 
-Shares ``UNO_SHARD_COUNT`` and duration-balanced packing (``pack_uno_subset``)
-with ``plugin/testing_runner.py``. Full runs (``--all``) launch ``--shard 1..N``
-so suite discovery stays in the runner; CI shard runs (``--shard N --workers W
---tier T``) discover shard ``N`` via ``discover_uno_files``, pack those files
-across ``W`` workers, and forward ``--tier T`` so individual test exclusions
-still apply. Each worker gets its own temporary directory
-(``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, and random UNO
-pipe name; parallel workers write output to log files under a separate
-``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean runs
-delete the log directory; failed or interrupted runs intentionally leave it on
-disk for the user to inspect.
+Shares ``UNO_SHARD_COUNT`` (for ``--shard``) and duration-balanced packing
+(``pack_uno_subset``) with ``plugin/testing_runner.py``. Full runs (``--all``)
+discover files via ``discover_uno_files`` and pack them across ``--workers``
+(or ``UNO_DEFAULT_WORKERS``); CI shard runs (``--shard N --workers W --tier T``)
+discover shard ``N`` via ``discover_uno_files``, pack those files across ``W``
+workers, and forward ``--tier T`` so individual test exclusions still apply.
+Each worker gets its own temporary directory (``TMPDIR``/``TEMP``/``TMP``),
+throwaway LibreOffice profile, and random UNO pipe name; parallel workers
+write output to log files under a separate ``writeragent-<label>-logs-*``
+directory outside ``worker_tmp``. Clean runs delete the log directory; failed
+or interrupted runs intentionally leave it on disk for the user to inspect.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ from scripts import lo_kill, lo_paths  # noqa: E402
 
 # LibreOffice startup dominates below ~6 files, so spawning multiple workers is slower than 1 process.
 UNO_PARALLEL_THRESHOLD = 6
+# Default local worker count (fitting memory under uno-probe's 4G MemoryMax per worker).
+UNO_DEFAULT_WORKERS = 3
 _HEARTBEAT_INTERVAL_SEC = 30.0
 _LOG_TAIL_READ_BYTES = 65536
 _FAILURE_LINE_RE = re.compile(
@@ -55,9 +57,9 @@ _FAILURE_LINE_RE = re.compile(
 
 
 def uno_worker_chunks(files: Sequence[str]) -> list[list[str]]:
-    """Split *files* into per-worker groups: one group at <= UNO_PARALLEL_THRESHOLD files, else duration-packed across UNO_SHARD_COUNT workers."""
+    """Split *files* into per-worker groups: one group at <= UNO_PARALLEL_THRESHOLD files, else duration-packed across UNO_DEFAULT_WORKERS workers."""
     items = list(files)
-    return [items] if len(items) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(items, UNO_SHARD_COUNT)
+    return [items] if len(items) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(items, UNO_DEFAULT_WORKERS)
 # Give a terminated worker (and uno-probe's exit trap) time to stop its soffice before force-kill.
 _STOP_WAIT_SEC = 5.0
 _INTERRUPT_LOG_TAIL_LINES = 60
@@ -573,7 +575,7 @@ def run_lo_uno_files(
     *,
     lo_python: str,
     repo_root: Path = REPO_ROOT,
-    all_shards: bool = False,
+    run_all: bool = False,
     shard: int = 0,
     workers: int = 0,
     tier: str = "all",
@@ -582,7 +584,7 @@ def run_lo_uno_files(
     if workers < 0:
         raise ValueError("workers must be >= 0")
     items = list(files)
-    if not all_shards and not shard and not items:
+    if not run_all and not shard and not items:
         return 0
 
     tier_args = ["--tier", tier] if tier != "all" else []
@@ -590,46 +592,28 @@ def run_lo_uno_files(
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []
     try:
-        if all_shards:
-            for idx in range(1, UNO_SHARD_COUNT + 1):
-                specs.append(
-                    _make_lo_worker_spec(
-                        idx,
-                        lo_python=lo_python,
-                        base_env=base_env,
-                        repo_root=repo_root,
-                        runner_args=[*tier_args, "--shard", str(idx)],
-                        files=[],
-                        target_label=f"--shard {idx}/{UNO_SHARD_COUNT}",
-                    )
-                )
+        if run_all or shard:
+            items = discover_uno_files(repo_root, tier=tier, shard=shard)
+            if not items:
+                scope = f" for shard {shard}/{UNO_SHARD_COUNT}" if shard else ""
+                print(f"error: no UNO test files discovered{scope} (tier={tier})", file=sys.stderr, flush=True)
+                return 1
+            chunks = pack_uno_subset(items, workers or UNO_DEFAULT_WORKERS)
         else:
-            if shard:
-                shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
-                if not shard_files:
-                    print(
-                        f"error: no UNO test files discovered for shard {shard}/{UNO_SHARD_COUNT} (tier={tier})",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    return 1
-                worker_count = workers if workers > 0 else UNO_SHARD_COUNT
-                chunks = pack_uno_subset(shard_files, worker_count)
-            else:
-                chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
-            for idx, chunk in enumerate(chunks, start=1):
-                specs.append(
-                    _make_lo_worker_spec(
-                        idx,
-                        lo_python=lo_python,
-                        base_env=base_env,
-                        repo_root=repo_root,
-                        # Absolute: the runner matches paths by substring, so "./tests/..." would silently select nothing.
-                        runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
-                        files=chunk,
-                        target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",
-                    )
+            chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
+        for idx, chunk in enumerate(chunks, start=1):
+            specs.append(
+                _make_lo_worker_spec(
+                    idx,
+                    lo_python=lo_python,
+                    base_env=base_env,
+                    repo_root=repo_root,
+                    # Absolute: the runner matches paths by substring, so "./tests/..." would silently select nothing.
+                    runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
+                    files=chunk,
+                    target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",
                 )
+            )
     except BaseException:
         for spec in specs:
             if spec.cleanup is not None:
@@ -648,7 +632,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     mode.add_argument(
         "--all",
         action="store_true",
-        help="Run the full UNO suite across all runner shards (--shard 1..N).",
+        help="Run the full UNO suite packed across parallel workers.",
     )
     mode.add_argument(
         "--shard",
@@ -661,7 +645,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         "--workers",
         type=int,
         default=0,
-        help="Parallel worker count (0 keeps the default threshold / UNO_SHARD_COUNT behavior).",
+        help="Parallel worker count (0 keeps the default threshold / UNO_DEFAULT_WORKERS behavior).",
     )
     parser.add_argument(
         "--tier",
@@ -684,7 +668,14 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 2
 
     if args.all:
-        return run_lo_uno_files([], lo_python=lo_python, repo_root=repo_root, all_shards=True, tier=args.tier)
+        return run_lo_uno_files(
+            [],
+            lo_python=lo_python,
+            repo_root=repo_root,
+            run_all=True,
+            workers=args.workers,
+            tier=args.tier,
+        )
     if args.shard:
         return run_lo_uno_files(
             [],

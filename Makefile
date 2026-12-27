@@ -244,7 +244,7 @@ help:
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
-	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
+	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full suite on config/helper)"
 	@echo "  make test-uno FILTER=…      Same; explicit FILTER=path or test_* name skips incremental selection"
 	@echo "  make test-uno-full          Full UNO suite via testing_runner (serial live soffice)"
 	@echo "  make test-uno-shard         Run one CI shard across parallel isolated workers (SHARD=N WORKERS=W TIER=pr)"
@@ -780,8 +780,9 @@ test-uno-shard: proxy-stubs _check-lo-python
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --shard "$(SHARD)" --tier "$(TIER)" $(if $(strip $(WORKERS)),--workers "$(WORKERS)")
 
 # The nightly tier (docs/tests/ci-test-tiers.md) across parallel isolated LibreOffice workers.
+# Explicit --workers 3 because the timeouts in .github/workflows/nightly-uno.yml assume 3 workers.
 test-uno-nightly: proxy-stubs _check-lo-python
-	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all --tier nightly
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all --tier nightly --workers 3
 
 # Default CI skips the identity matrix; this target runs every Case.
 test-roundtrip:
