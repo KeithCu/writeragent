@@ -33,7 +33,7 @@
   var runPendingAfterSave = false;
   // New in flight; key is the list key being created, and from/text are the script and text shown when Create was clicked.
   var pendingNew = null;
-  // Script shown when Save As was submitted, so a refused Save As returns to it.
+  // Save As in flight; name/origin are the script shown before submit, and key is the target list key.
   var saveAsFrom = null;
 
   function uiApi() {
@@ -230,10 +230,12 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
+    // A refused Save As returns to the script it came from, unless the window has moved to another
+    // script since. A list that has the new name ends the wait; any other list keeps waiting.
     if (saveAsFrom !== null && (msg.status_error_text || scriptIndex[currentSelectedName])) {
-      if (msg.status_error_text) {
-        currentSelectedName = saveAsFrom;
-        currentOrigin = originFromName(saveAsFrom);
+      if (msg.status_error_text && currentSelectedName === saveAsFrom.key) {
+        currentSelectedName = saveAsFrom.name;
+        currentOrigin = saveAsFrom.origin;
       }
       saveAsFrom = null;
     }
@@ -580,7 +582,7 @@
   // real name. User-script keys have no prefix and stay unchanged.
   function storageNameForSaveAs(displayName) {
     var entry = scriptIndex[displayName];
-    var origin = entry ? (entry.origin || "") : "";
+    var origin = entry ? (entry.origin || "") : currentOrigin;
     if (origin === "user" || origin === "") {
       return displayName;
     }
@@ -712,7 +714,7 @@
       code = NEW_SCRIPT_TEMPLATE;
       pendingNew = { key: key, from: currentSelectedName, text: text };
     } else {
-      saveAsFrom = currentSelectedName;
+      saveAsFrom = { name: currentSelectedName, origin: currentOrigin, key: key };
       currentSelectedName = key;
       currentOrigin = origin;
       pendingSavedCode = code;

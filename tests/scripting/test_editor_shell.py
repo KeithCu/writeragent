@@ -1393,7 +1393,7 @@ def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
     assert runs_b == [{"type": "run", "code": "a1", "scriptName": "[Doc] a"}]
     assert refused_ok_out["selectValue"] == "[Doc] a"
 
-    # Scenario C: after a stale list, a refused Save As still returns to [Doc] a.
+    # Scenario C: after a stale list, Save As prefills the storage name and a refused Save As still returns to [Doc] a.
     refused_stale_out = _run_shell_scenario(
         f"""
         backend.focus = () => {{}};
@@ -1404,6 +1404,7 @@ def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
         el("btn-save").click();
         await deliver({json.dumps(stale_msg)});
         el("btn-save-as").click();
+        sent.push({{type: "prefill", value: el("new-script-name-input").value}});
         el("new-script-name-input").value = "bad";
         el("btn-new-script-create").click();
         await deliver({json.dumps(stale_msg)});
@@ -1411,6 +1412,30 @@ def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
         """,
         include_scripts_manager=True,
     )
+    prefills_c = [m["value"] for m in refused_stale_out["sent"] if isinstance(m, dict) and m.get("type") == "prefill"]
+    assert prefills_c == ["a"]
     runs_c = [m for m in refused_stale_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
     assert runs_c == [{"type": "run", "code": "a1", "scriptName": "[Doc] a"}]
     assert refused_stale_out["selectValue"] == ""
+
+    # Scenario D: switching scripts before a Save As refusal arrives stays on the picked script.
+    switched_refused_out = _run_shell_scenario(
+        f"""
+        backend.focus = () => {{}};
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "[Doc] a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true}});
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "[Doc] copy";
+        el("new-script-attach-check").checked = false;
+        el("btn-new-script-create").click();
+        el("script-select").value = "mine";
+        el("script-select").trigger("change");
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true, status_error_text: "Reserved prefix"}});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    runs_d = [m for m in switched_refused_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert runs_d == [{"type": "run", "code": "MINE", "scriptName": "mine"}]
+    assert switched_refused_out["selectValue"] == "mine"
