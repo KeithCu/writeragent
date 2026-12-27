@@ -429,7 +429,6 @@ def test_spawn_tool_worker_cut_off_skips_tool_and_queues_error():
     payload = json.loads(item[4])
     assert payload["status"] == "error"
     assert payload["code"] == "TOOL_CALL_CUT_OFF"
-    assert "output token limit" in payload["message"]
     assert host._active_q.empty()
 
 

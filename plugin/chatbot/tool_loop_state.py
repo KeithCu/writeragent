@@ -447,6 +447,25 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # deduplicate ids here before the assistant message and the
                 # pending list are built from them.
                 tool_calls = with_tool_call_ids(tool_calls, state.round_num)
+                last_cut_off = False
+                if finish_reason == "length":
+                    # Only the last call can be cut mid-arguments by the output token limit.
+                    # The check is strict because the lenient parser repairs truncated JSON and
+                    # cannot tell a cut call from a complete one; a complete call in non-standard
+                    # JSON that ends exactly at the limit is refused on purpose.
+                    last_tc = object_dict_or_empty(tool_calls[-1])
+                    last_func = object_dict_or_empty(last_tc.get("function"))
+                    raw_args = last_func.get("arguments")
+                    if type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict:
+                        last_cut_off = True
+                        if type(tool_calls[-1]) is dict:
+                            # Store "{}" so providers keep this call and its TOOL_CALL_CUT_OFF
+                            # error on the next round instead of dropping the pair on invalid JSON
+                            # (anthropic_shim.py omits non-JSON tool_use blocks). "{}" is paired
+                            # with an explicit error result, so the shim's rule against
+                            # substituting "{}" for bad JSON stays unchanged.
+                            tool_calls = list(tool_calls)
+                            tool_calls[-1] = {**last_tc, "function": {**last_func, "arguments": "{}"}}
                 effects.append(
                     AddMessageEffect(
                         role=MessageRole.ASSISTANT,
@@ -474,12 +493,8 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                     else {"parsed_args": parsed, "concurrent_ok": ok}
                     for tc, parsed, ok in zip(tool_calls, raw_parsed, raw_concurrent)
                 ]
-                if finish_reason == "length" and parsed_tools:
-                    # Only the last call can be cut mid-arguments by the output token limit.
-                    last_func = object_dict_or_empty(parsed_tools[-1].get("function"))
-                    raw_args = last_func.get("arguments")
-                    if type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict:
-                        parsed_tools[-1]["cut_off"] = True
+                if last_cut_off:
+                    parsed_tools[-1]["cut_off"] = True
                 new_pending_tools = list(state.pending_tools) + parsed_tools
                 effects.append(TriggerNextToolEffect())
                 return FsmTransition(dataclasses.replace(state, pending_tools=new_pending_tools), effects)

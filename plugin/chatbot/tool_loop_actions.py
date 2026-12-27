@@ -58,7 +58,6 @@ from plugin.framework.errors import (
     best_effort,
     format_error_payload,
     is_disposal,
-    make_tool_error,
     resolve_exception_message,
     suppress_disposed,
 )
@@ -1213,18 +1212,17 @@ class ToolLoopEffectInterpreter:
             return True
 
         if effect.cut_off:
-            err = make_tool_error(
-                "The reply reached the output token limit inside this call, so its arguments are incomplete and it was not run. Nothing was changed. Send the content again in several smaller calls.",
-                code="TOOL_CALL_CUT_OFF",
-            )
-            turn.put(
-                (
-                    StreamQueueKind.TOOL_DONE,
-                    effect.call_id,
-                    effect.func_name,
-                    effect.func_args_str,
-                    json.dumps(err, default=str),
-                )
+            # Reuse the normal TOOL_DONE failure path so in_flight, the sidebar
+            # result line, and the tool message behave like any failed tool.
+            _queue_tool_failure(
+                effect.call_id,
+                effect.func_name,
+                effect.func_args_str,
+                ToolExecutionError(
+                    "The reply reached the output token limit inside this call, so its arguments are incomplete and it was not run. This call changed nothing. Send the content again in several smaller calls.",
+                    code="TOOL_CALL_CUT_OFF",
+                ),
+                turn,
             )
             return False
 

@@ -1124,6 +1124,9 @@ def test_stream_done_length_marks_only_cut_last_tool_call() -> None:
     msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
     assert msg.tool_calls is not None
     assert all("cut_off" not in tc for tc in msg.tool_calls)
+    assert msg.tool_calls[0]["function"]["arguments"] == '{"content": "ok"}'
+    assert msg.tool_calls[1]["function"]["arguments"] == "{}"
+    assert tool_calls[1]["function"]["arguments"] == '{"target": "full_document", "content": "Clause 1'
 
     # First call spawns normally; second spawns with cut_off=True.
     tr1 = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
