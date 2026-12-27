@@ -134,10 +134,14 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
 def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
     """Return the captured shape while it is still on its slide, or re-locate it.
 
-    Otherwise looks up by name and ordinal, placeholder ordinal, or address, and
-    returns None when the slide or shape no longer exists or when the number of
-    shapes with that name (or with no name) changed, so Undo/Redo never touches
-    a deleted or unrelated ``SdrObject``.
+    The captured shape is checked first because LibreOffice records no undo step
+    when a group member is deleted, so addresses and same-name counts can shift
+    while the captured shape is still there. Otherwise looks up a named shape by
+    name and ordinal, an unnamed placeholder by its position among placeholders
+    of its type (without a count check), or another unnamed shape by address,
+    returning None when the slide or shape no longer exists or when the number
+    of shapes with that name (or with no name) changed so Undo/Redo does not
+    write to a deleted or unrelated ``SdrObject``.
     """
     page = resolve_live_page(doc, ref.page)
     if page is None:
