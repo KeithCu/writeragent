@@ -16,6 +16,8 @@ import pytest
 
 from compute_service.formula_mirror import GeometricSessionManager
 from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest
+from compute_service.worker_base import BaseProcessPool
+from tests.harness import compute_mix
 from tests.harness.compute_mix import (
     check_record,
     encode_real_dep_data,
@@ -268,7 +270,7 @@ def test_check_record_breaks_check6_leftovers(tmp_path: Path) -> None:
     assert len(c6) == 4
 
 
-def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path: Path) -> None:
+def test_check_record_allows_move_and_unknown_session(tmp_path: Path) -> None:
     c0 = make_real_cell_code("v0", 1)
     expected = plain_run({(0, 1, 0): ClientCell(code=c0, deps=())}, None, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
     good_val = expected[(0, 1, 0)]
@@ -284,8 +286,6 @@ def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path:
             "body": {"partial": False, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0}], "init_script": None, "run": False, "reset": False},
         },
         {"t": 0.11, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
-        # Poll sent BEFORE a move; move lands while poll is in flight -> stale poll reply is discarded.
-        {"t": 0.2, "kind": "req", "req_id": "p_stale", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
         {
             "t": 0.21,
             "kind": "req",
@@ -296,18 +296,8 @@ def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path:
             "body": {"partial": True, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}], "init_script": None, "run": False, "reset": False},
         },
         {"t": 0.22, "kind": "reply", "req_id": "s_move", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 2, "started": True, "missing": []}},
-        {
-            "t": 0.23,
-            "kind": "reply",
-            "req_id": "p_stale",
-            "workbook": "wb-0",
-            "route": "/v1/session/results",
-            "status": 200,
-            "duration_sec": 0.03,
-            "reply": {"status": "ok", "pass_id": 1, "running": True, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": "stale_old_pos"}]},
-        },
         # unknown_session resets seq floor back to 0, then full resend restarts seq at 1 cleanly.
-        {"t": 0.3, "kind": "req", "req_id": "p_unk", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 1}},
+        {"t": 0.3, "kind": "req", "req_id": "p_unk", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
         {"t": 0.31, "kind": "reply", "req_id": "p_unk", "workbook": "wb-0", "route": "/v1/session/results", "status": 200, "duration_sec": 0.01, "reply": {"status": "unknown_session", "pass_id": None, "running": False, "results": []}},
         {"t": 0.4, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
         {
@@ -337,7 +327,7 @@ def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path:
 
 
 def test_check_record_allows_repoll_after_move_rekeys_cell(tmp_path: Path) -> None:
-    """A poll sent before a move is discarded and retried; the rekeyed cell keeps the same seq/pass_id."""
+    """A lost poll reply followed by a move is retried; the rekeyed cell keeps the same seq/pass_id."""
     c0 = make_real_cell_code("v0", 1)
     expected = plain_run({(0, 1, 0): ClientCell(code=c0, deps=())}, None, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
     good_val = expected[(0, 1, 0)]
@@ -356,6 +346,17 @@ def test_check_record_allows_repoll_after_move_rekeys_cell(tmp_path: Path) -> No
         {"t": 0.2, "kind": "req", "req_id": "p_stale", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
         {
             "t": 0.21,
+            "kind": "reply",
+            "req_id": "p_stale",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "dropped": True,
+            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": good_val}]},
+        },
+        {
+            "t": 0.22,
             "kind": "req",
             "req_id": "s_move",
             "workbook": "wb-0",
@@ -363,18 +364,8 @@ def test_check_record_allows_repoll_after_move_rekeys_cell(tmp_path: Path) -> No
             "timeout_sec": 30.0,
             "body": {"partial": True, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}], "init_script": None, "run": False, "reset": False},
         },
-        {
-            "t": 0.22,
-            "kind": "reply",
-            "req_id": "p_stale",
-            "workbook": "wb-0",
-            "route": "/v1/session/results",
-            "status": 200,
-            "duration_sec": 0.02,
-            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": good_val}]},
-        },
-        {"t": 0.23, "kind": "reply", "req_id": "s_move", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.02, "reply": {"status": "ok", "pass_id": 1, "started": False, "missing": []}},
-        # Retry poll with after=0 receives seq=1 rekeyed to the new moved cell position [0, 1, 0].
+        {"t": 0.23, "kind": "reply", "req_id": "s_move", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": False, "missing": []}},
+        # Retry poll with after=0 after the lost reply receives seq=1 rekeyed to the moved cell position [0, 1, 0].
         {"t": 0.24, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
         {"t": 0.25, "kind": "req", "req_id": "p_again", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
         {
@@ -526,6 +517,87 @@ def test_replay_finds_planted_no_restart_on_lost_namespace(tmp_path: Path) -> No
         fail_seed, fail_err = replay_record(path, 0, max_orders=500)
     assert fail_seed is not None, "Expected replay to catch planted lost-namespace fault"
     assert fail_err is not None and "value mismatch" in fail_err
+
+
+def _kill_replay_record(kill_times: list[float], run_time: float) -> list[dict[str, Any]]:
+    good = _good_record_lines()
+    snap_req, snap_rep = good[2], good[3]
+    snap_req["t"] = 0.0
+    snap_rep["t"] = 0.001
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 3.0, "workbooks": 1, "workers": 3, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        snap_req,
+        snap_rep,
+    ]
+    for t in kill_times:
+        lines.append({"t": t, "kind": "trouble", "action": "kill", "workbook": None, "phase": "start"})
+    lines.append(
+        {
+            "t": run_time,
+            "kind": "req",
+            "req_id": "s_run",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": True, "ops": [], "init_script": None, "run": True, "reset": False},
+        }
+    )
+    lines.append(
+        {
+            "t": run_time + 0.001,
+            "kind": "reply",
+            "req_id": "s_run",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "status": 200,
+            "duration_sec": 0.001,
+            "reply": {"status": "ok", "pass_id": 2, "started": True, "missing": []},
+        }
+    )
+    return lines
+
+
+def test_replay_kill_during_cell_catches_stranded_lease(tmp_path: Path) -> None:
+    """With 3 workers, a kill mid-cell still crashes the busy worker so a stranded-lease bug is caught."""
+    path = _write_record(tmp_path, _kill_replay_record([0.005], run_time=0.5))
+
+    clean_seed, clean_err = replay_record(path, 0, max_orders=30)
+    assert clean_seed is None, f"Expected clean replay without planted fault, got seed={clean_seed}: {clean_err}"
+
+    with planted(
+        BaseProcessPool,
+        "release_worker",
+        "self._leased.discard(worker)",
+        "if worker.is_alive(): self._leased.discard(worker)",
+    ):
+        fail_seed, fail_err = replay_record(path, 0, max_orders=30)
+    assert fail_seed is not None, "Expected replay to catch stranded lease after mid-cell crash"
+    assert fail_err is not None and "not quiet" in fail_err
+
+
+def test_replay_kill_when_all_workers_dead_stays_clean(tmp_path: Path) -> None:
+    """A second kill while all workers are already dead does not arm a crash for a later healthy run."""
+    path = _write_record(tmp_path, _kill_replay_record([1.0, 1.5], run_time=2.0))
+    seed, err = replay_record(path, 0, max_orders=30)
+    assert seed is None, f"Expected clean replay after killing already-dead workers, got seed={seed}: {err}"
+
+
+@pytest.mark.parametrize("workbook", ["99", "shared-0"])
+def test_main_replay_unknown_workbook_exits_with_error(tmp_path: Path, workbook: str) -> None:
+    path = _write_record(tmp_path, _good_record_lines())
+    with pytest.raises(SystemExit) as exc_info:
+        compute_mix.main(["--replay", str(path), "--workbook", workbook])
+    assert exc_info.value.code == 2
+
+
+def test_main_rejects_zero_workbooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _unexpected_run_mix(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("run_mix should not be called")
+
+    monkeypatch.setattr(compute_mix, "run_mix", _unexpected_run_mix)
+    with pytest.raises(SystemExit) as exc_info:
+        compute_mix.main(["--workbooks", "0"])
+    assert exc_info.value.code == 2
 
 
 @pytest.mark.slow

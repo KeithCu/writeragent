@@ -106,7 +106,7 @@ The mix runs one thread per workbook (sharing `SheetClient` from [`tests/harness
 
 1. **Plain-run match:** at every 10 s quiet point and at the end (troublemaker stopped, each workbook sends `run: true` and drains), every cell matches a sequential top-to-bottom run computed in the test process with the same blake2b checksum (`eval_real_cell`).
 2. **Completeness, `seq`, and quiet time:** every cell has an answer at each quiet point, quiet arrives within 20 s, and `seq` strictly increases within a session (allowing lost-reply re-polls and resetting after `unknown_session`).
-3. **Shared-session names:** a shared-session call sees every earlier finished call's defined name unless `session_reset`, a kill, or a reset on that session occurred in between.
+3. **Shared-session names:** a shared-session call sees every earlier finished call's defined name unless `session_reset` or a kill occurred in between.
 4. **HTTP 503 never ran:** a name defined by a call that returned HTTP 503 never appears in any later call in that session.
 5. **Timely replies and `/health`:** every request gets a reply within `timeout_sec + 10 s`, and `/health` stays 200 within 2 s.
 6. **Nothing left over:** 10 s after the last request, worker count is at or below baseline, open fds and threads from `/proc/<pid>` are within baseline + 5 (after steady-state warmup of the lazy listener pool and mirror runners), and zero worker processes remain after stop.

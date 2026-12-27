@@ -79,7 +79,7 @@ _REPLY_SLACK_SEC = 10.0
 _MAX_FAILURE_LINES = 40
 _SHARED_SESSION = "shared-0"
 _MAX_WORKBOOK_CELLS = 8
-_BLOCKING_SHARED_FIRST = 30
+_BLOCKING_SHARED_FIRST = 10
 _BLOCKING_SHARED_EVERY = 150
 
 _TIMEOUT_CELL_CODE = "import time\ntime.sleep(5)\nresult = 1\n"
@@ -735,8 +735,12 @@ def run_mix(
                     if worker_idx == 0:
                         # Periodically hold the shared session gate for 1.5s so thread 1's 1s
                         # deadline hits HTTP 503 WORKER_POOL_BUSY (formula_pool.py:460-466),
-                        # exercising Check 4 on the live service. Keep var_name = 1 on line 1.
-                        if seq >= _BLOCKING_SHARED_FIRST and (seq - _BLOCKING_SHARED_FIRST) % _BLOCKING_SHARED_EVERY == 0:
+                        # exercising Check 4 on the live service. A worker kill can end a hold
+                        # before thread 1's deadline, so repeat the hold until the run has seen
+                        # a 503. Keep var_name = 1 on line 1.
+                        if seq >= _BLOCKING_SHARED_FIRST and (
+                            http.http_503_count == 0 or (seq - _BLOCKING_SHARED_FIRST) % _BLOCKING_SHARED_EVERY == 0
+                        ):
                             code += "import time\ntime.sleep(1.5)\n"
                         timeout_ms = 10000
                     else:
@@ -921,13 +925,12 @@ class _WorkbookCheckState:
     cells: dict[CellPos, ClientCell] = field(default_factory=dict)
     values: dict[CellPos, tuple[str, Any]] = field(default_factory=dict)
     init_script: str | None = None
-    poll_epoch: int = 0
     highest_seq: int = 0
     full_resend_floor: int = 0
     # Maps seq -> pass_id only; a move rekeys stored results in formula_mirror.py:510-519,
     # so a re-polled seq legitimately carries the moved cell position.
     seq_history: dict[int, int] = field(default_factory=dict)
-    pending_polls: dict[str, tuple[dict[str, Any], int]] = field(default_factory=dict)
+    pending_polls: dict[str, dict[str, Any]] = field(default_factory=dict)
     pending_syncs: dict[str, dict[str, Any]] = field(default_factory=dict)
     quiet_starts: dict[int, float] = field(default_factory=dict)
     recent_lines: list[dict[str, Any]] = field(default_factory=list)
@@ -995,15 +998,15 @@ def _apply_sync_to_state(st: _WorkbookCheckState, body: dict[str, Any]) -> None:
 def _check_shared_names(
     session_exec_calls: list[_SharedCall],
     shared_session: str,
-    reset_events: list[tuple[int, int]],
+    kill_windows: list[tuple[int, int]],
 ) -> list[CheckFailure]:
-    """Check 3: a shared-session call sees every earlier finished call's name unless reset/killed in between."""
+    """Check 3: a shared-session call sees every earlier finished call's name unless session_reset or a kill occurred in between."""
     failures: list[CheckFailure] = []
     shared_calls = [c for c in session_exec_calls if c.workbook == shared_session]
     ok_shared = [c for c in shared_calls if c.ok]
 
     def _reset_between(start_c: int, end_c: int) -> bool:
-        for w_start, w_end in reset_events:
+        for w_start, w_end in kill_windows:
             if w_end > start_c and w_start < end_c:
                 return True
         for mid in shared_calls:
@@ -1033,7 +1036,7 @@ def _check_shared_names(
                     workbook=shared_session,
                     message=(
                         f"Shared call {call_b.req_rec['req_id']} missed name {call_a.defined_name!r} "
-                        f"from earlier finished call {call_a.req_rec['req_id']} without session_reset/kill/reset"
+                        f"from earlier finished call {call_a.req_rec['req_id']} without session_reset or kill"
                     ),
                     relevant_lines=slice_lines[-_MAX_FAILURE_LINES:],
                 )
@@ -1132,8 +1135,6 @@ def check_record(path: Path | str) -> list[CheckFailure]:
     session_exec_calls: list[_SharedCall] = []
     kill_windows: list[tuple[int, int]] = []
     open_kill_start: int | None = None
-    reset_reqs: dict[str, dict[str, Any]] = {}
-    shared_reset_windows: list[tuple[int, int]] = []
     proc_by_phase: dict[str, dict[str, Any]] = {}
 
     for rec in records:
@@ -1147,19 +1148,13 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             wb = rec.get("workbook")
             if route == "/v1/execute" and isinstance(wb, str) and wb:
                 exec_reqs[rid] = rec
-            elif route == "/v1/session/reset" and wb == shared_session:
-                reset_reqs[rid] = rec
             elif isinstance(wb, str) and wb and route in ("/v1/session/sync", "/v1/session/results"):
                 st = wb_states.setdefault(wb, _WorkbookCheckState())
                 st.remember(rec)
                 if route == "/v1/session/sync":
-                    body = rec.get("body") or {}
-                    has_move = any(isinstance(op, dict) and op.get("op") == "move" for op in (body.get("ops") or ()))
-                    if not body.get("partial", False) or has_move:
-                        st.poll_epoch += 1
                     st.pending_syncs[rid] = rec
                 else:
-                    st.pending_polls[rid] = (rec, st.poll_epoch)
+                    st.pending_polls[rid] = rec
 
         elif kind == "reply":
             rid = str(rec["req_id"])
@@ -1181,10 +1176,6 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                         relevant_lines=[r for r in (req, rec) if r is not None],
                     )
                 )
-
-            if route == "/v1/session/reset" and rid in reset_reqs:
-                rreq = reset_reqs.pop(rid)
-                shared_reset_windows.append((int(rreq.get("counter", counter)), counter))
 
             if route == "/v1/execute" and rid in exec_reqs:
                 ereq = exec_reqs.pop(rid)
@@ -1227,11 +1218,10 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             elif isinstance(wb, str) and wb in wb_states and route == "/v1/session/results":
                 st = wb_states[wb]
                 st.remember(rec)
-                poll_info = st.pending_polls.pop(rid, None)
+                preq = st.pending_polls.pop(rid, None)
                 rbody = rec.get("reply")
-                if status != 200 or not isinstance(rbody, dict) or poll_info is None:
+                if status != 200 or not isinstance(rbody, dict) or preq is None:
                     continue
-                preq, sent_epoch = poll_info
                 rstatus = rbody.get("status")
                 if rstatus == "unknown_session":
                     st.highest_seq = 0
@@ -1274,7 +1264,7 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                     if seq > st.highest_seq:
                         st.highest_seq = seq
 
-                if sent_epoch != st.poll_epoch or rec.get("dropped"):
+                if rec.get("dropped"):
                     continue
 
                 for item in items:
@@ -1295,10 +1285,6 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                     start_c = open_kill_start if open_kill_start is not None else counter
                     kill_windows.append((start_c, counter))
                     open_kill_start = None
-                else:
-                    kill_windows.append((counter, counter))
-            elif action == "reset" and rec.get("workbook") == shared_session:
-                shared_reset_windows.append((counter, counter))
 
         elif kind == "client_error":
             wb = rec.get("workbook")
@@ -1409,7 +1395,7 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             )
         )
 
-    failures.extend(_check_shared_names(session_exec_calls, shared_session, kill_windows + shared_reset_windows))
+    failures.extend(_check_shared_names(session_exec_calls, shared_session, kill_windows))
     failures.extend(_check_503_never_ran(session_exec_calls))
     failures.extend(_check_proc_leftovers(proc_by_phase))
     return failures
@@ -1466,13 +1452,20 @@ class _ReplayEvent:
 
 def _resolve_workbook_id(records: list[dict[str, Any]], workbook: str | int) -> str:
     wb_str = str(workbook)
-    known = {str(r["workbook"]) for r in records if isinstance(r.get("workbook"), str) and r.get("workbook")}
+    known = {
+        str(r["workbook"])
+        for r in records
+        if r.get("kind") == "req"
+        and r.get("route") == "/v1/session/sync"
+        and isinstance(r.get("workbook"), str)
+        and r.get("workbook")
+    }
     if wb_str in known:
         return wb_str
     candidate = f"wb-{wb_str}"
     if candidate in known:
         return candidate
-    return wb_str
+    raise ValueError(f"no recorded syncs for workbook {wb_str!r}; record has {sorted(known)}")
 
 
 def _extract_replay_events(records: list[dict[str, Any]], wb: str, cutoff_counter: int | None) -> list[_ReplayEvent]:
@@ -1514,14 +1507,13 @@ def _run_replay_once(
     kill_after_last_run = any(e.kind == "kill" for e in events[last_run_idx + 1 :])
 
     with Scheduler(random_chooser(seed), max_steps=max_steps, max_virtual_sec=max_virtual) as sched:
-        pending_kills = 0
+        # Workers busy when a kill arrived, with their tasks_executed at that moment. FakeWorker.kill()
+        # rejects a busy worker, so the cell it is running reports the crash instead. The count
+        # drops a mark left by a reset_session action, which finishes without asking the fault picker.
+        pending_kills: dict[FakeWorker, int] = {}
 
-        def _fault_picker(_worker: FakeWorker, _payload: dict[str, Any]) -> str | None:
-            nonlocal pending_kills
-            if pending_kills > 0:
-                pending_kills -= 1
-                return ec.WORKER_CRASHED
-            return None
+        def _fault_picker(worker: FakeWorker, _payload: dict[str, Any]) -> str | None:
+            return ec.WORKER_CRASHED if pending_kills.pop(worker, None) == worker.tasks_executed else None
 
         with simulated_service(sched, lambda wid: FakeWorker(sched, wid, fault_picker=_fault_picker, eval_cell=eval_real_cell)) as created_workers:
             settings_obj = ComputeSettings(workers=workers, results_poll_sec=0.05, idle_worker_ttl_sec=0)
@@ -1544,22 +1536,18 @@ def _run_replay_once(
                     pass
 
             def trouble_actor(ev: _ReplayEvent) -> None:
-                nonlocal pending_kills
                 if ev.offset_sec > 0:
                     sched.sleep(ev.offset_sec)
                 if ev.kind == "reset":
                     pool.reset_session(wb, deadline=Deadline(5.0))
                 elif ev.kind == "kill":
-                    idle_killed = 0
-                    for w in list(created_workers):
-                        if isinstance(w, FakeWorker) and w.is_alive() and not w.is_busy:
+                    for w in created_workers:
+                        if w.is_busy:
+                            pending_kills[w] = w.tasks_executed
+                        elif w.is_alive():
                             w.kill()
-                            idle_killed += 1
-                    if idle_killed == 0:
-                        pending_kills += 1
 
             def driver() -> None:
-                nonlocal pending_kills
                 trouble_handles = [
                     sched.spawn(lambda e=ev: trouble_actor(e), f"replay-{ev.kind}-{idx}")
                     for idx, ev in enumerate(trouble_events)
@@ -1580,9 +1568,8 @@ def _run_replay_once(
                     h.join()
 
                 if kill_after_last_run:
-                    # A kill with no subsequent run: true can leave crash errors until recalculation;
-                    # run one closing recovery pass once the kill window has ended before comparing.
-                    pending_kills = 0
+                    # A kill after the last recorded run: true can leave crash errors until recalculation;
+                    # run one closing recovery pass (cancelling any still-running pass) before comparing.
                     client.send_recovery_run()
                 else:
                     with client.lock:
@@ -1630,8 +1617,6 @@ def replay_record(
             break
 
     events = _extract_replay_events(records, wb, cutoff)
-    if not events:
-        return None, None
 
     for seed in range(max_orders):
         try:
@@ -1662,12 +1647,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
     if args.replay_path is not None:
-        seed, err = replay_record(args.replay_path, args.workbook, max_orders=args.max_orders)
+        try:
+            seed, err = replay_record(args.replay_path, args.workbook, max_orders=args.max_orders)
+        except ValueError as exc:
+            parser.error(str(exc))
         if seed is None:
             print(f"Replay clean: no failing seed found in {args.max_orders} orders for workbook={args.workbook} ({args.replay_path})")
             return 0
         print(f"Replay failed on seed={seed} for workbook={args.workbook} ({args.replay_path}): {err}")
         return 1
+
+    if args.workbooks < 1:
+        parser.error("--workbooks must be at least 1")
 
     summary = run_mix(
         seconds=args.seconds,
