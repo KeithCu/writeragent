@@ -210,10 +210,12 @@ def replace_text_in_shape(
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
     use_regex: bool = False,
     all_matches: bool = False,
+    occurrence: int = 0,
 ) -> int:
-    """Replace the first (or every, with *all_matches*) occurrence of *old* with *new* inside a
-    drawing shape's own text, preserving surrounding formatting via a text cursor. Returns the
-    number of replacements made (0 on miss or ordinary UNO failure; disposal propagates).
+    """Replace one match (0-based *occurrence*) or every match (with *all_matches*) of *old* with
+    *new* inside a drawing shape's own text, preserving surrounding formatting via a text cursor.
+    Returns the number of replacements made (0 on miss, out-of-range *occurrence*, or ordinary UNO
+    failure; disposal propagates).
 
     Iterates matches from last to first so earlier offsets stay valid when *new* differs in
     length from the match. Character-offset navigation (goRight) counts a text field as one
@@ -231,7 +233,9 @@ def replace_text_in_shape(
     if not spans:
         return 0
     if not all_matches:
-        spans = spans[:1]
+        if occurrence < 0 or occurrence >= len(spans):
+            return 0
+        spans = spans[occurrence : occurrence + 1]
     try:
         # goRight counts a text field as one cursor unit, but getString() expands it to its text, so
         # a field can shift later offsets. Check both ends of every match before writing anything,
@@ -324,6 +328,25 @@ def iter_comment_hits(doc: Any, pattern: str, use_regex: bool, case_sensitive: b
             continue
         for hit in shape_text_hits(content, pattern, use_regex, case_sensitive):
             yield hit, "comment by '%s'" % (author or "unknown"), content.strip()
+
+
+def matching_draw_shapes(
+    doc: Any,
+    search_string: str,
+    *,
+    use_regex: bool = False,
+    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
+) -> list[tuple[Any, int]]:
+    """Return ``(shape, match_count)`` for every floating draw shape matching *search_string*."""
+    pattern = search_string.strip()
+    if not pattern:
+        return []
+    out: list[tuple[Any, int]] = []
+    for shape, text in iter_floating_shape_texts(doc):
+        count = len(shape_text_hits(text, pattern, use_regex, case_sensitive))
+        if count:
+            out.append((shape, count))
+    return out
 
 
 def drawing_shape_object_containing(

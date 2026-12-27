@@ -1072,41 +1072,68 @@ class ApplyDocumentContent(ToolBase):
 
     def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
         shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
-        shape = shape_text_search.drawing_shape_object_containing(
+        matches = shape_text_search.matching_draw_shapes(
             doc, params.pattern,
             use_regex=params.regex, case_sensitive=shape_cs)
         # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
-        # Both fall through to build_search_not_found_response, whose sweep finds the same
-        # shape and returns the delegation (review wording via review=).
-        if shape is not None and not params.track_reviewable:
-            shape_name = shape_text_search.shape_display_name(shape)
+        # Both fall through to the delegation response naming the matching shape.
+        if matches and not params.track_reviewable:
+            targets: list[tuple[Any, int]] = []
+            if params.all_matches:
+                targets = [(shape, 0) for shape, _count in matches]
+            else:
+                total_matches = sum(count for _shape, count in matches)
+                wanted = 0 if params.occurrence is None else params.occurrence
+                if wanted >= total_matches:
+                    return self._occurrence_oor(wanted, total_matches)
+                offset = wanted
+                for shape, count in matches:
+                    if offset < count:
+                        targets = [(shape, offset)]
+                        break
+                    offset -= count
+            first_name = shape_text_search.shape_display_name(targets[0][0])
+            what = (
+                f"the edit in drawing shape '{first_name}'"
+                if len(targets) == 1
+                else "the edit in drawing shapes"
+            )
             title = next_agent_edit_undo_title()
             replaced_count = 0
-
-            def _do_replace() -> int:
-                return replace_text_in_shape(
-                    shape,
-                    params.pattern,
-                    params.plain,
-                    case_sensitive=shape_cs,
-                    use_regex=params.regex,
-                    all_matches=params.all_matches,
-                )
+            edited_names: list[str] = []
+            skipped_names: list[str] = []
 
             # LibreOffice records no undo steps for text edits inside a Writer drawing shape,
             # so edit_text_with_undo adds a rich-text snapshot action inside commit_or_rollback.
             # Both normal Undo/Redo and rollback after a partial failure use that action.
             def mutate() -> dict[str, Any] | None:
                 nonlocal replaced_count
-                shape_ref = _capture_writer_shape_ref(doc, shape)
-                if shape_ref is None:
-                    return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
-                replaced_count = edit_text_with_undo(
-                    doc,
-                    title,
-                    functools.partial(resolve_live_shape, doc, shape_ref),
-                    _do_replace,
-                )
+                for shape, shape_occ in targets:
+                    shape_name = shape_text_search.shape_display_name(shape)
+                    shape_ref = _capture_writer_shape_ref(doc, shape)
+                    if shape_ref is None:
+                        skipped_names.append(shape_name)
+                        continue
+                    count = edit_text_with_undo(
+                        doc,
+                        title,
+                        functools.partial(resolve_live_shape, doc, shape_ref),
+                        functools.partial(
+                            replace_text_in_shape,
+                            shape,
+                            params.pattern,
+                            params.plain,
+                            case_sensitive=shape_cs,
+                            use_regex=params.regex,
+                            all_matches=params.all_matches,
+                            occurrence=shape_occ,
+                        ),
+                    )
+                    if count:
+                        replaced_count += count
+                        edited_names.append(shape_name)
+                    else:
+                        skipped_names.append(shape_name)
                 if not replaced_count:
                     return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
                 return None
@@ -1116,7 +1143,7 @@ class ApplyDocumentContent(ToolBase):
                     doc,
                     title,
                     mutate,
-                    what=f"the edit in drawing shape '{shape_name}'",
+                    what=what,
                 )
                 err = outcome.error
                 if outcome.mutate_error is not None:
@@ -1130,25 +1157,46 @@ class ApplyDocumentContent(ToolBase):
                     return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     noun = "occurrence" if replaced_count == 1 else "occurrences"
+                    if len(edited_names) == 1:
+                        shape_label = f"drawing shape '{edited_names[0]}'"
+                        where = f"inside {shape_label}"
+                        possessive = "the shape's"
+                    else:
+                        quoted = ", ".join(f"'{n}'" for n in edited_names)
+                        shape_label = f"{len(edited_names)} drawing shapes ({quoted})"
+                        where = f"across {shape_label}"
+                        possessive = "the shapes'"
+                    message = (
+                        f"Replaced {replaced_count} {noun} {where} (edited {possessive} own "
+                        "text directly — NOT a tracked change; surrounding formatting preserved)."
+                    )
+                    if skipped_names:
+                        skipped_quoted = ", ".join(f"'{n}'" for n in skipped_names)
+                        message += (
+                            f" Matches in drawing shape(s) {skipped_quoted} could not be replaced; "
+                            "edit via the shapes toolset (delegate_to_subagent domain='shapes')."
+                        )
                     res: dict[str, Any] = {
                         "status": "ok",
-                        "message": (f"Replaced {replaced_count} {noun} inside drawing shape '{shape_name}' (edited the "
-                                    "shape's own text directly — NOT a tracked change; surrounding "
-                                    "formatting preserved)."),
+                        "message": message,
                         "replaced_count": replaced_count,
                         "review_bypassed": True,
                     }
+                    if params.occurrence is not None:
+                        res["occurrence"] = params.occurrence
                     if params.has_markup and html_import.content_has_formatting_markup(params.content):
                         append_warnings(res, [{
                             "code": "SHAPE_FORMATTING_DROPPED",
                             "message": (
-                                f"Formatting in content was not applied inside drawing shape '{shape_name}'; "
+                                f"Formatting in content was not applied inside {shape_label}; "
                                 "plain text was written instead. To format the shape's whole text (not "
                                 "part of it), use the shapes toolset (delegate_to_subagent domain='shapes')."
                             ),
                         }])
                     return res
-                # Failed shape replacement rolled back; fall through to delegation response below
+                return search_miss.shape_only_search_response(
+                    "old_content", skipped_names[0], review=False
+                )
             except ToolExecutionError as exc:
                 if exc.code != "UNDO_UNAVAILABLE":
                     raise

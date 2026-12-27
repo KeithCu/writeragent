@@ -59,7 +59,7 @@ def _no_libreoffice(monkeypatch):
     monkeypatch.setattr(html_replace, "replace_single_range_with_content", lambda *a, **k: write_report.WriteReport())
     # MockRange has no table cell or redlines to check.
     monkeypatch.setattr("plugin.writer.apply_document_content.refuse_edit_over_pending_insertion", lambda *a, **k: None)
-    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda *a, **k: None)
+    monkeypatch.setattr(shape_text_search, "matching_draw_shapes", lambda *a, **k: [])
     # Mock matches read as unprotected; the protection refusals have their own UNO tests.
     monkeypatch.setattr("plugin.writer.apply_document_content.edit_lock", lambda *a, **k: None)
 
@@ -1106,7 +1106,7 @@ def test_shape_search_miss_review_mode_returns_shape_text_needs_delegation(monke
     monkeypatch.setattr(search_find, "find_literal_ranges", lambda doc, s, **k: ([], search_normalize.MatchMode(False, False)))
     monkeypatch.setattr("plugin.writer.apply_document_content.review_recording_enabled", lambda: True)
     mock_shape = MagicMock()
-    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
+    monkeypatch.setattr(shape_text_search, "matching_draw_shapes", lambda doc, text, **k: [(mock_shape, 1)])
     monkeypatch.setattr(search_miss, "drawing_shape_containing", lambda *a, **k: "Banner")
     monkeypatch.setattr(shape_text_search, "shape_display_name", lambda shape: "Banner")
 
