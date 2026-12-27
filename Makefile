@@ -568,7 +568,7 @@ else
 endif
 
 lo-kill:
-	$(RUN_SH) $(SCRIPTS)/kill-libreoffice$(EXT)
+	"$(PYTHON)" "$(SCRIPTS)/lo_kill.py" --all
 
 # ── Cache management ─────────────────────────────────────────────────────────
 

@@ -44,7 +44,8 @@ def test_lo_kill_when_cwd_has_no_makefile(tmp_path: Path) -> None:
     combined = proc.stdout + proc.stderr
     assert proc.returncode == 0, combined
     assert "No rule to make target" not in combined
-    assert "kill-libreoffice" in combined
+    assert "lo_kill.py" in combined
+    assert "--all" in combined
 
 
 def _make_dry_run(target: str, **env_overrides: str) -> str:
