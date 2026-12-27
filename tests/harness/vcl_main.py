@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run a UNO call of a native test on LibreOffice's VCL main thread.
 
-A UNO call from the runner arrives on a URP worker thread. A few Draw/Impress methods change the
-document there without taking SolarMutex and race the main thread:
+A UNO call from the runner arrives on a URP worker thread. A few methods change the document
+there without taking SolarMutex and race the main thread:
 
 - table rows and columns: ``TableModel::insertRows`` (svx/source/table/tablemodel.cxx) posts
   ``ViewOverlayManager::UpdateTags`` (sd/source/ui/view/ViewShellBase.cxx). When the main thread
@@ -13,6 +13,8 @@ document there without taking SolarMutex and race the main thread:
   closing the document cancels that one: soffice aborts, or fails later on a corrupted heap. The
   busier the machine, the more often.
 - comments: see ``run_on_vcl_main``.
+- ``XUndoManager.clearRedo``: ``impl_clearRedo`` (framework/source/fwe/helper/undomanagerhelper.cxx)
+  frees the undone tables and paragraphs while the main thread's idle jobs walk the same document.
 
 In the extension these calls already run on the main thread.
 """
@@ -39,7 +41,8 @@ _inside = threading.local()
 
 # Not plugin.draw.bridge._replace_annotations: an undo replays it while soffice holds SolarMutex
 # for the undo call, so the main thread would never get to the callback.
-_UNGUARDED_DRAW_HELPERS = (
+_UNGUARDED_HELPERS = (
+    ("plugin.doc.compound_undo", "WriterCompoundUndo.rollback_if_top"),
     ("plugin.draw.tables", "_ensure_table_dims"),
     ("plugin.draw.tables", "edit_table_band"),
     ("plugin.draw.comments", "_run_page_comment_mutation"),
@@ -93,15 +96,16 @@ def run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     return cb.result
 
 
-def run_unguarded_draw_helpers_on_vcl_main() -> None:
+def run_unguarded_helpers_on_vcl_main() -> None:
     """Send the plugin helpers around the unguarded methods through :func:`run_on_vcl_main` for the whole run."""
-    for module_name, name in _UNGUARDED_DRAW_HELPERS:
-        module = importlib.import_module(module_name)
-        helper = getattr(module, name)
+    for module_name, qualname in _UNGUARDED_HELPERS:
+        *classes, name = qualname.split(".")
+        owner = functools.reduce(getattr, classes, importlib.import_module(module_name))
+        helper = getattr(owner, name)
         if hasattr(helper, "__wrapped__"):
             continue  # already done for the office before a recycle
 
         def _on_main(*args: Any, _helper: Callable[..., Any] = helper, **kwargs: Any) -> Any:
             return run_on_vcl_main(get_ctx(), lambda: _helper(*args, **kwargs))
 
-        setattr(module, name, functools.wraps(helper)(_on_main))
+        setattr(owner, name, functools.wraps(helper)(_on_main))

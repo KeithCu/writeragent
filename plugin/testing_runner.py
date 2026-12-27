@@ -1732,7 +1732,7 @@ def _rebootstrap_ctx(ctx: Any) -> None:
 
         from plugin.app import bootstrap
         from plugin.writer import review_view_attachment
-        from tests.harness.vcl_main import run_unguarded_draw_helpers_on_vcl_main
+        from tests.harness.vcl_main import run_unguarded_helpers_on_vcl_main
         from tests.testing_utils import reinstall_office_hooks_for_tests
 
         # The extension installed in the office runs the review view hooks in-process. A second
@@ -1743,7 +1743,7 @@ def _rebootstrap_ctx(ctx: Any) -> None:
         # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
         # listeners, re-install every office-scoped hook against the new office context.
         reinstall_office_hooks_for_tests(ctx)
-        run_unguarded_draw_helpers_on_vcl_main()
+        run_unguarded_helpers_on_vcl_main()
 
 
 def _open_keeper(ctx: Any) -> Any:
