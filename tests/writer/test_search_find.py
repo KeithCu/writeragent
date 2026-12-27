@@ -615,3 +615,29 @@ def test_skipped_index_hits_are_not_compared_pairwise():
         found, mode = search_find.find_occurrence_range(doc, "Budget plan")
     assert found is body_hit and mode.skipped_index_matches == 6
     assert spy.call_count < len(toc_hits)
+
+
+def test_exact_whole_paragraph_beats_looser_literal_hit():
+    doc = MagicMock()
+    field_para = MagicMock(name="field_para")
+    other_case_hit = MagicMock(name="other_case_hit")
+    exact_hit = MagicMock(name="exact_hit")
+
+    def fake_iter(_doc, _needle, mode, _deletions, **_kwargs):
+        return iter([]) if mode.case_sensitive else iter([other_case_hit])
+
+    with patch.object(search_find, "iter_literal_ranges", side_effect=fake_iter), \
+         patch.object(search_find, "_skip_overlapping", side_effect=lambda it: it), \
+         patch.object(search_find, "_whole_paragraph_ranges", return_value=([field_para], MatchMode(True, False))) as wp:
+        hits, mode = search_find.find_literal_ranges(doc, "PART 1")
+    assert hits == [field_para]
+    assert mode == MatchMode(True, False)
+    wp.assert_called_once()
+
+    with patch.object(search_find, "iter_literal_ranges", return_value=iter([exact_hit])), \
+         patch.object(search_find, "_skip_overlapping", side_effect=lambda it: it), \
+         patch.object(search_find, "_whole_paragraph_ranges") as wp:
+        hits, mode = search_find.find_literal_ranges(doc, "PART 1")
+    assert hits == [exact_hit]
+    assert mode == MatchMode(True, False)
+    wp.assert_not_called()
