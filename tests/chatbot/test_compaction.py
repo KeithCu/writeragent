@@ -1642,6 +1642,25 @@ def test_summarizer_retries_after_length_or_empty_content():
     assert client.calls[1]["max_tokens"] > client.calls[0]["max_tokens"]
 
 
+def test_summarizer_retry_caps_max_tokens_to_remaining_room():
+    class EmptyOnceClient(DummyClient):
+        def request_with_tools(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            if len(self.calls) == 1:
+                return {"content": "", "finish_reason": "length"}
+            return {"content": "recovered summary", "finish_reason": "stop"}
+
+    window = 4096
+    session = DummySession(_history_3x1000())
+    client = EmptyOnceClient(content="unused")
+    result = C.compact_session(session, client, window=window)
+    assert result.compacted is True
+    assert len(client.calls) == 2
+    for call in client.calls:
+        assert C.estimate_tokens(call["messages"]) + call["max_tokens"] <= window
+    assert client.calls[1]["max_tokens"] > client.calls[0]["max_tokens"]
+
+
 def test_summarizer_accepts_length_when_partial_content_present():
     class PartialLengthClient(DummyClient):
         def request_with_tools(self, messages, **kwargs):
