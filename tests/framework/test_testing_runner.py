@@ -834,7 +834,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
     assert any(
-        'timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
+        'WRITERAGENT_UNO_TEST_TIMEOUT=60 timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
         and 'make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"' in cmd
         for cmd in run_steps
     )

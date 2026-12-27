@@ -376,7 +376,9 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ]; then
             # Actions signals only the step shell on timeout/cancel, so end before
             # the 25m step limit to let uno_parallel.py dump worker log tails.
-            timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
+            # 4 concurrent soffice workers run ~2x slower per test than serial,
+            # so raise the default 30s per-test watchdog floor to 60s on Linux CI.
+            WRITERAGENT_UNO_TEST_TIMEOUT=60 timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
           else
             make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
           fi

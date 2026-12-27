@@ -1132,7 +1132,9 @@ PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
 each shard runs 4 isolated LibreOffice workers through
 `make test-uno-shard SHARD=N WORKERS=4 TIER=pr`
-(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`). The parent process
+(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`) with
+`WRITERAGENT_UNO_TEST_TIMEOUT=60` (4 concurrent workers run ~2x slower per test
+than serial, pushing 15–18 s tests past the default 30 s watchdog). The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
 (`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
