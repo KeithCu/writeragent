@@ -7651,9 +7651,7 @@ def test_rewrite_keeps_whole_paragraph_underline_and_letter_spacing_uno(ctx, doc
             if name == "CharKerning":
                 assert abs(got - value) <= 1, (line, got)
             else:
-                # A double underline (2) comes back single (1).
-                expected = 1 if name == "CharUnderline" else value
-                assert got == expected, (style, numbering, name, line, got)
+                assert got == value, (style, numbering, name, line, got)
 
 
 @native_test
