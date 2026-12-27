@@ -606,10 +606,10 @@ def test_resolve_document_by_url_finds_document_past_32():
     others = [MagicMock(name=f"other_{i}") for i in range(39)]
     for i, m in enumerate(others):
         m.getURL.return_value = f"file:///tmp/other_{i}.odt"
-        m.getRuntimeUID.return_value = str(100 + i)
+        m.RuntimeUID = str(100 + i)
     target = MagicMock(name="target")
     target.getURL.return_value = "file:///tmp/target.odt"
-    target.getRuntimeUID.return_value = "999"
+    target.RuntimeUID = "999"
     all_models = [*others, target]
 
     enum = MagicMock()
@@ -671,11 +671,11 @@ def test_iter_open_models_skips_scratch_documents(monkeypatch):
 
     user_model = MagicMock()
     user_model.getURL.return_value = "file:///tmp/user.odt"
-    user_model.getRuntimeUID.return_value = "user-1"
+    user_model.RuntimeUID = "user-1"
 
     scratch_model = MagicMock()
     scratch_model.getURL.return_value = "private:factory/swriter"
-    scratch_model.getRuntimeUID.return_value = "scratch-1"
+    scratch_model.RuntimeUID = "scratch-1"
 
     enum = MagicMock()
     enum.hasMoreElements.side_effect = [True, True, False]
@@ -781,11 +781,11 @@ def test_resolve_document_by_url_skips_scratch_document(monkeypatch):
 
     scratch_model = MagicMock()
     scratch_model.getURL.return_value = "file:///tmp/shared.odt"
-    scratch_model.getRuntimeUID.return_value = "scratch-uid"
+    scratch_model.RuntimeUID = "scratch-uid"
 
     user_model = MagicMock()
     user_model.getURL.return_value = "file:///tmp/shared.odt"
-    user_model.getRuntimeUID.return_value = "user-uid"
+    user_model.RuntimeUID = "user-uid"
 
     def _make_desktop(items):
         enum = MagicMock()

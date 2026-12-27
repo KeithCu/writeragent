@@ -35,7 +35,7 @@ def _make_hidden_writer(uid: str = "901"):
     sel = MagicMock()
     body.createTextCursor.return_value = sel
     temp_doc = MagicMock()
-    temp_doc.getRuntimeUID.return_value = uid
+    temp_doc.RuntimeUID = uid
     temp_doc.getText.return_value = body
     temp_doc.getCurrentController.return_value = writer_ctrl
     temp_doc.getTextTables.return_value.getElementNames.return_value = ()
@@ -193,7 +193,7 @@ def test_closed_kept_writer_is_replaced():
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
 
         rh.insert_cell_html_rich(calc_doc, MagicMock(), "Z99", "<b>one</b>")
-        doc1.getRuntimeUID.return_value = ""
+        doc1.RuntimeUID = ""
         rh.insert_cell_html_rich(calc_doc, MagicMock(), "Z99", "<b>two</b>")
 
     assert desktop.loadComponentFromURL.call_count == 2

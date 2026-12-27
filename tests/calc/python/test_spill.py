@@ -807,9 +807,8 @@ def test_load_spill_registry_skips_malformed_entry(monkeypatch: pytest.MonkeyPat
 
 
 def test_spill_registry_doc_key_uses_runtime_uid_ladder() -> None:
-    class MethodVsPropStub:
-        def getRuntimeUID(self) -> str:
-            return "from-method"
+    class AttrVsPropStub:
+        RuntimeUID = "from-attr"
 
         def getPropertyValue(self, name: str) -> str:
             if name == "RuntimeUID":
@@ -819,7 +818,7 @@ def test_spill_registry_doc_key_uses_runtime_uid_ladder() -> None:
         def getURL(self) -> str:
             return ""
 
-    assert WorkbookState.for_doc(MethodVsPropStub()).key == "from-method"
+    assert WorkbookState.for_doc(AttrVsPropStub()).key == "from-attr"
 
     int_stub = CalcDocStub(props={"RuntimeUID": 42})
     assert WorkbookState.for_doc(int_stub).key == "42"

@@ -352,7 +352,7 @@ def test_for_doc_reuses_session_fallback_without_runtime_uid(monkeypatch: pytest
 def test_spill_save_as_lifecycle_consistency() -> None:
     """Save As changes the document URL, so spills stay keyed by RuntimeUID."""
     mock_doc = MagicMock()
-    mock_doc.getRuntimeUID.return_value = "uid-123"
+    mock_doc.RuntimeUID = "uid-123"
     mock_doc.getPropertyValue.return_value = "uid-123"
     mock_doc.getURL.return_value = "file:///tmp/old.ods"
 

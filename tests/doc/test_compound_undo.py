@@ -1059,7 +1059,7 @@ def test_add_undo_action_releases_callbacks_on_close() -> None:
 
     close_listeners: list[Any] = []
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "test-doc-close-reg"
+    doc.RuntimeUID = "test-doc-close-reg"
     doc.addCloseListener.side_effect = close_listeners.append
     um = MagicMock()
     um.getParent.return_value = doc
@@ -1105,7 +1105,7 @@ def test_add_undo_action_releases_callbacks_on_close() -> None:
 
 def test_add_undo_action_cleans_up_registry_when_close_listener_attach_fails() -> None:
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "test-doc-attach-fail"
+    doc.RuntimeUID = "test-doc-attach-fail"
     doc.addCloseListener.side_effect = [RuntimeError("attach failed"), None]
     um = MagicMock()
     um.getParent.return_value = doc

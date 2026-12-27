@@ -463,13 +463,12 @@ def get_runtime_uid(model: Any) -> str:
     documents, so it can address a document that has no file on disk yet.
     Returns "" if unavailable.
 
-    Tries ``getRuntimeUID()``, attribute access, and ``getPropertyValue("RuntimeUID")`` in turn
+    Tries attribute access and ``getPropertyValue("RuntimeUID")`` in turn
     because LibreOffice builds expose the id through different UNO surfaces. Only plain ``str`` /
     ``int`` values are accepted so auto-mocked UNO attributes (e.g. ``MagicMock.RuntimeUID``)
     cannot masquerade as a real uid.
     """
     for accessor in (
-        lambda m: m.getRuntimeUID() if callable(getattr(m, "getRuntimeUID", None)) else None,
         lambda m: getattr(m, "RuntimeUID", None),
         lambda m: m.getPropertyValue("RuntimeUID"),
     ):
