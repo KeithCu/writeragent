@@ -32,6 +32,11 @@ log = logging.getLogger(__name__)
 _JSON_PARSE_ERRORS = (ValueError, TypeError, RecursionError)
 
 
+def replace_lone_surrogates(text: str) -> str:
+    """Join UTF-16 surrogate pairs in *text* and replace unpaired halves with U+FFFD."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 _LATEX_CLASH_WORDS = [
     # \a (Bell)
     "alpha",

@@ -427,6 +427,15 @@ def _poll_readable(stream: Any, timeout: float) -> bool:
     return bool(ready)
 
 
+def _set_target_script_name(state: EditorSessionState, name: str) -> None:
+    # script_name is part of target_key (editor_ipc.py), so reopening the same document reuses the session for the picked script.
+    text = name.strip()
+    if text:
+        state.target["script_name"] = text
+    else:
+        state.target.pop("script_name", None)
+
+
 class PersistentEditor:
     """Manages a single web editor subprocess (CodeMirror or Monaco) and keeps it alive in the background."""
 
@@ -790,6 +799,10 @@ class PersistentEditor:
                 queued = self._take_pending(target_session)
                 if queued is not None:
                     reply = {**reply, "load_follows": True}
+            if target_session is not None and target_session.mode == "run_script":
+                selected = reply.get("selected_script_name")
+                if isinstance(selected, str):
+                    _set_target_script_name(target_session, selected)
             self.send(reply, session=target_session)
 
         def _handle_picker() -> None:
@@ -802,6 +815,9 @@ class PersistentEditor:
                     session_doc_url=self.run_script_doc_url,
                     send=_picker_send,
                 )
+                # Keep target["script_name"] in step for the unsaved-changes label.
+                if kind == "select_script" and target_session is not None and target_session.mode == "run_script":
+                    _set_target_script_name(target_session, str(msg.get("name") or ""))
                 if queued is not None and target_session is not None:
                     self._load_after_save(target_session, queued)
             except Exception as e:
@@ -845,6 +861,10 @@ class PersistentEditor:
         action = msg.get("action", "cell_save")
         if not isinstance(action, str):
             action = "cell_save"
+        save_kwargs: dict[str, Any] = {}
+        raw_script_name = msg.get("script_name")
+        if isinstance(raw_script_name, str):
+            save_kwargs["script_name"] = raw_script_name
         captured = state
         token_key = (captured.session_id, action)
         token = object()
@@ -884,7 +904,7 @@ class PersistentEditor:
             try:
                 on_save = captured.on_save
                 if on_save is not None:
-                    result = on_save(code, save_as_plain, data_binding, action)
+                    result = on_save(code, save_as_plain, data_binding, action, **save_kwargs)
                 else:
                     result = {"type": "saved", "ok": True}
                 if isinstance(result, DeferredEditorResult):

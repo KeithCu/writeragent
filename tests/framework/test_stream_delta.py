@@ -189,6 +189,162 @@ def test_accumulate_delta_multiple_no_index_calls_in_one_chunk_then_follow_up():
     assert calls[2]["function"]["arguments"] == "{}"
 
 
+def test_accumulate_delta_indexed_tool_call_repeated_id_and_name():
+    acc: dict[object, object] = {}
+    second = {"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '"x"}'}}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(acc, {"tool_calls": [second]})
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+    assert second["id"] == "c1"
+    assert second["function"]["name"] == "search"
+
+
+def test_accumulate_delta_indexed_tool_call_repeated_id_only():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "function": {"arguments": '"x"}'}}]},
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+
+
+def test_accumulate_delta_indexed_tool_call_same_index_distinct_ids():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":"x"}'}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": {"name": "get_tree", "arguments": '{"a":'}}]},
+    )
+    # Follow-up without id must reach the newest call with index 0 (c2).
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]},
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 2
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+    assert calls[1]["id"] == "c2"
+    assert calls[1]["function"] == {"name": "get_tree", "arguments": '{"a":1}'}
+
+
+def test_accumulate_delta_indexed_tool_call_alternating_fragments():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 1, "id": "c2", "type": "function", "function": {"name": "get_tree", "arguments": '{"a":'}}]},
+    )
+    accumulate_delta(acc, {"tool_calls": [{"index": 0, "function": {"arguments": '"x"}'}}]})
+    accumulate_delta(acc, {"tool_calls": [{"index": 1, "function": {"arguments": "1}"}}]})
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 2
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+    assert calls[1]["id"] == "c2"
+    assert calls[1]["function"] == {"name": "get_tree", "arguments": '{"a":1}'}
+
+    # Same index (0) with alternating fragments carrying their own ids.
+    same_idx: dict[object, object] = {}
+    accumulate_delta(
+        same_idx,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(
+        same_idx,
+        {"tool_calls": [{"index": 0, "id": "c2", "type": "function", "function": {"name": "get_tree", "arguments": '{"a":'}}]},
+    )
+    accumulate_delta(same_idx, {"tool_calls": [{"index": 0, "id": "c1", "function": {"arguments": '"x"}'}}]})
+    accumulate_delta(same_idx, {"tool_calls": [{"index": 0, "id": "c2", "function": {"arguments": "1}"}}]})
+    same_calls = same_idx["tool_calls"]
+    assert isinstance(same_calls, list)
+    assert len(same_calls) == 2
+    assert same_calls[0]["id"] == "c1"
+    assert same_calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+    assert same_calls[1]["id"] == "c2"
+    assert same_calls[1]["function"] == {"name": "get_tree", "arguments": '{"a":1}'}
+
+
+def test_accumulate_delta_indexed_tool_call_first_index_one():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 1, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 1, "function": {"arguments": '"x"}'}}]},
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["index"] == 1
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"}'}
+
+
+def test_accumulate_delta_indexed_tool_call_name_in_two_pieces():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "get_", "arguments": ""}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "tree", "arguments": "{}"}}]},
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "get_tree", "arguments": "{}"}
+
+
+def test_accumulate_delta_indexed_tool_call_empty_id_and_name_fragments():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":'}}]},
+    )
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "", "function": {"name": "", "arguments": '"x"}'}}]},
+    )
+    # A differing id with empty name is not treated as a new call, and id is not concatenated.
+    accumulate_delta(
+        acc,
+        {"tool_calls": [{"index": 0, "id": "c2", "function": {"name": "", "arguments": " "}}]},
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"] == {"name": "search", "arguments": '{"q":"x"} '}
+
+
 def test_accumulate_delta_rejects_non_plain_dict():
     """Mapping subclasses that isinstance(dict) must be rejected (plain dict only)."""
     from collections import UserDict

@@ -444,3 +444,31 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         res_rem = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A1:A6"], "rule_index": 0})
         assert res_rem.get("status") == "error" and res_rem.get("code") == "INVALID_PARAM", res_rem
         assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
+
+        res_rem_overlap = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A4:A6"], "rule_index": 0})
+        assert res_rem_overlap.get("status") == "error" and res_rem_overlap.get("code") == "INVALID_PARAM", res_rem_overlap
+        assert len(_touching_sheet_formats(loaded_sheet, "A4:A6")) == 2
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_remove_index_with_stale_partial_entry_uno(ctx, doc):
+    # Adding a rule on A1:A3 over A1:A6 leaves a stale A2:A6 entry from handleOneRange
+    # that still touches A1:A3; removing rule_index=1 on A1:A3 must still succeed.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "GREATER", "formula1": "20", "style": "Good"},
+    ).get("status") == "ok"
+
+    res_rem = _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["A1:A3"], "rule_index": 1})
+    assert res_rem.get("status") == "ok", res_rem
+    res_list = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A3"]})
+    assert res_list.get("status") == "ok" and res_list.get("count") == 1, res_list
