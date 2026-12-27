@@ -1475,18 +1475,30 @@ class SendButtonListener(BaseActionListener):
         )
         return True
 
+    def _show_unrun_peer_text(self, text: str) -> None:
+        """Show a peer message whose turn did not run.
+
+        Not a user row: the next turn would send it to the model as an unanswered
+        request. Finish the stream stripper first: nothing flushes it on this exit,
+        and it would hold back everything after a "<" as in "A1<B1".
+        """
+        turn = current_turn(self)
+        if turn is not None:
+            turn.take_stripper_tail()
+        self._append_response(text)
+
     def _do_send_extracted_peer(self, query_text: str) -> None:
         """Append the peer turn and force chat-with-tools. No Ask read/clear, no setFocus, no librarian/image."""
         from plugin.framework.i18n import _
 
         doc_info = self._begin_send()
         if not doc_info:
-            self._append_response(query_text + "\n")
+            self._show_unrun_peer_text(query_text + "\n")
             return
         model, doc_type_label = doc_info
         sidebar_mode = self._selector_mode()
         if sidebar_mode != CHAT_MODE_CHAT:
-            self._append_response(
+            self._show_unrun_peer_text(
                 "\n" + _("[Peer send requires Chat mode on this sidebar.]") + "\n" + query_text + "\n"
             )
             assign_send_outcome(self, "error")
