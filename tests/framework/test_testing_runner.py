@@ -817,7 +817,7 @@ def test_uno_shard_durations_excludes_nightly_dirs() -> None:
 
 
 def test_nightly_uno_tests_exist_on_disk() -> None:
-    """Every individual test listed in NIGHTLY_UNO_TESTS must exist as a module-level def."""
+    """Every test in NIGHTLY_UNO_TESTS must exist and set @native_test(timeout=...) above default."""
     import ast
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -827,13 +827,33 @@ def test_nightly_uno_tests_exist_on_disk() -> None:
         path = repo_root / rel_path
         assert path.is_file(), f"Missing file in NIGHTLY_UNO_TESTS: {rel_path}"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        present = {
-            node.name
+        funcs = {
+            node.name: node
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
-        missing = names - present
+        missing = names - funcs.keys()
         assert not missing, f"Missing test function(s) in {rel_path}: {sorted(missing)}"
+        for name in sorted(names):
+            timeout: int | None = None
+            for dec in funcs[name].decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Name)
+                    and dec.func.id == "native_test"
+                ):
+                    for kw in dec.keywords:
+                        if (
+                            kw.arg == "timeout"
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, int)
+                            and not isinstance(kw.value.value, bool)
+                        ):
+                            timeout = kw.value.value
+            assert timeout is not None and timeout > tr._NATIVE_TEST_TIMEOUT_SEC, (
+                f"{rel_path}::{name} must set @native_test(timeout=...) above "
+                f"{tr._NATIVE_TEST_TIMEOUT_SEC}s (got {timeout!r})"
+            )
 
 
 def test_parse_cli_args_tier(monkeypatch: pytest.MonkeyPatch) -> None:
