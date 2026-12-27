@@ -378,8 +378,6 @@ def typed_property_value(prop_name: str, value: Any) -> Any:
     """Wrap sequence-of-struct values in uno.Any so PyUNO passes a typed sequence."""
     if prop_name == "ParaTabStops" and isinstance(value, tuple):
         return uno_any("[]com.sun.star.style.TabStop", value)
-    if prop_name == "ParaStyleConditions" and isinstance(value, tuple):
-        return uno_any("[]com.sun.star.beans.NamedValue", value)
     return value
 
 

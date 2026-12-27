@@ -35,9 +35,7 @@ from com.sun.star.text import GraphicCrop
 from plugin.framework.errors import (
     NetworkError,
     ToolExecutionError,
-    WriterAgentException,
     best_effort,
-    format_error_payload,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
@@ -68,7 +66,7 @@ from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
-from plugin.writer.page import flag_page_style_undo_cleared
+from plugin.writer.page import flag_page_style_undo_cleared, page_style_error
 from plugin.writer.specialized.textframes import align_paragraph, inline_alignment, text_content_anchor
 from plugin.writer.target_resolver import request_selection_range
 from .image_tools import (
@@ -1448,12 +1446,7 @@ class ImageInsert(ToolWriterImageBase):
                 except Exception as e:
                     reraise_if_disposed(e)
                     log.exception("image_insert: failed to insert image into %s", target)
-                    err = (
-                        format_error_payload(e)
-                        if isinstance(e, WriterAgentException)
-                        else self._tool_error(f"Error inserting image into {target}: {resolve_exception_message(e)}")
-                    )
-                    return flag_page_style_undo_cleared(err, doc, undo_before)
+                    return page_style_error(e, f"Error inserting image into {target}", doc, undo_before)
                 graphic = placed["graphic"]
                 image_name = graphic.getName()
                 result: dict[str, Any] = {
