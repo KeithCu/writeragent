@@ -235,7 +235,7 @@ Deep CrossHair sweeps are also available on GitHub Actions via manual dispatch (
 | Target | Hypothesis budget | Scope |
 |--------|-------------------|--------|
 | **`make verify`** | Light defaults in each suite | All `*_verification.py` (deal oracles + light `@given`; `-m "not slow"` so CrossHair pytest hooks stay on `crosshair-check-all`) |
-| **`make vhs`** | `WRITERAGENT_VHS_EXTENSIVE=1` (alias: `WRITERAGENT_SERIALIZATION_EXTENSIVE`) | Deep fuzz (`-k hypothesis`): serialization A/B; chat/MCP FSMs; Phase 8 domains (done: `formula_edit`, `cors`, `word_diff_split`, `embeddings_split`); stream/response normalizers (SSE line-partition + readline-fragment); sandbox path + scrub env; payload_codec policy; `address_utils` |
+| **`make vhs`** | `WRITERAGENT_VHS_EXTENSIVE=1` (alias: `WRITERAGENT_SERIALIZATION_EXTENSIVE`) | Deep fuzz (`-k hypothesis`): serialization A/B; chat/MCP FSMs; Phase 8 domains (done: `formula_edit`, `cors`, `word_diff_split`, `embeddings_split`, `compute_service` parsers); stream/response normalizers (SSE line-partition + readline-fragment); sandbox path + scrub env; payload_codec policy; `address_utils` |
 | **`make slowtests`** | Extensive | Serialization fixture pass, then `vhs` |
 
 Shared helpers: [`tests/harness/vhs_budget.py`](../../tests/harness/vhs_budget.py) (`vhs_extensive` / `vhs_max_examples`), FSM strategies [`tests/chatbot/fsm_hyp_support.py`](../../tests/chatbot/fsm_hyp_support.py).
@@ -536,6 +536,7 @@ Named deep domains (oracles + `test_hypothesis_*` so `-k hypothesis` selects the
 | CORS origin/host safety | [`cors.py`](../../plugin/mcp_server/cors.py) | [`test_cors_verification.py`](../../tests/mcp_server/test_cors_verification.py) |
 | Writer word diff / redline split | [`word_diff_split.py`](../../plugin/writer/word_diff_split.py) | [`test_word_diff_split.py`](../../tests/writer/test_word_diff_split.py) |
 | Embeddings sentence chunking | [`embeddings_split.py`](../../plugin/embeddings/embeddings_split.py) | [`test_embeddings_split_verification.py`](../../tests/embeddings/test_embeddings_split_verification.py) |
+| Compute service HTTP / worker parsers | [`json_forward.py`](../../compute_service/json_forward.py), [`json_peel.py`](../../compute_service/json_peel.py) | [`test_parsers_verification.py`](../../tests/compute_service/test_parsers_verification.py) |
 
 Also on the same `make vhs` line (same budget helper): serialization A/B Hypothesis; chat/MCP FSM oracles; stream/response normalizers (including `iterate_sse` line-partition + readline-fragment); sandbox path + `scrub_subprocess_env`; payload_codec policy; `address_utils` column/address round-trips.
 

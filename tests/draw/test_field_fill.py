@@ -68,7 +68,7 @@ def test_resolve_field_miss_and_ambiguous_hint():
 def test_apply_fill_value_setstring_and_checkbox_state():
     shape = MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-    ok, detail = apply_fill_value(shape, "Widget-7")
+    ok, detail = apply_fill_value(shape, "Widget-7", doc=None)
     assert ok
     shape.setString.assert_called_once_with("Widget-7")
     assert "text" in detail
@@ -83,14 +83,14 @@ def test_apply_fill_value_setstring_and_checkbox_state():
             return "com.sun.star.drawing.ControlShape"
 
     box = _CheckShape()
-    ok, detail = apply_fill_value(box, "yes")
+    ok, detail = apply_fill_value(box, "yes", doc=None)
     assert ok
     assert box.Control.State == 1
     assert "state" in detail
 
     # Bad state input expects checkbox/radio in error message
     bad_box = _CheckShape()
-    ok_bad, detail_bad = apply_fill_value(bad_box, "invalid_val")
+    ok_bad, detail_bad = apply_fill_value(bad_box, "invalid_val", doc=None)
     assert not ok_bad
     assert "checkbox/radio" in detail_bad
 
@@ -107,7 +107,7 @@ def test_apply_fill_value_prefers_text_over_state():
             return "com.sun.star.drawing.ControlShape"
 
     shape = _TextAndStateShape()
-    ok, detail = apply_fill_value(shape, "new text")
+    ok, detail = apply_fill_value(shape, "new text", doc=None)
     assert ok
     assert shape.Control.Text == "new text"
     assert shape.Control.State == 0
@@ -194,7 +194,7 @@ def test_resolve_field_node_disambiguation_and_path_index():
 def test_apply_fill_value_none_clears_text():
     shape = MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
-    ok, detail = apply_fill_value(shape, None)
+    ok, detail = apply_fill_value(shape, None, doc=None)
     assert ok
     shape.setString.assert_called_once_with("")
     assert "text" in detail
@@ -210,7 +210,7 @@ def test_apply_fill_value_runtime_vs_disposed_exception():
     shape_rt = MagicMock()
     shape_rt.getShapeType.return_value = "com.sun.star.drawing.TextShape"
     shape_rt.setString.side_effect = CustomRuntimeException("bridge error")
-    ok, detail = apply_fill_value(shape_rt, "test")
+    ok, detail = apply_fill_value(shape_rt, "test", doc=None)
     assert not ok
     assert "bridge error" in detail
 
@@ -218,7 +218,7 @@ def test_apply_fill_value_runtime_vs_disposed_exception():
     shape_disp.getShapeType.return_value = "com.sun.star.drawing.TextShape"
     shape_disp.setString.side_effect = CustomDisposedException("disposed")
     with pytest.raises(CustomDisposedException):
-        apply_fill_value(shape_disp, "test")
+        apply_fill_value(shape_disp, "test", doc=None)
 
 
 def test_fill_draw_fields_group_child_path_index():
@@ -308,7 +308,7 @@ def test_apply_fill_value_control_without_text_or_state_does_not_call_set_string
             return "com.sun.star.drawing.ControlShape"
 
     shape = _ControlWithSetString()
-    ok, detail = apply_fill_value(shape, "hello")
+    ok, detail = apply_fill_value(shape, "hello", doc=None)
     assert ok is False
     assert "Control cannot accept" in detail
     shape.setString.assert_not_called()

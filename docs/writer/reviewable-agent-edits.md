@@ -437,7 +437,10 @@ boundaries outside the changed words do not move:
   synthetic leftover paragraph opened before the import is also dropped untracked (`RecordChanges`
   temporarily off) via `drop_leftover_paragraph` — merging forward after a trailing table — so
   the paragraph break is not a tracked delete, keeping separate paragraphs intact without word
-  concatenation. Before a leading table, `insert_mixed_or_plain_html` is the single owner that
+  concatenation. An inline rewrite that empties a paragraph while a range mark sits in it (window
+  selection held by `KeepViewSelection`) or that adds a floating picture drops the import's leftover
+  empty paragraph through `drop_leftover_paragraph` with `RecordChanges` off, and with nothing
+  imported for visible text it is refused with `HTML_IMPORT_FAILED` and rolled back as before. Before a leading table, `insert_mixed_or_plain_html` is the single owner that
   disposes the empty split-node paragraph untracked via `drop_empty_paragraph_before_table`
   across all body write paths, while `insert_html_after_paragraph` owns only the trailing
   leftover. A change starting at a table has no text range for per-change inline resolution and

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -266,3 +267,25 @@ def test_undo_helpers_imports_without_writer_cycle() -> None:
         pytest.skip("UNO (pyuno) is not importable in this interpreter")
     proc = run_child("import plugin.draw.undo_helpers")
     assert proc.returncode == 0, proc.stderr
+
+
+def test_undo_helpers_imports_before_writer() -> None:
+    """Importing plugin.draw.undo_helpers first must not hit a cycle with plugin.writer."""
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = repo_root
+    # A fresh interpreter does not inherit the parent's headless uno/com.sun.star stubs.
+    code = (
+        "import sys; import tests.conftest; "
+        "import plugin.draw.undo_helpers; "
+        "assert 'plugin.writer' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

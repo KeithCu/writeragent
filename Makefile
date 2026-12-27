@@ -854,6 +854,7 @@ vhs:
 		tests/scripting/test_scrub_env_verification.py \
 		tests/scripting/test_payload_codec_policy_verification.py \
 		tests/calc/test_address_utils_verification.py \
+		tests/compute_service/test_parsers_verification.py \
 		-k hypothesis -s --hypothesis-verbosity=verbose
 
 test-visible: _check-lo-python
