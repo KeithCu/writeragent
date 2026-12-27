@@ -112,7 +112,8 @@ def rejection_lineno(message: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-_REFUSED_IMPORT_RE = re.compile(r"Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed\.")
+# The refusal ends the message; the text before it can quote the script's own source line.
+_REFUSED_IMPORT_RE = re.compile(r"Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed\.$")
 
 
 def refused_import(message: str) -> str | None:

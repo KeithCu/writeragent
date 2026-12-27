@@ -396,6 +396,10 @@ def test_unknown_helper_node_without_lineno_fails_closed() -> None:
         ),
         ("Import of socket is not allowed.", "socket"),
         ("Import from socket is not allowed.", "socket"),
+        (
+            "Code execution failed at line 2, in 'if 'Import of socket is not allowed.':' due to: ImportError: Import of subprocess is not allowed.",
+            "subprocess",
+        ),
     ],
 )
 def test_refused_import_reads_runtime_and_plain_messages(message: str, expected: str) -> None:
