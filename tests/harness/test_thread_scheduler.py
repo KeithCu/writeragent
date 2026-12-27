@@ -584,7 +584,7 @@ def test_run_in_background_handle_and_semaphore_and_get_ident() -> None:
 
 def test_close_raises_when_thread_leaves_scheduler_and_joins_on_retry() -> None:
     real_ev = threading.Event()
-    sched = Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0, close_join_sec=0.05)
+    sched = Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0, close_join_sec=0.5)
     fake_ev = sched.threading_facade().Event()
 
     def stuck() -> None:
@@ -594,16 +594,19 @@ def test_close_raises_when_thread_leaves_scheduler_and_joins_on_retry() -> None:
             real_ev.wait()
 
     handle = sched.spawn(stuck, "stuck")
+    bystanders = [sched.spawn(fake_ev.wait, f"bystander-{idx}") for idx in range(3)]
     try:
         with pytest.raises(Deadlock):
             sched.run()
-        with pytest.raises(SchedulerError, match="stuck@Event.wait"):
+        with pytest.raises(SchedulerError, match="stuck@Event.wait") as excinfo:
             sched.close()
+        assert "bystander" not in str(excinfo.value)
     finally:
         real_ev.set()
         sched.close()
 
     assert not handle.is_alive()
+    assert all(not bystander.is_alive() for bystander in bystanders)
 
 
 def test_controller_blocking_primitives_follow_block_rule() -> None:

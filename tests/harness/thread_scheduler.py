@@ -17,7 +17,6 @@ import os
 import random
 import sys
 import threading as _threading
-import time as _time
 import types
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
@@ -534,13 +533,12 @@ class Scheduler:
     def close(self) -> None:
         """Unwind every parked thread one at a time and join all controlled OS threads."""
         self._closing = True
-        # This one wait reads real monotonic time: it is the only clock a thread
-        # that left the scheduler (unpatched OS primitive or BaseException loop) still obeys.
-        deadline = _time.monotonic() + self._close_join_sec
+        # Each join is bounded in real time because real time is the only clock
+        # a thread that left the scheduler still obeys.
         for th in self._threads:
             if not th.done:
                 th.go.release()
-            th.thread.join(timeout=max(0.0, deadline - _time.monotonic()))
+            th.thread.join(timeout=self._close_join_sec)
         stuck = [f"{t.name}@{t.where}" for t in self._threads if t.thread.is_alive()]
         if stuck:
             raise SchedulerError("Controlled threads did not unwind during close: " + ", ".join(stuck))
