@@ -14,6 +14,11 @@ from plugin.doc.text_helpers import iter_elements
 from plugin.tests.testing_utils import TestingFactory
 
 
+def settle_urp() -> None:
+    """Wait for async URP releases before looking up or enumerating the same object again."""
+    time.sleep(0.05)
+
+
 def settled_shape(page: Any, index: int) -> Any:
     """Wait for async URP ~SvxShape releases, then fetch *index* once.
 
@@ -26,7 +31,7 @@ def settled_shape(page: Any, index: int) -> Any:
     shape-creating tool and keeping the returned proxy alive lets later tools
     reuse the same wrapper with no further sleep.
     """
-    time.sleep(0.05)
+    settle_urp()
     return page.getByIndex(index)
 
 
@@ -35,12 +40,12 @@ def settled_shapes(page: Any) -> list[Any]:
 
     See ``settled_shape`` for the URP release-race details.
     """
-    time.sleep(0.05)
+    settle_urp()
     return [page.getByIndex(i) for i in range(int(page.getCount()))]
 
 
 def settled_text(text: Any) -> list[tuple[Any, list[Any]]]:
-    """Wait for async URP releases, then return each paragraph of a shape's or cell's *text* with its portions, all held.
+    """Wait for async URP releases, then return each paragraph of a shape's *text* with its portions, all held.
 
     SvxUnoTextContentEnumeration and SvxUnoTextRangeEnumeration (editeng/source/uno/unotext2.cxx)
     look through the text's live ranges, and a range leaves that list only in its destructor, which a
@@ -48,7 +53,7 @@ def settled_text(text: Any) -> list[tuple[Any, list[Any]]]:
     paragraph or portion is being released can hand out the freed object: it lacks its interfaces, or
     soffice aborts on a corrupted heap. So no proxy is dropped until all are read.
     """
-    time.sleep(0.05)
+    settle_urp()
     return [(para, list(iter_elements(para.createEnumeration()))) for para in list(iter_elements(text.createEnumeration()))]
 
 

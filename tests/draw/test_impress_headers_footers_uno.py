@@ -18,7 +18,7 @@
 import json
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool_json
+from tests.draw.draw_tool_helpers import exec_tool_json, settle_urp, settled_shapes, settled_text
 
 
 @native_test
@@ -119,15 +119,15 @@ def test_master_header_footer_undo_redo_uno(ctx, doc):
 
     def _footer_sizes() -> tuple[float, float]:
         footer_shape = next(
-            master.getByIndex(i)
-            for i in range(master.getCount())
-            if master.getByIndex(i).getShapeType() == "com.sun.star.presentation.FooterShape"
+            s
+            for s in settled_shapes(master)
+            if s.getShapeType() == "com.sun.star.presentation.FooterShape"
         )
-        para = footer_shape.createEnumeration().nextElement()
-        port = para.createEnumeration().nextElement()
+        port = settled_text(footer_shape)[0][1][0]
         return float(port.getPropertyValue("CharHeight")), float(port.getPropertyValue("CharHeightAsian"))
 
     before_sizes = _footer_sizes()
+    settle_urp()
     before = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
     new_vis = not bool(before.get("IsFooterVisible"))
     res = json.loads(
@@ -163,6 +163,7 @@ def test_master_header_footer_undo_redo_uno(ctx, doc):
     assert undone["IsFooterVisible"] is before["IsFooterVisible"]
     assert _footer_sizes() == before_sizes
 
+    settle_urp()
     um.redo()
     redone = json.loads(exec_tool_json(doc, ctx, "slide_get_header_footer", {"page": 0, "is_master_page": True}))["properties"]
     assert redone["FooterText"] == "Master Undo Footer"

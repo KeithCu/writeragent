@@ -12,7 +12,7 @@ import uno
 from plugin.framework.uno_context import uno_any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool, settled_shapes, settled_text
+from tests.draw.draw_tool_helpers import exec_tool, settle_urp, settled_shapes, settled_text
 
 
 def _paragraphs(shape):
@@ -71,14 +71,17 @@ def test_undo_text_edit_with_direct_numbering_rules_uno(ctx, doc):
     um = doc.getUndoManager()
     um.clear()
 
+    settle_urp()
     res = exec_tool(doc, ctx, "placeholder_set_text", {"page": 0, "role": "body", "text": "New one\nNew two"})
     assert res.get("status") == "ok", res
     after = _look(body)
 
+    settle_urp()
     um.undo()
     assert _look(body) == before
     assert [r.compare(r, p.getPropertyValue("NumberingRules")) for r, p in zip(rules, _paragraphs(body))] == [0, 0]
 
+    settle_urp()
     um.redo()
     assert _look(body) == after
     assert body.getString() == "New one\nNew two"

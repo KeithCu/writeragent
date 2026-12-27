@@ -44,7 +44,7 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.testing_runner import native_test
-from tests.draw.draw_tool_helpers import settled_shape, settled_shapes, settled_text
+from tests.draw.draw_tool_helpers import settle_urp, settled_shape, settled_shapes, settled_text
 from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
 
 
@@ -3490,24 +3490,31 @@ def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
     um.clear()
 
     # 1. Text edit on a shape with whole-box font_size=40, bold=True: Undo keeps 40pt bold.
+    settle_urp()
     res_txt = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text="New")
     assert res_txt.get("status") == "ok", res_txt
     um.undo()
     assert _run_fmt() == orig_fmt
+    settle_urp()
     um.redo()
     assert _run_fmt()[0] == "New"
+    settle_urp()
     um.undo()
     assert _run_fmt() == orig_fmt
 
     # 2. font_size edit (40 -> 10): Undo restores 40pt, Redo restores 10pt.
     um.clear()
+    settle_urp()
     res_sz = upsert.execute(tctx, action="edit", page=0, name="StyledBox", font_size=10)
     assert res_sz.get("status") == "ok", res_sz
     assert _run_fmt()[1] == 10.0
+    settle_urp()
     um.undo()
     assert _run_fmt() == orig_fmt
+    settle_urp()
     um.redo()
     assert _run_fmt()[:3] == ("Hello", 10.0, 150.0)
+    settle_urp()
     um.undo()
 
     # 3. text_color edit: Undo restores original colour, Redo restores blue.
@@ -3515,8 +3522,10 @@ def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
     res_col = upsert.execute(tctx, action="edit", page=0, name="StyledBox", text_color="#0000FF")
     assert res_col.get("status") == "ok", res_col
     assert _run_fmt()[3] == 0x0000FF
+    settle_urp()
     um.undo()
     assert _run_fmt() == orig_fmt
+    settle_urp()
     um.redo()
     assert _run_fmt()[3] == 0x0000FF
 
@@ -3694,13 +3703,16 @@ def test_text_color_edit_undo_restores_theme_color_uno(ctx, doc):
         assert before == (5, [5] if text else []), before
         um.clear()
 
+        settle_urp()
         res = upsert.execute(tctx, action="edit", page=0, index=created["index"], text_color="#0000FF")
         assert res.get("status") == "ok", res
         edited = _themes()
         assert edited == (-1, [-1] if text else []), edited
 
+        settle_urp()
         um.undo()
         assert _themes() == before, text
+        settle_urp()
         um.redo()
         assert _themes() == edited, text
 

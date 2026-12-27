@@ -302,8 +302,13 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
     para_names: tuple[str, ...] | None = None
     char_names: tuple[str, ...] | None = None
     paras: list[tuple[Any, ...]] = []
+    # Keep every paragraph and portion referenced until the snapshot finishes so
+    # URP bridge releases cannot mutate EditEngine's range vector mid-walk
+    # (mirrors held_redlines in plugin/doc/text_helpers.py).
+    held: list[Any] = []
     while enum_has_more(penum):
         para = penum.nextElement()
+        held.append(para)
         if para_names is None:
             para_names = _writable_prop_names(para, ("Para", "Numbering"), _PARA_EXCLUDED, extra=("WritingMode",))
         p_direct: tuple[tuple[str, Any], ...] = ()
@@ -329,6 +334,7 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
         if renum is not None:
             while enum_has_more(renum):
                 port = renum.nextElement()
+                held.append(port)
                 if char_names is None:
                     char_names = _writable_prop_names(port, ("Char",), _CHAR_EXCLUDED)
                 ptype = uno_read(lambda: port.getPropertyValue("TextPortionType"), "Text")

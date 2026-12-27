@@ -18,7 +18,7 @@ import uno
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool, settled_shapes, settled_text
+from tests.draw.draw_tool_helpers import exec_tool, settle_urp, settled_shapes, settled_text
 
 
 @native_test
@@ -215,6 +215,7 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
     um = doc.getUndoManager()
     um.clear()
 
+    settle_urp()
     res = exec_tool(doc, ctx, "placeholder_set_text", {"page": 0, "role": "body", "text": "Plain replacement"})
     assert res.get("status") == "ok", res
     assert body.getString() == "Plain replacement"
@@ -229,5 +230,6 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
     um.undo()
     assert _inspect() == before
 
+    settle_urp()
     um.redo()
     assert body.getString() == "Plain replacement"

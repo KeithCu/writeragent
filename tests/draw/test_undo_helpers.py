@@ -23,6 +23,7 @@ from plugin.draw.undo_helpers import (
     resolve_live_master,
     resolve_live_page,
     resolve_live_shape,
+    snapshot_edit_text,
 )
 
 
@@ -267,6 +268,79 @@ def test_undo_helpers_imports_without_writer_cycle() -> None:
         pytest.skip("UNO (pyuno) is not importable in this interpreter")
     proc = run_child("import plugin.draw.undo_helpers")
     assert proc.returncode == 0, proc.stderr
+
+
+def test_snapshot_edit_text_holds_paragraphs_and_portions_until_return() -> None:
+    dropped: list[str] = []
+
+    class _Enum:
+        def __init__(self, items: list[Any]) -> None:
+            self._items = iter(items)
+            self._next: Any = None
+            self._has = False
+            self._advance()
+
+        def _advance(self) -> None:
+            try:
+                self._next = next(self._items)
+                self._has = True
+            except StopIteration:
+                self._next = None
+                self._has = False
+
+        def hasMoreElements(self) -> bool:
+            return self._has
+
+        def nextElement(self) -> Any:
+            cur = self._next
+            self._advance()
+            return cur
+
+    class _Portion:
+        def __init__(self, label: str, text: str) -> None:
+            self._label = label
+            self._text = text
+
+        def getPropertyValue(self, name: str) -> Any:
+            return "Text" if name == "TextPortionType" else None
+
+        def getPropertyValues(self, names: Any) -> tuple[Any, ...]:
+            return ()
+
+        def getString(self) -> str:
+            return self._text
+
+        def __del__(self) -> None:
+            dropped.append(self._label)
+
+    class _Para:
+        def __init__(self, label: str, texts: tuple[str, ...]) -> None:
+            self._label = label
+            self._texts = texts
+
+        def getPropertySetInfo(self) -> None:
+            return None
+
+        def getPropertyState(self, _name: str) -> None:
+            return None
+
+        def getPropertyValue(self, _name: str) -> Any:
+            return None
+
+        def createEnumeration(self) -> _Enum:
+            assert dropped == [], f"proxies dropped before enumeration: {dropped}"
+            return _Enum([_Portion(f"{self._label}:p{idx}", text) for idx, text in enumerate(self._texts)])
+
+        def __del__(self) -> None:
+            dropped.append(self._label)
+
+    class _Text:
+        def createEnumeration(self) -> _Enum:
+            return _Enum([_Para("p0", ("a", "b")), _Para("p1", ("c", "d"))])
+
+    snap = snapshot_edit_text(_Text())
+    assert snap[0] == "rich"
+    assert len(dropped) == 6, dropped
 
 
 def test_undo_helpers_imports_before_writer() -> None:
