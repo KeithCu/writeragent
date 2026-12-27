@@ -73,7 +73,7 @@ from plugin.framework.queue_executor import (
     marshal_thread_tag,
     pump_ui_idle,
 )
-from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled, send_scope
 from plugin.framework.uno_context import get_toolkit
 
 if TYPE_CHECKING:
@@ -656,6 +656,7 @@ class _EventDrain:
     _state: _DrainState
     _scheduler: DrainRearm
     _cancel: SendCancellation | None
+    _scope: SendCancellation | None
     _flush_pending: Callable[[], None] | None
     _on_started: Callable[[], None] | None
     epilogues: list[Callable[[], None]]
@@ -676,6 +677,7 @@ class _EventDrain:
         self._state = state
         self._scheduler = scheduler
         self._cancel = cancel
+        self._scope = get_current_send_cancellation()
         self._flush_pending = flush_pending
         self._on_started = on_started
         self.epilogues = []
@@ -725,14 +727,16 @@ class _EventDrain:
             # A superseded idle callback must not apply items from a later turn.
             if self.closed or generation != self._generation:
                 return
-            self._slice()
+            with send_scope(self._scope):
+                self._slice()
 
         def _arm_failed(exc: BaseException) -> None:
             # The re-arm posts this to the main thread when the deferred arm
             # raised, and like _run it does nothing once its slice is no longer current.
             if self.closed or generation != self._generation:
                 return
-            self._fail(exc)
+            with send_scope(self._scope):
+                self._fail(exc)
 
         if delay is not None:
             self._scheduler.post_after(delay, _run, _arm_failed)

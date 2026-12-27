@@ -7,13 +7,14 @@
 import gc
 import queue
 import weakref
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from plugin.framework.stream_batch import StreamQueueKind
-from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
-from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.async_stream import DrainOutcome, StreamQueue, run_stream_drain_loop
+from plugin.framework.send_cancellation import SendCancellation, agent_session, get_current_send_cancellation
 from tests.framework.stream_test_helpers import (
     DummyToolkit,
     _RecordingRearm,
@@ -939,3 +940,37 @@ def test_blocking_drain_suspends_automatic_gc_and_restores_it() -> None:
     finally:
         if not was:
             gc.disable()
+
+
+def _open_send(rearm: _RecordingRearm, seen: list[Any]) -> tuple[Any, SendCancellation, StreamQueue]:
+    scope = SendCancellation()
+    session = agent_session(scope)
+    session.__enter__()
+    q = StreamQueue()
+    run_stream_drain_loop(
+        q,
+        None,
+        DrainOutcome(),
+        lambda _t, _k: None,
+        on_stream_done=lambda _i: seen.append(get_current_send_cancellation()) or True,
+        on_stopped=lambda: None,
+        on_error=lambda _e: None,
+        cancel=scope,
+        rearm=rearm,
+    )
+    return session, scope, q
+
+
+def test_slice_runs_under_its_own_send_while_another_document_streams() -> None:
+    first, second = _RecordingRearm(), _RecordingRearm()
+    seen: list[Any] = []
+    session_a, scope_a, queue_a = _open_send(first, seen)
+    session_b, _scope_b, _q = _open_send(second, seen)
+    try:
+        queue_a.put((StreamQueueKind.STREAM_DONE, None))
+        first.pump()
+        assert seen == [scope_a]
+    finally:
+        _clear_event_drain()
+        session_b.__exit__(None, None, None)
+        session_a.__exit__(None, None, None)

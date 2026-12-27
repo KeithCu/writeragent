@@ -5,7 +5,7 @@
 
 """Per-send cancellation scopes and agent activity tracking.
 
-Exposes SendCancellation, agent_session, and stop-checking primitives.
+Exposes SendCancellation, agent_session, send_scope, and stop-checking primitives.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import logging
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -163,6 +163,31 @@ class SendCancellation:
 
 def get_current_send_cancellation() -> SendCancellation | None:
     return _current_send_cancellation.get()
+
+
+class send_scope:
+    """Set the current send only while a callback of that send runs.
+
+    Implemented as a class so UNO exceptions unwind untouched (see
+    docs/framework/exception-policy.md).
+    """
+
+    __slots__: ClassVar[tuple[str, ...]] = ("_scope", "_token")
+
+    def __init__(self, scope: SendCancellation | None) -> None:
+        self._scope: SendCancellation | None = scope
+        self._token: Token[SendCancellation | None] | None = None
+
+    def __enter__(self) -> SendCancellation | None:
+        self._token = _current_send_cancellation.set(self._scope)
+        return self._scope
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        del exc_type, exc, tb
+        token = self._token
+        self._token = None
+        if token is not None:
+            _current_send_cancellation.reset(token)
 
 
 def is_cancelled(scope: SendCancellation | None) -> bool:
