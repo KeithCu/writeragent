@@ -42,12 +42,15 @@ from tests.writer.doc_builders import (
     insert_named_table,
     list_redline_types,
     list_redlines,
+    load_word_docx,
     merged_portions,
     recording_as,
     reject_all_changes,
     reloaded_as,
     reloaded_as_docx,
     strike_substring,
+    word_field,
+    word_run,
 )
 from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
@@ -5000,80 +5003,6 @@ def _merge_cells(table, first: str, last: str) -> None:
     assert cursor.mergeRange()
 
 
-def _word_run(text: str, rpr: str = "") -> str:
-    props = "<w:rPr>%s</w:rPr>" % rpr if rpr else ""
-    return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (props, text)
-
-
-def _word_field(code: str, result: str, rpr: str = "") -> str:
-    props = "<w:rPr>%s</w:rPr>" % rpr if rpr else ""
-    return (
-        '<w:r>%s<w:fldChar w:fldCharType="begin"/></w:r>'
-        '<w:r>%s<w:instrText xml:space="preserve"> %s </w:instrText></w:r>'
-        '<w:r>%s<w:fldChar w:fldCharType="separate"/></w:r>'
-        "%s"
-        '<w:r>%s<w:fldChar w:fldCharType="end"/></w:r>'
-    ) % (props, props, code, props, _word_run(result, rpr), props)
-
-
-def _write_word_grid_docx(path: str, rows: list[list[str]]) -> None:
-    """Write a one-table .docx whose cells are plain text or raw run/field XML.
-
-    A leading paragraph keeps LibreOffice from recalculating Word TableFormula
-    fields on import, so a cached total such as ``$1,510.50`` is still visible
-    before the row delete.
-    """
-    n_cols = len(rows[0])
-    body = "<w:p>%s</w:p><w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % (
-        _word_run("Contract"),
-        '<w:gridCol w:w="2000"/>' * n_cols,
-    )
-    for row in rows:
-        body += "<w:tr>%s</w:tr>" % "".join(
-            '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
-            % (cell if cell.startswith("<") else _word_run(cell))
-            for cell in row
-        )
-    body += "</w:tbl>"
-    ct = "http://schemas.openxmlformats.org/package/2006/"
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "[Content_Types].xml",
-            '<?xml version="1.0"?><Types xmlns="%scontent-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-            "</Types>" % ct,
-        )
-        zf.writestr(
-            "_rels/.rels",
-            '<?xml version="1.0"?><Relationships xmlns="%srelationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-            "</Relationships>" % ct,
-        )
-        zf.writestr(
-            "word/document.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>'
-            % body,
-        )
-
-
-def _load_word_docx(ctx, rows: list[list[str]]):
-    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-    fd, path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    _write_word_grid_docx(path, rows)
-    wdoc = desktop.loadComponentFromURL(
-        uno.systemPathToFileUrl(path),
-        "_blank",
-        0,
-        (create_property_value("Hidden", True),),
-    )
-    os.unlink(path)
-    return wdoc
-
-
 def _field_weight(cell) -> float:
     """CharWeight of the TableFormula field; mixed runs make a whole-cell read None."""
     for para in iter_elements(cell.createEnumeration()):
@@ -5209,14 +5138,14 @@ def test_table_column_delete_skips_formula_in_merged_total_row_uno(ctx, doc):
 def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
     """Repairing a Word total changes only field Content, so nearby text, a second field, bold, and a pending insertion stay."""
     bold = "<w:b/>"
-    wdoc = _load_word_docx(
+    wdoc = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_run("EUR ") + _word_field("=SUM(B2:B4)", "60", bold) + _word_run(" net", bold)],
+            ["Total", word_run("EUR ") + word_field("=SUM(B2:B4)", "60", bold) + word_run(" net", bold)],
         ],
     )
     try:
@@ -5238,14 +5167,14 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
     finally:
         TestingFactory.close_doc(wdoc)
 
-    two = _load_word_docx(
+    two = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=SUM(B2:B4)", "60") + _word_run(" / ") + _word_field("=COUNT(B2:B4)", "3")],
+            ["Total", word_field("=SUM(B2:B4)", "60") + word_run(" / ") + word_field("=COUNT(B2:B4)", "3")],
         ],
     )
     try:
@@ -5265,14 +5194,14 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
     finally:
         TestingFactory.close_doc(two)
 
-    pending = _load_word_docx(
+    pending = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=SUM(B2:B4)", "60")],
+            ["Total", word_field("=SUM(B2:B4)", "60")],
         ],
     )
     try:
@@ -5300,14 +5229,14 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
 @native_test
 def test_table_row_delete_keeps_word_formula_brackets_uno(ctx):
     """A Word total with arithmetic keeps its brackets when a row delete shrinks the SUM range."""
-    wdoc = _load_word_docx(
+    wdoc = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=SUM(B2:B4)-(B6+B7)", "45")],
+            ["Total", word_field("=SUM(B2:B4)-(B6+B7)", "45")],
             ["Discount", "5"],
             ["Retainer", "10"],
         ],
@@ -5323,14 +5252,14 @@ def test_table_row_delete_keeps_word_formula_brackets_uno(ctx):
     finally:
         TestingFactory.close_doc(wdoc)
 
-    rate = _load_word_docx(
+    rate = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=SUM(B2:B4)*(1+B6)", "120")],
+            ["Total", word_field("=SUM(B2:B4)*(1+B6)", "120")],
             ["Rate", "1"],
         ],
     )
@@ -5372,14 +5301,14 @@ def test_table_row_delete_undo_keeps_redo_when_track_changes_turns_on_uno(ctx, d
 @native_test
 def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
     """A Word total over amounts LibreOffice cannot read warns when the delete turns it into 0."""
-    wdoc = _load_word_docx(
+    wdoc = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "USD 1,200.00"],
             ["b", "USD 300.50"],
             ["c", "USD 10.00"],
-            ["Total", _word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
+            ["Total", word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
         ],
     )
     try:
@@ -5395,14 +5324,14 @@ def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
     finally:
         TestingFactory.close_doc(wdoc)
 
-    heading = _load_word_docx(
+    heading = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["note", "-"],
             ["a", "USD 1,200.00"],
             ["b", "USD 300.50"],
-            ["Total", _word_field('=SUM(B3:B4) \\# "$#,##0.00"', "$1,500.50")],
+            ["Total", word_field('=SUM(B3:B4) \\# "$#,##0.00"', "$1,500.50")],
         ],
     )
     try:
@@ -5418,14 +5347,14 @@ def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
     finally:
         TestingFactory.close_doc(heading)
 
-    labeled = _load_word_docx(
+    labeled = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "USD 1,200.00"],
             ["b", "USD 300.50"],
             ["c", "USD 10.00"],
-            ["Total", _word_run("Total ") + _word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
+            ["Total", word_run("Total ") + word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
         ],
     )
     try:
@@ -5442,12 +5371,12 @@ def test_table_row_delete_warns_when_word_total_becomes_zero_uno(ctx):
     finally:
         TestingFactory.close_doc(labeled)
 
-    mixed = _load_word_docx(
+    mixed = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
-            ["Total", _word_run("EUR ") + _word_field("=SUM(B2:B2)", "10") + _word_run(" net")],
+            ["Total", word_run("EUR ") + word_field("=SUM(B2:B2)", "10") + word_run(" net")],
         ],
     )
     try:
@@ -5538,14 +5467,14 @@ def _assert_undo_redo_rounds(um, check_undo, check_redo, rounds: int) -> None:
 @native_test
 def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
     """Deleting a Word total's own row succeeds; Undo restores a broken Word formula and a lone SUM."""
-    wdoc = _load_word_docx(
+    wdoc = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=SUM(B2:B4)", "60")],
+            ["Total", word_field("=SUM(B2:B4)", "60")],
             ["Note", "x"],
         ],
     )
@@ -5564,14 +5493,14 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
     finally:
         TestingFactory.close_doc(wdoc)
 
-    lone = _load_word_docx(
+    lone = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=B2*2", "20")],
+            ["Total", word_field("=B2*2", "20")],
         ],
     )
     try:
@@ -5595,12 +5524,12 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
     finally:
         TestingFactory.close_doc(lone)
 
-    only = _load_word_docx(
+    only = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
-            ["Total", _word_field("=SUM(B2:B2)", "10")],
+            ["Total", word_field("=SUM(B2:B2)", "10")],
         ],
     )
     try:
@@ -5619,14 +5548,14 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
     finally:
         TestingFactory.close_doc(only)
 
-    retyped = _load_word_docx(
+    retyped = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=B2*2", "20")],
+            ["Total", word_field("=B2*2", "20")],
         ],
     )
     try:
@@ -5646,14 +5575,14 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
     finally:
         TestingFactory.close_doc(retyped)
 
-    dropped = _load_word_docx(
+    dropped = load_word_docx(
         ctx,
         [
             ["Item", "Cost"],
             ["a", "10"],
             ["b", "20"],
             ["c", "30"],
-            ["Total", _word_field("=B2*2", "20")],
+            ["Total", word_field("=B2*2", "20")],
             ["Note", "x"],
         ],
     )

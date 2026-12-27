@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 
 from plugin.doc.compound_undo import add_undo_action, is_undo_locked
 from plugin.doc.text_helpers import FAILED, iter_elements
+from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework.errors import uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
@@ -641,7 +642,6 @@ class BandDeleteFormulaState(NamedTuple):
 
     native_broken: list[tuple[Any, str]]
     word_fields: list[tuple[Any, str, bool]]
-    word_rewritten: bool
 
 
 def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
@@ -660,39 +660,29 @@ def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
             yield table_name, cell_name, cell, formula, True, field
 
 
-def _calc_layout(doc: Any) -> None:
-    """Build layout frames synchronously, even while Undo/Redo holds ``StartAllAction``.
+def _recalculate_after_band_change(doc: Any) -> None:
+    """Lay out the table and, when ``FieldAutoUpdate`` is on, refresh fields.
 
     ``SwXTextDocument::refresh`` calls ``SwViewShell::Reformat``
     (``sw/source/core/view/viewsh.cxx``), whose ``StartAction``/``EndAction``
     pair nests inside ``SwEditShell::Undo``/``Redo``'s ``StartAllAction``
-    (``sw/source/core/edit/edundo.cxx``) and never lays out restored rows.
-    Reading ``PageCount`` on the view calls ``SwViewShell::CalcLayout``
-    (``sw/source/uibase/uno/unotxvw.cxx``), which formats them immediately.
-    """
-    controller = uno_read(lambda: doc.getCurrentController(), None)
-    if controller is not None:
-        controller.getPropertyValue("PageCount")
-
-
-def _refresh_table_fields_after_layout(doc: Any) -> None:
-    """Recalculate Word ``TableFormula`` fields after layout frames are built.
-
-    Setting ``field.Content`` only calls ``SwTableField::SetFormula``
+    (``sw/source/core/edit/edundo.cxx``) and never lays out restored rows, so
+    ``flush_writer_layout`` runs ``CalcLayout()`` first. Setting
+    ``field.Content`` only calls ``SwTableField::SetFormula``
     (``sw/source/core/fields/tblcalc.cxx``), and ``SwUndoFieldFromAPI`` reverts
     or reapplies it without calling ``UpdateTableFields``. Writer has no
-    table-only UNO recalculate call, so ``getTextFields().refresh()`` runs with
-    Track Changes off, matching ``refresh_table_formulas``.
+    table-only UNO recalculate call without a side effect, so ``_run_refresh``
+    calls ``getTextFields().refresh()`` with Track Changes off only when the
+    document setting ``FieldAutoUpdate`` is enabled.
     """
-    with record_changes(doc, False):
-        _calc_layout(doc)
-        doc.getTextFields().refresh()
+    flush_writer_layout(doc)
+    if doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate:
+        _run_refresh(doc)
 
 
 def restore_table_formulas(
     doc: Any,
     native_originals: list[tuple[str, str, str]],
-    refresh_fields: bool,
 ) -> None:
     """Write pre-delete native formulas back after Undo has restored the deleted band.
 
@@ -705,14 +695,13 @@ def restore_table_formulas(
     ``sw/source/core/fields/cellfml.cxx``), which makes the sum 0. ``setFormula``
     recalculates its own table (``SwXCell::setFormula``,
     ``sw/source/core/unocore/unotbl.cxx``) and also reads that layout, so
-    ``_calc_layout`` builds the frames first. When *refresh_fields* is True,
-    Word ``TableFormula`` fields are recalculated afterward because
-    ``SwUndoFieldFromAPI`` reverts their ``Content`` without calling
-    ``UpdateTableFields``.
+    ``flush_writer_layout`` builds the frames first (Undo holds ``StartAllAction``,
+    so ``doc.refresh()`` never lays out restored rows). Afterward,
+    ``_recalculate_after_band_change`` refreshes totals when ``FieldAutoUpdate`` is on.
     """
     tables = text_tables(doc)
     with record_changes(doc, False):
-        _calc_layout(doc)
+        flush_writer_layout(doc)
         for table_name, cell_name, formula in native_originals:
             table = uno_read(lambda: tables.getByName(table_name), FAILED)
             if table is FAILED:
@@ -722,8 +711,7 @@ def restore_table_formulas(
                 continue
             if uno_read(lambda: cell.getType().value, None) == "FORMULA" and str(cell.getFormula()) != formula:
                 cell.setFormula(formula)
-        if refresh_fields:
-            doc.getTextFields().refresh()
+        _recalculate_after_band_change(doc)
 
 
 def prepare_formulas_for_band_delete(
@@ -733,11 +721,14 @@ def prepare_formulas_for_band_delete(
     axis: str,
     band_names: list[str],
 ) -> BandDeleteFormulaState | None:
-    """Shrink ranges that will lose an end, then record restore of rewritten and broken native formulas for Undo.
+    """Shrink ranges that will lose an end, then record formula restore and recalculation for Undo.
 
     Runs inside the delete's undo group, in the current cell names. LibreOffice
     then deletes the band and renames the surviving refs. Word totals keep their
     TableFormula field: only ``Content`` changes, on every field in the cell.
+    When any formula refers to *edited_table*, an undo action is recorded even
+    if no formula text was rewritten so Undo recalculates the table when
+    ``FieldAutoUpdate`` is on.
     """
     band = set(band_names)
     native_rewrites: list[tuple[str, str, str]] = []
@@ -780,33 +771,32 @@ def prepare_formulas_for_band_delete(
         native_originals.append((table_name, cell_name, formula))
     if not found:
         return None
-    if native_originals or word_rewrites:
-        um = uno_read(lambda: doc.getUndoManager(), None)
-        if um is not None and not is_undo_locked(um):
-            add_undo_action(
-                um,
-                _("WriterAgent: Update table formulas"),
-                on_undo=partial(restore_table_formulas, doc, native_originals, bool(word_rewrites)),
-            )
-    tables = text_tables(doc)
-    for table_name, cell_name, new_text in native_rewrites:
-        tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
-    for field, new_text in word_rewrites:
-        field.Content = new_text
-    return BandDeleteFormulaState(native_broken, word_fields, bool(word_rewrites))
-
-
-def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
-    """Recalculate rewritten Word ``TableFormula`` fields now and on Redo of the delete."""
-    if state is None or not state.word_rewritten:
-        return
-    _refresh_table_fields_after_layout(doc)
     um = uno_read(lambda: doc.getUndoManager(), None)
     if um is not None and not is_undo_locked(um):
         add_undo_action(
             um,
             _("WriterAgent: Update table formulas"),
-            on_redo=partial(_refresh_table_fields_after_layout, doc),
+            on_undo=partial(restore_table_formulas, doc, native_originals),
+        )
+    tables = text_tables(doc)
+    for table_name, cell_name, new_text in native_rewrites:
+        tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
+    for field, new_text in word_rewrites:
+        field.Content = new_text
+    return BandDeleteFormulaState(native_broken, word_fields)
+
+
+def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
+    """Recalculate totals referring to the edited table now and on Redo of the delete."""
+    if state is None:
+        return
+    _recalculate_after_band_change(doc)
+    um = uno_read(lambda: doc.getUndoManager(), None)
+    if um is not None and not is_undo_locked(um):
+        add_undo_action(
+            um,
+            _("WriterAgent: Update table formulas"),
+            on_redo=partial(_recalculate_after_band_change, doc),
         )
 
 

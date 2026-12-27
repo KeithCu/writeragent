@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.tables import ManageTableStructure, TableInsert, TableMergeCells
 from plugin.writer.table_grid import _column_band_cells, _table_parent, nesting_for, not_nested
 from tests.harness.vcl_main import run_on_vcl_main
-from tests.writer.doc_builders import insert_named_table
+from tests.writer.doc_builders import insert_named_table, load_word_docx, word_field, word_run
 
 
 @native_test
@@ -73,142 +73,212 @@ def test_table_parent_reads_parent_text_uno(ctx, doc):
     assert _table_parent(in_header) == not_nested()
 
 
-def _load_word_formula_docx(ctx):
-    bold = "<w:b/>"
-
-    def _run(text: str, rpr: str = "") -> str:
-        return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (
-            "<w:rPr>%s</w:rPr>" % rpr if rpr else "",
-            text,
-        )
-
-    props = "<w:rPr>%s</w:rPr>" % bold
-    field = (
-        '<w:r>%s<w:fldChar w:fldCharType="begin"/></w:r>'
-        '<w:r>%s<w:instrText xml:space="preserve"> =SUM(B2:B4) </w:instrText></w:r>'
-        '<w:r>%s<w:fldChar w:fldCharType="separate"/></w:r>'
-        "%s"
-        '<w:r>%s<w:fldChar w:fldCharType="end"/></w:r>'
-    ) % (props, props, props, _run("60", bold), props)
-    rows = [
-        ["Item", "Cost"],
-        ["a", "10"],
-        ["b", "20"],
-        ["c", "30"],
-        ["Total", _run("EUR ") + field + _run(" net", bold)],
-    ]
-    body = "<w:p>%s</w:p><w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % (
-        _run("Contract"),
-        '<w:gridCol w:w="2000"/>' * 2,
-    )
-    for row in rows:
-        body += "<w:tr>%s</w:tr>" % "".join(
-            '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
-            % (cell if cell.startswith("<") else _run(cell))
-            for cell in row
-        )
-    body += "</w:tbl>"
+def _load_word_tables_docx(ctx, tables: list[list[list[str]]]):
+    body = "<w:p>%s</w:p>" % word_run("Contract")
+    for rows in tables:
+        n_cols = len(rows[0])
+        body += "<w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % ('<w:gridCol w:w="2000"/>' * n_cols)
+        for row in rows:
+            body += "<w:tr>%s</w:tr>" % "".join(
+                '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
+                % (cell if cell.startswith("<") else word_run(cell))
+                for cell in row
+            )
+        body += "</w:tbl><w:p/>"
     ct = "http://schemas.openxmlformats.org/package/2006/"
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     fd, path = tempfile.mkstemp(suffix=".docx")
     os.close(fd)
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "[Content_Types].xml",
-            '<?xml version="1.0"?><Types xmlns="%scontent-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-            "</Types>" % ct,
+    try:
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr(
+                "[Content_Types].xml",
+                '<?xml version="1.0"?><Types xmlns="%scontent-types">'
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>'
+                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                "</Types>" % ct,
+            )
+            zf.writestr(
+                "_rels/.rels",
+                '<?xml version="1.0"?><Relationships xmlns="%srelationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+                "</Relationships>" % ct,
+            )
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>'
+                % body,
+            )
+        return desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
         )
-        zf.writestr(
-            "_rels/.rels",
-            '<?xml version="1.0"?><Relationships xmlns="%srelationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-            "</Relationships>" % ct,
-        )
-        zf.writestr(
-            "word/document.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>'
-            % body,
-        )
-    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-    wdoc = desktop.loadComponentFromURL(
-        uno.systemPathToFileUrl(path),
-        "_blank",
-        0,
-        (create_property_value("Hidden", True),),
-    )
-    os.unlink(path)
-    return wdoc
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_row_delete_undo_updates_nested_totals_on_main_thread_uno(ctx, doc):
-    """Reading nested native totals right after Undo on the VCL main thread returns recalculated values."""
+    """Reading nested native totals right after Undo or Redo on the VCL main thread returns recalculated values."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    outer = insert_named_table(doc, "TaxOuter", 2, 2)
-    host = outer.getCellByName("A2")
-    nested = doc.createInstance("com.sun.star.text.TextTable")
-    nested.initialize(6, 2)
-    host.insertTextContent(host.getEnd(), nested, False)
-    nested.setName("TaxNested")
-    for name, value in {
-        "A1": "Item", "B1": "Cost",
-        "A2": "a", "B2": "10",
-        "A3": "b", "B3": "20",
-        "A4": "c", "B4": "30",
-        "A5": "Total", "A6": "Tax",
-    }.items():
-        nested.getCellByName(name).setString(value)
-    nested.getCellByName("B5").setFormula("sum <B2:B4>")
-    nested.getCellByName("B6").setFormula("<B5>*0.5")
-    um = doc.getUndoManager()
-    um.clear()
-    res = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="TaxNested", index=1)
-    assert res["status"] == "ok", res
+    for idx, expected_deleted in ((1, ("50", "25")), (2, ("40", "20"))):
+        outer = insert_named_table(doc, "TaxOuter%d" % idx, 2, 2)
+        host = outer.getCellByName("A2")
+        nested = doc.createInstance("com.sun.star.text.TextTable")
+        nested.initialize(6, 2)
+        host.insertTextContent(host.getEnd(), nested, False)
+        nested.setName("TaxNested%d" % idx)
+        for name, value in {
+            "A1": "Item", "B1": "Cost",
+            "A2": "a", "B2": "10",
+            "A3": "b", "B3": "20",
+            "A4": "c", "B4": "30",
+            "A5": "Total", "A6": "Tax",
+        }.items():
+            nested.getCellByName(name).setString(value)
+        nested.getCellByName("B5").setFormula("sum <B2:B4>")
+        nested.getCellByName("B6").setFormula("<B5>*0.5")
+        um = doc.getUndoManager()
+        um.clear()
 
-    def _undo_and_read() -> tuple[str, str]:
-        um.undo()
-        return nested.getCellByName("B5").getString(), nested.getCellByName("B6").getString()
+        def _delete_and_read(tbl=nested, row_idx=idx) -> tuple[dict, tuple[str, str]]:
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name=tbl.getName(), index=row_idx)
+            return out, (tbl.getCellByName("B4").getString(), tbl.getCellByName("B5").getString())
 
-    def _redo_and_read() -> tuple[str, str]:
-        um.redo()
-        return nested.getCellByName("B4").getString(), nested.getCellByName("B5").getString()
+        def _undo_and_read(tbl=nested) -> tuple[str, str]:
+            um.undo()
+            return tbl.getCellByName("B5").getString(), tbl.getCellByName("B6").getString()
 
-    for _idx in range(3):
-        assert run_on_vcl_main(ctx, _undo_and_read) == ("60", "30")
-        assert run_on_vcl_main(ctx, _redo_and_read) == ("50", "25")
+        def _redo_and_read(tbl=nested) -> tuple[str, str]:
+            um.redo()
+            return tbl.getCellByName("B4").getString(), tbl.getCellByName("B5").getString()
+
+        res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
+        assert res["status"] == "ok", res
+        assert after_delete == expected_deleted, (idx, after_delete)
+        for _idx in range(3):
+            assert run_on_vcl_main(ctx, _undo_and_read) == ("60", "30")
+            assert run_on_vcl_main(ctx, _redo_and_read) == expected_deleted
 
 
 @native_test
 def test_table_row_delete_undo_redo_updates_word_total_on_main_thread_uno(ctx):
     """Reading a Word TableFormula total right after delete, Undo, or Redo on the VCL main thread is current."""
-    wdoc = _load_word_formula_docx(ctx)
+    bold = "<w:b/>"
+    rows = [
+        ["Item", "Cost"],
+        ["a", "10"],
+        ["b", "20"],
+        ["c", "30"],
+        ["Total", word_run("EUR ") + word_field("=SUM(B2:B4)", "60", bold) + word_run(" net", bold)],
+    ]
+    for idx, expected_deleted in ((1, "EUR 50 net"), (2, "EUR 40 net")):
+        wdoc = load_word_docx(ctx, rows)
+        try:
+            tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+            tbl = wdoc.getTextTables().getByIndex(0)
+            um = wdoc.getUndoManager()
+            um.clear()
+
+            def _delete_and_read(table=tbl, row_idx=idx) -> tuple[dict, str]:
+                out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name=table.getName(), index=row_idx)
+                return out, table.getCellByName("B4").getString()
+
+            def _undo_and_read(table=tbl) -> str:
+                um.undo()
+                return table.getCellByName("B5").getString()
+
+            def _redo_and_read(table=tbl) -> str:
+                um.redo()
+                return table.getCellByName("B4").getString()
+
+            res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
+            assert res["status"] == "ok", res
+            assert after_delete == expected_deleted, (idx, after_delete)
+            for _idx in range(3):
+                assert run_on_vcl_main(ctx, _undo_and_read) == "EUR 60 net"
+                assert run_on_vcl_main(ctx, _redo_and_read) == expected_deleted
+        finally:
+            TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_middle_row_delete_warns_when_word_currency_total_becomes_zero_uno(ctx):
+    """Deleting a middle row of a Word USD table recalculates before warning, so the 'now 0' warning fires."""
+    wdoc = load_word_docx(
+        ctx,
+        [
+            ["Item", "Cost"],
+            ["a", "USD 1,200.00"],
+            ["b", "USD 300.50"],
+            ["c", "USD 10.00"],
+            ["Total", word_field('=SUM(B2:B4) \\# "$#,##0.00"', "$1,510.50")],
+        ],
+    )
     try:
         tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
         tbl = wdoc.getTextTables().getByIndex(0)
+
+        def _delete_and_read() -> tuple[dict, str]:
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name=tbl.getName(), index=2)
+            return out, tbl.getCellByName("B4").getString()
+
+        res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
+        assert res["status"] == "ok", res
+        assert after_delete == "0", after_delete
+        warnings = " ".join(res.get("warnings") or [])
+        assert "now 0" in warnings and "$1,510.50" in warnings, res
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
+    """With FieldAutoUpdate off, deleting a row in table 1 leaves table 2's Word total intact across Undo and Redo."""
+    table1 = [
+        ["Item", "Cost"],
+        ["a", "10"],
+        ["b", "20"],
+        ["c", "30"],
+        ["Total", word_field("=SUM(B2:B4)", "60")],
+    ]
+    table2 = [
+        ["Item", "Cost"],
+        ["a", "USD 1,200.00"],
+        ["b", "USD 300.50"],
+        ["Total", word_field('=SUM(B2:B3) \\# "$#,##0.00"', "$1,500.50")],
+    ]
+    wdoc = _load_word_tables_docx(ctx, [table1, table2])
+    try:
+        wdoc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        t1 = wdoc.getTextTables().getByIndex(0)
+        t2 = wdoc.getTextTables().getByIndex(1)
         um = wdoc.getUndoManager()
         um.clear()
 
         def _delete_and_read() -> tuple[dict, str]:
-            out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name=tbl.getName(), index=1)
-            return out, tbl.getCellByName("B4").getString()
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name=t1.getName(), index=1)
+            return out, t2.getCellByName("B4").getString()
 
         def _undo_and_read() -> str:
             um.undo()
-            return tbl.getCellByName("B5").getString()
+            return t2.getCellByName("B4").getString()
 
         def _redo_and_read() -> str:
             um.redo()
-            return tbl.getCellByName("B4").getString()
+            return t2.getCellByName("B4").getString()
 
         res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
         assert res["status"] == "ok", res
-        assert after_delete == "EUR 50 net", after_delete
-        for _idx in range(3):
-            assert run_on_vcl_main(ctx, _undo_and_read) == "EUR 60 net"
-            assert run_on_vcl_main(ctx, _redo_and_read) == "EUR 50 net"
+        assert after_delete == "$1,500.50", after_delete
+        assert run_on_vcl_main(ctx, _undo_and_read) == "$1,500.50"
+        assert run_on_vcl_main(ctx, _redo_and_read) == "$1,500.50"
     finally:
         TestingFactory.close_doc(wdoc)
