@@ -213,7 +213,7 @@ def test_apply_design_draw_not_impress(ctx, doc):
     assert out.get("code") == "UNSUPPORTED_DOC_TYPE", out
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("impress")
 def test_apply_design_clones_shipped_template_chrome(ctx, doc):
     from plugin.draw.designs import open_design_source_hidden
@@ -299,7 +299,7 @@ def test_apply_design_clones_shipped_template_chrome(ctx, doc):
         assert "grey" in applied and "elegant" in applied
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("impress")
 def test_apply_design_aspect_ratio_selection(ctx, doc):
     listed = _exec(doc, ctx, "design_list", {})
@@ -477,7 +477,7 @@ def _title_position(page):
     return pos.X, pos.Y
 
 
-@native_test
+@native_test(nightly=True)
 def test_design_apply_and_reapply_undo_redo_uno(ctx):
     """design_apply and reapplying the same design each record one undo step with full Undo and Redo."""
     designs = enumerate_impress_designs(ctx, include_look=False)

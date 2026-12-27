@@ -20,7 +20,7 @@ jobs:
   nightly-uno:
     name: Nightly UNO (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # ~25m of edit checks plus the moved >30s tests on median runners; leave headroom for slow runners and setup.
+    # About 45m of tests (edit checks plus the tests marked nightly) on 3 parallel workers; leave headroom for slow runners and setup.
     timeout-minutes: 70
 
     defaults:
@@ -73,7 +73,9 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          make test-uno-full FILTER="--tier nightly"
+          # Three workers share the runner, so allow each test at least 180s. End before the 60m
+          # step limit so uno_parallel.py can still print the worker logs.
+          WRITERAGENT_UNO_TEST_TIMEOUT=180 timeout -k 60 57m make test-uno-nightly
 
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}

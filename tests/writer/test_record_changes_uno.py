@@ -72,7 +72,7 @@ def _select_and_replace(doc: Any, ctx: Any) -> dict[str, Any]:
     )
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_writes_keep_comments_uno(ctx: Any) -> None:
     """Recorded writes keep comments across Accept All, Reject All (same session and after a DOCX reload) and Undo without collapsing ranges before Reject."""
     p2 = _ORIGINAL_PARAS[1]

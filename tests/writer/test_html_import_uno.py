@@ -703,7 +703,7 @@ def test_full_document_drops_old_first_paragraph_direct_margins_uno(ctx: Any, do
 
 # 15 placement cases x 3 modes (off, record + accept-all, record + reject-all) = 45 HTML imports;
 # exceeded the 60 s uno-probe floor on a loaded machine (whole file runs ~91 s median on Linux CI).
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
@@ -996,7 +996,7 @@ def test_full_document_does_not_inherit_old_character_formatting_uno(ctx: Any, d
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_whole_paragraph_replace_matches_untracked_uno(ctx: Any, doc: Any) -> None:
@@ -1242,7 +1242,7 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_recorded_consecutive_paragraph_replaces_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
@@ -1545,7 +1545,7 @@ def _body_element_kinds(doc: Any) -> list[tuple[str, str]]:
     return [(style if style == "TABLE" else "P", text) for style, text in body_shape(doc.getText())]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_math_leading_table_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
@@ -1630,7 +1630,7 @@ def test_math_leading_table_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) ->
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_whole_paragraph_styles_match_untracked_uno(ctx: Any, doc: Any) -> None:
@@ -2385,7 +2385,7 @@ def test_full_document_explicit_list_restart_overrides_old_restart_uno(ctx: Any,
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_full_document_does_not_stamp_first_paragraph_language_uno(ctx: Any, doc: Any) -> None:
     """full_document does not stamp the first paragraph's direct language onto later paragraphs (CHARACTER-08)."""
@@ -2640,7 +2640,7 @@ def test_ruby_after_8190_chars_and_table_or_in_cell_uno(ctx: Any, doc: Any) -> N
     assert "WA-RUBY" not in html
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_table_then_trailing_inline_keeps_next_paragraph_uno(ctx: Any, doc: Any) -> None:
@@ -2718,7 +2718,7 @@ def test_table_then_trailing_inline_keeps_next_paragraph_uno(ctx: Any, doc: Any)
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: Any, doc: Any) -> None:
     """DOCX-reloaded numbered, justified clause keeps layout/font on <p> (first paragraph) and resets on headings/lists/other styles."""
@@ -3324,7 +3324,7 @@ def test_recorded_full_document_table_only_uno(ctx: Any, doc: Any) -> None:
 
 # 13 shape cases x untracked, record + accept-all, and record + reject-all (plus 2 ODF save/reload
 # round trips) on a fresh (reuse=False) document; needs headroom above the 30 s CI default.
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -> None:
@@ -3506,7 +3506,7 @@ def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_recorded_all_matches_over_touching_matches_accepts_every_replacement_uno(ctx: Any, doc: Any) -> None:
@@ -4628,7 +4628,7 @@ def test_literal_backslashes_and_trailing_empties_roundtrip_uno(ctx: Any, doc: A
     assert doc.getEmbeddedObjects().getCount() == 0
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_math_inline_spacing_delimiters_and_left_alignment_roundtrip_uno(ctx: Any, doc: Any) -> None:
     """Inline math adds no spaces across rounds, stays math after letters on range read, and keeps left alignment."""
@@ -5466,7 +5466,7 @@ def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno
         assert para.getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_partial_selection_write_keeps_inner_paragraph_props_uno(ctx: Any, doc: Any) -> None:
     """A partial multi-paragraph selection write keeps direct paragraph properties on inner paragraphs."""
@@ -5517,7 +5517,7 @@ def test_partial_selection_write_keeps_inner_paragraph_props_uno(ctx: Any, doc: 
         assert _direct_props_snapshot(paras[1]) == expected_bravo
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, doc: Any) -> None:
     """Partial selection writes keep direct props on fully covered edge paragraphs and stamp from target."""
@@ -6414,7 +6414,7 @@ def _write_from_para_start(doc: Any, tctx: Any, mode: str, content: str) -> dict
     )
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_partial_write_from_para_start_keeps_end_direct_props_uno(
     ctx: Any, doc: Any
@@ -7082,7 +7082,7 @@ def test_mid_paragraph_block_search_keeps_host_half_cm_bottom_margin_uno(ctx: An
     assert int(paras[0].getPropertyValue("ParaBottomMargin")) == 499
 
 
-@native_test(timeout=120)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_list_inserted_next_to_formatted_paragraph_keeps_first_bullet_uno(
     ctx: Any, doc: Any
@@ -7233,7 +7233,7 @@ def _assert_inline_block_layout(para: Any, expected_break: Any, *, label: object
     )
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
     """First added or replaced <p style=...> keeps margins, indent, line height, border, and page breaks."""
@@ -7390,7 +7390,7 @@ def test_first_paragraph_layout_table_uno(ctx: Any, doc: Any) -> None:
     assert paras[2].getPropertyValue("BreakType") == PAGE_AFTER, paras[2].getPropertyValue("BreakType")
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_first_heading_and_data_lo_style_layout_uno(ctx: Any, doc: Any) -> None:
     """First <h2> and <p data-lo-style='Heading2'> keep page breaks, margins, and line height on every target."""

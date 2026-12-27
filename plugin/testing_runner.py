@@ -21,6 +21,7 @@
 
 import argparse
 import ctypes
+import gc
 import inspect
 import json
 import logging
@@ -319,6 +320,10 @@ def _progress_verbose(msg: str) -> None:
 # seconds (override with WRITERAGENT_UNO_TEST_TIMEOUT). Silent — do not print
 # arm/disarm lines.
 _NATIVE_TEST_TIMEOUT_SEC = 30
+_NIGHTLY_TEST_TIMEOUT_SEC = 180
+# A PR-tier test slower than this gets a GitHub warning (docs/tests/ci-test-tiers.md). CI runners
+# vary by about 2x, so this is well above the 3 s the doc allows a test alone.
+_PR_TEST_WARN_SEC = 8
 # Hard-exit grace after stopping soffice: pure-Python hangs are not unblocked by killing it.
 _NATIVE_TEST_KILL_GRACE_SEC = 30
 _OFFICE_ABORT_RECYCLE = "office abort"
@@ -1063,24 +1068,11 @@ _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 # Directories or single ``test_*_uno.py`` files whose suites run only in the
 # nightly workflow (``--tier nightly``) and are skipped in PR CI (``--tier pr``).
 # List directories so newly added suites in them become nightly-only automatically;
-# list a single file here once every test in it has moved to nightly.
+# list a single file here once every test in it has moved to nightly. A single slow
+# test is marked where it is defined: ``@native_test(nightly=True)``.
 NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 
-# Individual slow UNO tests (> 30s in PR CI) moved to ``--tier nightly``.
-# Mapping of repo-relative suite path (``/`` separators) -> test function names.
-NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
-    "tests/calc/test_spreadsheet_import_pipeline_uno.py": frozenset(
-        {
-            "test_lookup_of_an_empty_cell",
-        }
-    ),
-    "tests/writer/test_html_import_uno.py": frozenset(
-        {
-            "test_recorded_whole_paragraph_replace_matches_untracked_uno",
-            "test_recorded_whole_paragraph_shapes_and_roundtrip_uno",
-        }
-    ),
-}
+_NIGHTLY_MARK_RE = re.compile(r"\bnightly=True\b")
 
 
 def is_nightly_uno_file(rel_path: str) -> bool:
@@ -1092,7 +1084,7 @@ def _suite_rel_path(suite_name: str) -> str:
     return f"tests/{suite_name.replace('.', '/')}.py"
 
 
-def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
+def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
@@ -1100,19 +1092,18 @@ def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
         return tier == "nightly"
     if tier == "pr":
         return True
-    return rel_path in NIGHTLY_UNO_TESTS
+    return bool(_NIGHTLY_MARK_RE.search(Path(repo_root, rel_path).read_text(encoding="utf-8")))
 
 
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
     """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
 
     Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
-    so only a file listed in ``NIGHTLY_UNO_TESTS`` is split here.
+    so only a file with single nightly tests is split here.
     """
-    nightly_names = NIGHTLY_UNO_TESTS.get(rel_path)
-    if nightly_names is None:
+    if is_nightly_uno_file(rel_path):
         return list(test_funcs)
-    return [tf for tf in test_funcs if (tf.__name__ in nightly_names) == (tier == "nightly")]
+    return [tf for tf in test_funcs if getattr(tf, "_nightly", False) == (tier == "nightly")]
 
 
 # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
@@ -1179,7 +1170,7 @@ def discover_uno_files(
                 continue
             full_path = os.path.join(walk_root, filename)
             rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
-            if not _uno_file_in_tier(rel_path, tier):
+            if not _uno_file_in_tier(root_str, rel_path, tier):
                 continue
             rel_paths.append(rel_path)
     return sorted(_select_shard_paths(rel_paths, shard))
@@ -1737,10 +1728,17 @@ def _rebootstrap_ctx(ctx: Any) -> None:
     init_config(ctx)
     _ensure_writeragent_bind()
     if not _office.options.use_user_profile:
+        from unittest.mock import patch
+
         from plugin.app import bootstrap
+        from plugin.writer import review_view_attachment
         from tests.testing_utils import reinstall_office_hooks_for_tests
 
-        bootstrap(ctx=ctx)
+        # The extension installed in the office runs the review view hooks in-process. A second
+        # copy here would recount the review toolbar over the pipe after every document change,
+        # about a sixth of the time of a Writer test.
+        with patch.object(review_view_attachment, "install"):
+            bootstrap(ctx=ctx)
         # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
         # listeners, re-install every office-scoped hook against the new office context.
         reinstall_office_hooks_for_tests(ctx)
@@ -1871,15 +1869,21 @@ def _bootstrap_office() -> Any:
 
 
 
-def native_test(func: Any = None, *, timeout: int | None = None) -> Any:
+def native_test(func: Any = None, *, timeout: int | None = None, nightly: bool = False) -> Any:
     """Decorator to mark a function as a test in the native test runner.
+
+    ``nightly=True`` keeps a slow test out of PR CI and gives it a longer watchdog;
+    see "Which tier a test belongs in" in docs/tests/ci-test-tiers.md.
 
     Note: pytest-based runs will automatically skip/ignore these via a hook
     in conftest.py to keep the 'skipped' count meaningful.
     """
     def _mark(target: Any) -> Any:
         target._is_test = True
-        if timeout is not None:
+        target._nightly = nightly
+        if nightly and timeout is None:
+            target._timeout_sec = _NIGHTLY_TEST_TIMEOUT_SEC
+        elif timeout is not None:
             target._timeout_sec = timeout
         return target
 
@@ -1947,6 +1951,18 @@ def _print_office_log_tail(max_lines: int = 40) -> None:
     _progress("OFFICE LOG tail %s (%d of %d lines)" % (path, min(max_lines, len(lines)), len(lines)))
     for line in lines[-max_lines:]:
         _progress("OFFICE LOG | %s" % line)
+
+
+def _freeze_imported_objects() -> None:
+    """Take what the suite's imports created out of later GC passes.
+
+    Every document close runs full collections, and with all of WriterAgent imported one pass
+    walks several hundred thousand objects that live until exit. Unfreezing first lets
+    garbage from the previous suite go.
+    """
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
 
 
 def _call_with_ctx(fn: Any, ctx: Any) -> None:
@@ -2094,6 +2110,7 @@ def run_module_suite(
                     # GHA 33703959362: execute-done then 20min silence, no TEST end.
                     # call vs returned splits body hang from post-return bookkeeping.
                     _progress(f"TEST call {qual}")
+                    call_start = time.monotonic()
                     # In-process SalAbort text hits Python stderr; soffice PIPE drain
                     # catches the same marker from the child.
                     old_err = sys.stderr
@@ -2103,6 +2120,12 @@ def run_module_suite(
                     finally:
                         sys.stderr = old_err
                     _progress(f"TEST returned {qual}")
+                    call_sec = time.monotonic() - call_start
+                    if options.tier == "pr" and call_sec > _PR_TEST_WARN_SEC:
+                        _progress(
+                            f"::warning title=Slow PR test::{qual} took {call_sec:.0f} s. Speed it up or mark it"
+                            " @native_test(nightly=True); see docs/tests/ci-test-tiers.md."
+                        )
                     # Harness attribution (not a product fix): body + @with_native_doc
                     # teardown returned, but SalAbort already printed, soffice exited,
                     # or getServiceManager is disposed. Name *this* test as the killer.
@@ -2437,6 +2460,7 @@ def run_all_tests(ctx: Any) -> str:
                         test_module = importlib.util.module_from_spec(spec)
                         sys.modules[sys_module_name] = test_module
                         spec.loader.exec_module(test_module)
+                        _freeze_imported_objects()
 
                         # Menu-only facade (e.g. calc ``test_calc_uno``): aggregates other UNO
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not

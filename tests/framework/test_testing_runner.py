@@ -876,7 +876,7 @@ def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> No
 
 
 def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:
-    """Nightly workflow runs on schedule/dispatch only and invokes --tier nightly."""
+    """Nightly workflow runs on schedule/dispatch only and runs the nightly tier."""
     skip_if_release_build(".github/ not in stripped release tree")
     yaml = pytest.importorskip("yaml")
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly-uno.yml"
@@ -887,53 +887,13 @@ def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:
     assert "workflow_dispatch" in triggers
     assert "pull_request" not in triggers
     run_steps = [step.get("run", "") for step in data["jobs"]["nightly-uno"]["steps"]]
-    assert any('--tier nightly' in cmd for cmd in run_steps)
+    assert any('make test-uno-nightly' in cmd for cmd in run_steps)
 
 
 def test_uno_shard_durations_excludes_nightly_dirs() -> None:
     """Nightly-only directory weights must not distort PR shard packing."""
     durations = tr._load_uno_shard_durations()
     assert not [path for path in durations if tr.is_nightly_uno_file(path)]
-
-
-def test_nightly_uno_tests_exist_on_disk() -> None:
-    """Every test in NIGHTLY_UNO_TESTS must exist and set @native_test(timeout=...) above default."""
-    import ast
-
-    repo_root = Path(__file__).resolve().parents[2]
-    for rel_path, names in tr.NIGHTLY_UNO_TESTS.items():
-        # A file in both lists would run only its named tests at night and the rest in neither tier.
-        assert not tr.is_nightly_uno_file(rel_path), f"{rel_path} is also covered by NIGHTLY_UNO_PATHS"
-        path = repo_root / rel_path
-        assert path.is_file(), f"Missing file in NIGHTLY_UNO_TESTS: {rel_path}"
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        funcs = {
-            node.name: node
-            for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
-        missing = names - funcs.keys()
-        assert not missing, f"Missing test function(s) in {rel_path}: {sorted(missing)}"
-        for name in sorted(names):
-            timeout: int | None = None
-            for dec in funcs[name].decorator_list:
-                if (
-                    isinstance(dec, ast.Call)
-                    and isinstance(dec.func, ast.Name)
-                    and dec.func.id == "native_test"
-                ):
-                    for kw in dec.keywords:
-                        if (
-                            kw.arg == "timeout"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, int)
-                            and not isinstance(kw.value.value, bool)
-                        ):
-                            timeout = kw.value.value
-            assert timeout is not None and timeout > tr._NATIVE_TEST_TIMEOUT_SEC, (
-                f"{rel_path}::{name} must set @native_test(timeout=...) above "
-                f"{tr._NATIVE_TEST_TIMEOUT_SEC}s (got {timeout!r})"
-            )
 
 
 def test_parse_cli_args_tier(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -971,7 +931,7 @@ def test_run_all_tests_tier_partition_is_complementary(
             "@_wrapped_test\n"
             "def test_fast_part_uno(ctx=None):\n"
             "    pass\n"
-            "@native_test\n"
+            "@native_test(nightly=True)\n"
             "def test_slow_part_uno(ctx=None):\n"
             "    pass\n"
         ),
@@ -997,11 +957,6 @@ def test_run_all_tests_tier_partition_is_complementary(
         tr,
         "NIGHTLY_UNO_PATHS",
         frozenset({"tests/edit_checks", "tests/writer/test_all_moved_uno.py"}),
-    )
-    monkeypatch.setattr(
-        tr,
-        "NIGHTLY_UNO_TESTS",
-        {"tests/writer/test_partial_uno.py": frozenset({"test_slow_part_uno"})},
     )
     opts = tr.current_office().options
     monkeypatch.setattr(opts, "use_user_profile", False)
@@ -1066,24 +1021,39 @@ def test_run_all_tests_tier_partition_is_complementary(
     assert pr_tests | nightly_tests == all_tests
 
 
-def test_run_module_suite_nightly_miss_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stale entry in NIGHTLY_UNO_TESTS must fail loudly rather than passing with 0 tests."""
-    monkeypatch.setattr(
-        tr,
-        "NIGHTLY_UNO_TESTS",
-        {"tests/writer/test_stale_uno.py": frozenset({"test_renamed_uno"})},
-    )
-    monkeypatch.setattr(tr.current_office().options, "tier", "nightly")
+def test_pr_tier_fails_a_file_whose_tests_all_moved_to_nightly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Such a file belongs in NIGHTLY_UNO_PATHS; passing with 0 tests would hide that PR CI skips it."""
+    monkeypatch.setattr(tr.current_office().options, "tier", "pr")
     monkeypatch.setattr(tr.current_office().options, "filters", [])
 
-    def test_other_uno(ctx=None):
+    @tr.native_test(nightly=True)
+    def test_only_uno(ctx=None):
         return None
 
-    test_other_uno._is_test = True
-    module = types.SimpleNamespace(test_other_uno=test_other_uno)
-    passed, failed, suite_log = tr.run_module_suite(object(), module, "writer.test_stale_uno")
+    module = types.SimpleNamespace(test_only_uno=test_only_uno)
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "writer.test_all_nightly_uno")
     assert (passed, failed) == (0, 1)
-    assert any("tier='nightly'" in line for line in suite_log)
+    assert any("tier='pr'" in line for line in suite_log)
+
+
+def test_nightly_mark_lengthens_the_watchdog() -> None:
+    marked = tr.native_test(nightly=True)(lambda: None)
+    assert tr._native_test_timeout_sec(marked._timeout_sec) > tr._NATIVE_TEST_TIMEOUT_SEC
+    assert tr.native_test(nightly=True, timeout=300)(lambda: None)._timeout_sec == 300
+
+
+def test_slow_pr_tier_test_gets_a_ci_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tr.current_office().options, "filters", [])
+    monkeypatch.setattr(tr, "_PR_TEST_WARN_SEC", -1)
+    module = types.SimpleNamespace(test_slow_uno=tr.native_test(lambda: None))
+    module.test_slow_uno.__name__ = "test_slow_uno"
+    for tier, warned in (("all", False), ("pr", True)):
+        monkeypatch.setattr(tr.current_office().options, "tier", tier)
+        assert tr.run_module_suite(object(), module, "writer.test_slow_uno")[1] == 0
+        out = capsys.readouterr()
+        assert ("::warning title=Slow PR test::writer.test_slow_uno.test_slow_uno" in out.out + out.err) is warned
 
 
 def test_shard_option_limits_discovery_to_its_files(monkeypatch, tmp_path) -> None:
@@ -1343,8 +1313,8 @@ def test_recycle_resets_and_reattaches_office_hooks(monkeypatch, tmp_path) -> No
         doc_types_seen: list[frozenset[str]] = []
         dh.DocumentService().watch_open_doc_types(doc_types_seen.append)
 
-        # 4 hooks from _rebootstrap_ctx (ecm, wl, nc, rva) + 1 from watch_open_doc_types.
-        assert [label for label, _l in attached] == ["office_a"] * 5
+        # 3 hooks from _rebootstrap_ctx (ecm, wl, nc) + 1 from watch_open_doc_types.
+        assert [label for label, _l in attached] == ["office_a"] * 4
 
         # Simulate per-document state accumulated on office_a before recycle.
         wl._LISTENERS["uid-1"] = types.SimpleNamespace(_workbook_session_id="calc:old")  # type: ignore[assignment]
@@ -1358,8 +1328,8 @@ def test_recycle_resets_and_reattaches_office_hooks(monkeypatch, tmp_path) -> No
         assert sw.is_scratch_uid("1") is False
         assert ecm._registered_controllers == []
         assert nc._warned_no_container == set()
-        assert [label for label, _l in attached] == ["office_a"] * 5 + ["office_b"] * 5
-        assert len({id(listener) for _label, listener in attached}) == 10
+        assert [label for label, _l in attached] == ["office_a"] * 4 + ["office_b"] * 4
+        assert len({id(listener) for _label, listener in attached}) == 8
     finally:
         monkeypatch.setattr(dh, "_OPEN_DOC_TYPES_CALLBACK", None)
         forget_office_documents()

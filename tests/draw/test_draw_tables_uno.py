@@ -417,7 +417,7 @@ def _assert_table_structure_matches_saved_size(ctx: Any, doc: Any, doc_type: str
                     settle_after_draw_family_close()
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("impress", reuse=False)
 def test_impress_table_structure_updates_live_shape_size_uno(ctx: Any, doc: Any) -> None:
     _assert_table_structure_matches_saved_size(

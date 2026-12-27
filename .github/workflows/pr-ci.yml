@@ -40,8 +40,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two parallel jobs per OS with the same setup: ``unit`` runs pytest, ``static`` runs the
+  # typecheckers, packaging and script integration tests. The unit job keeps its old check name
+  # because the CI status page (and scripts outside this repo) look for it.
   test:
-    name: ${{ inputs.test_mock_sidebar == true && format('Mock LLM Sidebar ({0})', matrix.os) || format('Test & Typecheck ({0})', matrix.os) }}
+    name: ${{ inputs.test_mock_sidebar == true && format('Mock LLM Sidebar ({0})', matrix.os) || format(matrix.part == 'static' && 'Typecheck & Packaging ({0})' || 'Test & Typecheck ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
     # Ubuntu/macOS: 30 (40 if ci_debug) after the 25-min test step.
     # 30 cancelled 33447705893 after the xdist replace wedge.
@@ -59,6 +62,7 @@ jobs:
             (inputs.os == 'all' && fromJSON('["ubuntu-26.04", "macos-latest", "windows-latest"]') ||
             fromJSON(format('["{0}"]', inputs.os || 'ubuntu-26.04')))
           }}
+        part: ${{ fromJSON(inputs.test_mock_sidebar == true && '["unit"]' || '["unit", "static"]') }}
 
     defaults:
       run:
@@ -120,8 +124,9 @@ jobs:
         with:
           python-version: "3.13"
 
-      # Fatal on all OSes: make test-full runs opengrep-lint on all three runners.
+      # Fatal on all OSes: make typecheck runs opengrep-lint on all three runners.
       - name: Install and verify opengrep
+        if: ${{ matrix.part == 'static' }}
         timeout-minutes: 5
         run: |
           python scripts/install_opengrep.py
@@ -157,14 +162,20 @@ jobs:
 
       # Dispatch only: exercises the Python clean / extract-strings / merge path on each OS.
       - name: Release build (clean + release-build)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_mock_sidebar != true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && matrix.part == 'static' }}
         continue-on-error: true
         run: |
           make clean
           make release-build
 
-      - name: Run typecheck and unit tests (Pytest)
-        if: ${{ inputs.test_mock_sidebar != true }}
+      - name: Run typecheck
+        if: ${{ matrix.part == 'static' }}
+        timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
+        # Explicit TYPECHECK_FULL=1 (GitHub Actions also sets CI=true) so PR CI runs full typecheck + thread-safety-lint.
+        run: TYPECHECK_FULL=1 make typecheck
+
+      - name: Run unit tests (Pytest)
+        if: ${{ matrix.part == 'unit' && inputs.test_mock_sidebar != true }}
         # Ubuntu/macOS 25; Windows 40 (see the job timeout comment above).
         timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
         run: |
@@ -188,8 +199,8 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          # Explicit TYPECHECK_FULL=1 (GitHub Actions also sets CI=true) so PR CI runs full typecheck + thread-safety-lint.
-          TYPECHECK_FULL=1 SKIP_UNO=1 make test-full
+          make pytest PYTEST_WORKERS=6
+          make excel-py-roundtrip
 
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}
@@ -209,12 +220,12 @@ jobs:
         if: ${{ always() && inputs.ci_debug == true }}
         uses: actions/upload-artifact@v7
         with:
-          name: ci-debug-${{ matrix.os }}-${{ github.run_id }}
+          name: ci-debug-${{ matrix.os }}-${{ matrix.part }}-${{ github.run_id }}
           path: ${{ runner.temp }}/pytest-ci-debug/
           if-no-files-found: warn
 
       - name: Verify Core & Grammar Extension Packaging Lifecycles (LibrePy, LibreHarper)
-        if: ${{ inputs.test_mock_sidebar != true }}
+        if: ${{ matrix.part == 'static' }}
         run: |
           # 1. Build and install LibrePy (removes WriterAgent as both share addin namespace)
           make build-core
@@ -233,7 +244,7 @@ jobs:
           unopkg remove org.extension.librepy || true
 
       - name: Run scripts integration tests (soffice, unopkg, LibrePy locales, scripted LO eval pack)
-        if: ${{ inputs.test_mock_sidebar != true && runner.os != 'Windows' }}
+        if: ${{ matrix.part == 'static' && runner.os != 'Windows' }}
         run: |
           .venv/bin/python -m pytest -m integration \
             tests/scripts/test_lo_kill.py \

@@ -92,7 +92,7 @@ def test_full_document_restyle_runs_keep_table_cells_and_run_formatting_uno(
     assert len(undo_mgr.getAllUndoActionTitles()) == 1
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_list_block_without_unnumbered_counts_unnumbered_entry_uno(
     ctx: Any, doc: Any
@@ -812,7 +812,7 @@ def test_paragraph_background_survives_end_insert_uno(ctx: Any, doc: Any) -> Non
                 assert para.getPropertyValue("FillBitmap") is not None, para.getString()
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_block_own_alignment_survives_formatted_target_without_shifting_later_slots_uno(
     ctx: Any, doc: Any
@@ -977,7 +977,7 @@ def test_block_own_alignment_survives_formatted_target_without_shifting_later_sl
         assert styles_by_text["c"] == "Heading 1", (pre_html, styles_by_text)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_inline_top_and_bottom_margins_arrive_uno(ctx: Any, doc: Any) -> None:
     """Each side an inline style names arrives, 0 and 0.5 cm too; the other side is the paragraph style's."""

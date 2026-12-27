@@ -89,7 +89,7 @@ def test_text_formats_match_calc(ctx):
         TestingFactory.close_doc(doc)
 
 
-@native_test(timeout=90)
+@native_test(nightly=True)
 def test_converted_year_follows_a_1904_null_date(ctx):
     """A saved 1904 workbook's block reaches the helpers: a converted YEAR(A1) matches Calc's, and later calls reuse the block."""
     doc = _new_calc(ctx)

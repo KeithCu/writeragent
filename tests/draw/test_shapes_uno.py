@@ -4492,7 +4492,7 @@ def _make_header_line_and_textbox(doc, *, with_word_box: bool = False):
     return style
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_writer_header_line_and_textbox_edit_and_delete_uno(ctx, doc):
     """3-page header line & text box: edit size/points/text & delete via first index, last index, and name."""
@@ -4607,7 +4607,7 @@ def _assert_named_absent(doc, name, label):
     assert _named_draw_shapes(doc, name) == [], f"{label}: {name!r} returned after reopen"
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_writer_header_footer_lists_counts_ambiguity_and_tools_uno(ctx, doc):
     """Verify summary/count/page_get_objects, same-name ambiguity, align/group/connect, and watermark delete."""

@@ -105,7 +105,7 @@ def _rows(table: Any) -> list[tuple[str, bool]]:
     ]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_insert_after_older_table_undoes_and_rejects_cleanly_uno(ctx: Any, doc: Any) -> None:
     """The older table's empty last row, another author's change, and the body all stay as they were."""

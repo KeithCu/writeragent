@@ -809,7 +809,7 @@ def test_range_and_selection_reads_report_paragraph_font_like_full_read_uno(ctx:
     assert "data-lo-para=" in partial_open0 and "font-family:" in partial_open0, partial_blocks[0]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_range_read_after_tables_is_not_shifted_uno(ctx: Any, doc: Any) -> None:
@@ -1260,7 +1260,7 @@ def test_html_export_hides_multi_para_deletion_in_range_selection_table_links_ru
     assert "Tail" in sel_html and "After" in sel_html
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_range_and_selection_export_keep_pictures_and_names_uno(ctx: Any, doc: Any) -> None:
     import base64
@@ -1722,7 +1722,7 @@ def _block_styles_and_texts(html: str) -> list[tuple[str | None, str]]:
     return out
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_struck_paragraphs_omitted_full_and_range_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.text_helpers import read_visible_body
@@ -1915,7 +1915,7 @@ def test_struck_text_with_live_paragraph_anchored_image_kept_uno(ctx: Any, doc: 
         os.unlink(img_path)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_exported_blocks_match_accepted_paragraph_count_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_export import document_to_content
@@ -2571,7 +2571,7 @@ def test_outline_picture_link_and_text_outline_link_restore_uno(ctx, doc):
 
 # Heavy fixture (560 shared-list items, failed XHTML pass + StarWriter fallback, then range read);
 # takes ~19 s on Linux CI and runs ~2x slower over Windows URP.
-@native_test(timeout=90)
+@native_test(nightly=True)
 def test_shared_list_full_read_hides_tracked_deletions_uno(ctx):
     """Shared-list XHTML fallback hides pending deletions and points at scope='range'."""
     import os
@@ -2702,7 +2702,7 @@ def test_full_read_with_pending_deletions_leaves_document_unchanged_uno(ctx: Any
     assert doc.getBookmarks().hasByName("BM_struck"), doc.getBookmarks().getElementNames()
 
 
-@native_test(timeout=90)
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: Any) -> None:
     """Fallback read embeds/cleans images and apply_content refuses writing it or its blocks back."""
@@ -3511,7 +3511,7 @@ def _has_delete_ending_at(doc: Any, text: Any, target_start: Any) -> bool:
     return False
 
 
-@native_test
+@native_test(nightly=True)
 def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> None:
     """After a recorded replace of the first of two adjacent lists, selecting the second returns its content."""
     num = {"NumberingStyleName": "Numbering 123"}
@@ -3696,7 +3696,7 @@ def _paragraph_texts(html: str) -> list[str]:
     return texts
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_range_seek_lands_on_block_start_uno(ctx, doc):
     """Every sought offset lands on a paragraph start that is not inside a deletion."""
@@ -3736,7 +3736,7 @@ def test_range_seek_lands_on_block_start_uno(ctx, doc):
     assert "Beta three four." in html
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_range_seek_jumps_over_a_long_deletion_uno(ctx, doc):
     """A range seek inside a long deletion jumps to that deletion's start.

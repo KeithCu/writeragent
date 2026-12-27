@@ -360,25 +360,25 @@ def _run_app(ctx: Any, doc: Any, doc_type: str) -> None:
         _run_rows(ctx, doc, doc_type, rows)
 
 
-@native_test(timeout=300)
+@native_test(timeout=300, nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_writer_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "writer")
 
 
-@native_test(timeout=300)
+@native_test(timeout=300, nightly=True)
 @with_native_doc("calc", reuse=False)
 def test_calc_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "calc")
 
 
-@native_test(timeout=300)
+@native_test(timeout=300, nightly=True)
 @with_native_doc("impress", reuse=False)
 def test_impress_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "impress")
 
 
-@native_test(timeout=300)
+@native_test(timeout=300, nightly=True)
 @with_native_doc("draw", reuse=False)
 def test_draw_object_edits_undo_uno(ctx, doc):
     _run_app(ctx, doc, "draw")
