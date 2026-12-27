@@ -39,6 +39,8 @@ from plugin.chatbot.tool_loop_actions import (
     begin_send_turn,
     clear_pending_audio_wav,
     drop_turn,
+    finalize_sidebar_assistant_response,
+    send_outcome_is_error,
     send_outcome_terminal_display,
 )
 
@@ -344,6 +346,7 @@ class SendButtonListener(BaseActionListener):
     _panel_teardown: bool
     _wait_for_take: bool
     _turn: Any
+    _tool_loop_interpreter: Any
     _last_mcp_turn: dict[str, Any]
     _mcp_turn_lock: threading.Lock
     _stop_mouse_listener: Any
@@ -418,6 +421,7 @@ class SendButtonListener(BaseActionListener):
         # Session I/O handles for the tool-loop interpreter (not FSM control state).
         # The queue, stripper, and document model live on ``_turn``.
         self._turn = None
+        self._tool_loop_interpreter = None
         self._last_mcp_turn = {}
         self._mcp_turn_lock = threading.Lock()
         self._approval_event = None
@@ -1179,6 +1183,20 @@ class SendButtonListener(BaseActionListener):
             # completion dispatch writes the status line, and the rest starts
             # TTS or arms the mic on a dead panel.
             if not self._panel_teardown:
+                # Stop during set-up returns before any stream starts, so
+                # on_stopped never runs. Close and paint the stop row here;
+                # close_stopped and finalize_sidebar_assistant_response are
+                # no-ops when a stream Stop already ran them.
+                turn = current_turn(self)
+                if (
+                    self.stop_requested
+                    and turn is not None
+                    and turn.stored_user_row()
+                    and not send_outcome_is_error(self)
+                ):
+                    turn.close_stopped(self)
+                    assign_send_outcome(self, "stopped")
+                    finalize_sidebar_assistant_response(self, allow_rerender=False)
                 terminal = send_outcome_terminal_display(self)
                 if terminal == "Error":
                     if speak:

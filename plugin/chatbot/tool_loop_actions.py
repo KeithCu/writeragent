@@ -866,7 +866,6 @@ def tool_message_content(content: Any) -> Any:
 
 class ToolLoopActionHost(Protocol):
     ctx: Any
-    session: ChatSession | None
     image_model_selector: Any
     audio_wav_path: str | None
     _send_cancellation: SendCancellation | None
@@ -877,6 +876,8 @@ class ToolLoopActionHost(Protocol):
     cached_doc_type: str | None
     cached_uno_services: frozenset[str] | None
 
+    @property
+    def session(self) -> ChatSession | None: ...
     @property
     def stop_requested(self) -> bool: ...
     def rerender_rich_text_session(self) -> bool: ...
