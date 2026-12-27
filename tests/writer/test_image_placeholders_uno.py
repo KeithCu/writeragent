@@ -11,12 +11,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from com.sun.star.awt import Size  # type: ignore
+from com.sun.star.style.BreakType import PAGE_BEFORE  # type: ignore
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  # type: ignore
 
 from plugin.app import get_tools
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import iter_elements
-from plugin.framework.uno_context import create_property_value, get_desktop, supports_service
+from plugin.framework.uno_context import create_property_value, get_desktop, supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
 from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
@@ -923,3 +925,46 @@ def test_recorded_caption_edit_in_textbox_with_table_linked_picture_uno(ctx: Any
     _check_recorded_textbox_caption_edit(
         ctx, _TEXTBOX_TABLE_LINKED_PIC_FODT, "Caption", "Updated caption", expected_link="missing-logo.png",
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_draw_shapes_by_id_lists_header_shape_once_on_multipage_doc_uno(ctx: Any, doc: Any) -> None:
+    """A header drawing shape on a 3-page doc resolves once to its real master instead of becoming ambiguous."""
+    from plugin.writer.image_placeholders import _draw_shapes_by_id, _resolve_unique_id
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("HeaderIsShared", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    size = Size()
+    size.Width, size.Height = 3000, 1000
+    rect.setSize(size)
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    rect.setName("HeaderLogo")
+    header_text.insertTextContent(header_text.getStart(), rect, False)
+    rect.setString("ACME")
+
+    body = doc.getText()
+    cursor = body.createTextCursor()
+    body.insertString(cursor, "Page 1", False)
+    for num in (2, 3):
+        body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.setPropertyValue("BreakType", PAGE_BEFORE)
+        body.insertString(cursor, f"Page {num}", False)
+
+    doc.getCurrentController().getViewCursor().jumpToLastPage()
+    assert doc.getDrawPage().getCount() == 3
+
+    by_id = _draw_shapes_by_id(doc, skip_frame_shape=True)
+    matches = by_id["HeaderLogo"]
+    assert len(matches) == 1, matches
+    assert matches[0][0] == "HeaderLogo"
+    assert uno_same(matches[0][1], rect)
+    assert matches[0][1].getString() == "ACME"
+
+    resolved = _resolve_unique_id("HeaderLogo", by_id, target_range=header_text, kind_label="shape")
+    assert resolved is not None
+    assert uno_same(resolved[1], rect)

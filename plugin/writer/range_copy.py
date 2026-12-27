@@ -1257,7 +1257,7 @@ def is_graphic(shape: Any) -> bool:
     return supports_service(shape, "com.sun.star.text.TextGraphicObject")
 
 
-def _anchored_shapes(text_obj: Any) -> Iterator[Any]:
+def anchored_shapes(text_obj: Any) -> Iterator[Any]:
     """Yield each shape anchored in the paragraphs of *text_obj*, once.
 
     A paragraph lists its AT_PARAGRAPH shapes, and its ``Frame`` portions hold the AT_CHARACTER
@@ -1293,7 +1293,7 @@ def region_shapes(
         return [], False
     deletions = TrackedDeletions(doc)
     texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
-    anchored = [shape for text in texts for shape in _anchored_shapes(text)]
+    anchored = [shape for text in texts for shape in anchored_shapes(text)]
     out: list[tuple[Any, Any]] = []
     struck = False
     for shape in shapes:
