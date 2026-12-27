@@ -543,16 +543,22 @@ def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet
     formats = MagicMock()
     formats.getCount.return_value = 1
 
-    def _touching_format() -> MagicMock:
+    def _addr(col1: int, row1: int, col2: int, row2: int) -> SimpleNamespace:
+        return SimpleNamespace(Sheet=0, StartColumn=col1, StartRow=row1, EndColumn=col2, EndRow=row2)
+
+    def _format_intersecting(*addrs: SimpleNamespace) -> MagicMock:
         fmt = MagicMock()
-        fmt.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
+        inter = fmt.getPropertyValue.return_value.queryIntersection.return_value
+        inter.getCount.return_value = len(addrs)
+        inter.getRangeAddresses.return_value = list(addrs)
         return fmt
 
     cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = _addr(0, 3, 0, 5)  # A4:A6 (3 cells)
     cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
-        _touching_format(),
-        _touching_format(),
+        _format_intersecting(_addr(0, 3, 0, 5)),
+        _format_intersecting(_addr(0, 3, 0, 5)),
     ]
     cell_range.getPropertyValue.return_value = formats
     cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
@@ -573,4 +579,16 @@ def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet
         assert res_clear["status"] == "ok"
         assert res_clear["cleared"] is True
         formats.clear.assert_called_once()
+        cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)
+
+        # A stale entry that covers only part of the range (A5:A6 of A4:A6) must not block rule_index.
+        cell_range.setPropertyValue.reset_mock()
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _format_intersecting(_addr(0, 3, 0, 5)),
+            _format_intersecting(_addr(0, 4, 0, 5)),
+        ]
+        res_partial = tool.execute_safe(ctx, range=["A4:A6"], rule_index=0)
+        assert res_partial["status"] == "ok"
+        assert res_partial["removed_index"] == 0
+        formats.removeByIndex.assert_called_once_with(0)
         cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)
