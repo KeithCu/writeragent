@@ -1270,7 +1270,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("image_in_list_item", "search"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
+    ("word_run_features_docx", "search"): Xfail("CHARACTER-02: run language and edge-spaced hidden text are dropped on block write", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "search"): _BIDI_SLOTS,
     ("frame_as_and_at_char", "search"): _SHAPE_ZORDER,
     # --- W3 edit3 ---
@@ -1282,7 +1282,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     # --- W4 range ---
     ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,
-    ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and hidden text", "body[3].runs: length 5 -> 1"),
+    ("word_run_features_docx", "range"): Xfail("CHARACTER-02: range write drops run language and edge-spaced hidden text", "body[3].runs: length 5 -> 1"),
     ("word_bidi_docx", "range"): _BIDI_SLOTS,
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,

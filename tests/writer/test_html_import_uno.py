@@ -8307,3 +8307,40 @@ def test_styled_link_with_bold_middle_stays_one_link_uno(ctx: Any, doc: Any) -> 
     assert ranges[0].getString() == "foobarbaz"
     assert ranges[0].getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
     assert ranges[0].getPropertyValue("HyperLinkTarget") == ""
+
+
+@native_test
+@with_native_doc("writer")
+def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
+    heading_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    heading_style.setPropertyValue("ParaLeftMargin", 600)
+    body = doc.getText()
+    cursor = body.createTextCursor()
+    for words in ("See the reason today.", "PARTIES:", "Shown secret words."):
+        body.insertString(cursor, words, False)
+        body.insertControlCharacter(cursor, 0, False)  # PARAGRAPH_BREAK
+
+    def words_at(paragraph, skip, length):
+        found = body.createTextCursor()
+        found.gotoStart(False)
+        for _ in range(paragraph):
+            found.gotoNextParagraph(False)
+        found.goRight(skip, False)
+        found.goRight(length, True)
+        return found
+
+    words_at(0, 8, 6).setPropertyValue("CharUnderline", 2)  # DOUBLE
+    words_at(1, 0, 8).setPropertyValue("ParaStyleName", "Heading 1")
+    words_at(1, 0, 8).setPropertyValue("CharUnderline", 12)  # BOLD
+    words_at(2, 6, 6).setPropertyValue("CharHidden", True)
+
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+    assert words_at(0, 8, 6).getPropertyValue("CharUnderline") == 2, html
+    assert words_at(0, 0, 7).getPropertyValue("CharUnderline") == 0
+    assert words_at(1, 0, 8).getPropertyValue("CharUnderline") == 12, html
+    assert words_at(1, 0, 8).getPropertyValue("ParaLeftMargin") == heading_style.getPropertyValue("ParaLeftMargin")
+    assert words_at(2, 6, 6).getPropertyValue("CharHidden") is True, html
+    assert words_at(2, 0, 5).getPropertyValue("CharHidden") is False

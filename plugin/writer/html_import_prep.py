@@ -293,16 +293,57 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
 
 _VERTICAL_ALIGN_RE = re.compile(r"(?:^|;)\s*vertical-align\s*:\s*(super|sub)\b", re.IGNORECASE)
 _FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*([1-9]\d?|100)%", re.IGNORECASE)
+_DISPLAY_NONE_RE = re.compile(r"(?:^|;)\s*display\s*:\s*none\b", re.IGNORECASE)
+_TEXT_DECORATION_RE = re.compile(r"(?:^|;)\s*text-decoration\s*:\s*([^;]+)", re.IGNORECASE)
+_UNDERLINE_STYLE_RE = re.compile(
+    r"(?:^|;)\s*text-decoration-style\s*:\s*(double|dotted|dashed|wavy)\b",
+    re.IGNORECASE,
+)
+_UNDERLINE_THICKNESS_RE = re.compile(
+    r"(?:^|;)\s*text-decoration-thickness\s*:\s*([0-9]+(?:\.[0-9]+)?)(px|pt|em|mm|cm)",
+    re.IGNORECASE,
+)
+_UNDERLINE_VALUE = {"double": 2, "dotted": 3, "dashed": 5, "wavy": 10}
+_BOLD_UNDERLINE_VALUE = {"dotted": 13, "dashed": 14, "wavy": 18}
+_THICK_UNIT_MIN = {"px": 1.5, "pt": 1.25, "em": 0.1, "mm": 0.4, "cm": 0.04}
 # Content whose length the import can change: a tag that is not plain formatting, another token,
 # white space at an edge, or white space it collapses.
 _UNCOUNTABLE_RE = re.compile(
     r"<(?!/?(?:span|a|b|i|u|s|em|strong|font)\b)|\[\[WA-|[\t\r\n]|\s\s|\A(?:<[^>]*>)*\s|\s(?:<[^>]*>)*\Z", re.IGNORECASE
 )
-ESCAPEMENT_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):(\d+):(\d+)\]\]")
+ESCAPEMENT_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):([ehu0-9,]+):(\d+)\]\]")
+
+
+def _underline_kind(css: str) -> int | None:
+    """UNO ``FontUnderline`` value requested by *css*, or None for plain or absent underline."""
+    dec = _TEXT_DECORATION_RE.search(css)
+    if dec is not None and "underline" not in dec[1].lower():
+        return None
+    style_m = _UNDERLINE_STYLE_RE.search(css)
+    style = style_m[1].lower() if style_m else ""
+    thick_m = _UNDERLINE_THICKNESS_RE.search(css)
+    thick = bool(thick_m and float(thick_m[1]) >= _THICK_UNIT_MIN[thick_m[2].lower()])
+    # Double takes priority over bold width (xmloff/source/style/undlihdl.cxx:302).
+    if style == "double":
+        return 2
+    if thick:
+        return _BOLD_UNDERLINE_VALUE.get(style, 12)
+    return _UNDERLINE_VALUE.get(style)
+
+
+def _css_marks(css: str, *, include_escapement: bool) -> list[str]:
+    marks: list[str] = []
+    if include_escapement and (percent := _FONT_PERCENT_RE.search(css)):
+        marks.append(f"e{percent[1]}")
+    if _DISPLAY_NONE_RE.search(css):
+        marks.append("h")
+    if (underline := _underline_kind(css)) is not None:
+        marks.append(f"u{underline}")
+    return marks
 
 
 def escapement_token_prefix(nonce: str) -> str:
-    """Return the per-import prefix of the tokens that follow raised or lowered text."""
+    """Return the per-import prefix of the tokens that follow raised/lowered, hidden, or specially underlined text."""
     return f"[[WA-ESC:{nonce}:"
 
 
@@ -311,19 +352,44 @@ class _EscapementTagger(xhtml_post.HtmlPassthroughParser):
     def __init__(self, prefix: str) -> None:
         super().__init__()
         self._prefix = prefix
-        self._spans: list[tuple[str, str, int]] = []  # sup, sub or "", the size in percent, index of the content
+        self._token_re = re.compile(rf"{re.escape(prefix)}[^\]]*\]\]")
+        self._spans: list[tuple[str, list[str], int]] = []  # sup, sub or "", marks, index of the content
+        self._blocks: list[tuple[str, list[str], int]] = []  # block tag, marks, index of the content
         self.marked = False
+
+    def _token_for(self, marks: list[str], start: int) -> str:
+        if not marks:
+            return ""
+        # Drop our own nested tokens before checking and counting, because finish_html_import deletes
+        # them in document order before applying this outer token's length.
+        content = self._token_re.sub("", "".join(self._out[start:]))
+        text = html_mod.unescape(re.sub(r"<[^>]*>", "", content))
+        if text and not _UNCOUNTABLE_RE.search(html_mod.unescape(content).replace("\xa0", "_")):
+            self.marked = True
+            return f"{self._prefix}{','.join(marks)}:{len(text)}]]"
+        return ""
+
+    def _emit_token(self, marks: list[str], start: int) -> None:
+        if token := self._token_for(marks, start):
+            self._out.append(token)
+
+    def _close_span(self, name: str, marks: list[str], start: int) -> None:
+        self._emit_token(marks, start)
+        if name:
+            self._out.append(f"</{name}>")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s>" % tag)
         if tag == "span":
             css = dict(attrs).get("style") or ""
             align = _VERTICAL_ALIGN_RE.search(css)
-            percent = _FONT_PERCENT_RE.search(css)
             name = "" if align is None else "sup" if align[1].lower() == "super" else "sub"
             if name:
                 self._out.append(f"<{name}>")
-            self._spans.append((name, percent[1] if percent else "", len(self._out) + 1))
+            self._spans.append((name, _css_marks(css, include_escapement=bool(name)), len(self._out) + 1))
+        elif tag in xhtml_post.BLOCK_TAGS:
+            css = dict(attrs).get("style") or ""
+            self._blocks.append((tag, _css_marks(css, include_escapement=False), len(self._out) + 1))
         self._out.append(raw)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -332,34 +398,44 @@ class _EscapementTagger(xhtml_post.HtmlPassthroughParser):
     def handle_endtag(self, tag: str) -> None:
         if tag in xhtml_post.BLOCK_TAGS:
             # A span left open ends with its block.
-            self._out.extend(f"</{name}>" for name, _percent, _start in reversed(self._spans) if name)
-            self._spans.clear()
+            while self._spans:
+                name, marks, start = self._spans.pop()
+                self._close_span(name, marks, start)
+            if self._blocks:
+                for idx in range(len(self._blocks) - 1, -1, -1):
+                    if self._blocks[idx][0] == tag:
+                        while len(self._blocks) > idx:
+                            _btag, marks, start = self._blocks.pop()
+                            self._emit_token(marks, start)
+                        break
+            self._out.append("</%s>" % tag)
+            return
+        if tag == "span" and self._spans:
+            name, marks, start = self._spans.pop()
+            token = self._token_for(marks, start)
+            self._out.append("</%s>" % tag)
+            if token:
+                self._out.append(token)
+            if name:
+                self._out.append(f"</{name}>")
+            return
         self._out.append("</%s>" % tag)
-        if tag != "span" or not self._spans:
-            return
-        name, percent, start = self._spans.pop()
-        if not name:
-            return
-        content = "".join(self._out[start:-1])
-        text = html_mod.unescape(re.sub(r"<[^>]*>", "", content))
-        # Other content keeps the size of <sup>.
-        if percent and text and not _UNCOUNTABLE_RE.search(html_mod.unescape(content).replace("\xa0", "_")):
-            self._out.append(f"{self._prefix}{percent}:{len(text)}]]")
-            self.marked = True
-        self._out.append(f"</{name}>")
 
     def handle_decl(self, decl: str) -> None:
         self._out.append("<!%s>" % decl)
 
 
 def tag_superscripts(html: str, nonce: str) -> tuple[str, bool]:
-    """Wrap each span that CSS raises or lowers in ``<sup>`` or ``<sub>``; return ``(html, any_marked)``.
+    """Wrap raised/lowered spans in ``<sup>``/``<sub>`` and append tokens for CSS the HTML import drops.
 
-    The XHTML export writes superscripts as ``vertical-align:super; font-size:58%``, which the
-    StarWriter CSS parser has no rule for (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx``).
-    ``<sup>`` makes the text 80% high, so a token after it carries the size and the length of the text.
+    The StarWriter CSS parser has no rule for ``vertical-align:super/sub`` with a custom size,
+    ``display:none``, ``text-decoration-style``, or ``text-decoration-thickness``
+    (``aCSS1PropFnTab``, ``sw/source/filter/html/svxcss1.cxx``). A ``[[WA-ESC:...]]`` token after
+    each span (or at the end of a block) carries the dropped properties and the text length so
+    ``html_import._restore_escapement`` restores them after import.
     """
-    if "vertical-align" not in html.lower():
+    low = html.lower()
+    if not any(key in low for key in ("vertical-align", "display", "text-decoration-")):
         return html, False
     tagger = _EscapementTagger(escapement_token_prefix(nonce))
     tagger.feed(html)

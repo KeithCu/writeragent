@@ -2701,6 +2701,36 @@ def test_parse_fodt_text_case_reads_own_and_inherited_values():
     assert parse_fodt_text_case(fodt.replace("fo:font-variant", "x").replace("fo:text-transform", "y")) == ({}, {})
 
 
+def test_parse_fodt_text_case_reads_underline_kinds():
+    def style(name: str, family: str, attrs: str, parent: str = "") -> str:
+        parent_attr = f' style:parent-style-name="{parent}"' if parent else ""
+        return f'<style:style style:name="{name}" style:family="{family}"{parent_attr}><style:text-properties {attrs}/></style:style>'
+
+    fodt = (
+        "<office:styles>"
+        + style("SmallCap", "text", 'fo:font-variant="small-caps"')
+        + "</office:styles><office:automatic-styles>"
+        + style("T1", "text", 'style:text-underline-style="solid" style:text-underline-type="double" style:text-underline-width="auto"')
+        + style("T2", "text", 'style:text-underline-style="solid" style:text-underline-width="bold"', "SmallCap")
+        + style("T3", "text", 'style:text-underline-style="solid" style:text-underline-width="auto"')
+        + style("T4", "text", 'style:text-underline-style="wave" style:text-underline-width="bold"')
+        + style("T5", "text", 'style:text-underline-style="dotted"')
+        + style("T6", "text", 'style:text-underline-style="dash"')
+        + style("P1", "paragraph", 'style:text-underline-style="solid" style:text-underline-width="bold"')
+        + "</office:automatic-styles>"
+    )
+    spans, paras = parse_fodt_text_case(fodt)
+    assert spans == {
+        "SmallCap": "font-variant:small-caps",
+        "T1": "text-decoration-style:double",
+        "T2": "font-variant:small-caps; text-decoration-thickness:2px",
+        "T4": "text-decoration-style:wavy; text-decoration-thickness:2px",
+        "T5": "text-decoration-style:dotted",
+        "T6": "text-decoration-style:dashed",
+    }
+    assert paras == {"P1": "text-decoration-thickness:2px"}
+
+
 def test_space_runs_tell_tabs_from_long_spaces():
     """The XHTML export writes a tab and 8 spaces alike; the text in front, from the flat ODF, tells which it was."""
     fodt = (

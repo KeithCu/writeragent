@@ -90,7 +90,6 @@ Other pairs of tools that read something and write it back. None is as complex a
 ### Open
 
 - `[fidelity S many]` A single blank changes size on a Word file round trip.
-- `[fidelity S many]` A double underline becomes single on a Word file round trip.
 - `[eng S few]` `get_content` changes the size of a chart a little; find out where, and check reads on the real files.
 - `[eng M many]` Round trips for formulas alone (TeX to a Writer formula and back) over a public set of TeX formulas.
 - `[eng S many]` In the Word files test, also write back each header, footer and table cell with their own tools.

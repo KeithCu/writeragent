@@ -494,7 +494,7 @@ def test_tag_superscripts_wraps_only_raised_and_lowered_spans():
         '<span style="font-size:8pt; vertical-align: sub">2</span><span class="x"/><span>plain</span></p>'
     )
     assert tag_superscripts(raw, "n1") == (
-        '<p>10<sup><span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span>[[WA-ESC:n1:58:2]]</sup> R&D &amp;<br/>'
+        '<p>10<sup><span style="vertical-align:super; font-size:58%">t<span style="color:red">h</span></span>[[WA-ESC:n1:e58:2]]</sup> R&D &amp;<br/>'
         '<sub><span style="font-size:8pt; vertical-align: sub">2</span></sub><span class="x"/><span>plain</span></p>',
         True,
     )
@@ -510,9 +510,47 @@ def test_tag_superscripts_names_a_size_only_for_text_it_can_count():
         assert not marked and out.count("<sup>") == out.count("</sup>") == 1, out
     for size in ("0%", "150%", "8pt"):
         assert not tag_superscripts(f'<p><span style="vertical-align:super; font-size:{size}">1</span></p>', "n1")[1], size
-    assert "[[WA-ESC:n1:58:1]]</sup>" in tag_superscripts('<P><SPAN STYLE="VERTICAL-ALIGN: SUPER; FONT-SIZE: 58%">x</SPAN></P>', "n1")[0]
+    assert "[[WA-ESC:n1:e58:1]]</sup>" in tag_superscripts('<P><SPAN STYLE="VERTICAL-ALIGN: SUPER; FONT-SIZE: 58%">x</SPAN></P>', "n1")[0]
     unclosed = tag_superscripts('<p><span style="vertical-align:super">x</p><p>next</p>', "n1")[0]
     assert unclosed.endswith("x</sup></p><p>next</p>"), unclosed
+
+
+def test_tag_superscripts_marks_hidden_text_underline_kinds_and_blocks():
+    from plugin.writer.html_import_prep import tag_superscripts
+
+    hidden = '<p>Shown <span style="display:none">secret</span> words.</p>'
+    assert tag_superscripts(hidden, "n1") == (
+        '<p>Shown <span style="display:none">secret</span>[[WA-ESC:n1:h:6]] words.</p>',
+        True,
+    )
+    double = '<p><span style="text-decoration:underline; text-decoration-style:double">reason</span></p>'
+    assert tag_superscripts(double, "n1") == (
+        '<p><span style="text-decoration:underline; text-decoration-style:double">reason</span>[[WA-ESC:n1:u2:6]]</p>',
+        True,
+    )
+    both = '<p><span style="display:none; text-decoration:underline; text-decoration-style:double">both</span></p>'
+    assert tag_superscripts(both, "n1") == (
+        '<p><span style="display:none; text-decoration:underline; text-decoration-style:double">both</span>[[WA-ESC:n1:h,u2:4]]</p>',
+        True,
+    )
+    block = '<h1 style="text-decoration:underline; text-decoration-thickness:2px">PARTIES:</h1>'
+    assert tag_superscripts(block, "n1") == (
+        '<h1 style="text-decoration:underline; text-decoration-thickness:2px">PARTIES:[[WA-ESC:n1:u12:8]]</h1>',
+        True,
+    )
+    nested = '<p style="text-decoration:underline; text-decoration-style:double">a<span style="display:none">b</span>c</p>'
+    assert tag_superscripts(nested, "n1") == (
+        '<p style="text-decoration:underline; text-decoration-style:double">a<span style="display:none">b</span>[[WA-ESC:n1:h:1]]c[[WA-ESC:n1:u2:3]]</p>',
+        True,
+    )
+    for plain in (
+        '<p><span style="text-decoration:underline">ok</span></p>',
+        '<p><span style="text-decoration:underline; text-decoration-style:solid">ok</span></p>',
+        '<p><span style="text-decoration:underline; text-decoration-thickness:1px">ok</span></p>',
+        '<p><span style="text-decoration:line-through; text-decoration-style:wavy">ok</span></p>',
+        '<p style="display:block">ok</p>',
+    ):
+        assert tag_superscripts(plain, "n1") == (plain, False), plain
 
 
 def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_punctuation():
