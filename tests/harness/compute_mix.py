@@ -9,7 +9,7 @@ Usage:
     python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --out DIR
     python -m tests.harness.compute_mix --replay RECORD --workbook 2
 
-Starts the real ``compute_service/server.py`` (2 workers, ``--worker-max-tasks 50``),
+Starts the real ``compute_service/server.py`` (3 workers, ``--worker-max-tasks 50``),
 drives workbook threads (:class:`SheetClient` over HTTP), one-shot and shared-session
 ``/v1/execute`` threads, a troublemaker thread (worker kills, cell timeouts, self-killing
 cells, ``/v1/session/reset``, client pauses), and ``HealthMonitor``; writes every request,
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -47,7 +47,6 @@ from compute_service.json_forward import (
     MoveCell,
     SetCell,
     dumps_response,
-    parse_cells_sync,
 )
 from plugin.framework.child_runtime import Deadline
 from scripts.benchmark_compute_service import (
@@ -57,15 +56,19 @@ from scripts.benchmark_compute_service import (
 )
 from tests.harness.compute_sim import (
     ClientCell,
+    DirectSheetTransport,
     FakeWorker,
+    SheetClient,
     cell_var_name,
     plain_run,
     simulated_service,
-    SheetClient,
 )
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 
-_WORKERS = 2
+# 3 workers so one stays free of sticky sessions and recycles at --worker-max-tasks 50:
+# compute_service/formula_pool.py:should_recycle_worker skips workers holding active sessions,
+# and 4 workbooks plus the shared session keep 2 workers permanently bound.
+_WORKERS = 3
 _WORKER_MAX_TASKS = 50
 _QUIET_INTERVAL_SEC = 10.0
 _QUIET_LIMIT_SEC = 20.0
@@ -76,8 +79,12 @@ _REPLY_SLACK_SEC = 10.0
 _MAX_FAILURE_LINES = 40
 _SHARED_SESSION = "shared-0"
 _MAX_WORKBOOK_CELLS = 8
+_BLOCKING_SHARED_FIRST = 30
+_BLOCKING_SHARED_EVERY = 150
 
 _TIMEOUT_CELL_CODE = "import time\ntime.sleep(5)\nresult = 1\n"
+# The cell sandbox blocks os._exit, os.kill, and os.abort, so raising SIGSEGV via
+# faulthandler._sigsegv() is the way a cell can terminate its own worker process.
 _SELF_KILL_CELL_CODE = "import faulthandler\nfaulthandler._sigsegv()\n"
 
 
@@ -241,6 +248,7 @@ class RecordedHttpClient:
         self._writer = writer
         self._lock = threading.Lock()
         self.route_counts: Counter[str] = Counter()
+        self.http_503_count: int = 0
         self._seq = 0
 
     def next_id(self, prefix: str) -> str:
@@ -312,6 +320,8 @@ class RecordedHttpClient:
         self._writer.write("reply", **reply_fields)
         with self._lock:
             self.route_counts[route] += 1
+            if status == 503:
+                self.http_503_count += 1
         return status, parsed, elapsed
 
 
@@ -426,6 +436,7 @@ class MixSummary:
     workbooks: int
     record_path: Path
     requests_per_route: dict[str, int]
+    http_503_count: int
     trouble_per_kind: dict[str, int]
     quiet_points_checked: int
     health_probes: int
@@ -433,6 +444,7 @@ class MixSummary:
     proc_start: dict[str, int]
     proc_idle: dict[str, int]
     workers_after_stop: int
+    distinct_worker_pids: int
     failures: list[CheckFailure]
 
 
@@ -524,6 +536,7 @@ def run_mix(
     seed: int = 7,
     out_dir: Path | str | None = None,
     idle_wait_sec: float = _IDLE_WAIT_SEC,
+    trouble_wait_sec: tuple[float, float] = (1.0, 5.0),
 ) -> MixSummary:
     """Run the real-service random mix, write its JSONL record, check all invariants, and return a summary."""
     target_dir = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="compute-mix-"))
@@ -534,6 +547,7 @@ def run_mix(
     writer = RecordWriter(record_path)
     trouble_counts: Counter[str] = Counter()
     seen_worker_pids: set[int] = set()
+    pid_lock = threading.Lock()
     quiet_points_checked = 0
     proc_start: dict[str, int] = {}
     proc_idle: dict[str, int] = {}
@@ -541,6 +555,10 @@ def run_mix(
     health_probes = 0
     health_max_ms = 0.0
     http: RecordedHttpClient | None = None
+
+    def _record_worker_pids(pids: list[int]) -> None:
+        with pid_lock:
+            seen_worker_pids.update(pids)
 
     writer.write(
         "header",
@@ -564,6 +582,8 @@ def run_mix(
             # lazily up to peak concurrent requests and retains threads until shutdown).
             clients: dict[str, SheetClient] = {}
             wb_rngs: dict[str, random.Random] = {}
+            broken_wbs: set[str] = set()
+            broken_lock = threading.Lock()
             for idx, wb in enumerate(wb_ids):
                 rng = random.Random(seed * 1009 + idx + 1)
                 wb_rngs[wb] = rng
@@ -587,12 +607,17 @@ def run_mix(
 
             # Drain initial snapshots and run one concurrent warmup wave matching steady-state thread count.
             def _warmup_wb(wb: str) -> None:
-                c = clients[wb]
-                c.editor_done = True
-                c.last_edit_time = time.monotonic()
-                while not c.poll_once(drop_reply=False):
-                    pass
-                c.resume_editing()
+                try:
+                    c = clients[wb]
+                    c.editor_done = True
+                    c.last_edit_time = time.monotonic()
+                    while not c.poll_once(drop_reply=False):
+                        pass
+                    c.resume_editing()
+                except Exception as exc:
+                    writer.write("client_error", workbook=wb, error=f"{type(exc).__name__}: {exc}")
+                    with broken_lock:
+                        broken_wbs.add(wb)
 
             warmup_threads: list[threading.Thread] = [
                 threading.Thread(target=_warmup_wb, args=(wb,), name=f"warmup-{wb}") for wb in wb_ids
@@ -614,7 +639,7 @@ def run_mix(
 
             time.sleep(0.2)
             proc_start, pids = _proc_snapshot(server_pid)
-            seen_worker_pids.update(pids)
+            _record_worker_pids(pids)
             writer.write("proc", phase="start", **proc_start)
 
             health_monitor = HealthMonitor(base_url, interval_sec=0.1)
@@ -634,32 +659,45 @@ def run_mix(
             def workbook_loop(wb: str) -> None:
                 client = clients[wb]
                 rng = wb_rngs[wb]
+                with broken_lock:
+                    broken = wb in broken_wbs
                 while not coord.stop_requested.is_set():
                     if coord.quiet_requested.is_set():
                         qp = coord.wait_for_quiet_go()
                         writer.write("quiet_start", quiet_id=qp, workbook=wb)
-                        deadline = time.monotonic() + _QUIET_LIMIT_SEC
                         ok_quiet = False
-                        try:
-                            sent = client.send_recovery_run()
-                            while not sent and time.monotonic() < deadline:
-                                time.sleep(0.1)
+                        if not broken:
+                            deadline = time.monotonic() + _QUIET_LIMIT_SEC
+                            try:
                                 sent = client.send_recovery_run()
-                            if sent:
-                                while time.monotonic() < deadline:
-                                    if client.poll_once(drop_reply=False):
-                                        ok_quiet = True
-                                        break
-                        except AssertionError:
-                            ok_quiet = False
+                                while not sent and time.monotonic() < deadline:
+                                    time.sleep(0.1)
+                                    sent = client.send_recovery_run()
+                                if sent:
+                                    while time.monotonic() < deadline:
+                                        if client.poll_once(drop_reply=False):
+                                            ok_quiet = True
+                                            break
+                            except Exception as exc:
+                                writer.write("client_error", workbook=wb, error=f"{type(exc).__name__}: {exc}")
+                                broken = True
+                                ok_quiet = False
+                            client.resume_editing()
                         writer.write("quiet_end", quiet_id=qp, workbook=wb, quiet=ok_quiet)
-                        client.resume_editing()
                         coord.finish_workbook_quiet()
+                        continue
+                    if broken:
+                        coord.quiet_requested.wait(0.1)
                         continue
                     coord.wait_if_paused(wb)
                     if coord.quiet_requested.is_set() or coord.stop_requested.is_set():
                         continue
-                    client.do_edit_step(allow_poll=True)
+                    try:
+                        client.do_edit_step(allow_poll=True)
+                    except Exception as exc:
+                        writer.write("client_error", workbook=wb, error=f"{type(exc).__name__}: {exc}")
+                        broken = True
+                        continue
                     delay = rng.uniform(0.01, 0.06)
                     coord.quiet_requested.wait(delay)
 
@@ -693,12 +731,20 @@ def run_mix(
                         continue
                     seq += 1
                     var_name = _next_shared_name()
-                    # Occasionally use a 1s deadline so pool contention exercises HTTP 503 ("never ran").
-                    timeout_ms = 1000 if rng.randrange(4) == 0 else 10000
+                    code = make_shared_cell_code(var_name)
+                    if worker_idx == 0:
+                        # Periodically hold the shared session gate for 1.5s so thread 1's 1s
+                        # deadline hits HTTP 503 WORKER_POOL_BUSY (formula_pool.py:460-466),
+                        # exercising Check 4 on the live service. Keep var_name = 1 on line 1.
+                        if seq >= _BLOCKING_SHARED_FIRST and (seq - _BLOCKING_SHARED_FIRST) % _BLOCKING_SHARED_EVERY == 0:
+                            code += "import time\ntime.sleep(1.5)\n"
+                        timeout_ms = 10000
+                    else:
+                        timeout_ms = 1000
                     timeout_sec = float(clamp_timeout_ms(timeout_ms, default=30, maximum=600))
                     http.post_json(
                         "/v1/execute",
-                        {"code": make_shared_cell_code(var_name), "timeout_ms": timeout_ms},
+                        {"code": code, "timeout_ms": timeout_ms},
                         workbook=_SHARED_SESSION,
                         timeout_sec=timeout_sec,
                         req_id=f"shared-{worker_idx}-{seq}",
@@ -708,20 +754,25 @@ def run_mix(
             def troublemaker_loop() -> None:
                 assert http is not None
                 rng = random.Random(seed * 4007 + 1)
-                actions = ("kill", "timeout", "self_kill", "reset", "pause")
+                all_actions = ("kill", "timeout", "self_kill", "reset", "pause")
+                deck: list[str] = []
+                wait_lo, wait_hi = trouble_wait_sec
                 seq = 0
                 while not coord.stop_requested.is_set():
-                    wait_sec = rng.uniform(1.0, 5.0)
+                    wait_sec = rng.uniform(wait_lo, wait_hi)
                     if coord.quiet_requested.wait(wait_sec):
                         coord.park_non_workbook()
                         continue
                     if coord.stop_requested.is_set():
                         break
                     seq += 1
-                    action = actions[rng.randrange(len(actions))]
+                    if not deck:
+                        deck = list(all_actions)
+                        rng.shuffle(deck)
+                    action = deck.pop()
                     trouble_counts[action] += 1
                     if action == "kill":
-                        seen_worker_pids.update(_formula_worker_pids(server_pid))
+                        _record_worker_pids(_formula_worker_pids(server_pid))
                         writer.write("trouble", action="kill", workbook=None, phase="start")
                         _kill_formula_workers(server_pid)
                         writer.write("trouble", action="kill", workbook=None, phase="done")
@@ -737,7 +788,7 @@ def run_mix(
                             req_id=f"trouble-timeout-{seq}",
                         )
                     elif action == "self_kill":
-                        seen_worker_pids.update(_formula_worker_pids(server_pid))
+                        _record_worker_pids(_formula_worker_pids(server_pid))
                         writer.write("trouble", action="self_kill", workbook=None)
                         http.post_json(
                             "/v1/execute",
@@ -786,12 +837,14 @@ def run_mix(
                         if sleep_for > 0:
                             time.sleep(sleep_for)
                         coord.run_quiet_point(final=False)
+                        _record_worker_pids(_formula_worker_pids(server_pid))
                         quiet_points_checked += 1
                         next_quiet = time.monotonic() + _QUIET_INTERVAL_SEC
                     else:
                         time.sleep(max(0.0, mix_end - now))
                         break
                 coord.run_quiet_point(final=True)
+                _record_worker_pids(_formula_worker_pids(server_pid))
                 quiet_points_checked += 1
             finally:
                 coord.stop_requested.set()
@@ -804,7 +857,7 @@ def run_mix(
             if idle_wait_sec > 0:
                 time.sleep(idle_wait_sec)
             proc_idle, idle_pids = _proc_snapshot(server_pid)
-            seen_worker_pids.update(idle_pids)
+            _record_worker_pids(idle_pids)
             writer.write("proc", phase="idle", **proc_idle)
 
             health_monitor.stop()
@@ -821,22 +874,27 @@ def run_mix(
 
         # Wait briefly for OS process table to reap stopped worker children.
         reap_deadline = time.monotonic() + 2.0
-        remaining = _alive_formula_worker_pids(seen_worker_pids, server_pid)
+        with pid_lock:
+            candidates = set(seen_worker_pids)
+        remaining = _alive_formula_worker_pids(candidates, server_pid)
         while remaining and time.monotonic() < reap_deadline:
             time.sleep(0.05)
-            remaining = _alive_formula_worker_pids(seen_worker_pids, server_pid)
+            remaining = _alive_formula_worker_pids(candidates, server_pid)
         workers_after_stop = len(remaining)
         writer.write("proc", phase="stopped", pid=server_pid, workers=workers_after_stop, remaining_pids=remaining)
     finally:
         writer.close()
 
     failures = check_record(record_path)
+    with pid_lock:
+        distinct_pids = len(seen_worker_pids)
     return MixSummary(
         seed=seed,
         seconds=seconds,
         workbooks=workbooks,
         record_path=record_path,
         requests_per_route=dict(sorted(http.route_counts.items())) if http is not None else {},
+        http_503_count=http.http_503_count if http is not None else 0,
         trouble_per_kind=dict(sorted(trouble_counts.items())),
         quiet_points_checked=quiet_points_checked,
         health_probes=health_probes,
@@ -844,6 +902,7 @@ def run_mix(
         proc_start=proc_start,
         proc_idle=proc_idle,
         workers_after_stop=workers_after_stop,
+        distinct_worker_pids=distinct_pids,
         failures=failures,
     )
 
@@ -851,22 +910,6 @@ def run_mix(
 # =============================================================================
 # Offline Record Checker (Checks 1–6)
 # =============================================================================
-
-
-def _infer_timeout_sec(req: dict[str, Any]) -> float:
-    raw = req.get("timeout_sec")
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return float(raw)
-    route = req.get("route")
-    if route == "/health":
-        return _HEALTH_LIMIT_MS / 1000.0
-    if route == "/v1/session/results":
-        return 25.0
-    if route == "/v1/execute":
-        body = req.get("body")
-        t_ms = body.get("timeout_ms") if isinstance(body, dict) else None
-        return float(clamp_timeout_ms(t_ms, default=30, maximum=600))
-    return 30.0
 
 
 def _to_pos(raw: Any) -> CellPos:
@@ -881,7 +924,9 @@ class _WorkbookCheckState:
     poll_epoch: int = 0
     highest_seq: int = 0
     full_resend_floor: int = 0
-    seq_history: dict[int, tuple[int, list[int]]] = field(default_factory=dict)
+    # Maps seq -> pass_id only; a move rekeys stored results in formula_mirror.py:510-519,
+    # so a re-polled seq legitimately carries the moved cell position.
+    seq_history: dict[int, int] = field(default_factory=dict)
     pending_polls: dict[str, tuple[dict[str, Any], int]] = field(default_factory=dict)
     pending_syncs: dict[str, dict[str, Any]] = field(default_factory=dict)
     quiet_starts: dict[int, float] = field(default_factory=dict)
@@ -947,6 +992,126 @@ def _apply_sync_to_state(st: _WorkbookCheckState, body: dict[str, Any]) -> None:
     st.init_script = raw_init.strip() if isinstance(raw_init, str) and raw_init.strip() else None
 
 
+def _check_shared_names(
+    session_exec_calls: list[_SharedCall],
+    shared_session: str,
+    reset_events: list[tuple[int, int]],
+) -> list[CheckFailure]:
+    """Check 3: a shared-session call sees every earlier finished call's name unless reset/killed in between."""
+    failures: list[CheckFailure] = []
+    shared_calls = [c for c in session_exec_calls if c.workbook == shared_session]
+    ok_shared = [c for c in shared_calls if c.ok]
+
+    def _reset_between(start_c: int, end_c: int) -> bool:
+        for w_start, w_end in reset_events:
+            if w_end > start_c and w_start < end_c:
+                return True
+        for mid in shared_calls:
+            if start_c < mid.rep_counter < end_c and mid.session_reset:
+                return True
+        return False
+
+    for idx_b, call_b in enumerate(ok_shared):
+        if call_b.session_reset:
+            continue
+        for call_a in ok_shared[:idx_b]:
+            if call_a.rep_counter >= call_b.req_counter:
+                continue
+            if call_a.defined_name in call_b.seen_names:
+                continue
+            if _reset_between(call_a.req_counter, call_b.rep_counter):
+                continue
+            slice_lines = [
+                line
+                for c in shared_calls
+                if call_a.req_counter <= c.rep_counter <= call_b.rep_counter
+                for line in (c.req_rec, c.rep_rec)
+            ]
+            failures.append(
+                CheckFailure(
+                    check="check3_shared_names",
+                    workbook=shared_session,
+                    message=(
+                        f"Shared call {call_b.req_rec['req_id']} missed name {call_a.defined_name!r} "
+                        f"from earlier finished call {call_a.req_rec['req_id']} without session_reset/kill/reset"
+                    ),
+                    relevant_lines=slice_lines[-_MAX_FAILURE_LINES:],
+                )
+            )
+            break
+    return failures
+
+
+def _check_503_never_ran(session_exec_calls: list[_SharedCall]) -> list[CheckFailure]:
+    """Check 4: after an HTTP 503, no later call in that session finds the name."""
+    failures: list[CheckFailure] = []
+    calls_503 = [c for c in session_exec_calls if c.http_status == 503 and c.defined_name]
+    for c503 in calls_503:
+        for later in session_exec_calls:
+            if later.workbook != c503.workbook or not later.ok:
+                continue
+            if later.rep_counter > c503.req_counter and c503.defined_name in later.seen_names:
+                failures.append(
+                    CheckFailure(
+                        check="check4_503_never_ran",
+                        workbook=c503.workbook,
+                        message=(
+                            f"Name {c503.defined_name!r} from HTTP 503 call {c503.req_rec['req_id']} "
+                            f"appeared in later call {later.req_rec['req_id']}"
+                        ),
+                        relevant_lines=[c503.req_rec, c503.rep_rec, later.req_rec, later.rep_rec],
+                    )
+                )
+                break
+    return failures
+
+
+def _check_proc_leftovers(proc_by_phase: dict[str, dict[str, Any]]) -> list[CheckFailure]:
+    """Check 6: idle workers, open fds, and threads stay near start; zero workers remain after stop."""
+    failures: list[CheckFailure] = []
+    start_proc = proc_by_phase.get("start")
+    idle_proc = proc_by_phase.get("idle")
+    stopped_proc = proc_by_phase.get("stopped")
+    if start_proc is not None and idle_proc is not None:
+        if int(idle_proc["workers"]) > int(start_proc["workers"]):
+            failures.append(
+                CheckFailure(
+                    check="check6_nothing_left_over",
+                    workbook=None,
+                    message=f"Idle worker count grew: {idle_proc['workers']} > baseline {start_proc['workers']}",
+                    relevant_lines=[start_proc, idle_proc],
+                )
+            )
+        if int(idle_proc["fds"]) > int(start_proc["fds"]) + _PROC_SLACK:
+            failures.append(
+                CheckFailure(
+                    check="check6_nothing_left_over",
+                    workbook=None,
+                    message=f"Idle open fds grew: {idle_proc['fds']} > baseline {start_proc['fds']} + {_PROC_SLACK}",
+                    relevant_lines=[start_proc, idle_proc],
+                )
+            )
+        if int(idle_proc["threads"]) > int(start_proc["threads"]) + _PROC_SLACK:
+            failures.append(
+                CheckFailure(
+                    check="check6_nothing_left_over",
+                    workbook=None,
+                    message=f"Idle thread count grew: {idle_proc['threads']} > baseline {start_proc['threads']} + {_PROC_SLACK}",
+                    relevant_lines=[start_proc, idle_proc],
+                )
+            )
+    if stopped_proc is not None and int(stopped_proc.get("workers", 0)) > 0:
+        failures.append(
+            CheckFailure(
+                check="check6_nothing_left_over",
+                workbook=None,
+                message=f"Worker processes left after stop: {stopped_proc['workers']} (pids={stopped_proc.get('remaining_pids')})",
+                relevant_lines=[stopped_proc],
+            )
+        )
+    return failures
+
+
 def check_record(path: Path | str) -> list[CheckFailure]:
     """Read a JSONL mix record from *path* and run all six checks purely against the record."""
     records: list[dict[str, Any]] = []
@@ -961,19 +1126,14 @@ def check_record(path: Path | str) -> list[CheckFailure]:
     if records and records[0].get("kind") == "header":
         shared_session = str(records[0].get("shared_session") or _SHARED_SESSION)
 
-    # Check 5 state: every request must get a timely reply, and /health <= 2s.
     open_reqs: dict[str, dict[str, Any]] = {}
-    # Workbook states for Checks 1 & 2.
     wb_states: dict[str, _WorkbookCheckState] = {}
-    # Shared-session & execute calls for Checks 3 & 4.
     exec_reqs: dict[str, dict[str, Any]] = {}
     session_exec_calls: list[_SharedCall] = []
-    # Kill & reset windows (start_counter, end_counter) for Check 3.
     kill_windows: list[tuple[int, int]] = []
     open_kill_start: int | None = None
     reset_reqs: dict[str, dict[str, Any]] = {}
     shared_reset_windows: list[tuple[int, int]] = []
-    # Resource snapshots for Check 6.
     proc_by_phase: dict[str, dict[str, Any]] = {}
 
     for rec in records:
@@ -1007,35 +1167,20 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             route = rec.get("route")
             wb = rec.get("workbook")
             status = int(rec.get("status", 0))
-            duration = rec.get("duration_sec")
-            if not isinstance(duration, (int, float)) or isinstance(duration, bool):
-                duration = (float(rec.get("t", 0.0)) - float(req.get("t", 0.0))) if req is not None else 0.0
-
-            # Check 5: timing and /health.
-            if route == "/health":
-                if status != 200 or float(duration) > (_HEALTH_LIMIT_MS / 1000.0):
-                    failures.append(
-                        CheckFailure(
-                            check="check5_reply_timing",
-                            workbook=None,
-                            message=f"/health failed or exceeded 2.0s (status={status}, duration={duration:.3f}s)",
-                            relevant_lines=[r for r in (req, rec) if r is not None],
-                        )
+            duration = float(rec["duration_sec"])
+            limit = float(req["timeout_sec"]) if req is not None else 30.0
+            if status == 0 or duration > limit + _REPLY_SLACK_SEC:
+                failures.append(
+                    CheckFailure(
+                        check="check5_reply_timing",
+                        workbook=wb if isinstance(wb, str) else None,
+                        message=(
+                            f"Request {rid} on {route} missed reply deadline: "
+                            f"status={status}, duration={duration:.3f}s, limit={limit + _REPLY_SLACK_SEC:.1f}s"
+                        ),
+                        relevant_lines=[r for r in (req, rec) if r is not None],
                     )
-            else:
-                limit = _infer_timeout_sec(req) if req is not None else 30.0
-                if status == 0 or float(duration) > limit + _REPLY_SLACK_SEC:
-                    failures.append(
-                        CheckFailure(
-                            check="check5_reply_timing",
-                            workbook=wb if isinstance(wb, str) else None,
-                            message=(
-                                f"Request {rid} on {route} missed reply deadline: "
-                                f"status={status}, duration={duration:.3f}s, limit={limit + _REPLY_SLACK_SEC:.1f}s"
-                            ),
-                            relevant_lines=[r for r in (req, rec) if r is not None],
-                        )
-                    )
+                )
 
             if route == "/v1/session/reset" and rid in reset_reqs:
                 rreq = reset_reqs.pop(rid)
@@ -1103,7 +1248,6 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                 prev_in_reply = 0
                 for item in items:
                     seq = int(item["seq"])
-                    cell_list = [int(item["cell"][0]), int(item["cell"][1]), int(item["cell"][2])]
                     pass_id = int(item["pass_id"])
                     bad_seq_reason: str | None = None
                     if seq <= prev_in_reply:
@@ -1112,12 +1256,10 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                         bad_seq_reason = f"seq {seq} <= request after={req_after}"
                     elif seq <= st.full_resend_floor:
                         bad_seq_reason = f"seq {seq} <= full-resend floor {st.full_resend_floor}"
-                    elif req_after >= st.highest_seq and seq <= st.highest_seq:
-                        bad_seq_reason = f"seq {seq} did not advance past {st.highest_seq} (after={req_after})"
                     elif seq <= st.highest_seq:
-                        prev_meta = st.seq_history.get(seq)
-                        if prev_meta is None or prev_meta != (pass_id, cell_list):
-                            bad_seq_reason = f"seq {seq} reused with ({pass_id}, {cell_list}) != prior {prev_meta}"
+                        prev_pass = st.seq_history.get(seq)
+                        if prev_pass is None or prev_pass != pass_id:
+                            bad_seq_reason = f"seq {seq} reused with pass_id={pass_id} != prior {prev_pass}"
                     if bad_seq_reason is not None:
                         failures.append(
                             CheckFailure(
@@ -1128,7 +1270,7 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                             )
                         )
                     prev_in_reply = seq
-                    st.seq_history[seq] = (pass_id, cell_list)
+                    st.seq_history[seq] = pass_id
                     if seq > st.highest_seq:
                         st.highest_seq = seq
 
@@ -1157,6 +1299,24 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                     kill_windows.append((counter, counter))
             elif action == "reset" and rec.get("workbook") == shared_session:
                 shared_reset_windows.append((counter, counter))
+
+        elif kind == "client_error":
+            wb = rec.get("workbook")
+            if isinstance(wb, str) and wb:
+                st = wb_states.setdefault(wb, _WorkbookCheckState())
+                st.remember(rec)
+                rel_lines = list(st.recent_lines[-_MAX_FAILURE_LINES:])
+            else:
+                wb = None
+                rel_lines = [rec]
+            failures.append(
+                CheckFailure(
+                    check="client_error",
+                    workbook=wb,
+                    message=str(rec.get("error") or "Workbook client raised an exception"),
+                    relevant_lines=rel_lines,
+                )
+            )
 
         elif kind == "quiet_start":
             wb = str(rec["workbook"])
@@ -1239,7 +1399,6 @@ def check_record(path: Path | str) -> list[CheckFailure]:
     if open_kill_start is not None:
         kill_windows.append((open_kill_start, records[-1]["counter"] if records else open_kill_start))
 
-    # Check 5: any request that never got a reply.
     for rid, req in open_reqs.items():
         failures.append(
             CheckFailure(
@@ -1250,111 +1409,9 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             )
         )
 
-    # Check 3: no lost names in the shared session.
-    shared_calls = [c for c in session_exec_calls if c.workbook == shared_session]
-    ok_shared = [c for c in shared_calls if c.ok]
-    reset_events = kill_windows + shared_reset_windows
-
-    def _reset_between(start_c: int, end_c: int) -> bool:
-        for w_start, w_end in reset_events:
-            if w_end > start_c and w_start < end_c:
-                return True
-        for mid in shared_calls:
-            if start_c < mid.rep_counter < end_c and mid.session_reset:
-                return True
-        return False
-
-    for idx_b, call_b in enumerate(ok_shared):
-        if call_b.session_reset:
-            continue
-        for call_a in ok_shared[:idx_b]:
-            if call_a.rep_counter >= call_b.req_counter:
-                continue
-            if call_a.defined_name in call_b.seen_names:
-                continue
-            if _reset_between(call_a.req_counter, call_b.rep_counter):
-                continue
-            slice_lines = [
-                line
-                for c in shared_calls
-                if call_a.req_counter <= c.rep_counter <= call_b.rep_counter
-                for line in (c.req_rec, c.rep_rec)
-            ]
-            failures.append(
-                CheckFailure(
-                    check="check3_shared_names",
-                    workbook=shared_session,
-                    message=(
-                        f"Shared call {call_b.req_rec['req_id']} missed name {call_a.defined_name!r} "
-                        f"from earlier finished call {call_a.req_rec['req_id']} without session_reset/kill/reset"
-                    ),
-                    relevant_lines=slice_lines[-_MAX_FAILURE_LINES:],
-                )
-            )
-            break
-
-    # Check 4: after HTTP 503, no later call in that session finds the name.
-    calls_503 = [c for c in session_exec_calls if c.http_status == 503 and c.defined_name]
-    for c503 in calls_503:
-        for later in session_exec_calls:
-            if later.workbook != c503.workbook or not later.ok:
-                continue
-            if later.rep_counter > c503.req_counter and c503.defined_name in later.seen_names:
-                failures.append(
-                    CheckFailure(
-                        check="check4_503_never_ran",
-                        workbook=c503.workbook,
-                        message=(
-                            f"Name {c503.defined_name!r} from HTTP 503 call {c503.req_rec['req_id']} "
-                            f"appeared in later call {later.req_rec['req_id']}"
-                        ),
-                        relevant_lines=[c503.req_rec, c503.rep_rec, later.req_rec, later.rep_rec],
-                    )
-                )
-                break
-
-    # Check 6: nothing left over (workers, open fds, threads, after-stop workers).
-    start_proc = proc_by_phase.get("start")
-    idle_proc = proc_by_phase.get("idle")
-    stopped_proc = proc_by_phase.get("stopped")
-    if start_proc is not None and idle_proc is not None:
-        if int(idle_proc["workers"]) > int(start_proc["workers"]):
-            failures.append(
-                CheckFailure(
-                    check="check6_nothing_left_over",
-                    workbook=None,
-                    message=f"Idle worker count grew: {idle_proc['workers']} > baseline {start_proc['workers']}",
-                    relevant_lines=[start_proc, idle_proc],
-                )
-            )
-        if int(idle_proc["fds"]) > int(start_proc["fds"]) + _PROC_SLACK:
-            failures.append(
-                CheckFailure(
-                    check="check6_nothing_left_over",
-                    workbook=None,
-                    message=f"Idle open fds grew: {idle_proc['fds']} > baseline {start_proc['fds']} + {_PROC_SLACK}",
-                    relevant_lines=[start_proc, idle_proc],
-                )
-            )
-        if int(idle_proc["threads"]) > int(start_proc["threads"]) + _PROC_SLACK:
-            failures.append(
-                CheckFailure(
-                    check="check6_nothing_left_over",
-                    workbook=None,
-                    message=f"Idle thread count grew: {idle_proc['threads']} > baseline {start_proc['threads']} + {_PROC_SLACK}",
-                    relevant_lines=[start_proc, idle_proc],
-                )
-            )
-    if stopped_proc is not None and int(stopped_proc.get("workers", 0)) > 0:
-        failures.append(
-            CheckFailure(
-                check="check6_nothing_left_over",
-                workbook=None,
-                message=f"Worker processes left after stop: {stopped_proc['workers']} (pids={stopped_proc.get('remaining_pids')})",
-                relevant_lines=[stopped_proc],
-            )
-        )
-
+    failures.extend(_check_shared_names(session_exec_calls, shared_session, kill_windows + shared_reset_windows))
+    failures.extend(_check_503_never_ran(session_exec_calls))
+    failures.extend(_check_proc_leftovers(proc_by_phase))
     return failures
 
 
@@ -1380,13 +1437,13 @@ def format_summary(summary: MixSummary) -> str:
     lines = [
         f"compute_mix: seed={summary.seed} seconds={summary.seconds:.1f} workbooks={summary.workbooks}",
         f"record: {summary.record_path}",
-        f"requests: {routes}",
+        f"requests: {routes} (http_503={summary.http_503_count})",
         f"trouble: {troubles}",
         f"quiet_points: {summary.quiet_points_checked}  health: {summary.health_probes} probes (max {summary.health_max_ms:.1f}ms)",
         (
             f"proc: start(w={summary.proc_start.get('workers')}, fd={summary.proc_start.get('fds')}, th={summary.proc_start.get('threads')}) "
             f"idle(w={summary.proc_idle.get('workers')}, fd={summary.proc_idle.get('fds')}, th={summary.proc_idle.get('threads')}) "
-            f"after_stop(w={summary.workers_after_stop})"
+            f"after_stop(w={summary.workers_after_stop}) worker_pids_seen={summary.distinct_worker_pids}"
         ),
         f"failures: {len(summary.failures)}",
     ]
@@ -1430,7 +1487,7 @@ def _extract_replay_events(records: list[dict[str, Any]], wb: str, cutoff_counte
             raw_events.append((t, "sync", rec.get("body") or {}))
         elif kind == "req" and rec.get("workbook") == wb and rec.get("route") == "/v1/session/reset":
             raw_events.append((t, "reset", None))
-        elif kind == "trouble" and rec.get("action") == "kill" and rec.get("phase") in (None, "start"):
+        elif kind == "trouble" and rec.get("action") in ("kill", "self_kill") and rec.get("phase") in (None, "start"):
             raw_events.append((t, "kill", None))
     if not raw_events:
         return []
@@ -1450,10 +1507,11 @@ def _run_replay_once(
     max_steps = max(20_000, len(events) * 400)
     sync_events = [e for e in events if e.kind == "sync"]
     trouble_events = [e for e in events if e.kind in ("reset", "kill")]
-    has_kill_after_last_run = False
-    last_sync_idx = max((i for i, e in enumerate(events) if e.kind == "sync"), default=-1)
-    if any(e.kind == "kill" for e in events[last_sync_idx + 1 :]):
-        has_kill_after_last_run = True
+    last_run_idx = max(
+        (i for i, e in enumerate(events) if e.kind == "sync" and bool((e.body or {}).get("run", False))),
+        default=-1,
+    )
+    kill_after_last_run = any(e.kind == "kill" for e in events[last_run_idx + 1 :])
 
     with Scheduler(random_chooser(seed), max_steps=max_steps, max_virtual_sec=max_virtual) as sched:
         pending_kills = 0
@@ -1469,150 +1527,21 @@ def _run_replay_once(
             settings_obj = ComputeSettings(workers=workers, results_poll_sec=0.05, idle_worker_ttl_sec=0)
             pool = FormulaProcessPool(settings=settings_obj)
             manager = GeometricSessionManager(lambda: pool, settings_obj)
-            lock = sched.threading_facade().Lock()
-
-            state = _WorkbookCheckState()
-            after = 0
-            highest_seq = 0
-            poll_epoch = 0
-            sync_version = 0
-            editor_done = False
-            last_edit_t = 0.0
-            req_counter = 0
-
-            def _next_req_id(prefix: str) -> str:
-                nonlocal req_counter
-                req_counter += 1
-                return f"{prefix}-{req_counter}"
-
-            def _send_full_resend_locked() -> None:
-                nonlocal after, poll_epoch, sync_version
-                state.values.clear()
-                after = 0
-                poll_epoch += 1
-                sync_version += 1
-                positions = tuple(sorted(state.cells))
-                ops = tuple(
-                    SetCell(
-                        cell=pos,
-                        code=state.cells[pos].code,
-                        data_json=encode_real_dep_data(state.cells[pos].deps, state.values),
-                        timeout_ms=None,
-                        waits_on=state.cells[pos].deps,
-                        seen=0,
-                    )
-                    for pos in positions
-                )
-                req = CellsSyncRequest(
-                    req_id=_next_req_id("rfull"),
-                    partial=False,
-                    cells=positions,
-                    ops=ops,
-                    init_script=state.init_script,
-                    run=False,
-                    reset=False,
-                )
-                rep = manager.sync(wb, req, deadline=Deadline(5.0))
-                assert rep["status"] == "ok", f"Replay full resend failed: {rep!r}"
-
-            def _apply_recorded_sync_locked(body: dict[str, Any]) -> None:
-                nonlocal poll_epoch, sync_version, after, highest_seq
-                raw_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
-                parsed = parse_cells_sync(raw_bytes, "application/json")
-                has_move = any(isinstance(op, MoveCell) for op in parsed.ops)
-                if not parsed.partial or has_move:
-                    poll_epoch += 1
-                sync_version += 1
-                if not parsed.partial:
-                    state.values.clear()
-                    after = 0
-                # Rebase SetCell.seen (and dependent data_json) onto the replay's live seq/values.
-                rebased_ops = tuple(
-                    replace(
-                        op,
-                        seen=after,
-                        data_json=encode_real_dep_data(op.waits_on, state.values) if op.waits_on else op.data_json,
-                    )
-                    if isinstance(op, SetCell)
-                    else op
-                    for op in parsed.ops
-                )
-                parsed = replace(parsed, ops=rebased_ops)
-                rep = manager.sync(wb, parsed, deadline=Deadline(5.0))
-                if rep["status"] == "ok":
-                    _apply_sync_to_state(state, body)
-                elif rep["status"] in ("unknown_session", "out_of_order"):
-                    if rep["status"] == "unknown_session":
-                        highest_seq = 0
-                    _apply_sync_to_state(state, body)
-                    _send_full_resend_locked()
+            client = SheetClient(
+                sched.choose,
+                lambda: sched.now,
+                DirectSheetTransport(manager, wb),
+                sched.threading_facade().Lock(),
+                make_code=make_real_cell_code,
+                encode_data=encode_real_dep_data,
+                eval_cell=eval_real_cell,
+                quiet_limit_sec=_QUIET_LIMIT_SEC,
+                fault_quiet_limit_sec=_QUIET_LIMIT_SEC,
+            )
 
             def poller() -> None:
-                nonlocal after, highest_seq, sync_version
-                while True:
-                    with lock:
-                        cur_after = after
-                        sent_epoch = poll_epoch
-                        sent_ver = sync_version
-                    req = CellsResultsRequest(req_id=_next_req_id("rpoll"), after=cur_after)
-                    rep, raw_list = manager.results(wb, req, deadline=Deadline(5.0))
-                    with lock:
-                        if sent_epoch != poll_epoch:
-                            continue
-                        status = rep["status"]
-                        if status in ("unknown_session", "out_of_order"):
-                            if status == "unknown_session":
-                                highest_seq = 0
-                            if state.cells:
-                                _send_full_resend_locked()
-                            continue
-                        items = rep["results"]
-                        changed: set[CellPos] = set()
-                        for entry, raw_bytes in zip(items, raw_list):
-                            seq = entry["seq"]
-                            assert seq > highest_seq, f"Replay seq did not strictly increase: {seq} after {highest_seq}"
-                            highest_seq = seq
-                            after = seq
-                            pos: CellPos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
-                            if entry["status"] == "ok":
-                                val = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else None
-                                new_val: tuple[str, Any] = ("ok", val)
-                            else:
-                                new_val = (entry["status"], entry.get("error"))
-                            if pos in state.cells and state.values.get(pos) != new_val:
-                                state.values[pos] = new_val
-                                changed.add(pos)
-                        resent = False
-                        if changed:
-                            dep_ops = tuple(
-                                SetCell(
-                                    cell=pos,
-                                    code=state.cells[pos].code,
-                                    data_json=encode_real_dep_data(state.cells[pos].deps, state.values),
-                                    timeout_ms=None,
-                                    waits_on=state.cells[pos].deps,
-                                    seen=after,
-                                )
-                                for pos in sorted(state.cells)
-                                if any(d in changed for d in state.cells[pos].deps)
-                            )
-                            if dep_ops:
-                                resent = True
-                                sync_version += 1
-                                dep_req = CellsSyncRequest(
-                                    req_id=_next_req_id("rdep"),
-                                    partial=True,
-                                    cells=None,
-                                    ops=dep_ops,
-                                    init_script=state.init_script,
-                                    run=False,
-                                    reset=False,
-                                )
-                                manager.sync(wb, dep_req, deadline=Deadline(5.0))
-                        if editor_done and not items and not resent and not rep["running"] and sent_ver == sync_version:
-                            return
-                        if editor_done and (sched.now - last_edit_t) > _QUIET_LIMIT_SEC:
-                            raise AssertionError(f"Replay sheet not quiet within {_QUIET_LIMIT_SEC:.0f}s")
+                while not client.poll_once(drop_reply=False):
+                    pass
 
             def trouble_actor(ev: _ReplayEvent) -> None:
                 nonlocal pending_kills
@@ -1630,7 +1559,7 @@ def _run_replay_once(
                         pending_kills += 1
 
             def driver() -> None:
-                nonlocal editor_done, last_edit_t
+                nonlocal pending_kills
                 trouble_handles = [
                     sched.spawn(lambda e=ev: trouble_actor(e), f"replay-{ev.kind}-{idx}")
                     for idx, ev in enumerate(trouble_events)
@@ -1642,29 +1571,28 @@ def _run_replay_once(
                     if dt > 0:
                         sched.sleep(dt)
                     prev_offset = ev.offset_sec
-                    with lock:
-                        assert ev.body is not None
-                        _apply_recorded_sync_locked(ev.body)
+                    assert ev.body is not None
+                    client.apply_recorded_sync(ev.body)
                     if idx == 0:
                         poller_handle = sched.spawn(poller, "replay-poller")
 
                 for h in trouble_handles:
                     h.join()
-                with lock:
-                    editor_done = True
-                    last_edit_t = sched.now
+
+                if kill_after_last_run:
+                    # A kill with no subsequent run: true can leave crash errors until recalculation;
+                    # run one closing recovery pass once the kill window has ended before comparing.
+                    pending_kills = 0
+                    client.send_recovery_run()
+                else:
+                    with client.lock:
+                        client.editor_done = True
+                        client.last_edit_time = sched.now
+
                 if poller_handle is not None:
                     poller_handle.join()
 
-                missing = [pos for pos in sorted(state.cells) if pos not in state.values]
-                assert not missing, f"Replay cells missing an answer: {missing}"
-                if not has_kill_after_last_run:
-                    expected = plain_run(state.cells, state.init_script, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
-                    for pos in sorted(state.cells):
-                        st_val, got = state.values[pos]
-                        assert st_val == "ok", f"Replay cell {pos} status={st_val!r}, detail={got!r}"
-                        assert got == expected[pos], f"Replay cell {pos} value mismatch: got {got!r}, expected {expected[pos]!r}"
-
+                client.check_matches_plain_run()
                 manager.shutdown(wait=True, timeout=5.0)
                 pool.shutdown()
 

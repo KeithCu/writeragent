@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
 from typing import Any
 
 import pytest
 
 from compute_service.formula_mirror import GeometricSessionManager
+from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest
 from tests.harness.compute_mix import (
     check_record,
     encode_real_dep_data,
@@ -24,7 +26,7 @@ from tests.harness.compute_mix import (
     replay_record,
     run_mix,
 )
-from tests.harness.compute_sim import ClientCell, plain_run, planted
+from tests.harness.compute_sim import ClientCell, SheetClient, plain_run, planted
 
 
 def _write_record(tmp_path: Path, lines: list[dict[str, Any]], name: str = "record.jsonl") -> Path:
@@ -334,6 +336,150 @@ def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path:
     assert check_record(_write_record(tmp_path, lines)) == []
 
 
+def test_check_record_allows_repoll_after_move_rekeys_cell(tmp_path: Path) -> None:
+    """A poll sent before a move is discarded and retried; the rekeyed cell keeps the same seq/pass_id."""
+    c0 = make_real_cell_code("v0", 1)
+    expected = plain_run({(0, 1, 0): ClientCell(code=c0, deps=())}, None, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
+    good_val = expected[(0, 1, 0)]
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 1, "seconds": 5.0, "workbooks": 1, "workers": 3, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {
+            "t": 0.1,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": False, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0}], "init_script": None, "run": False, "reset": False},
+        },
+        {"t": 0.11, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        {"t": 0.2, "kind": "req", "req_id": "p_stale", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.21,
+            "kind": "req",
+            "req_id": "s_move",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": True, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}], "init_script": None, "run": False, "reset": False},
+        },
+        {
+            "t": 0.22,
+            "kind": "reply",
+            "req_id": "p_stale",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.02,
+            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": good_val}]},
+        },
+        {"t": 0.23, "kind": "reply", "req_id": "s_move", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.02, "reply": {"status": "ok", "pass_id": 1, "started": False, "missing": []}},
+        # Retry poll with after=0 receives seq=1 rekeyed to the new moved cell position [0, 1, 0].
+        {"t": 0.24, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
+        {"t": 0.25, "kind": "req", "req_id": "p_again", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.26,
+            "kind": "reply",
+            "req_id": "p_again",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 1, 0], "status": "ok", "result": good_val}]},
+        },
+        {"t": 0.27, "kind": "quiet_end", "quiet_id": 1, "workbook": "wb-0", "quiet": True},
+    ]
+    assert check_record(_write_record(tmp_path, lines)) == []
+
+
+def test_check_record_reports_client_error(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    lines.insert(4, {"t": 0.25, "kind": "client_error", "workbook": "wb-0", "error": "AssertionError: seq did not strictly increase: got 3 after 5"})
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    err_failures = [f for f in failures if f.check == "client_error"]
+    assert len(err_failures) == 1
+    assert err_failures[0].workbook == "wb-0"
+    assert "seq did not strictly increase" in err_failures[0].message
+    assert any(line.get("kind") == "client_error" for line in err_failures[0].relevant_lines)
+
+
+def test_sheet_client_failed_poll_while_editing_does_not_trip_quiet_deadline() -> None:
+    class _NoPollReply:
+        def sync(self, _req: CellsSyncRequest) -> CellsSyncReply:
+            return {"status": "ok", "pass_id": 1, "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            del drop_reply
+            return None
+
+    clock = [0.0]
+    client = SheetClient(
+        lambda _n, _k: 0,
+        lambda: clock[0],
+        _NoPollReply(),
+        threading.Lock(),
+        quiet_limit_sec=20.0,
+        allow_transport_retry=True,
+        fast_quiet=True,
+    )
+    client.start_initial_snapshot()
+    clock[0] = 25.0
+    assert client.editor_done is False
+    assert client.poll_once(drop_reply=False) is False
+
+
+def test_replay_clean_on_kill_followed_by_edit(tmp_path: Path) -> None:
+    """A record cut after a worker kill and one edit (no run: true) replays clean on a healthy service."""
+    c0 = make_real_cell_code("v0", 1)
+    c1 = make_real_cell_code("v1", 2)
+    c0_edited = make_real_cell_code("v0", 3)
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 1.0, "workbooks": 1, "workers": 1, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {
+            "t": 0.0,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {
+                "partial": False,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": c1, "waits_on": [[0, 0, 0]], "seen": 0},
+                ],
+                "init_script": None,
+                "run": False,
+                "reset": False,
+            },
+        },
+        {"t": 0.005, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.005, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        {"t": 0.02, "kind": "trouble", "action": "kill", "workbook": None, "phase": "start"},
+        {"t": 0.03, "kind": "trouble", "action": "kill", "workbook": None, "phase": "done"},
+        {
+            "t": 0.04,
+            "kind": "req",
+            "req_id": "s2",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {
+                "partial": True,
+                "ops": [{"op": "set", "cell": [0, 0, 0], "code": c0_edited, "waits_on": [], "seen": 0}],
+                "init_script": None,
+                "run": False,
+                "reset": False,
+            },
+        },
+        {"t": 0.045, "kind": "reply", "req_id": "s2", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.005, "reply": {"status": "ok", "pass_id": 2, "started": True, "missing": []}},
+    ]
+    path = _write_record(tmp_path, lines)
+    seed, err = replay_record(path, 0, max_orders=30)
+    assert seed is None, f"Expected clean replay after kill + edit, got seed={seed}: {err}"
+
+
 def test_replay_finds_planted_no_restart_on_lost_namespace(tmp_path: Path) -> None:
     """Replay a record with mid-pass /v1/session/reset: clean normally, fails under planted fault."""
     c0 = make_real_cell_code("v0", 1)
@@ -385,9 +531,12 @@ def test_replay_finds_planted_no_restart_on_lost_namespace(tmp_path: Path) -> No
 @pytest.mark.slow
 @pytest.mark.integration
 def test_real_service_mix_10s(tmp_path: Path) -> None:
-    summary = run_mix(seconds=10.0, workbooks=4, seed=7, out_dir=tmp_path)
+    summary = run_mix(seconds=10.0, workbooks=4, seed=7, out_dir=tmp_path, trouble_wait_sec=(0.3, 1.0))
     assert summary.failures == [], "\n".join(format_failure(f, summary.record_path) for f in summary.failures)
     assert summary.quiet_points_checked >= 1
     assert summary.requests_per_route.get("/v1/session/sync", 0) > 0
     assert summary.requests_per_route.get("/v1/session/results", 0) > 0
     assert summary.requests_per_route.get("/v1/execute", 0) > 0
+    assert summary.http_503_count >= 1
+    assert "kill" in summary.trouble_per_kind
+    assert "reset" in summary.trouble_per_kind

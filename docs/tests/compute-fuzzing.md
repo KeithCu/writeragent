@@ -92,7 +92,7 @@ def test_planted_my_bug() -> None:
 
 ## Real-Service Mixed Workload & Record Replay
 
-[`tests/harness/compute_mix.py`](../../tests/harness/compute_mix.py) runs a random mixed workload against the real `compute_service/server.py` (real worker processes, real sockets, real kills, and `--worker-max-tasks 50` recycling) and writes every request, reply, trouble event, quiet point, health summary, and `/proc/<pid>` snapshot to a JSONL record that is checked offline:
+[`tests/harness/compute_mix.py`](../../tests/harness/compute_mix.py) runs a random mixed workload against the real `compute_service/server.py` (3 worker processes so one stays free of sticky sessions and recycles at `--worker-max-tasks 50` per `compute_service/formula_pool.py:should_recycle_worker`, real sockets, and real kills) and writes every request, reply, trouble event, quiet point, health summary, and `/proc/<pid>` snapshot to a JSONL record that is checked offline:
 
 ```bash
 .venv/bin/python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --out /tmp/compute-mix-out
@@ -102,7 +102,7 @@ The mix runs one thread per workbook (sharing `SheetClient` from [`tests/harness
 
 ### Record Format & Offline Checks
 
-`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `quiet_start`, `quiet_end`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants:
+`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
 
 1. **Plain-run match:** at every 10 s quiet point and at the end (troublemaker stopped, each workbook sends `run: true` and drains), every cell matches a sequential top-to-bottom run computed in the test process with the same blake2b checksum (`eval_real_cell`).
 2. **Completeness, `seq`, and quiet time:** every cell has an answer at each quiet point, quiet arrives within 20 s, and `seq` strictly increases within a session (allowing lost-reply re-polls and resetting after `unknown_session`).

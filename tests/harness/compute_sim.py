@@ -44,6 +44,7 @@ from compute_service.json_forward import (
     MoveCell,
     SetCell,
     dumps_response,
+    parse_cells_sync,
 )
 from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline, error_dict
@@ -634,7 +635,7 @@ class SheetClient:
         self._note_sync_pass(reply)
         return True
 
-    def _full_resend_locked(self, *, reason: str) -> bool:
+    def _full_resend_locked(self, *, reason: str, reset: bool = False) -> bool:
         # Rule 2 & 3: forget all values, reset after=0, and invalidate in-flight polls.
         self.values.clear()
         self.after = 0
@@ -651,7 +652,7 @@ class SheetClient:
             ops=ops,
             init_script=self.init_script,
             run=False,
-            reset=False,
+            reset=reset,
         )
         reply = self._transport.sync(req)
         if reply is None:
@@ -671,6 +672,56 @@ class SheetClient:
         self._needs_full_resend = False
         self._note_sync_pass(reply)
         return True
+
+    def _rekey_move_locked(self, move_map: dict[CellPos, CellPos]) -> None:
+        new_cells: dict[CellPos, ClientCell] = {}
+        for pos, cell in self.cells.items():
+            dst = move_map.get(pos, pos)
+            new_deps = tuple(sorted(move_map.get(d, d) for d in cell.deps))
+            new_cells[dst] = ClientCell(code=cell.code, deps=new_deps)
+        self.cells = new_cells
+        self.values = {move_map.get(pos, pos): val for pos, val in self.values.items()}
+        self._pass_answered = {move_map.get(pos, pos) for pos in self._pass_answered}
+
+    def apply_recorded_sync(self, body: dict[str, Any]) -> bool:
+        """Apply one recorded ``/v1/session/sync`` JSON body through this client's normal rules."""
+        raw_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        parsed = parse_cells_sync(raw_bytes, "application/json")
+        with self.lock:
+            raw_init = parsed.init_script
+            self.init_script = raw_init.strip() if isinstance(raw_init, str) and raw_init.strip() else None
+            if not parsed.partial:
+                self.cells = {
+                    op.cell: ClientCell(code=op.code, deps=op.waits_on)
+                    for op in parsed.ops
+                    if isinstance(op, SetCell)
+                }
+                return self._full_resend_locked(reason="replay", reset=parsed.reset)
+
+            move_map = {op.src: op.dst for op in parsed.ops if isinstance(op, MoveCell)}
+            if move_map:
+                self._rekey_move_locked(move_map)
+            ops_out: list[CellOp] = []
+            for op in parsed.ops:
+                if isinstance(op, MoveCell):
+                    ops_out.append(op)
+                elif isinstance(op, DeleteCell):
+                    self.cells.pop(op.cell, None)
+                    self.values.pop(op.cell, None)
+                    self._pass_answered.discard(op.cell)
+                    ops_out.append(op)
+                elif isinstance(op, SetCell):
+                    self.cells[op.cell] = ClientCell(code=op.code, deps=op.waits_on)
+                    ops_out.append(self._make_set_op(op.cell))
+            return self._send_sync_locked(
+                partial=True,
+                cells=None,
+                ops=tuple(ops_out),
+                run=parsed.run,
+                reset=parsed.reset,
+                bumps_poll_epoch=bool(move_map),
+                label="replay",
+            )
 
     def start_initial_snapshot(self) -> None:
         with self.lock:
@@ -752,14 +803,7 @@ class SheetClient:
                 }
                 if not move_map:
                     return
-                new_cells: dict[CellPos, ClientCell] = {}
-                for pos, cell in self.cells.items():
-                    dst = move_map.get(pos, pos)
-                    new_deps = tuple(sorted(move_map.get(d, d) for d in cell.deps))
-                    new_cells[dst] = ClientCell(code=cell.code, deps=new_deps)
-                self.cells = new_cells
-                self.values = {move_map.get(pos, pos): val for pos, val in self.values.items()}
-                self._pass_answered = {move_map.get(pos, pos) for pos in self._pass_answered}
+                self._rekey_move_locked(move_map)
                 ops_move: tuple[CellOp, ...] = tuple(MoveCell(src=src, dst=dst) for src, dst in sorted(move_map.items()))
                 self._send_sync_locked(partial=True, cells=None, ops=ops_move, bumps_poll_epoch=True, label=f"insert_row@{insert_at}")
             elif action == "run":
@@ -793,7 +837,8 @@ class SheetClient:
                 if not self._allow_transport_retry:
                     raise AssertionError("Poll failed with no reply")
                 self._record(f"t={self._now():.3f} poll(after={after}) -> transport_error")
-                self._check_quiet_deadline_locked(running=True)
+                if self.editor_done:
+                    self._check_quiet_deadline_locked(running=True)
                 return False
             if sent_epoch != self.poll_epoch:
                 # Rule 2: a move or full resend went out while this poll was in flight.
