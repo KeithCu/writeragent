@@ -181,10 +181,15 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
 
     *kept* holds the cell's direct values of _CELL_PROPS from before the paste.
 
+    On a protected sheet the paste locks the cell, and ScDocFunc::ApplyAttributes
+    (sc/source/ui/docshell/docfunc.cxx) then ignores the cell-level writes without an error.
+
     When the HTML styles the whole content, Calc holds that styling on the cell, so it is
     the cell's look from then on.
     """
-    # What the paste set itself wins: a date's number format, or the HTML's alignment.
+    # What the paste set itself wins (a date's number format, or the HTML's alignment),
+    # unless the cell's named style sets the same property: ScPatternAttr::SetStyleSheet
+    # (sc/source/core/data/patattr.cxx) then clears the pasted value.
     # Only direct values are written, so a cell style's attributes do not become direct.
     pasted = direct_para_values(cell, _CELL_PROPS)
     for name, value in kept.items():
