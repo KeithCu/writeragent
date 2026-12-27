@@ -742,6 +742,7 @@ def test_iter_open_models_falls_back_to_frames_on_create_enumeration_disposal():
         [
             _make_frame(good_first),
             _make_frame(error=DisposedException("Frame disposed")),
+            _make_frame(),
             _make_frame(good_second),
         ]
     )

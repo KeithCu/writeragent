@@ -2417,18 +2417,22 @@ def test_spawn_tool_worker_listener_boundary_enqueues_error_tool_done():
     assert turn is not None
     turn.active_execute_tool_fn = Mock(side_effect=ListenerBoundary("disposed", RuntimeError("Frame disposed")))
     interpreter = ToolLoopEffectInterpreter(host)
+    started = []
 
-    interpreter.execute(
-        SpawnToolWorkerEffect(
-            call_id="call_boundary",
-            func_name="apply_content",
-            func_args_str='{"content": "hi"}',
-            func_args={"content": "hi"},
-            is_async=False,
+    with patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=_capture_background(started)):
+        interpreter.execute(
+            SpawnToolWorkerEffect(
+                call_id="call_boundary",
+                func_name="apply_content",
+                func_args_str='{"content": "hi"}',
+                func_args={"content": "hi"},
+                is_async=False,
+            )
         )
-    )
 
-    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get(timeout=2)
+    assert len(started) == 1
+    started[0]()
+    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get_nowait()
     assert kind == StreamQueueKind.TOOL_DONE
     assert call_id == "call_boundary"
     assert func_name == "apply_content"
