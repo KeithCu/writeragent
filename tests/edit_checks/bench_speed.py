@@ -3,7 +3,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Synthetic Writer documents and speed benchmark for ``docs/tests/edit-check-speed.md``.
+"""Synthetic Writer documents and speed benchmark for ``docs/tests/document-fuzzing-speed.md``.
 
 Builds a medium document (~350 paragraphs, 5 tables) and a big document (~2,300 paragraphs,
 150 tables) as flat ODF (``.fodt``) without checking in real files, then measures the snapshot

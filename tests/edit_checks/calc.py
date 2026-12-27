@@ -50,8 +50,10 @@ CalcSnap = dict[str, Any]
 
 _VOLATILE_RE = re.compile(r"\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY)\s*\(", re.IGNORECASE)
 _CELL_FLAGS = 1 | 2 | 4 | 16  # VALUE | DATETIME | STRING | FORMULA
-_USED_COL_CAP = 64
-_USED_ROW_CAP = 256
+_FORMULA_FLAG = 16
+_FORMATTED_FLAG = 512  # text cells with formatting, a link or a line break of their own
+_USED_COL_CAP = 255
+_USED_ROW_CAP = 1999
 _LOOK_PROPS = (
     "CellStyle",
     "CharFontName",
@@ -73,6 +75,7 @@ _LOOK_BATCH = (
     "CellProtection",
     "NumberFormat",
 )
+_RUN_PROPS = ("CharWeight", "CharPosture", "CharColor", "CharHeight", "CharFontName", "CharUnderline", "CharStrikeout")
 # Sheet-qualified or bare A1 refs, including a whole A1:B2 range as one token.
 _SHEET_PREFIX_RE = r"\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\s*[.!]"
 _A1_REF_RE = r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}"
@@ -338,21 +341,27 @@ def _database_entries(doc: Any) -> list[dict[str, Any]]:
     return entries
 
 
-def _cell_runs(cell: Any) -> list[tuple[str, float, str]] | None:
-    """Return ``(text, weight, posture)`` runs when a text cell has more than one styled portion."""
-    runs: list[tuple[str, float, str]] = []
+def _cell_runs(cell: Any) -> list[tuple[Any, ...]] | None:
+    """Return ``(text, weight, posture, link, *look)`` runs of a text cell, or None when it has no look or link of its own."""
+    runs: list[tuple[Any, ...]] = []
+    cell_look = list(cell.getPropertyValues(_RUN_PROPS))
+    styled = False
     p_enum = cell.createEnumeration()
     while enum_has_more(p_enum):
         para = p_enum.nextElement()
         r_enum = para.createEnumeration()
         while enum_has_more(r_enum):
             portion = r_enum.nextElement()
-            runs.append((
-                str(portion.getString()),
-                float(portion.getPropertyValue("CharWeight")),
-                str(_enum_value(portion.getPropertyValue("CharPosture"))),
-            ))
-    return runs if len(runs) > 1 else None
+            values = list(portion.getPropertyValues(_RUN_PROPS))
+            escapement = int(portion.getPropertyValue("CharEscapement"))
+            # A link in a cell is a text field, so its own portion carries the address.
+            field = portion.getPropertyValue("TextField")
+            is_link = field is not None and field.getPropertySetInfo().hasPropertyByName("URL")
+            link = str(field.getPropertyValue("URL")) if is_link else ""
+            styled = styled or bool(link or escapement) or values != cell_look
+            weight, posture, *look = map(_enum_value, values)
+            runs.append((str(portion.getString()), float(weight), str(posture), link, *look, escapement))
+    return runs if styled or len(runs) > 1 else None
 
 
 def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
@@ -361,7 +370,14 @@ def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
     cell_styles = doc.getStyleFamilies().getByName("CellStyles") if formats else None
     out = []
     for fmt in formats:
-        ranges = [_range_a1(addr) for addr in fmt.getPropertyValue("Range").getRangeAddresses()]
+        ranges = []
+        for addr in fmt.getPropertyValue("Range").getRangeAddresses():
+            # Rules are compared cell by cell, and a rule on whole columns covers a million rows each.
+            if addr.StartColumn > _USED_COL_CAP or addr.StartRow > _USED_ROW_CAP:
+                raise RuntimeError(f"conditional format on {format_range_address(addr)} starts beyond the snapshot cap")
+            addr.EndColumn = min(addr.EndColumn, _USED_COL_CAP)
+            addr.EndRow = min(addr.EndRow, _USED_ROW_CAP)
+            ranges.append(_range_a1(addr))
         rules = []
         for idx in range(fmt.getCount()):
             entry = fmt.getByIndex(idx)
@@ -500,6 +516,8 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
     data = used_range.getDataArray()
     content = _content_coords(used_range)
     error_cells = _coords_from_query(used_range.queryFormulaCells(FORMULA_RESULT_ERROR))
+    formula_cells = _coords_from_query(used_range.queryContentCells(_FORMULA_FLAG))
+    formatted_cells = _coords_from_query(used_range.queryContentCells(_FORMATTED_FLAG))
 
     look_by_cell: dict[tuple[int, int], dict[str, Any]] = {}
     validation: list[dict[str, Any]] = []
@@ -557,11 +575,14 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
                     "look": look,
                 }
                 continue
-            cell = sheet.getCellByPosition(col, row)
-            shown = str(cell.getString())
-            error = int(cell.getError()) if (col, row) in error_cells else 0
+            is_formula = (col, row) in formula_cells
+            if isinstance(raw_data, str) and not is_formula and look["number_format"] == "General":
+                shown = raw_data
+            else:
+                shown = str(sheet.getCellByPosition(col, row).getString())
+            error = int(sheet.getCellByPosition(col, row).getError()) if (col, row) in error_cells else 0
+            cell_type = "FORMULA" if is_formula else "VALUE" if isinstance(raw_data, float) else "TEXT" if raw_data else "EMPTY"
             raw_data, shown, error = _mask_volatile(formula_text, raw_data, shown, error)
-            cell_type = str(_enum_value(cell.getType()))
             entry_cell: dict[str, Any] = {
                 "formula": formula_text,
                 "data": raw_data,
@@ -571,8 +592,8 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
                 "array": _array_extent(sheet, col, row, formula_text) if formula_text.startswith("{") else None,
                 "look": look,
             }
-            if cell_type == "TEXT" and shown:
-                runs = _cell_runs(cell)
+            if (col, row) in formatted_cells:
+                runs = _cell_runs(sheet.getCellByPosition(col, row))
                 if runs is not None:
                     entry_cell["runs"] = runs
             cells[format_address(col, row)] = entry_cell

@@ -1,0 +1,161 @@
+# Document fuzzing (`tests/edit_checks/`)
+
+This is the fuzzer for edits in Writer, Calc, Impress and Draw. It makes changes with WriterAgent's own tools, one at a time, in long random chains or on real files, and after each change asks: did it happen, and did **only** that happen? The code calls one such change an *edit check*.
+
+| Check | Question |
+|---|---|
+| `landed` | Is the change there? |
+| `neighbours` | Is everything else as it was? |
+| `save` | Does it survive saving and reopening, in LibreOffice's own format and in Microsoft's? |
+| `undo` | Is it one undo step, and does Undo bring the old document back? |
+| `refused` | If the tool said no, did it leave the document alone and give a specific error code? |
+
+The round trips of [Word files](word-files-round-trip.md) and [Excel files](excel-files-round-trip.md) are the simpler relative: they write the same content back, so nothing at all may change. [Compute fuzzing](compute-fuzzing.md) covers the compute service, which has no document.
+
+## How it works
+
+1. An **edit** (`Action`) looks at a snapshot of the document and picks a target with a seeded random generator, such as a word, a cell range or a slide. It returns the tool call, what that call may change (`allowed`) and how to see that it worked (`landed`). When the document has no target for it, it is skipped.
+2. The **tool** runs as it would for a model, through WriterAgent's tool registry.
+3. A second **snapshot** is compared with the first. A snapshot holds everything the checks can see: text and its looks, styles, tables, pictures, shapes, charts, headers, notes, comments, names, slide layouts and more.
+4. The document is **saved and reopened** in both formats. What LibreOffice changes when it saves the untouched document is measured first and doesn't count.
+5. **Undo** runs until the document should be back where it started, and is compared again.
+
+Whether the checks can be trusted is tested too: faults are planted on purpose, such as doing the edit twice, in the wrong place or with an extra undo step, and each must be caught. `blind_spots.py` changes the properties of Writer's objects one by one and lists those a snapshot doesn't notice.
+
+### What it can edit
+
+| | Edits |
+|---|---|
+| Writer | 207: text through `apply_content`, tables, styles, pages, headers, notes, fields, indexes, sections, comments |
+| Calc | 98: cells, formulas, sorting, rows and columns, sheets, filters, names, pivot tables, conditional formatting, comments |
+| Impress and Draw | 66 and 22: slides, layouts, masters, designs, notes, transitions, footers, shapes, tables |
+| [Objects](#objects), all four | about 340: shapes, pictures, charts, frames, form fields, formulas, document properties |
+
+A plain unit test ([`test_guard.py`](../../tests/edit_checks/test_guard.py)) fails when a tool that changes documents has no edit and isn't on the list of those left out with a reason.
+
+## Running it
+
+`run.py` needs a Python that has `uno`. It starts its own LibreOffices and never touches yours. After `.venv/bin/python tests/edit_checks/run.py`:
+
+| To run | Options |
+|---|---|
+| Every edit once | `--each` (Writer), or with `--app calc`, `impress` or `draw` |
+| Every edit of objects | `--each --app writer-objects` (or `calc-`, `impress-`, `draw-objects`) |
+| Pairs, or a sequence of your own | `--pairs`, or `--actions "write_value,sort_range"` |
+| [Random chains](#random-chains), each failure cut down | `--chains 100 --length 10-10 --shrink` |
+| Your own Writer files | `--files /path/to/docs --each` |
+| [Built documents](#built-documents) | `--each --recipes all` |
+| The [combination map](#combination-map) | `--map pairs` (or `triples`, `all`) |
+| The same change [in two ways](#two-ways-to-make-the-same-change) | `--two-ways` |
+| What the snapshots don't notice | not `run.py` but `python -m tests.edit_checks.blind_spots` |
+
+Useful with all of them: `--workers 4`, `--known` (leave out known failures), `--timeout SEC` for one chain, and `--out FILE`, then `--summary FILE`. `--seed N` gives other targets, except with `--two-ways`, which draws nothing. A failure prints the shortest command that replays it.
+
+The checks run inside LibreOffice, which is [many times faster](document-fuzzing-speed.md) than over its connection. A crash or a hang costs that one chain, and the next runs in a new LibreOffice. `--urp` goes over the connection instead, for bugs that only happen there; add it to a replay command when the failing run used it.
+
+**Where it runs by itself.** The `*_uno.py` suites here take about 25 minutes, so they run in the [nightly workflow](../../.github/workflows/nightly-uno.yml), not on pull requests. The plain unit tests beside them run on every pull request. The long runs are started by hand.
+
+## What was run
+
+On December 25 and 26, 2026, in LibreOffice 26.8.3, with Track Changes off:
+
+| Run | Size |
+|---|---|
+| Every edit alone, in all four apps | about 390, then about 340 on objects |
+| Pairs | 676 in Writer, 222 in Calc, 94 in Impress |
+| Combination map | every pair (146) and every group of three (1,056) |
+| Random chains on built documents | about 380 chains of 3 to 50 edits, and about 350 with charts, shapes and form fields |
+| Random chains on 89 real Word files | about 700 chains of 2 to 50 edits, and about 90 with charts, shapes and form fields |
+| Chart edits on 39 real Excel files | about 1,000 |
+| Two ways, same result | 904 cases in Writer, 386 in Calc, 174 on slides |
+| Results worked out in Python instead of the five checks, on made-up documents and 164 real Word, Excel and PowerPoint files | about 11,000 edits, with throwaway scripts that are not in the repository |
+
+What it is good at finding, going by those runs:
+
+- **Damage beside the edit:** a watermark lost when a header was rewritten, a bullet or page break gone next to new text, a table that merged with its neighbor.
+- **Undo:** edits that left no step, several steps, or one that didn't bring everything back. These turned up in every app, and mostly in chains.
+- **Quietly wrong numbers:** a copied sheet whose formulas still pointed at the old one, totals after a deleted row.
+- **Wrong answers:** a tool that said "ok" although nothing, or only part, was done.
+- **Crashes**, nearly all in LibreOffice itself.
+
+Most failures in the long chains were false alarms: page and list numbers that rightly move, rounding, and what LibreOffice changes when it saves. Each one was built into the checks. When a run fails now, it may also be a bug of LibreOffice's own. The usual ones are extra undo steps ("Sort shapes", "Change style"), comment replies, connector sizes and chart titles that change on saving, and crashes on Undo of a grouped Word text box or a new slide table.
+
+## What isn't covered
+
+- **Track Changes.** Every run has it off, and the tracking tools have no edits.
+- **Calc, Impress and Draw beyond their basic document.** Built documents, the combination map, two ways and `--files` are for Writer only.
+- **All pairs**, and the whole combination map (`--map all`), have not been run.
+- **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason.
+- **Microsoft Office.** Nothing opens a saved file in Word, Excel or PowerPoint.
+- **Mouse, keyboard, fonts and how a page looks.**
+
+## Ideas for later
+
+### Open
+
+- `[eng M many]` Bring the checks against results worked out in Python into the repository, for text, tables, Calc values and slides, with Undo and Redo.
+- `[eng M many]` Run everything a second time with Track Changes on once plain edits stay quiet, with one more check: after Reject All the document reads as it did before.
+- `[eng M many]` Built documents, the combination map and two ways for Calc and Impress; so far two ways was tried there by hand.
+- `[eng S many]` Spend a run on the tools whose files changed since the last one, with a record of which lines ran, so new code gets the most tries.
+- `[eng S few]` Run the pairs that were never run: all edits within one area, then `--map all`.
+
+## The kinds of runs
+
+### Random chains
+
+They find bugs that need several edits, and damage that builds up.
+
+- Each chain picks a random half of the edits and draws only from those, so common ones don't hide rare ones. In Writer it also builds its own random document; the other apps use the basic one, and `--files` uses each file.
+- A chain's seed comes from `--seed` and its number, so chain 57 is the same in a run of 60 as in a run of 1,000. Each edit draws from its own generator, so taking one out leaves the choices of the others as they are.
+- A failing chain runs once more on a new document. If it doesn't fail again it is marked `flaky` and doesn't fail the run. Crashes and timeouts always count. The timeout is for the whole chain (120 seconds), so raise it for long ones.
+- `--shrink` takes the shortest chain of each kind of failure and drops edits, then parts of the document, as long as the same failure stays, for at most 40 tries. Other failures it meets on the way are listed, not followed.
+
+### Your own files
+
+`--files` takes one `.docx`, `.doc`, `.odt` or `.rtf` file or a folder of them. Each is copied first, and the original is never opened. Files that can't be opened are listed as `unusable`, and the run goes on. Every file gets tags for what it holds, such as `tables`, `lists` or `footnotes`; `--tag lists` runs only those, and `--summary` shows for each failure how many files it hit, the smallest one and the command to replay it. Keep real documents outside the repository.
+
+### Built documents
+
+[`recipes.py`](../../tests/edit_checks/recipes.py) builds Writer documents from a short list of parts, each a kind (18, such as a heading, list, table, picture or watermark) in a place (10, such as the body, a table cell, a header or a footnote). Every part gets words of its own, so an edit always has one clear target. `--recipe` takes a name, the JSON that a failure prints, or `random:SEED:SIZE`.
+
+### Combination map
+
+[`squares.py`](../../tests/edit_checks/squares.py) lists what can be tried where in Writer: 10 places, 13 kinds of content, 5 actions (before, after, replace, delete, restyle) and 8 surroundings, such as next to a table or in an empty document. `--map pairs` runs the fewest squares that cover every combination of two, `triples` of three. Squares that can't exist, or that a tool refuses on purpose, are marked as such. `--square place/content/action/surroundings` runs one, and `--map-report FILE...` prints a grid of the results.
+
+### Two ways to make the same change
+
+The five checks see whether an edit broke something, not whether the result is what was asked for. [`two_ways.py`](../../tests/edit_checks/two_ways.py) shows that without expected results written by hand. It makes the same change in two ways and compares:
+
+- **The same place in two calls:** text after one paragraph equals text before the next.
+- **What was asked for is there:** the bold, size, color, style or list in the HTML shows on those words, whatever stands beside them.
+- **The same content anywhere:** new text in a table cell, header, frame or footnote looks as it does in the body.
+
+`--case NAME` runs one of them.
+
+### Objects
+
+[`object_actions.py`](../../tests/edit_checks/object_actions.py) edits shapes, pictures, charts, frames, form fields, formulas and document properties, each written once for all four apps. [`object_snapshot.py`](../../tests/edit_checks/object_snapshot.py) reads every object on top of the app's own snapshot, so an edit can name the one property it may change. Chart edits hang over the connection, so run them without `--urp`.
+
+## Adding an edit
+
+1. Write an `Action` in the module of its area (below). Take the target from the snapshot, with the generator it is given.
+2. Say in `allowed` what may change, as narrowly as you can, and in `landed` how to see it.
+3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes.
+4. A new check needs a planted fault that it catches, in the app's `*_faults.py`.
+
+When a failure is LibreOffice's doing, allow exactly that in the comparison, and write the reason and the place in its source in a comment there. Those comments are the list of what each check allows: [`writer.py`](../../tests/edit_checks/writer.py), [`calc.py`](../../tests/edit_checks/calc.py) and [`impress.py`](../../tests/edit_checks/impress.py).
+
+## The files
+
+| | |
+|---|---|
+| [`core.py`](../../tests/edit_checks/core.py) | the five checks, for any app |
+| [`run.py`](../../tests/edit_checks/run.py), [`inproc_worker.py`](../../tests/edit_checks/inproc_worker.py) | the command, and the part that runs inside LibreOffice |
+| [`runner.py`](../../tests/edit_checks/runner.py) | what the nightly suites call; `main(["--faults"])` runs the planted faults |
+| [`chains.py`](../../tests/edit_checks/chains.py), [`shrink.py`](../../tests/edit_checks/shrink.py), `recipes.py`, `squares.py`, `two_ways.py` | the kinds of runs above |
+| [`saved_files.py`](../../tests/edit_checks/saved_files.py) | a second reader for saved Office files, without LibreOffice |
+| [`generic_faults.py`](../../tests/edit_checks/generic_faults.py), `faults.py`, `calc_faults.py`, `impress_faults.py` | planted faults |
+| `writer.py`, `calc.py`, `impress.py` | each app's snapshot, comparison and basic document |
+| `writer_actions.py`, `text.py`, `tables.py`, `styles.py`, `pages.py`, `notes.py`, `sections.py`, `comments.py`; `calc_actions.py`; `impress_actions.py` | the edits; [`writer_catalog.py`](../../tests/edit_checks/writer_catalog.py) says which Writer ones run nightly |
+
+Each has its unit tests beside it as `test_<module>.py`, which need no LibreOffice, and its native ones as `test_…_uno.py`. One native suite alone: `make test-uno-full FILTER=tests/edit_checks/test_calc_edit_checks_uno.py`.

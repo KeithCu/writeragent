@@ -700,8 +700,8 @@ def _make_insert_html_action(
             runs = cell.get("runs")
             if not isinstance(runs, list):
                 return False
-            has_bold = any(token in text and weight > 100.0 for text, weight, _p in runs)
-            has_italic = any("italic" in text and posture == "ITALIC" for text, _w, posture in runs)
+            has_bold = any(token in run[0] and run[1] > 100.0 for run in runs)
+            has_italic = any("italic" in run[0] and run[2] == "ITALIC" for run in runs)
             return has_bold and has_italic
 
         return Call(
