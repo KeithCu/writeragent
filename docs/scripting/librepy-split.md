@@ -905,7 +905,7 @@ See [numpy-domains.md](numpy-domains.md) and [../images/recognition.md](../image
 
 **Out of scope for core** (separate PM/dev docs): [../embeddings.md](../embeddings.md), [../calc/duckdb-dev-plan.md](../calc/duckdb-dev-plan.md)
 
-**In core:** [Jupyter notebook import](../writer/jupyter-notebook-import.md) (File → Open `.ipynb`), [Spreadsheet-to-Python import](../calc/spreadsheet-to-python-import.md), [VBA functions to Python](../calc/vba-functions-to-python-plan.md).
+**In core:** [Jupyter notebook import](../writer/jupyter-notebook-import.md) (File → Open `.ipynb`), [Spreadsheet-to-Python import](../calc/spreadsheet-to-python-import.md), [VBA functions to Python](../calc/vba-functions-to-python.md).
 
 ---
 

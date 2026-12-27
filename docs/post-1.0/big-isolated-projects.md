@@ -59,7 +59,7 @@ All sizes are guesses from the size of the code, not from a plan.
 
 ## 2. VBA functions to Python
 
-**Built, December 2026.** The converter is [`plugin/calc/vba_import`](../../plugin/calc/vba_import/). The rest of this section is the proposal as it was written.
+**Built, December 2026.** The converter is [`plugin/calc/vba_import`](../../plugin/calc/vba_import/), and [vba-functions-to-python.md](../calc/vba-functions-to-python.md) says how it works and how well it does. The rest of this section is the proposal as it was written.
 
 **What it is.** Translate the user-defined functions in a workbook's VBA project (`Function TaxBand(income As Double) …`, called from cells as `=TAXBAND(A1)`) into Python that `=PY()` can call. Only functions that compute a value from their arguments; macros that drive sheets, forms or files stay out.
 
@@ -77,7 +77,7 @@ All sizes are guesses from the size of the code, not from a plan.
   | Three collections (AllenMattson/VBA, Vitosh/VBA_personal, bluetata/concise-excel-vba) | 780 | 280 (36%) |
   | x-vba/xlib (a library of cell functions) | 390 | 261 (67%) |
 
-  An earlier word search over the same files gave 56% and 84%; those were upper bounds, because they counted duplicates and did not follow calls. The parser figures replace them, and match the count in the VBA-to-Python plan.
+  An earlier word search over the same files gave 56% and 84%; those were upper bounds, because they counted duplicates and did not follow calls. The parser figures replace them, and match the count in [vba-functions-to-python.md](../calc/vba-functions-to-python.md#the-files).
 
 **Not measured here.** How often LibreOffice Basic itself differs from Excel (the VBA plan found about 40 of 199 small cases, so the answer Excel saved in the workbook comes first). No public VBA was run in this pass.
 
@@ -347,7 +347,7 @@ print(dict(counts))
 
 ### D. VBA
 
-The share counts distinct functions with a parser: a `Function … End Function` that only takes values and returns one, following calls so a function is blocked when a function it calls is blocked. A function is blocked when it touches Excel itself (a range, sheet, workbook, the application, files, dialogs or external objects). An earlier, rougher pass used a word search for those names; it over-counted, and the VBA-to-Python plan has the parser method in full.
+The share counts distinct functions with a parser: a `Function … End Function` that only takes values and returns one, following calls so a function is blocked when a function it calls is blocked. A function is blocked when it touches Excel itself (a range, sheet, workbook, the application, files, dialogs or external objects). An earlier, rougher pass used a word search for those names; it over-counted, and the counts are in [vba-functions-to-python.md](../calc/vba-functions-to-python.md#the-files).
 
 To run VBA in headless LibreOffice, open a hidden Calc document with `MacroExecutionMode=4`, then (`doc` is that document):
 

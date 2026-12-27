@@ -6,7 +6,7 @@
 
 Translated code uses plain Python where Python gives VBA's answer. The helpers here are for the
 places where a plain operator would quietly give another one: ``-7 Mod 3`` is -1 in VBA and 2 in
-Python. The rules and their sources are in docs/calc/vba-functions-to-python-plan.md, section 6.
+Python. The rules are in docs/calc/vba-functions-to-python.md, "Where VBA and Python differ quietly".
 
 Dates are Calc's serial numbers, blanks are ``None``, and a bad value raises: the cell shows an error,
 as it does in Excel.

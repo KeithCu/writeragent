@@ -5,8 +5,8 @@
 """Runs VBA functions in LibreOffice Basic and as translated Python, and compares the answers.
 
 Basic with ``Option VBASupport 1`` is not Excel. The functions here stay away from what it does in
-another way than Microsoft documents; the plan lists those cases (docs/calc/vba-functions-to-python-plan.md,
-section 9), and test_vba.py has the documented answers.
+another way than Microsoft documents (docs/calc/vba-functions-to-python.md, "How answers are checked");
+test_vba.py has the documented answers.
 """
 
 from __future__ import annotations

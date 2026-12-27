@@ -8,23 +8,24 @@ Close neighbours with their own documents:
 
 - [What shape the data has inside `=PY()`](py-data-shapes.md)
 - [Microsoft's Python in Excel, `xl()` and the converter for those files](../scripting/ms-py-compatibility.md)
-- [A workbook's own VBA functions](vba-functions-to-python-plan.md), which **Convert VBA Functions to Python…** turns into Python
+- [A workbook's own VBA functions to Python](vba-functions-to-python.md)
 
-**Status (December 2026):** works and is in WriterAgent and LibrePy. The Collabora compute bundle does not have it. On 188 public workbooks, 98.2% of the 61,168 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
+**Status (December 2026):** works and is in WriterAgent and LibrePy. The Collabora compute bundle does not have it. On 188 public workbooks, 98.3% of the 61,266 converted cells match Calc, and with **Verify recalc** on (the default) the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
 
 ## Contents
 
 1. [Using it](#using-it)
 2. [What converts and what stays](#what-converts-and-what-stays)
-3. [How it works](#how-it-works)
-4. [How values are kept the same as in Calc](#how-values-are-kept-the-same-as-in-calc)
-5. [The `calc.*` helpers](#the-calc-helpers)
-6. [The document settings block](#the-document-settings-block)
-7. [`TEXT()` number formats](#text-number-formats)
-8. [Results](#results)
-9. [What is still worth doing](#what-is-still-worth-doing)
-10. [Notes for whoever changes it](#notes-for-whoever-changes-it)
-11. [Open](#open)
+3. [Readable code](#readable-code)
+4. [How it works](#how-it-works)
+5. [How values are kept the same as in Calc](#how-values-are-kept-the-same-as-in-calc)
+6. [The `calc.*` helpers](#the-calc-helpers)
+7. [The document settings block](#the-document-settings-block)
+8. [`TEXT()` number formats](#text-number-formats)
+9. [Results](#results)
+10. [What is still worth doing](#what-is-still-worth-doing)
+11. [Notes for whoever changes it](#notes-for-whoever-changes-it)
+12. [Open](#open)
 
 ## Using it
 
@@ -67,48 +68,7 @@ The copy also holds the `=PY()` cells the sheet already had. If such a cell spil
 | `=LEFT(A2;3)&"-"&B2` | `=PY("calc.join(calc.left(data[0], 3), '-', data[1])";A2:A2;B2:B2)` |
 | `=IF(ISERROR(B2/C2);"";B2/C2)` | `=PY("calc.iferror(lambda: data[0] / data[1], '')";B2;C2)` |
 
-An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`elif`/`else` block; an `IF` directly in one of its branches is also a nested block. For example, `=IF(A2="";0;B2)` becomes:
-
-```python
-if calc.is_empty(data[0]):
-	0
-else:
-	data[1]
-```
-
-Each indent level is one tab rather than four spaces: a tab is one UTF-16 unit of formula text where four spaces are four, so nested code makes a shorter formula with fewer joined literals. The CodeMirror and Monaco **Edit Python in Cell** editors display tabs 4 columns wide and continue with tabs on Enter and Tab. The built-in fallback dialog cannot type a tab (Tab moves to the next control): to add a line inside an indented block there, paste a tab copied from another line, because a space-indented line inside a tab-indented block is a Python `IndentationError`. Editing a converted cell directly in Calc's formula bar turns each tab into a single space on Enter; the code still runs with the same result, but use **Edit Python in Cell** to add new indented lines cleanly.
-
-`IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`.
-
-When a formula has two or more inputs with labels on the sheet, a first line unpacks `data` into those names (here `=ROUND(+C16/(1-C20)+(C18+C19);4)-C16`):
-
-```python
-index, fuel, comm, surcharges = data
-calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
-```
-
-Names appear in isolated kernel mode when at least half of the formula's inputs have a clear label. When the formula is an `IF`/`IFS`, the `if` block follows the unpacking line; the block is written in shared kernel mode too, since it binds no name. Formulas with one input, shared-column formulas, and sheets converted in shared kernel mode keep `data` / `data[i]`.
-
-An `IF` inside a larger expression stays `x if test else y`, and long tests or sums break one per line. A chained `IF` at the top level becomes `if`/`elif`/`else`:
-
-```calc
-=IF(B2>1000;"High tier customer";IF(B2>500;"Middle tier customer";IF(B2>100;"Low tier customer";"No tier")))
-```
-
-```python
-if data > 1000:
-	'High tier customer'
-elif data > 500:
-	'Middle tier customer'
-elif data > 100:
-	'Low tier customer'
-else:
-	'No tier'
-```
-
 Every range the formula reads is an argument of `=PY()`, so Calc still knows what depends on what and recalculates in the right order. A reference keeps its `$` signs, so a converted cell can be copied down like the original. There are two exceptions. `ROW`, `COLUMN`, `ROWS` and `COLUMNS` are written as a number (a filled-down column using such a number can share its code like one with the number typed in), and a column that shares one piece of code reads one range for all its rows. A whole column or row is cut to the used cells: `F:F` becomes `F$1:F$55`, and data added below row 55 later is not read. The code never looks a cell up by itself. This is the difference from Excel's `xl("A1:B10")`, where the reference is inside the code.
-
-Code over 1,022 UTF-16 units is written as joined string literals (`"…"&"…"`), because Calc limits each string literal to 1,022 UTF-16 units. **Edit Python in Cell** shows the code as one script; Calc's formula bar shows the `&` joins.
 
 Constants, text and existing `=PY()` cells are kept. A formula with no function call, such as `=A1*2` or `=B3`, stays a Calc formula on purpose: Python would add nothing.
 
@@ -132,6 +92,54 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 | Formulas whose generated code exceeds Python's 200-level bracket limit (for example, 200+ chained operators) | Python refuses to compile more than 200 nested parentheses |
 | Circular references, `=PROMPT()` | Left as they are |
 | Functions with no translation yet | See [the helper backlog](#functions-with-no-translation) |
+
+## Readable code
+
+The code is meant to be read and edited by a person, not only to give the right number. What the converter does for that:
+
+| Calc | Plain translation | What is written |
+| :--- | :--- | :--- |
+| `=ROUND(B2*C2;2)` under the headers Price and Qty | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)` |
+| `=IF(A2>0;1;0)` | `1 if data > 0 else 0` | an `if` / `else` block |
+| `A2="Yes"` | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` |
+| `LEFT(A2;3)&"-"&B2` | a chain of `calc.py_str(…) + calc.py_str(…)` | `calc.join(calc.left(data[0], 3), '-', data[1])` |
+| `AND(A2>0;B2<5)` | `calc.and_(data[0] > 0, data[1] < 5)` | `data[0] > 0 and data[1] < 5`, when each part is a plain test |
+| `IF(ISERROR(x);0;x)` | a test of `x` and then `x` again | `calc.iferror(lambda: x, 0)` |
+| `50%` | `50 * 0.01` | `0.5` |
+
+Parentheses that are not needed are left out, and long tests and sums break one per line.
+
+**Names for the inputs.** When a formula has two or more inputs with labels on the sheet, a first line unpacks `data` into those names. `=ROUND(+C16/(1-C20)+(C18+C19);4)-C16` becomes:
+
+```python
+index, fuel, comm, surcharges = data
+calc.round_(index / (1 - fuel) + (comm + surcharges), 4) - index
+```
+
+At least half of the inputs need a clear label; an input without one keeps `data[i]`. Formulas with one input, columns that share one piece of code, and sheets converted in shared kernel mode keep `data` too. In the 188 sample workbooks, 26,450 converted cells have two or more inputs and code of their own. All inputs got a name in 60% of them, some in 20%, and none in the rest.
+
+**Blocks for `IF`.** An `IF` or `IFS` that gives the cell its value is written as a standard `if`/`elif`/`else` block, and so is an `IF` directly in one of its branches. This is 43% of the converted cells.
+
+```calc
+=IF(B2>1000;"High tier customer";IF(B2>500;"Middle tier customer";"No tier"))
+```
+
+```python
+if data > 1000:
+	'High tier customer'
+elif data > 500:
+	'Middle tier customer'
+else:
+	'No tier'
+```
+
+`IFS` ends in `else:` with `calc.na()`, and a two-argument `IF` ends in `else:` with `False`. An `IF` inside a larger expression stays `x if test else y`.
+
+**Tabs.** Each indent level is one tab, which makes a shorter formula than four spaces. The CodeMirror and Monaco **Edit Python in Cell** editors show a tab 4 columns wide and continue with tabs. The built-in fallback dialog cannot type one: to add a line inside a block there, paste a tab copied from another line, because Python refuses a block that mixes tabs and spaces. Calc's formula bar turns each tab into a single space on Enter; the code still runs the same.
+
+**Long code.** Calc limits each string literal to 1,022 UTF-16 units, so longer code is written as joined literals (`"…"&"…"`). **Edit Python in Cell** shows it as one script.
+
+**What has to stay.** The one-cell range `A2:A2` looks odd, but it is how an empty cell arrives as empty ([below](#how-values-are-kept-the-same-as-in-calc)).
 
 ## How it works
 
@@ -212,23 +220,26 @@ With no block, text compares without case, as in Excel. A new Calc document is c
 
 ## Results
 
-Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4772 to 4776. Each workbook was opened, every sheet converted, and every converted cell compared with Calc's value.
+Measured in December 2026 with LibreOffice 26.8.3. Each workbook was opened, every sheet converted, and every converted cell compared with Calc's own value for it, which is taken as right.
+
+| Workbooks | What they are |
+| :--- | :--- |
+| 58 test workbooks | The ones the converter was developed against: five real financial models, and the function test files of LibreOffice, Gnumeric, Apache POI, pycel and `formulas` |
+| 60 business workbooks | From the public Enron e-mail release, 2000 to 2002, picked afterwards to see how it does on files it had never met |
+| 70 newer workbooks | Excel files that each come from a different GitHub repository, picked afterwards too |
 
 | Workbooks | Formulas with a function | Converted | Match Calc | Of those converted |
 | :--- | ---: | ---: | ---: | ---: |
 | 58 test workbooks | 12,749 | 9,747 | 9,650 | 99.0% |
 | Five real financial models among them | 3,693 | 3,625 | 3,625 | 100% |
-| 60 business workbooks (Enron) | 28,281 | 19,449 | 19,309 | 99.3% |
-| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
+| 60 business workbooks (Enron) | 28,281 | 19,547 | 19,407 | 99.3% |
+| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,146 | 97.4% |
 
-- The **58 test workbooks** are the ones the converter was fixed against: five financial models and the function test files of LibreOffice, Gnumeric, Apache POI, pycel and `formulas`.
-- The **130 others** were picked afterwards to see how it does on files it had never met: spreadsheets from the public Enron e-mail release, and Excel files that each come from a different GitHub repository. Pull requests 4773 to 4775 fix most of what they showed.
-- Another 69,576 formulas have no function call and stay native on purpose. They are not in the table.
-- In 56 of the 122 fresh workbooks that have such formulas, every one converts and matches.
+Another 69,576 formulas have no function call and stay native on purpose. They are not in the table.
 
 ### What does not convert
 
-17,436 formulas in the 130 fresh workbooks:
+17,338 formulas in the 130 workbooks it had never met:
 
 | Cause | Cells | Workbooks |
 | :--- | ---: | ---: |
@@ -242,59 +253,41 @@ Measured on December 21, 2026 in LibreOffice 26.8 on master plus pull requests 4
 | `OFFSET` | 189 | 4 |
 | Table references that do not follow the row | 116 | 4 |
 | `GETPIVOTDATA` | 113 | 3 |
-| Code over 1,022 characters (these now convert as joined literals) | 98 | 3 |
-| Functions we could still add (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
+| Functions without a translation (`FORECAST.ETS.*`, `ROMAN`, `QUARTILE.EXC`, `CHISQ.TEST`) | 78 | 6 |
 | Everything else | about 320 | |
 
 ### What converts but differs
 
-974 cells in the 130 workbooks. Verify puts the Calc formula back in all of them.
+966 cells in the 130 workbooks. Verify puts the Calc formula back in them.
 
 | Cause | Cells | Workbooks |
 | :--- | ---: | ---: |
-| Names defined on the original sheet, and `INDEX` of an empty cell in a long range, both fixed since | about 355 | 1 |
+| Two plain cells compared when one holds text (`=IF(A1<B1;…)`), which Calc orders and Python does not | about 175 | 1 |
+| Names defined on the original sheet. Only the measuring script loses them; a real conversion keeps them | about 180 | 1 |
 | `ISNUMBER` of a cell that holds an error | 314 | 1 |
 | Errors in the inputs, where Calc and Python stop at different points | about 130 | several |
 | `NOW`, random numbers and what depends on them | about 120 | several |
-| Dates in a file that counts from 1904, an empty `VLOOKUP` result (fixed since), others | about 55 | several |
+| Dates in a file that counts from 1904, and others | about 50 | several |
 
 ### Speed
 
-A converted cell takes 6 to 16 ms to recalculate, so a sheet with 7,000 of them takes about 25 seconds, where Calc needs almost none. The cost is one call to Python per cell. The converter can do little about it. These times are from before the compiled `=PY()` engine became the default.
+A converted cell takes about 4 ms to recalculate, and most sheets lie between 2 and 11 ms. The largest one, with 7,045 converted cells, takes 27 seconds, where Calc needs almost none. The cost is one call to Python per cell, so the converter can do little about it.
 
 ## What is still worth doing
 
-**Recommendation: stop adding functions, and make the code easier to read.** Coverage has reached the point where more of it helps very few workbooks. Of 17,436 formulas left in the fresh workbooks, 78 need a function we could add. Array formulas are the largest group, but most of the ones that could convert are in one workbook. The rest are links to missing files, broken references, VBA, or formulas that are better left to Calc.
-
-### Worth it only if someone asks
+Coverage has reached the point where more functions help very few workbooks: of the 17,338 formulas left above, 78 need one that could be added. Most of the rest are links to missing files, broken references, VBA, or formulas that are better left to Calc. With more time, these are the things to consider:
 
 | What | Would gain | Work |
 | :--- | :--- | :--- |
+| Compare two cells by Calc's rules when one holds text | About 175 cells in one workbook, and equal text in another case (`abc`, `ABC`) | Small: arithmetic already knows which cells hold text |
 | Array formulas that fill one cell | About 1,500 formulas, but 1,310 of them are in one workbook. In a quick trial, 1,174 of 2,287 gave Calc's value | Medium: no one-row reading inside them, a cell-by-cell `IF`, and `calc.mmult` and others must return arrays that can be calculated with |
 | Array formulas that fill a range | 127 in the 130 workbooks; 30 worked in the trial | Large |
-| `ISNUMBER` and similar of a cell that holds an error | 314 cells in one workbook. `=PY()` never runs when an argument is an error | Stay native: small. Convert: large |
+| Shorter plain totals: `calc.average(data)` for `np.mean(calc.numbers(data))`, `calc.max(data)` for `calc.max_or_zero(calc.numbers(data))` | Easier to read in about 7% of the converted cells | Small, but it reverses the earlier choice to have no helpers for plain totals |
+| `ISNUMBER` and similar of a cell that holds an error | 314 cells in one workbook. `=PY()` never runs when an argument is an error | Keep them native: small. Convert them: large |
 | Dates in files that count from 1904 | 17 cells in one workbook | Small |
+| Fewer calls to Python on large sheets, by sharing code over more kinds of filled-down columns | Speed, since the time goes into the number of calls | Not studied |
 
-### Leave alone
-
-Links to other files, `#REF!`, `SUBTOTAL`, `IFERROR` of a plain reference, `OFFSET`, `INDIRECT`, `GETPIVOTDATA`, and an AI model that guesses at the remaining formulas. Calc does these correctly now, and a Python version would be slower or could be wrong later. A workbook's own VBA functions have [their own converter](vba-functions-to-python-plan.md).
-
-### Easier to read: pick from this list
-
-The layout and extra parentheses are done. These would come next, best first. Shares are of the 61,168 converted cells.
-
-| | Now | Could be | Cells | Work |
-| :--- | :--- | :--- | ---: | :--- |
-| A | `calc.round_(data[0] * data[1], 2)` | `price, qty = data` on the first line, then `calc.round_(price * qty, 2)`, with names from the column headers and `data[0]` kept where there is no clear header | 45% | Done |
-| B | `calc.compare(data[0], '=', 'Yes')` | `calc.eq(data[0], 'Yes')`, and `calc.is_empty(data[0])` for a test against `""` | 20% | Done |
-| C | `calc.py_str(calc.py_str(calc.left(data[0], 3)) + calc.py_str('-')) + calc.py_str(data[1])` | `calc.join(calc.left(data[0], 3), '-', data[1])` (`calc.concat` flattens ranges and returns errors as values, which `&` does not) | 7% | Done |
-| D | `np.mean(calc.numbers(data))`, `calc.max_or_zero(calc.numbers(data))` | `calc.average(data)`, `calc.max(data)` | 7% | Small, but it reverses the earlier choice to have no helpers for plain totals |
-| E | `calc.logical(calc.and_(data[0] > 0, data[1] < 5))` | `data[0] > 0 and data[1] < 5` when each part is a plain test | 2% | Done |
-| F | `0 if calc.iserror_raised(lambda: calc.iserror(x), 'iserror') else x` | `calc.iferror(lambda: x, 0)` | 1% | Done |
-| G | `50 * 0.01`, `np.float64(2)` | `0.5`, `2` | 1% | Done |
-| H | `1 if data > 0 else 0` | `if data > 0:` / a tab, then `1` / `else:` / a tab, then `0` for a top-level `IF`/`IFS` | — | Done |
-
-Only D remains open. The one-cell range `A2:A2` (20% of cells) looks odd but has to stay, since it is how an empty cell arrives as empty.
+**Leave alone:** links to other files, `#REF!`, `SUBTOTAL`, `IFERROR` of a plain reference, `OFFSET`, `INDIRECT`, `GETPIVOTDATA`, and an AI model that guesses at the remaining formulas. Calc does these correctly now, and a Python version would be slower or could be wrong later. A workbook's own VBA functions have [their own converter](vba-functions-to-python.md).
 
 ## Notes for whoever changes it
 
@@ -336,7 +329,8 @@ Not worth a helper at all:
 
 ## Open
 
-- `[feature M few]` Easier code: helpers for plain totals (D). (§ Easier to read)
-- `[feature M few]` Array formulas that fill one cell. (§ Worth it only if someone asks)
+- `[fidelity S few]` Compare two plain cells by Calc's rules when one of them holds text. (§ What is still worth doing)
+- `[feature M few]` Array formulas that fill one cell. (§ What is still worth doing)
+- `[feature S few]` Shorter code for plain totals: `calc.average(data)`, `calc.max(data)`. (§ What is still worth doing)
 - `[feature S few]` An "all sheets" scope in the dialog.
 - `[fidelity S few]` `VALUE`, `NUMBERVALUE` and `DATEVALUE` read text by the document's locale; the settings block already carries what they need.

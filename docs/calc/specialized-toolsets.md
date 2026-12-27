@@ -130,7 +130,7 @@ WriterAgent's `write_range` tool takes a different design approach than Collabor
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| **Macros** | ❌ Not implemented | Macro recording/execution, VBA compatibility |
+| **Macros** | ❌ Not implemented | Macro recording/execution, VBA compatibility. VBA functions called from cells have [a converter](vba-functions-to-python.md) |
 | **Goal Seek** | ✅ Implemented | Target value analysis |
 | **Solver** | ✅ Implemented | Optimization scenarios, constraint solving |
 | **Scenarios** | ❌ Not implemented | Scenario manager, what-if analysis |
