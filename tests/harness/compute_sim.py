@@ -12,10 +12,6 @@ Provides:
 - :class:`FakeWorker`: in-memory stand-in for ``BaseProcessWorker`` with per-child
   session namespaces, scheduler-driven latency and fault injection, and
   single-thread / kill-safety assertions.
-- :func:`planted`: context manager that mutates one method's source in place for
-  planted-fault verification tests.
-- :func:`run_orders`: runs a seeded fuzz scenario across many orders and formats
-  a rich failure report with a one-line replay command.
 - :class:`SheetClient`: workbook client driving ``/v1/session/sync`` and
   ``/v1/session/results`` through a :class:`SheetTransport`, shared by
   pass-order, event-pair, and real-service mix suites.
@@ -48,16 +44,6 @@ from compute_service.json_forward import (
 )
 from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline, error_dict
-from tests.harness.order_runs import (
-    COMPUTE_ORDERS_ENV as COMPUTE_ORDERS_ENV,
-    COMPUTE_SEED_ENV as COMPUTE_SEED_ENV,
-    OrderFailure as OrderFailure,
-    OrderRun as OrderRun,
-    format_order_diagnostics as format_order_diagnostics,
-    planted as planted,
-    resolve_seeds as resolve_seeds,
-    run_orders as run_orders,
-)
 from tests.harness.thread_scheduler import Scheduler, patched
 
 if TYPE_CHECKING:

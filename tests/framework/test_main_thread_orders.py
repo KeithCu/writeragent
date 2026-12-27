@@ -253,7 +253,7 @@ def _check_invariants(
 def _patched_queue_modules(sched: Scheduler) -> Generator[None, None, None]:
     """Patch queue_executor and send_cancellation onto *sched*, including the module-level lock."""
     orig_agent_lock = send_cancellation._AGENT_ACTIVE_LOCK
-    with patched(sched, (queue_executor, send_cancellation), passthrough_threading=True):
+    with patched(sched, (queue_executor, send_cancellation), passthrough_threading=True, patch_queue=True):
         send_cancellation._AGENT_ACTIVE_LOCK = sched.threading_facade().Lock()
         try:
             yield
