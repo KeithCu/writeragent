@@ -917,10 +917,10 @@ class ApplyDocumentContent(ToolBase):
             "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
             "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor. Which end_anchor occurrence ends the range is described on start_anchor."},
             "all_matches": {"type": "boolean", "default": False, "description": "Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content."},
-            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
+            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). When only floating shapes match and review mode is off, position='replace' counts matches across those shapes. Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
             "position": enum_param(
                 ["replace", "before", "after"],
-                "For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it).",
+                "For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells and floating shapes) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it).",
                 default="replace",
             ),
             "dry_run": {"type": "boolean", "description": "For target='search' with old_content: do NOT edit. Return replaceable matches (each tagged with occurrence) plus shape/comment previews, so you can check before committing."},
@@ -1072,41 +1072,64 @@ class ApplyDocumentContent(ToolBase):
 
     def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
         shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
-        shape = shape_text_search.drawing_shape_object_containing(
+        matches = shape_text_search.matching_draw_shapes(
             doc, params.pattern,
             use_regex=params.regex, case_sensitive=shape_cs)
-        # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
-        # Both fall through to build_search_not_found_response, whose sweep finds the same
-        # shape and returns the delegation (review wording via review=).
-        if shape is not None and not params.track_reviewable:
-            shape_name = shape_text_search.shape_display_name(shape)
+        # Only a replace edits shape text here. Review mode cannot track a shape edit, and
+        # before/after would overwrite the match instead of inserting beside it, so both get the
+        # delegation response naming the matching shape. A failed shape replace is rolled back
+        # and gets the same response.
+        if matches and params.position == "replace" and not params.track_reviewable:
+            if params.all_matches:
+                targets = [(shape, 0) for shape, _count in matches]
+            else:
+                hits = [(shape, i) for shape, count in matches for i in range(count)]
+                wanted = 0 if params.occurrence is None else params.occurrence
+                if wanted >= len(hits):
+                    return self._occurrence_oor(wanted, len(hits))
+                targets = [hits[wanted]]
+            first_name = shape_text_search.shape_display_name(targets[0][0])
+            what = (
+                f"the edit in drawing shape '{first_name}'"
+                if len(targets) == 1
+                else "the edit in drawing shapes"
+            )
             title = next_agent_edit_undo_title()
             replaced_count = 0
-
-            def _do_replace() -> int:
-                return replace_text_in_shape(
-                    shape,
-                    params.pattern,
-                    params.plain,
-                    case_sensitive=shape_cs,
-                    use_regex=params.regex,
-                    all_matches=params.all_matches,
-                )
+            edited_names: list[str] = []
+            skipped_names: list[str] = []
 
             # LibreOffice records no undo steps for text edits inside a Writer drawing shape,
             # so edit_text_with_undo adds a rich-text snapshot action inside commit_or_rollback.
             # Both normal Undo/Redo and rollback after a partial failure use that action.
             def mutate() -> dict[str, Any] | None:
                 nonlocal replaced_count
-                shape_ref = _capture_writer_shape_ref(doc, shape)
-                if shape_ref is None:
-                    return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
-                replaced_count = edit_text_with_undo(
-                    doc,
-                    title,
-                    functools.partial(resolve_live_shape, doc, shape_ref),
-                    _do_replace,
-                )
+                for shape, shape_occ in targets:
+                    shape_name = shape_text_search.shape_display_name(shape)
+                    shape_ref = _capture_writer_shape_ref(doc, shape)
+                    if shape_ref is None:
+                        skipped_names.append(shape_name)
+                        continue
+                    count = edit_text_with_undo(
+                        doc,
+                        title,
+                        functools.partial(resolve_live_shape, doc, shape_ref),
+                        functools.partial(
+                            replace_text_in_shape,
+                            shape,
+                            params.pattern,
+                            params.plain,
+                            case_sensitive=shape_cs,
+                            use_regex=params.regex,
+                            all_matches=params.all_matches,
+                            occurrence=shape_occ,
+                        ),
+                    )
+                    if count:
+                        replaced_count += count
+                        edited_names.append(shape_name)
+                    else:
+                        skipped_names.append(shape_name)
                 if not replaced_count:
                     return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
                 return None
@@ -1116,7 +1139,7 @@ class ApplyDocumentContent(ToolBase):
                     doc,
                     title,
                     mutate,
-                    what=f"the edit in drawing shape '{shape_name}'",
+                    what=what,
                 )
                 err = outcome.error
                 if outcome.mutate_error is not None:
@@ -1130,25 +1153,46 @@ class ApplyDocumentContent(ToolBase):
                     return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     noun = "occurrence" if replaced_count == 1 else "occurrences"
+                    if len(edited_names) == 1:
+                        shape_label = f"drawing shape '{edited_names[0]}'"
+                        where = f"inside {shape_label}"
+                        possessive = "the shape's"
+                    else:
+                        quoted = ", ".join(f"'{n}'" for n in edited_names)
+                        shape_label = f"{len(edited_names)} drawing shapes ({quoted})"
+                        where = f"across {shape_label}"
+                        possessive = "the shapes'"
+                    message = (
+                        f"Replaced {replaced_count} {noun} {where} (edited {possessive} own "
+                        "text directly — NOT a tracked change; surrounding formatting preserved)."
+                    )
+                    if skipped_names:
+                        skipped_quoted = ", ".join(f"'{n}'" for n in skipped_names)
+                        message += (
+                            f" Matches in drawing shape(s) {skipped_quoted} could not be replaced; "
+                            "edit via the shapes toolset (delegate_to_subagent domain='shapes')."
+                        )
                     res: dict[str, Any] = {
                         "status": "ok",
-                        "message": (f"Replaced {replaced_count} {noun} inside drawing shape '{shape_name}' (edited the "
-                                    "shape's own text directly — NOT a tracked change; surrounding "
-                                    "formatting preserved)."),
+                        "message": message,
                         "replaced_count": replaced_count,
                         "review_bypassed": True,
                     }
+                    if params.occurrence is not None:
+                        res["occurrence"] = params.occurrence
                     if params.has_markup and html_import.content_has_formatting_markup(params.content):
                         append_warnings(res, [{
                             "code": "SHAPE_FORMATTING_DROPPED",
                             "message": (
-                                f"Formatting in content was not applied inside drawing shape '{shape_name}'; "
+                                f"Formatting in content was not applied inside {shape_label}; "
                                 "plain text was written instead. To format the shape's whole text (not "
                                 "part of it), use the shapes toolset (delegate_to_subagent domain='shapes')."
                             ),
                         }])
                     return res
-                # Failed shape replacement rolled back; fall through to delegation response below
+                return search_miss.shape_only_search_response(
+                    "old_content", skipped_names[0], review=False
+                )
             except ToolExecutionError as exc:
                 if exc.code != "UNDO_UNAVAILABLE":
                     raise
@@ -1510,7 +1554,7 @@ class ApplyDocumentContent(ToolBase):
                 "count includes body, table, frame, shapes, and comments. replaceable is the edit-path preview. "
                 "replaceable_count is the full index space and can exceed the preview. not_replaceable is the "
                 "shape and comment preview. search uses the same split. Only floating shapes are "
-                "editable in review-off mode or via the shapes toolset."
+                "replaceable in review-off mode, or editable via the shapes toolset."
             ),
         }
         result.update(mode.result_fields())

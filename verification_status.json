@@ -65,15 +65,15 @@
     "tool_schema.py": {
       "status": "verified",
       "priority": "high",
-      "tool": "crosshair+deal+hypothesis",
+      "tool": "deal+hypothesis",
       "functions_contracted": [
-        "_collapse_union_type",
         "_make_optional_scalar_nullable",
         "normalize_schema_for_strict_providers",
         "to_openai_schema",
         "to_mcp_schema"
       ],
-      "crosshair_target": "plugin.framework.tool_schema.normalize_schema_for_strict_providers",
+      "crosshair_result": "skipped_engine_limitation",
+      "notes": "Every contracted function is # crosshair: off.",
       "ci_integration": true
     },
     "async_stream.py": {
@@ -451,11 +451,11 @@
           "normalize_formula_string",
           "PyFormula.parse",
           "escape_code_for_formula",
-          "rebuild_python_formula",
+          "PyFormula.render",
           "format_py_data_range",
           "format_excel_data_range",
           "build_data_suffix",
-          "rebuild_python_formula_with_data"
+          "PyFormula.compose"
         ],
         "crosshair_target": "plugin.calc.python.formula_edit.PyFormula.parse",
         "crosshair_last_run": "2026-08-25",

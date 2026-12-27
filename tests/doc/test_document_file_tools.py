@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from com.sun.star.task import PasswordRequest
 
 from plugin.doc.document_file_tools import (
     DocumentExport,
@@ -581,3 +582,37 @@ def test_document_export_sheet_refuses_locked_target(tmp_path, via_symlink):
     assert res["code"] == "FILE_LOCKED"
     assert real_csv.read_text(encoding="utf-8") == "keep\n"
     doc.storeToURL.assert_not_called()
+
+
+def test_abort_prompts_keeps_password_request_over_later_error():
+    def _make_interaction_request(req: Any, *, abortable: bool = True, get_error: Exception | None = None) -> Any:
+        cont = MagicMock()
+        cont.queryInterface.return_value = cont if abortable else None
+        interaction = MagicMock()
+        interaction.getContinuations.return_value = (cont,)
+        if get_error is not None:
+            interaction.getRequest.side_effect = get_error
+        else:
+            interaction.getRequest.return_value = req
+        return interaction
+
+    pw_req = PasswordRequest("password required")
+    prompts = AbortPrompts()
+    with patch("plugin.doc.document_file_tools.uno.getTypeByName", return_value=object()):
+        prompts.handle(_make_interaction_request(pw_req))
+        prompts.handle(_make_interaction_request(Exception("damaged")))
+        prompts.handle(_make_interaction_request(None, abortable=False, get_error=RuntimeError("unbox failed")))
+
+    assert prompts.aborted is True
+    assert prompts.request is pw_req
+
+    # Later non-password requests still overwrite earlier non-password requests.
+    first_err = Exception("first")
+    second_err = Exception("second")
+    prompts_other = AbortPrompts()
+    with patch("plugin.doc.document_file_tools.uno.getTypeByName", return_value=object()):
+        prompts_other.handle(_make_interaction_request(first_err))
+        prompts_other.handle(_make_interaction_request(second_err))
+
+    assert prompts_other.aborted is True
+    assert prompts_other.request is second_err

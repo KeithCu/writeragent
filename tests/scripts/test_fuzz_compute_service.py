@@ -23,7 +23,7 @@ import pytest
 from compute_service.formula_mirror import GeometricSessionManager
 from scripts import fuzz_compute_service as fuzzer
 from tests.compute_service import test_event_pairs, test_pool_orders
-from tests.harness.compute_sim import planted
+from tests.harness.order_runs import planted
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = PROJECT_ROOT / "scripts" / "fuzz_compute_service.py"

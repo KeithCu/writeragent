@@ -15,6 +15,7 @@ from com.sun.star.util import XRefreshListener
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework import config
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
@@ -4204,8 +4205,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert "127" in content_after_set
     assert "60" not in content_after_set
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(docx_doc, "B5") == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4222,8 +4222,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert "127" in content_after_search
     assert "60" not in content_after_search
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(docx_doc, "B5") == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4539,7 +4538,7 @@ def test_table_formula_selection_number_cell_updates_total_and_odt_uno(ctx, doc)
     with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
         odt_tbl = odt_doc.getTextTables().getByIndex(0)
         assert odt_tbl.getCellByName("B2").getString() == "77"
-        assert odt_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(odt_doc, "B5") == "127"
 
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4730,6 +4729,18 @@ def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, do
         fields.removeRefreshListener(spy)
 
 
+def _reloaded_total(doc, cell: str) -> str:
+    """Read a reloaded table's total after laying out the table and recalculating fields.
+
+    A total saved from a native cell formula reads 0 after reload until fields are
+    recalculated, and ``SwTableFormula::GetBoxes`` (``sw/source/core/fields/cellfml.cxx``)
+    finds the summed cells only once the table is laid out.
+    """
+    flush_writer_layout(doc)
+    doc.getTextFields().refresh()
+    return doc.getTextTables().getByIndex(0).getCellByName(cell).getString()
+
+
 def _items_total_table(doc, name: str):
     tbl = insert_named_table(
         doc,
@@ -4888,8 +4899,7 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert tbl.getCellByName("B4").getString() == "50"
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B4").getString() == "50"
+        assert _reloaded_total(docx_doc, "B4") == "50"
 
     doc.getText().setString("")
     native = _items_total_table(doc, "WordSrc")
@@ -4910,8 +4920,7 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
         word_um.redo()
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
         with reloaded_as_docx(ctx, word_doc) as saved:
-            saved_tbl = saved.getTextTables().getByIndex(0)
-            assert saved_tbl.getCellByName("B4").getString() == "50"
+            assert _reloaded_total(saved, "B4") == "50"
 
 
 @native_test

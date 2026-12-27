@@ -19,9 +19,10 @@
 
 Provides built-in Calc function discovery and arbitrary formula pre-evaluation tools.
 
-``EvaluateFormula`` copies the active sheet to a temporary sheet, writes the formula
-at a bare cell coordinate on the copy (a sheet prefix is not followed, and a defined
-name is rejected), reads the result, and removes the copy in a ``finally``. An empty
+``EvaluateFormula`` copies the active sheet to a temporary sheet, restores
+copied formula references shifted by the copy, writes the formula at a bare cell
+coordinate on the copy (a sheet prefix is not followed, and a defined name is
+rejected), reads the result, and removes the copy in a ``finally``. An empty
 scratch sheet would evaluate ``=A1+B1`` to 0.
 """
 
@@ -43,7 +44,7 @@ else:
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
 from plugin.calc.array_formula import nests_py_call, returns_array
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import cell_value_and_type
+from plugin.calc.calc_utils import cell_value_and_type, restore_copied_formulas
 from plugin.calc.error_detector import ERROR_TYPES
 from plugin.calc.formula_dialect import make_cell_address, to_api
 from plugin.framework.errors import ToolExecutionError, is_disposal, make_tool_ok, reraise_if_disposed, uno_read
@@ -220,6 +221,10 @@ class EvaluateFormula(ToolCalcErrorBase):
             cleanup_msg = f"Failed to clean up temporary evaluation sheet '{temp_sheet_name}'"
             try:
                 sheet = sheets.getByName(temp_sheet_name)
+                # ScDocument::CopyTab (sc/source/core/data/documen2.cxx:932-937) shifts relative
+                # cross-sheet references by the copy distance, so without this an unrestored
+                # =Src.A1 reads the next sheet along and the result differs from the live sheet.
+                unfixed = restore_copied_formulas(active_sheet, sheet)
                 result = self._evaluate_on_copy(sheet, col, row, formula_string, cell_address)
             except BaseException as exc:
                 cleaned = _drop_eval_sheet(sheets, temp_sheet_name, undo_guard)
@@ -230,8 +235,17 @@ class EvaluateFormula(ToolCalcErrorBase):
                 if not cleaned and isinstance(exc, Exception) and not is_disposal(exc):
                     return self._tool_error(cleanup_msg)
                 raise
+            warnings: list[str] = []
+            if unfixed:
+                noun = "formula" if len(unfixed) == 1 else "formulas"
+                warnings.append(
+                    f"Could not restore {len(unfixed)} copied {noun} (first: {unfixed[0]}); "
+                    "the result may differ from the live sheet."
+                )
             if not _drop_eval_sheet(sheets, temp_sheet_name, undo_guard):
-                result["warning"] = cleanup_msg
+                warnings.append(cleanup_msg)
+            if warnings:
+                result["warning"] = " ".join(warnings)
             return result
 
     def _evaluate_on_copy(

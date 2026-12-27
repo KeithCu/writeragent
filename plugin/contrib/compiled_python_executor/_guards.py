@@ -18,6 +18,7 @@ import ast
 import builtins
 import contextlib
 import functools
+import gc
 import importlib.abc
 import importlib.machinery
 import itertools
@@ -262,7 +263,9 @@ class _Guards:
         static_tools = self._static_tools
         engine_types = self._engine_types
         policy = active_policy()
-        opens_sys = "sys" in _gates._extras_roots(policy, imports)
+        extras_roots = _gates._extras_roots(policy, imports)
+        opens_sys = "sys" in extras_roots
+        opens_gc = "gc" in extras_roots
 
         def under_policy(func: Callable[..., Any], *args: Any) -> Any:
             """Call *func* under the ``Policy`` of these guards, also in a thread that the script started.
@@ -343,11 +346,13 @@ class _Guards:
         def check_new(value: Any) -> Any:
             kind: Any = type(value)
             if kind is list:
-                # What the import system reads. These are found by identity, whichever object or function handed them over.
+                # What the import system or garbage collector reads. These are found by identity, whichever object or function handed them over.
                 if value is sys.path and not opens_sys:
                     return tuple(value)
                 if value is sys.meta_path or value is sys.path_hooks:
                     _refuse(f"Forbidden access to sys.{'meta_path' if value is sys.meta_path else 'path_hooks'}")
+                if value is gc.callbacks and not opens_gc:
+                    _refuse("Forbidden access to gc.callbacks")
                 return value
             if kind is dict:
                 if value is sys.modules or value is sys.path_importer_cache:

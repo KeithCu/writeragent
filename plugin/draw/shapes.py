@@ -45,14 +45,14 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
-from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
+from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -946,15 +946,19 @@ def _fill_color_paints_line(shape: Any) -> bool:
     return "LineShape" in shape.getShapeType()
 
 
-def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
-    """``(picture_names, has_struck)`` for a Writer text box, pictures in its table cells included.
+def _text_box_objects(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
+    """``(names, has_struck)`` for a Writer text box: every object anchored in its text or its table cells, then its top-level tables.
 
-    *has_struck* is True when a picture is left out of the names because its deletion is pending.
+    ``region_shapes`` lists anchored objects only, so the tables come from the box's own enumeration.
+    *has_struck* is True when an anchored object is left out of the names because its deletion is pending.
     """
-    shapes, has_struck = region_shapes(doc, tb_frame.getText())
-    # A picture is a Writer graphic object or, in some Word files, a drawing shape in the box's text.
-    pictures = [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape) or supports_service(shape, DRAW_GRAPHIC_SERVICE)]
-    return pictures, has_struck
+    tb_text = tb_frame.getText()
+    shapes, has_struck = region_shapes(doc, tb_text)
+    names = [shape_name(shape) for shape, _anchor in shapes]
+    for el in iter_elements(tb_text.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            names.append(shape_name(el))
+    return names, has_struck
 
 
 def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
@@ -965,12 +969,15 @@ def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
     return any(cell.getString().strip() for cell in texts)
 
 
-def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
-    """Replace the text of a Writer text box without deleting the pictures in it.
+def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
+    """Replace the text of a Writer text box without deleting tables or anchored objects in it.
 
-    ``setString`` on the whole box removes paragraph-anchored pictures, so the new text goes
-    into the first non-blank run, or the last run of blanks when no run has visible text,
-    keeping that run's formatting, and every other run is cleared.
+    ``setString`` on the whole box removes its tables (``SwXText::setString``,
+    sw/source/core/unocore/unotext.cxx, adds a paragraph at each end so the selection covers them)
+    and the objects anchored in its text (pictures, charts, embedded objects, nested frames and
+    drawing shapes; ``DelFlyInRange``, sw/source/core/doc/docedt.cxx), so the new text goes into
+    the first non-blank run, or the last run of blanks when no run has visible text, keeping that
+    run's formatting, and every other run is cleared.
     """
     tb_text = tb_frame.getText()
     # A text box can also hold a table, which has no portions of its own.
@@ -990,12 +997,12 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     text_paras = [para for para in droppable if para.getString()]
     # Clear the other runs first, last to first, while the target still holds only old text.
     # An empty text run is left alone: in a box with one empty paragraph, setString("") on it
-    # selects the whole paragraph, which deletes the pictures anchored to it
+    # selects the whole paragraph, which deletes the objects anchored to it
     # (IsSelectFrameAnchoredAtPara, sw/source/core/undo/undobj.cxx).
     for portion, kind in reversed(portions):
         if portion is not target and (kind != "Text" or portion.getString()):
             portion.setString("")
-    # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
+    # Drop the paragraphs this edit emptied, unless an object sits in or on them. This runs
     # before the insert so blank lines inside the new text stay.
     for para in text_paras:
         if (
@@ -1063,7 +1070,7 @@ def _apply_shape_properties(
                     apply_autofit = "font_size" not in kwargs
                 _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
             if preserve_tb_frame is not None:
-                _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
+                _replace_text_box_text_keeping_objects(preserve_tb_frame, text_str)
             else:
                 set_shape_string(shape, text_str)
 
@@ -2059,13 +2066,13 @@ def _run_upsert_shape(
             if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
             else None
         )
-        tb_pictures, tb_struck = _text_box_pictures(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
-        keeping_frame = tb_frame if (tb_pictures or tb_struck) else None
+        tb_objects, tb_struck = _text_box_objects(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
+        keeping_frame = tb_frame if (tb_objects or tb_struck) else None
         failed_props = _apply_shape_properties(shape, kwargs, preserve_tb_frame=keeping_frame)
-        removed_tb_pictures: list[str] = []
-        if tb_pictures:
-            kept = set(_text_box_pictures(ctx.doc, tb_frame)[0])
-            removed_tb_pictures = [n for n in tb_pictures if n not in kept]
+        removed_tb_objects: list[str] = []
+        if tb_objects:
+            kept = set(_text_box_objects(ctx.doc, tb_frame)[0])
+            removed_tb_objects = [n for n in tb_objects if n not in kept]
         # Keep old_name in taken_names: another shape on a Word-origin page may
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
@@ -2106,9 +2113,9 @@ def _run_upsert_shape(
             result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [_failed_props_warning(shape, failed_props)]
-        if removed_tb_pictures:
+        if removed_tb_objects:
             result["warnings"] = result.get("warnings", []) + [
-                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
+                _("Updating the text box removed objects inside it: %s.") % ", ".join(removed_tb_objects)
             ]
         # The keeping path replaces the box's paragraphs only, so a caption in a cell stays.
         if keeping_frame is not None and _box_table_holds_text(ctx.doc, keeping_frame):

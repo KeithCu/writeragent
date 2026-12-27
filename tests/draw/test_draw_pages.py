@@ -165,8 +165,8 @@ def test_delete_slide_removes_page_when_another_remains():
         out = DeleteSlide().execute(ctx, page=1)
     assert out["status"] == "ok"
     bridge.resolve_page.assert_called_once_with(1)
-    pages.remove.assert_called_once_with(page)
-    bridge.delete_slide.assert_not_called()
+    bridge.delete_slide.assert_called_once_with(1)
+    pages.remove.assert_not_called()
     assert out["active_page_index"] == 0
 
 

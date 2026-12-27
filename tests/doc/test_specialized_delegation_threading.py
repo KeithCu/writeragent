@@ -321,7 +321,7 @@ def _list_v1_peers_touching_runtime_uid(uno_ctx, self_doc):
 
 
 def test_document_research_hint_off_main_does_not_touch_runtime_uid():
-    """Regression: get_peer_inner_choice_block called RuntimeUID on the specialize worker."""
+    """Regression: get_peer_inner_choice_block read RuntimeUID on the specialize worker."""
     session = start_uno_thread_safety_session()
     was_guard = tg.GUARD_ON
     tg.GUARD_ON = True

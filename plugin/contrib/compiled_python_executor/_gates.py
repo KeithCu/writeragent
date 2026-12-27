@@ -1137,8 +1137,9 @@ _DANGEROUS_SYS_FUNCTIONS = frozenset({
 _DANGEROUS_THREADING_FUNCTIONS = frozenset({
     "settrace", "setprofile", "settrace_all_threads", "setprofile_all_threads",
 })
-# These hand out any object in the worker, the records of the sandbox itself included.
-_DANGEROUS_GC_FUNCTIONS = frozenset({"get_objects", "get_referrers", "get_referents"})
+# The scan functions hand out any object in the worker (the records of the sandbox itself included),
+# and set_debug changes process-wide GC flags (DEBUG_SAVEALL keeps every cyclic object in gc.garbage).
+_DANGEROUS_GC_FUNCTIONS = frozenset({"get_objects", "get_referrers", "get_referents", "set_debug"})
 # Calling these constructs a code, function or cell object, and C code such as map can call them unguarded.
 _DANGEROUS_TYPE_OBJECTS = (CodeType, FunctionType, FrameType, CellType, TracebackType)
 _PROCESS_CALLABLE_NAMES = frozenset({

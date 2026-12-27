@@ -134,9 +134,9 @@ Tests: [`tests/contrib/smolagents/test_tool_call_parsing.py`](../../tests/contri
 
 **Problem**: Some providers (notably Groq) validate tool calls against the JSON Schema before WriterAgent runs the tool. Models often send `"max_chars": null` (or omit meaning “use default”) for optional parameters. A wire schema of `"type": "integer"` rejects `null`, so the whole call fails upstream — e.g. `get_content` with `max_chars: null`.
 
-**Solution**: [`to_openai_schema` / `to_mcp_schema`](../../plugin/framework/tool_schema.py) run `_normalize_schema_for_strict_providers`, which emits `"type": [scalar, "null"]` for **optional** scalar properties (`integer`, `number`, `boolean`, `string`), including an optional union of those scalars (`["string", "number"]` becomes `["string", "number", "null"]`). Required parameters stay non-nullable. Every other source type stays too: `apply_content` `content` remains `["array", "string"]` because `validate` and execute accept a string or a list. A schema with `properties` and no `type` is still walked. `items` stays when `type` is missing or includes `array`. Tool implementations already treat omitted/`null` as default (e.g. no truncation when `max_chars` is null).
+**Solution**: [`to_openai_schema` / `to_mcp_schema`](../../plugin/framework/tool_schema.py) run `normalize_schema_for_strict_providers`, which emits `"type": [scalar, "null"]` for **optional** scalar properties (`integer`, `number`, `boolean`, `string`), including an optional union of those scalars (`["string", "number"]` becomes `["string", "number", "null"]`). Required parameters stay non-nullable. Every other source type stays too: `apply_content` `content` remains `["array", "string"]` because `validate` and execute accept a string or a list. A schema with `properties` and no `type` is still walked. `items` stays when `type` is missing or includes `array`. Tool implementations already treat omitted/`null` as default (e.g. no truncation when `max_chars` is null).
 
-**MCP vs OpenAI**: ``to_mcp_schema`` passes ``for_mcp=True`` into ``_normalize_schema_for_strict_providers``, so optional properties with an ``enum`` do not get JSON ``null`` in ``type`` or ``enum`` (Gemini rejects null enum elements when agy forwards MCP schemas). Non-enum optional scalars on MCP still get ``["scalar", "null"]``. The OpenAI wire from ``to_openai_schema`` is unchanged.
+**MCP vs OpenAI**: ``to_mcp_schema`` passes ``for_mcp=True`` into ``normalize_schema_for_strict_providers``, so optional properties with an ``enum`` do not get JSON ``null`` in ``type`` or ``enum`` (Gemini rejects null enum elements when agy forwards MCP schemas). Non-enum optional scalars on MCP still get ``["scalar", "null"]``. The OpenAI wire from ``to_openai_schema`` is unchanged.
 
 Tests: [`tests/framework/test_tool_schema_convert.py`](../../tests/framework/test_tool_schema_convert.py).
 
@@ -292,6 +292,20 @@ Tests: [`tests/framework/client/test_base_provider_shim.py`](../../tests/framewo
 `--prompt` / `--analyze-resume` stream one prompt on one endpoint (default OpenRouter) and exit 2 when the selectors resolve to more than one endpoint. `--analyze-resume` warns when `apply_markdown.markdown` is a string that looks like a Python list (`['…']`) and prints the length when it is a real list, on both the `json.loads` and `ast.literal_eval` parse paths (text output only; `--json` lists tool-call names and ids).
 
 Offline tests: [`tests/scripts/test_run_streaming_test.py`](../../tests/scripts/test_run_streaming_test.py).
+
+---
+
+## 17. Split UTF-16 surrogate pairs and lone halves
+
+**Problem**: A server or proxy that splits JSON text by UTF-16 code units can emit a high surrogate (`\ud800`..`\udbff`) at the end of one SSE chunk and its low half (`\udc00`..`\udfff`) at the start of the next. `json.loads` then returns Python strings holding lone surrogates, and LibreOffice exits on Python 3.13+ when PyUNO passes the failed conversion unchecked (`pyuno/source/module/pyuno_util.cxx:67-68`). Lone surrogate escapes can also appear in non-streaming 200 envelopes and HTTP 4xx/5xx error JSON bodies.
+
+**Workaround**:
+- [`SurrogateJoiner`](../../plugin/framework/client/stream_normalizer.py) walks strings, dicts, and lists keyed by path (list dict items with an integer `index` use `("index", item["index"])`, and the path starts with the event's top-level `output_index` or `index`, so interleaved parallel tool calls stay separate on Chat Completions, Responses and Anthropic streams). A trailing high half is held while streaming, joined only when the next string at that path starts with a low half, kept held across an empty string (providers send `"content":""` beside reasoning and tool-call deltas), and otherwise dropped (including any half still held at end of stream). Remaining unpaired halves become `U+FFFD` via [`replace_lone_surrogates`](../../plugin/framework/json_utils.py).
+- [`LlmClient._run_streaming_loop`](../../plugin/framework/client/llm_client.py) creates one `SurrogateJoiner` per response attempt and cleans each parsed chunk inside the `parse_strict_json` `try` block (skipping the walk unless the raw payload holds `\ud`/`\uD` or a half is held). A `RecursionError` inside `clean` becomes `NetworkError(code="BAD_RESPONSE")` so the stream skips that line and sync callers raise `BAD_RESPONSE`.
+- [`parse_provider_envelope`](../../plugin/framework/client/errors.py) runs `SurrogateJoiner(hold=False).clean(parsed)` when the raw body holds `\ud`/`\uD`, before `stream_error_message`.
+- [`format_http_error_response`](../../plugin/framework/client/errors.py) passes extracted error `detail` through `replace_lone_surrogates`.
+
+Tests: [`tests/framework/client/test_llm_client.py`](../../tests/framework/client/test_llm_client.py), [`tests/framework/client/test_client_errors.py`](../../tests/framework/client/test_client_errors.py).
 
 ---
 

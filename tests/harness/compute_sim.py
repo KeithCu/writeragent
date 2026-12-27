@@ -12,10 +12,6 @@ Provides:
 - :class:`FakeWorker`: in-memory stand-in for ``BaseProcessWorker`` with per-child
   session namespaces, scheduler-driven latency and fault injection, and
   single-thread / kill-safety assertions.
-- :func:`planted`: context manager that mutates one method's source in place for
-  planted-fault verification tests.
-- :func:`run_orders`: runs a seeded fuzz scenario across many orders and formats
-  a rich failure report with a one-line replay command.
 - :class:`SheetClient`: workbook client driving ``/v1/session/sync`` and
   ``/v1/session/results`` through a :class:`SheetTransport`, shared by
   pass-order, event-pair, and real-service mix suites.
@@ -23,15 +19,11 @@ Provides:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
-import inspect
 import json
-import os
-import sys
-import textwrap
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from compute_service import error_codes as ec
@@ -57,32 +49,13 @@ from tests.harness.thread_scheduler import Scheduler, patched
 if TYPE_CHECKING:
     from compute_service.formula_mirror import GeometricSessionManager
 
-COMPUTE_SEED_ENV = "WRITERAGENT_COMPUTE_SEED"
-COMPUTE_ORDERS_ENV = "WRITERAGENT_COMPUTE_ORDERS"
 DIRECT_VAR_PREFIX = "_direct_"
 SOFT_EXECUTION_TIMEOUT = "SOFT_EXECUTION_TIMEOUT"
 RETIRE_AFTER_RUN = "RETIRE_AFTER_RUN"
-_TRACE_TAIL = 40
 _QUIET_LIMIT_SEC = 4.0
 # Loose backstop while own-cell faults are active so an endless poll loop reports
 # a quiet-limit failure before the scheduler's virtual-time cap trips.
 _FAULT_QUIET_LIMIT_SEC = 15.0
-
-
-class OrderFailure(AssertionError):
-    """Failure raised by :func:`run_orders` with seed, log, trace, and replay info."""
-
-
-@dataclass
-class OrderRun:
-    """Mutable per-seed state shared between :func:`run_orders` and a scenario."""
-
-    seed: int
-    events: list[str] = field(default_factory=list)
-    scheduler: Scheduler | None = None
-
-    def record(self, entry: str) -> None:
-        self.events.append(entry)
 
 
 class _FakeManaged:
@@ -450,100 +423,6 @@ def simulated_service(
     for worker in created:
         if isinstance(worker, FakeWorker):
             worker.check_invariants()
-
-
-@contextmanager
-def planted(owner: Any, method: str, old: str, new: str) -> Generator[None, None, None]:
-    """Temporarily replace *old* with *new* in ``owner.method`` for a planted-fault test.
-
-    Verifies *old* appears exactly once so upstream refactors fail loudly with a
-    message naming the fault rather than silently running an unpatched method.
-    Compiles the replacement at module level, so methods using zero-argument
-    ``super()`` or ``__class__`` are not supported.
-    """
-    raw_orig = owner.__dict__[method]
-    func = raw_orig.__func__ if isinstance(raw_orig, (staticmethod, classmethod)) else raw_orig
-    src = textwrap.dedent(inspect.getsource(func))
-    count = src.count(old)
-    owner_name = getattr(owner, "__name__", repr(owner))
-    if count != 1:
-        raise AssertionError(
-            f"Planted fault on {owner_name}.{method} ({old!r} -> {new!r}) expects {old!r} exactly once, found {count} times"
-        )
-    patched_src = "from __future__ import annotations\n" + src.replace(old, new, 1)
-    mod = sys.modules[func.__module__]
-    local_ns: dict[str, Any] = {}
-    code_obj = compile(patched_src, f"<planted:{owner_name}.{method}>", "exec")
-    exec(code_obj, mod.__dict__, local_ns)
-    replacement: Any = local_ns[func.__name__]
-    if isinstance(raw_orig, staticmethod) and not isinstance(replacement, staticmethod):
-        replacement = staticmethod(replacement)
-    elif isinstance(raw_orig, classmethod) and not isinstance(replacement, classmethod):
-        replacement = classmethod(replacement)
-    setattr(owner, method, replacement)
-    try:
-        yield
-    finally:
-        setattr(owner, method, raw_orig)
-
-
-def resolve_seeds(seeds: Iterable[int] | int, *, respect_env: bool = True) -> list[int]:
-    """Resolve the seed sequence, applying ``WRITERAGENT_COMPUTE_SEED`` and ``WRITERAGENT_COMPUTE_ORDERS``."""
-    if respect_env:
-        seed_env = os.environ.get(COMPUTE_SEED_ENV, "").strip()
-        if seed_env:
-            return [int(seed_env)]
-        orders_env = os.environ.get(COMPUTE_ORDERS_ENV, "").strip()
-        if orders_env:
-            return list(range(int(orders_env)))
-    if isinstance(seeds, int):
-        return list(range(seeds))
-    return list(seeds)
-
-
-def _replay_command(seed: int, replay: str | None) -> str:
-    if replay is not None:
-        return f"{COMPUTE_SEED_ENV}={seed} {replay}"
-    current = os.environ.get("PYTEST_CURRENT_TEST", "").strip()
-    target = current.split(" ", 1)[0] if current else "tests/compute_service/test_pass_orders.py"
-    return f"{COMPUTE_SEED_ENV}={seed} .venv/bin/python -m pytest {target}"
-
-
-def format_order_diagnostics(run: OrderRun) -> str:
-    """Format the request/reply log and trailing scheduler trace for a failure message."""
-    events_text = "\n".join(f"  {line}" for line in run.events) if run.events else "  (none)"
-    trace_rows = run.scheduler.trace[-_TRACE_TAIL:] if run.scheduler is not None else []
-    trace_text = (
-        "\n".join(f"  t={t:.4f}s {name} @ {where}" for t, name, where in trace_rows)
-        if trace_rows
-        else "  (none)"
-    )
-    return (
-        f"Requests and replies ({len(run.events)}):\n{events_text}\n"
-        f"Last {len(trace_rows)} trace steps:\n{trace_text}"
-    )
-
-
-def run_orders(
-    scenario: Callable[[OrderRun], object],
-    seeds: Iterable[int] | int,
-    *,
-    respect_env: bool = True,
-    replay: str | None = None,
-) -> None:
-    """Run *scenario* for each seed, stopping at the first failure with full diagnostics."""
-    for seed in resolve_seeds(seeds, respect_env=respect_env):
-        run = OrderRun(seed=seed)
-        try:
-            scenario(run)
-        except Exception as exc:
-            msg = (
-                f"Order failed on seed={seed}\n"
-                f"Failed check: {type(exc).__name__}: {exc}\n"
-                f"{format_order_diagnostics(run)}\n"
-                f"Replay: {_replay_command(seed, replay)}"
-            )
-            raise OrderFailure(msg) from exc
 
 
 @dataclass

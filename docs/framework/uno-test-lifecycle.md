@@ -1122,9 +1122,12 @@ summary still raises `SystemExit(1)` so real test failures stay visible.
 Unit tests: `test_exit_after_summary_*` in
 `tests/framework/test_testing_runner.py`, and
 `test_clean_exit_stops_office_and_removes_every_profile`,
-`test_failed_exit_stops_office_and_keeps_profile`, and
+`test_failed_exit_stops_office_and_keeps_profile`,
+`test_run_main_stops_office_and_keeps_profile_when_main_raises`, and
 `test_exit_leaves_user_profile_office_running` in
-`tests/scripts/test_testing_runner_cli.py`.
+`tests/scripts/test_testing_runner_cli.py`. If `main()` raises or receives
+Ctrl-C, `_run_main` stops the headless office and keeps its throwaway profiles
+before re-raising.
 
 A `*_uno.py` module that raises on import or exec (such as `ImportError`, `SyntaxError`, or any other `Exception`) is recorded as one suite with `failed: 1`, and `main()` returns 1. `SKIP_NATIVE_RUN_ALL` is still not a failure. Unit test: `test_uno_module_import_error_fails_the_run`.
 

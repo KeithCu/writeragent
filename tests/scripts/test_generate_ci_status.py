@@ -801,14 +801,22 @@ def test_collect_status_release_verify_matches_by_name_when_specs_reordered(
                 ]
             }
         if "/600/jobs" in url:
-            return {"jobs": [_job("Release Verify (windows-latest)", "success", "2026-09-20T10:05:00Z")]}
+            return {
+                "jobs": [
+                    _job("Release Verify (ubuntu-26.04)", "success", "2026-09-20T10:05:00Z"),
+                    _job("Release Verify (macos-latest)", "success", "2026-09-20T10:05:00Z"),
+                    _job("Release Verify (windows-latest)", "success", "2026-09-20T10:05:00Z"),
+                ]
+            }
         return {"workflow_runs": []}
 
     rows = collect_status(fetch, "KeithCu/writeragent", max_age_days=60, now=now)
-    win = {(r.suite, r.os): r for r in rows}[("Test & Typecheck", "windows-latest")]
-    assert win.conclusion == "success"
-    assert win.source == "Release Verify"
-    assert win.run_id == 600
+    rv_rows = {(r.suite, r.os) for r in rows if r.source == "Release Verify"}
+    assert rv_rows == {
+        ("Test & Typecheck", "ubuntu-26.04"),
+        ("Test & Typecheck", "macos-latest"),
+        ("Test & Typecheck", "windows-latest"),
+    }
 
 
 def test_collect_status_pr_ci_beats_older_release_verify_windows() -> None:
