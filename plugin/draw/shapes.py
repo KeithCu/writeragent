@@ -244,6 +244,7 @@ def _try_writer_invalidate_and_pump(doc: Any) -> None:
 
 
 _CONNECTOR_SHAPE_TYPE = "com.sun.star.drawing.ConnectorShape"
+_TEXT_SHAPE_TYPE = "com.sun.star.drawing.TextShape"
 # How far, in 1/100 mm, a route may stray sideways and still count as straight up and down:
 # shape centres that round to different twips leave a jog of a few units.
 _UPRIGHT_SLACK = 10
@@ -1003,10 +1004,18 @@ def _apply_shape_properties(
             text_str = "" if kwargs["text"] is None else str(kwargs["text"])
             # Schema already exposes font_size/font_name; explicit font_size opts out of AUTOFIT.
             if kwargs.get("action") == "edit":
-                apply_autofit = ("font_size" not in kwargs) and ("width" in kwargs or "height" in kwargs)
+                has_size = "width" in kwargs or "height" in kwargs
+                keep_autogrow = (
+                    not has_size
+                    and shape.getShapeType() == _TEXT_SHAPE_TYPE
+                    and uno_read(lambda: shape.getPropertyValue("TextAutoGrowHeight"), False) is True
+                )
+                apply_autofit = ("font_size" not in kwargs) and has_size
             else:
+                keep_autogrow = False
                 apply_autofit = "font_size" not in kwargs
-            _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
+            if not keep_autogrow:
+                _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
             if preserve_tb_frame is not None:
                 _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
             else:
@@ -1811,6 +1820,11 @@ def _run_upsert_shape(
                 # LibreOffice's own drawing tool turns this off (sd/source/ui/func/fuconcs.cxx: SetAttributes).
                 # Left on, the first text written later resizes the box to the text.
                 _clamp_shape_text_autogrow(shape, apply_autofit=False)
+            elif not writer and shape.getShapeType() == _TEXT_SHAPE_TYPE:
+                # LibreOffice shrinks a newly added empty TextShape to one line while AutoGrow is on.
+                # Turn AutoGrow off first, then restore the requested size without shrinking below one line.
+                _clamp_shape_text_autogrow(shape, apply_autofit=False)
+                shape.setSize(Size(width, max(height, shape.getSize().Height)))
 
             if points is not None:
                 _write_points(shape, points, doc=ctx.doc)
