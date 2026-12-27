@@ -293,7 +293,7 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
 
 _VERTICAL_ALIGN_RE = re.compile(r"(?:^|;)\s*vertical-align\s*:\s*(super|sub)\b", re.IGNORECASE)
 _FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*([1-9]\d?|100)%", re.IGNORECASE)
-_DISPLAY_RE = re.compile(r"(?:^|;)\s*display\s*:\s*([^;\s]+)", re.IGNORECASE)
+_DISPLAY_RE = re.compile(r"(?:^|;)\s*display\s*:\s*([^;\s!]+)", re.IGNORECASE)
 _TEXT_DECORATION_RE = re.compile(r"(?:^|;)\s*text-decoration\s*:\s*([^;]+)", re.IGNORECASE)
 _UNDERLINE_STYLE_RE = re.compile(
     r"(?:^|;)\s*text-decoration-style\s*:\s*(double|dotted|dashed|wavy)\b",
@@ -308,10 +308,11 @@ _BOLD_UNDERLINE_VALUE = {"dotted": 13, "dashed": 14, "wavy": 18}
 # Minimum CSS length per unit that counts as a bold/thick underline rather than a normal ~1px line.
 _THICK_UNIT_MIN = {"px": 1.5, "pt": 1.25, "em": 0.1, "mm": 0.4, "cm": 0.04}
 _BR_TAG_RE = re.compile(r"<br(?=[\s/>])[^>]*>", re.IGNORECASE)
-# Content whose length the import can change: a tag other than plain formatting or <br>,
-# another token, CR/LF, or double spaces. Single spaces at edges and tabs are countable.
+_QUOTED_TAG_RE = re.compile(r"""<(?:"[^"]*"|'[^']*'|[^'">])*>""")
+# Content whose length the import can change: a tag other than plain formatting, <br>, or <sup>/<sub>,
+# another token, or CR/LF. Double spaces are checked after stripping tags so split spaces are caught.
 _UNCOUNTABLE_RE = re.compile(
-    r"<(?!/?(?:span|a|b|i|u|s|em|strong|font|br)\b)|\[\[WA-|[\r\n]|  ", re.IGNORECASE
+    r"<(?!/?(?:span|a|b|i|u|s|em|strong|font|br|sup|sub)\b)|\[\[WA-|[\r\n]", re.IGNORECASE
 )
 DROPPED_CSS_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):([ehuv0-9,]+):(\d+)\]\]")
 
@@ -395,12 +396,18 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         super().__init__()
         self._prefix = prefix
         self._token_re = re.compile(rf"{re.escape(prefix)}[^\]]*\]\]")
-        self._spans: list[tuple[str, list[str], int]] = []  # sup, sub or "", marks, index of the content
+        self._spans: list[tuple[str, str, list[str], int]] = []  # tag, sup/sub/"", marks, content index
         self._blocks: list[tuple[str, list[str], int]] = []  # block tag, marks, index of the content
+        self._drop_next_space = False
         self.marked = False
 
     def _is_hidden(self) -> bool:
-        for _tag, marks, _start in (*reversed(self._spans), *reversed(self._blocks)):
+        for _tag, _name, marks, _start in reversed(self._spans):
+            if "v" in marks:
+                return False
+            if "h" in marks:
+                return True
+        for _tag, marks, _start in reversed(self._blocks):
             if "v" in marks:
                 return False
             if "h" in marks:
@@ -408,7 +415,25 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         return False
 
     def _is_underlined(self) -> bool:
-        return any(m.startswith("u") for _tag, marks, _start in (*self._spans, *self._blocks) for m in marks)
+        return (
+            any(m.startswith("u") for _tag, _name, marks, _start in self._spans for m in marks)
+            or any(m.startswith("u") for _tag, marks, _start in self._blocks for m in marks)
+        )
+
+    def _lookback_before(self, index: int, limit: int = 1000) -> str:
+        """Return up to about *limit* chars before ``self._out[index]`` without copying the whole document."""
+        pieces: list[str] = []
+        size = 0
+        for pos in range(index - 1, -1, -1):
+            piece = self._out[pos]
+            if self._token_re.fullmatch(piece):
+                continue
+            pieces.append(piece)
+            size += len(piece)
+            if size >= limit:
+                break
+        pieces.reverse()
+        return self._token_re.sub("", "".join(pieces))
 
     def _token_for(self, marks: list[str], start: int) -> str:
         if not marks:
@@ -420,14 +445,18 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         content = self._token_re.sub("", "".join(self._out[start:]))
         if _UNCOUNTABLE_RE.search(html_mod.unescape(content).replace("\xa0", "_")):
             return ""
-        text = html_mod.unescape(re.sub(r"<[^>]*>", "", _BR_TAG_RE.sub("\n", content)))
+        # Strip tags with a quote-aware pattern (so '>' inside an attribute is not text), then check
+        # for double ASCII spaces without converting NBSPs, so spaces split by a tag are still caught.
+        text = html_mod.unescape(_QUOTED_TAG_RE.sub("", _BR_TAG_RE.sub("\n", content)))
+        if not text or "  " in text:
+            return ""
         if text.startswith(" "):
-            before = self._token_re.sub("", "".join(self._out[: start - 1]))
-            if not _starts_after_text(before):
+            if not _starts_after_text(self._lookback_before(start - 1)):
                 text = text[1:]
         if not text:
             return ""
         self.marked = True
+        self._drop_next_space = text.endswith(" ")
         return f"{self._prefix}{','.join(marks)}:{len(text)}]]"
 
     def _emit_token(self, marks: list[str], start: int) -> None:
@@ -443,6 +472,15 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         if name:
             self._out.append(f"</{name}>")
 
+    def handle_data(self, data: str) -> None:
+        if self._drop_next_space:
+            self._drop_next_space = False
+            # A token placed after a trailing space keeps StarWriter from collapsing the space after it.
+            if data.startswith(" "):
+                data = data[1:]
+        if data:
+            super().handle_data(data)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s>" % tag)
         if tag == "span":
@@ -457,8 +495,15 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                 in_hidden=self._is_hidden(),
                 in_underline=self._is_underlined(),
             )
-            self._spans.append((name, marks, len(self._out) + 1))
+            self._spans.append((tag, name, marks, len(self._out) + 1))
+        elif tag == "a" and self._is_underlined() and any(k.lower() == "href" for k, _v in attrs):
+            css = dict(attrs).get("style") or ""
+            decs = _TEXT_DECORATION_RE.findall(css)
+            # Keep a bare link's own single underline inside a double/bold container.
+            if not decs or "underline" in decs[-1].lower():
+                self._spans.append((tag, "", ["u1"], len(self._out) + 1))
         elif tag in xhtml_post.BLOCK_TAGS:
+            self._drop_next_space = False
             css = dict(attrs).get("style") or ""
             marks = _css_marks(
                 css,
@@ -474,9 +519,10 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag in xhtml_post.BLOCK_TAGS:
-            # A span left open ends with its block.
+            self._drop_next_space = False
+            # A span or link left open ends with its block.
             while self._spans:
-                name, marks, start = self._spans.pop()
+                _stag, name, marks, start = self._spans.pop()
                 self._close_span(name, marks, start)
             if self._blocks:
                 for idx in range(len(self._blocks) - 1, -1, -1):
@@ -487,8 +533,8 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                         break
             self._out.append("</%s>" % tag)
             return
-        if tag == "span" and self._spans:
-            name, marks, start = self._spans.pop()
+        if tag in ("span", "a") and self._spans and self._spans[-1][0] == tag:
+            _stag, name, marks, start = self._spans.pop()
             self._close_span(name, marks, start, "</%s>" % tag)
             return
         self._out.append("</%s>" % tag)

@@ -569,6 +569,41 @@ def test_tag_dropped_css_marks_hidden_text_underline_kinds_and_blocks():
         '<p><span style="text-decoration:underline">ok</span></p>',
         False,
     )
+    sup_in_hidden = '<p style="display:none">This 25<span style="vertical-align:super; font-size:58%">th</span> Day</p>'
+    assert tag_dropped_css(sup_in_hidden, "n1") == (
+        '<p style="display:none">This 25<sup><span style="vertical-align:super; font-size:58%">th</span>[[WA-ESC:n1:e58:2]]</sup> Day[[WA-ESC:n1:h:13]]</p>',
+        True,
+    )
+    # Spaces split across a tag still collapse on import, so refuse to mark them.
+    for split_space in (
+        '<p>Z<span style="display:none">a <b> b</b></span> y</p>',
+        '<p>Z<span style="display:none">a<br> <b> b</b></span> y</p>',
+    ):
+        assert tag_dropped_css(split_space, "n1") == (split_space, False), split_space
+    # Quoted '>' inside an attribute is not counted as text.
+    quoted_gt = '<p>Zq<span style="display:none">a<a title="x>y" href="http://e.com">bc</a></span> y</p>'
+    assert tag_dropped_css(quoted_gt, "n1") == (
+        '<p>Zq<span style="display:none">a<a title="x>y" href="http://e.com">bc</a></span>[[WA-ESC:n1:h:3]] y</p>',
+        True,
+    )
+    # Bare link inside a double-underlined paragraph gets u1 so it keeps its single underline.
+    link_in_double = '<p style="text-decoration:underline; text-decoration-style:double">See <a href="http://e.com">site</a> now</p>'
+    assert tag_dropped_css(link_in_double, "n1") == (
+        '<p style="text-decoration:underline; text-decoration-style:double">See <a href="http://e.com">site</a>[[WA-ESC:n1:u1:4]] now[[WA-ESC:n1:u2:12]]</p>',
+        True,
+    )
+    # display:none!important without a space still marks hidden text.
+    bang_hidden = '<p>Z<span style="display:none!important">ab</span></p>'
+    assert tag_dropped_css(bang_hidden, "n1") == (
+        '<p>Z<span style="display:none!important">ab</span>[[WA-ESC:n1:h:2]]</p>',
+        True,
+    )
+    # A trailing space inside a marked span drops the one space right after the token.
+    both_spaces = '<p>A <span style="text-decoration:underline; text-decoration-style:double">ab </span> cd</p>'
+    assert tag_dropped_css(both_spaces, "n1") == (
+        '<p>A <span style="text-decoration:underline; text-decoration-style:double">ab </span>[[WA-ESC:n1:u2:3]]cd</p>',
+        True,
+    )
     for plain in (
         '<p><span style="text-decoration:underline">ok</span></p>',
         '<p><span style="text-decoration:underline; text-decoration-style:solid">ok</span></p>',

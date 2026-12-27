@@ -8331,6 +8331,10 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     body.insertControlCharacter(cursor, 1, False)  # LINE_BREAK
     body.insertString(cursor, "DEFINITIONS", False)
     body.insertControlCharacter(cursor, 0, False)
+    body.insertString(cursor, "This 25th Day", False)
+    body.insertControlCharacter(cursor, 0, False)
+    body.insertString(cursor, "See the site now", False)
+    body.insertControlCharacter(cursor, 0, False)
 
     def words_at(paragraph, skip, length):
         found = body.createTextCursor()
@@ -8354,6 +8358,11 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     words_at(5, 0, 11).setPropertyValue("CharHidden", True)
     words_at(5, 4, 2).setPropertyValue("CharHidden", False)  # "of" visible
     words_at(6, 0, 21).setPropertyValue("CharUnderline", 2)
+    words_at(7, 0, 13).setPropertyValue("CharHidden", True)
+    words_at(7, 7, 2).setPropertyValue("CharEscapement", 14000)
+    words_at(7, 7, 2).setPropertyValue("CharEscapementHeight", 58)
+    words_at(8, 0, 16).setPropertyValue("CharUnderline", 2)
+    words_at(8, 8, 4).setPropertyValue("HyperLinkURL", "http://example.org/")
 
     html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
     args = {"target": "full_document", "content": html}
@@ -8373,3 +8382,7 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     for skip, length, expected in ((0, 4, True), (4, 2, False), (6, 5, True)):
         assert words_at(5, skip, length).getPropertyValue("CharHidden") is expected, (skip, length, html)
     assert words_at(6, 0, 21).getPropertyValue("CharUnderline") == 2, html
+    assert words_at(7, 0, 13).getPropertyValue("CharHidden") is True, html
+    assert words_at(7, 7, 2).getPropertyValue("CharEscapementHeight") == 58, html
+    for skip, length, expected in ((0, 8, 2), (8, 4, 1), (12, 4, 2)):
+        assert words_at(8, skip, length).getPropertyValue("CharUnderline") == expected, (skip, length, html)
