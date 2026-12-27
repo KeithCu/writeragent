@@ -677,6 +677,9 @@ class _EventDrain:
         self._state = state
         self._scheduler = scheduler
         self._cancel = cancel
+        # _cancel is the caller's Stop flag for this drain; _scope is the send
+        # that was current when the drain started, and is what slices and the
+        # workers they start run under.
         self._scope = get_current_send_cancellation()
         self._flush_pending = flush_pending
         self._on_started = on_started

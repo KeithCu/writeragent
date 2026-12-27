@@ -237,16 +237,12 @@ def agent_session(scope: SendCancellation | None = None) -> Generator[SendCancel
 def _restore_send_cancellation(scope: SendCancellation, token: Token[SendCancellation | None], previous_open: bool) -> None:
     """Undo agent_session's ``set`` without resurrecting a finished scope.
 
-    The event-driven drain keeps a session open across VCL callbacks, so
-    two documents' sessions can exit in either order on the main thread.
-    ``ContextVar.reset`` restores the value from when *this* session
-    started. Exiting A first would reset B's live scope to None; exiting B
-    would then restore A's finished (maybe cancelled) scope, and later
-    main-thread work outside any session would be bound to it (posts
-    dropped by its Stop, LLM lane and indexer waits seeing "cancelled").
-    Leave the variable alone if another session is now current; when this
-    scope is current, restore the earlier value only while that session is
-    still open, otherwise None.
+    ``send_scope`` restores the variable when each callback returns, so this
+    guard covers the rest of the callback in which a session closes. Two
+    documents' sessions can close in either order inside callbacks: leaving
+    the variable alone when another send is current keeps that outer send
+    active, and restoring ``None`` when ``token.old_value`` is no longer open
+    avoids bringing back a finished scope for the remainder of the callback.
     """
     if _current_send_cancellation.get() is not scope:
         return

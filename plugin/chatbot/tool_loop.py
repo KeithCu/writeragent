@@ -354,9 +354,10 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
 
 
 def _ensure_llm_client(panel: Any, api_config: dict[str, Any]) -> LlmClient:
-    # contextvars (SendCancellation) do not propagate to worker threads — LlmClient
-    # picks up the scope via get_current_send_cancellation when created on
-    # the UI thread; spawned workers pass cancel= explicitly (spawn_llm_worker).
+    # run_in_background copies the caller's context, and the UI thread has a
+    # current send only inside one of that send's callbacks; LlmClient picks up
+    # that scope via get_current_send_cancellation, while spawned workers also
+    # pass cancel= explicitly (spawn_llm_worker).
     if not panel.client:
         panel.client = LlmClient(api_config, panel.ctx)
     else:

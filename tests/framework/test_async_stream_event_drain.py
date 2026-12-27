@@ -974,3 +974,39 @@ def test_slice_runs_under_its_own_send_while_another_document_streams() -> None:
         _clear_event_drain()
         session_b.__exit__(None, None, None)
         session_a.__exit__(None, None, None)
+
+
+def test_arm_failed_runs_under_the_drains_own_send() -> None:
+    class _FailRearm(_RecordingRearm):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fails: list[Any] = []
+
+        def post_after(self, delay: float, fn: Any, on_fail: Any) -> None:
+            self.fails.append(on_fail)
+            super().post_after(delay, fn, on_fail)
+
+    rearm = _FailRearm()
+    seen: list[Any] = []
+    scope = SendCancellation()
+    try:
+        with agent_session(scope):
+            run_stream_drain_loop(
+                StreamQueue(),
+                None,
+                DrainOutcome(),
+                lambda _t, _k: None,
+                on_stream_done=lambda _i: True,
+                on_stopped=lambda: None,
+                on_error=lambda _e: seen.append(get_current_send_cancellation()),
+                cancel=scope,
+                rearm=rearm,
+            )
+        assert get_current_send_cancellation() is None
+        rearm.pump()
+        assert len(rearm.fails) == 1
+        rearm.fails[0](RuntimeError("addCallback failed"))
+        assert seen == [scope]
+        assert get_current_send_cancellation() is None
+    finally:
+        _clear_event_drain()

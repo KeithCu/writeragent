@@ -338,7 +338,7 @@ Smolagents (`ToolCallingAgent.process_tool_calls`) uses the same rule: multiple 
 - **Crash / abort:** An exception propagates out of the `with agent_session()` body. `agent_session` calls `scope.cancel()` once if not already cancelled (closes HTTP, wakes blocked `main.call` waiters).
 - **Success:** Normal return (including handled errors that record a send outcome and do not raise). **No cancel.**
 
-The current send context variable is set only while one of that send's own callbacks runs: `send_scope` wraps `_EventDrain` slices and failures with the scope captured when the drain started, and wraps each `MainThread.process_queue` item with the scope it was queued under (restoring the previous value when the callback returns).
+The current send context variable is set only while one of that send's own callbacks runs: `send_scope` wraps `_EventDrain` slices and failures with the scope captured when the drain started, wraps each `MainThread.process_queue` item with the scope it was queued under, and wraps `start_stt_worker`'s `on_done` continuation with the send's captured scope (restoring the previous value when each callback returns).
 
 #### Why the first implementation looked fixed but was not
 
