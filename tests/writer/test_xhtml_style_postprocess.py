@@ -2212,6 +2212,105 @@ def test_fodt_named_para_line_through_resets_child_span():
     assert '<p data-lo-style="StrikePara">b <span style="text-decoration:none">kid</span></p>' in out, out
 
 
+def test_fodt_struck_span_resets_child_span_and_ends_on_close():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="Struck" style:family="text">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="T1" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
+    xhtml = (
+        "<html><head><style></style></head>"
+        '<body><p><span class="text-Struck">a <span class="text-T1">plain</span></span>'
+        ' <span class="text-T1">after</span></p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through=text_lt,
+        text_no_line_through=text_no_lt,
+    )
+    assert (
+        '<span style="text-decoration:line-through">a <span style="text-decoration:none">plain</span></span>'
+        ' <span>after</span>'
+    ) in out, out
+
+
+def test_fodt_no_line_through_restates_enclosing_underline():
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-UnderPara { text-decoration:underline; }"
+        ".text-StruckUnder { text-decoration:underline; }"
+        ".text-Link { text-decoration:underline; }"
+        ".text-Clear { text-decoration:none ! important; }"
+        "</style></head><body>"
+        '<p class="paragraph-P1"><span class="text-Struck"><span class="text-T1">para</span></span></p>'
+        '<p class="paragraph-UnderPara"><span class="text-Struck"><span class="text-T1">named</span></span>'
+        ' <span class="text-Struck"><span class="text-Clear">cleared</span></span></p>'
+        '<p><span class="text-StruckUnder"><span class="text-T1">span</span></span>'
+        ' <span class="text-T1">after</span></p>'
+        '<p><a href="https://example.com/" class="text-Link">'
+        '<span class="text-Struck"><span class="text-T1">link</span></span></a>'
+        ' <span class="text-Struck"><span class="text-T1">outside</span></span></p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through={"Struck", "StruckUnder"},
+        text_no_line_through={"T1", "Clear"},
+        para_line_through={"P1"},
+        paragraph_styles=["UnderPara"],
+    )
+    restated = '<span style="text-decoration:none; text-decoration:underline">'
+    assert restated + "named</span>" in out, out
+    assert '<span style="text-decoration:none">cleared</span>' in out, out
+    assert restated + "span</span></span> <span>after</span>" in out, out
+    assert restated + "link</span></span></a>" in out, out
+    assert '<span style="text-decoration:none">outside</span>' in out, out
+    assert '<span style="text-decoration:none">para</span>' in out, out
+
+
+def test_fodt_no_line_through_respects_underline_reset():
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-UnderPara { text-decoration:underline; }"
+        ".text-Under { text-decoration:underline; }"
+        ".text-Over { text-decoration:overline; }"
+        ".text-Clear { text-decoration:none ! important; }"
+        "</style></head><body>"
+        '<p class="paragraph-UnderPara">'
+        '<span class="text-Clear"><span class="text-Struck"><span class="text-T1">reset</span></span></span>'
+        ' <span class="text-Struck"><span class="text-T1">after</span></span>'
+        ' <span class="text-Over"><span class="text-Struck"><span class="text-T1">over</span></span></span></p>'
+        '<p class="paragraph-UnderPara"><a href="https://example.com/" class="text-Clear">'
+        '<span class="text-Struck"><span class="text-T1">plain link</span></span></a></p>'
+        '<p><a href="https://example.com/" class="text-Under"><span class="text-Clear">'
+        '<span class="text-Struck"><span class="text-T1">link</span></span></span></a></p>'
+        '<p><a href="https://example.com/" class="text-Under">see '
+        '<span class="text-Clear"><span class="text-Struck"><span class="text-T1">part</span></span></span></a></p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through={"Struck"},
+        text_no_line_through={"T1"},
+        paragraph_styles=["UnderPara"],
+    )
+    restated = '<span style="text-decoration:none; text-decoration:underline">'
+    assert '<span style="text-decoration:none">reset</span>' in out, out
+    assert restated + "after</span>" in out, out
+    assert restated + "over</span>" in out, out
+    assert '<span style="text-decoration:none">plain link</span>' in out, out
+    assert restated + "link</span>" in out, out
+    assert '<span style="text-decoration:none">part</span>' in out, out
+
+
 def test_fodt_paragraph_background_vs_text_highlight():
     fodt = """<office:document>
  <office:automatic-styles>
