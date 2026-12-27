@@ -328,7 +328,7 @@ def test_planted_no_restart_on_lost_namespace() -> None:
     with planted(
         GeometricSessionManager,
         "_run_pass",
-        'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "if gen_changed and not pass_obj.kernel_restarted:",
         "if False:",
     ):
         with pytest.raises(OrderFailure, match="value mismatch"):

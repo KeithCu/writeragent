@@ -276,7 +276,7 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
     stuck_spec = {
         "owner": "compute_service.formula_mirror:GeometricSessionManager",
         "method": "_run_pass",
-        "old": '            if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "old": "            if gen_changed and not pass_obj.kernel_restarted:",
         "new": "            while True:\n                pass\n            if False:",
     }
     driver = (
@@ -426,7 +426,7 @@ def test_pair_sweep_continues_past_first_failing_step() -> None:
     with planted(
         GeometricSessionManager,
         "_run_pass",
-        'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "if gen_changed and not pass_obj.kernel_restarted:",
         "if False:",
     ):
         steps_run = fuzzer._run_event_pair_sweep("run", "other_crash", lambda: False, failures.append)

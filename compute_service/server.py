@@ -201,8 +201,9 @@ def _send_execution_result(start_response: Any, result_payload: Any, req_id: Any
                 return _start_raw_json(start_response, "200 OK", bytes(raw_out))
             # Empty bytes are falsy. An empty frame is EMPTY_RESPONSE, not a second encode.
             return _error(start_response, ec.EMPTY_RESPONSE, "Worker returned an empty result.", req_id=req_id)
-        # Internal signal for the mirror runner; HTTP responses only expose session_reset.
+        # Internal signals for the mirror runner; HTTP responses only expose session_reset.
         result_payload.pop("namespace_created", None)
+        result_payload.pop("namespace_gen", None)
         infra = _infrastructure_status(result_payload)
         _inject_req_id(result_payload, req_id)
         if infra is not None:

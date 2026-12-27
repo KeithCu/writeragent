@@ -2957,7 +2957,7 @@ def test_mapped_status_json_encode_failure_is_500() -> None:
 
 
 def test_result_too_large_maps_to_413() -> None:
-    """Worker returning RESULT_TOO_LARGE maps to HTTP 413 Payload Too Large and omits namespace_created."""
+    """Worker returning RESULT_TOO_LARGE maps to HTTP 413 Payload Too Large and omits internal namespace fields."""
     settings = ComputeSettings()
 
     def fake_execute(**kwargs: Any) -> dict[str, Any]:
@@ -2967,6 +2967,7 @@ def test_result_too_large_maps_to_413() -> None:
             "code": "RESULT_TOO_LARGE",
             "error": "IPC frame exceeded 33 MiB",
             "namespace_created": True,
+            "namespace_gen": 7,
         }
 
     app = create_wsgi_app(settings, execute_fn=fake_execute)
@@ -2974,6 +2975,7 @@ def test_result_too_large_maps_to_413() -> None:
     assert status == "413 Payload Too Large"
     assert parsed.get("code") == "RESULT_TOO_LARGE"
     assert "namespace_created" not in parsed
+    assert "namespace_gen" not in parsed
 
 
 def test_session_id_reserved_namespace_rejected() -> None:

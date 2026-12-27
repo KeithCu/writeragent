@@ -2293,9 +2293,10 @@ def test_cold_start_kill_after_cell_marks_session_lost() -> None:
 
         worker.execute = mock_execute  # type: ignore[method-assign]
         sid = "cold-kill-after-cell"
-        res1 = run_cell(pool, code="x = 5\nresult = x", session_id=sid)
+        res1 = pool.execute(code="x = 5\nresult = x", session_id=sid, deadline=Deadline(15.0))
         assert res1.get("status") == "ok"
-        assert res1.get("result") == 5
+        gen1 = res1.get("namespace_gen")
+        assert isinstance(gen1, int)
 
         with pool._cond:
             assert sid in pool._sessions
@@ -2305,11 +2306,41 @@ def test_cold_start_kill_after_cell_marks_session_lost() -> None:
         assert res2.get("status") == "ok"
         assert res2.get("namespace_created") is True
         assert res2.get("session_reset") is True
+        gen2 = res2.get("namespace_gen")
+        assert isinstance(gen2, int) and gen2 > gen1
 
         res3 = pool.execute(code="result = 20", session_id=sid, deadline=Deadline(15.0))
         assert res3.get("status") == "ok"
         assert res3.get("namespace_created") is False
         assert res3.get("session_reset") is not True
+        assert res3.get("namespace_gen") == gen2
+    finally:
+        pool.shutdown()
+
+
+def test_namespace_gen_survives_interleaved_execute_after_reset() -> None:
+    """After reset_session, an interleaved execute consumes namespace_created, yet namespace_gen stays newer."""
+    pool = FormulaProcessPool(settings=ComputeSettings(workers=1, idle_worker_ttl_sec=0, default_timeout_sec=10))
+    sid = "ns-gen-reset-interleave"
+    try:
+        res1 = pool.execute(code="x = 1\nresult = x", session_id=sid, deadline=Deadline(15.0))
+        assert res1.get("status") == "ok"
+        gen1 = res1.get("namespace_gen")
+        assert isinstance(gen1, int)
+
+        reset_res = pool.reset_session(sid, deadline=Deadline(15.0))
+        assert reset_res.get("status") == "ok"
+
+        res2 = pool.execute(code="z = 9\nresult = z", session_id=sid, deadline=Deadline(15.0))
+        assert res2.get("status") == "ok"
+        assert res2.get("namespace_created") is True
+        gen2 = res2.get("namespace_gen")
+        assert isinstance(gen2, int) and gen2 > gen1
+
+        res3 = pool.execute(code="result = 10", session_id=sid, deadline=Deadline(15.0))
+        assert res3.get("status") == "ok"
+        assert res3.get("namespace_created") is False
+        assert res3.get("namespace_gen") == gen2
     finally:
         pool.shutdown()
 
