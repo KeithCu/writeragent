@@ -1762,8 +1762,9 @@ def copy_table(
     ``getCellNames()``, so merged headers and irregular rows keep their column
     widths and ``colspan``/``rowspan`` layout in scratch reads and page-style
     clones. A table without a merge plan copies column widths from its first
-    row's separators because the table-level property returns ``None`` when
-    rows are slightly misaligned.
+    row's separators: ``lcl_GetTableSeparators``
+    (``sw/source/core/unocore/unotbl.cxx``) returns no table-level value when a
+    separator is hidden in some row, which slightly misaligned rows can cause.
     """
     dest_rows, dest_cols, names = _writer_table_copy_layout(src_table)
     merge_plan = _table_merge_plan(src_table, dest_rows, names)
