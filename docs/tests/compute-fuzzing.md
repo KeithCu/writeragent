@@ -90,3 +90,34 @@ def test_planted_my_bug() -> None:
 ```
 
 `match` names the check the fault must fail, because `run_orders` reports any exception as an `OrderFailure`. Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.
+
+## Real-Service Mixed Workload & Record Replay
+
+[`tests/harness/compute_mix.py`](../../tests/harness/compute_mix.py) runs a random mixed workload against the real `compute_service/server.py` (3 worker processes so one stays free of sticky sessions and recycles at `--worker-max-tasks 50` per `compute_service/formula_pool.py:should_recycle_worker`, real sockets, and real kills) and writes every request, reply, trouble event, quiet point, health summary, and `/proc/<pid>` snapshot to a JSONL record that is checked offline:
+
+```bash
+.venv/bin/python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --out /tmp/compute-mix-out
+```
+
+The mix runs one thread per workbook (sharing `SheetClient` from [`tests/harness/compute_sim.py`](../../tests/harness/compute_sim.py) over HTTP), two one-shot `/v1/execute` threads, two threads sharing one `/v1/execute` session, a troublemaker thread (worker SIGKILLs via `_kill_formula_workers`, 1–2 s timeout cells, self-killing cells, `/v1/session/reset`, and client pauses every 1–5 s), and `HealthMonitor` from [`scripts/benchmark_compute_service.py`](../../scripts/benchmark_compute_service.py).
+
+### Record Format & Offline Checks
+
+`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
+
+1. **Plain-run match:** at every 10 s quiet point and at the end (troublemaker stopped, each workbook sends `run: true` and drains), every cell matches a sequential top-to-bottom run computed in the test process with the same blake2b checksum (`eval_real_cell`).
+2. **Completeness, `seq`, and quiet time:** every cell has an answer at each quiet point, quiet arrives within 20 s, and `seq` strictly increases within a session (allowing lost-reply re-polls and resetting after `unknown_session`).
+3. **Shared-session names:** a shared-session call sees every earlier finished call's defined name unless `session_reset` or a kill occurred in between.
+4. **HTTP 503 never ran:** a name defined by a call that returned HTTP 503 never appears in any later call in that session.
+5. **Timely replies and `/health`:** every request gets a reply within `timeout_sec + 10 s`, and `/health` stays 200 within 2 s.
+6. **Nothing left over:** 10 s after the last request, worker count is at or below baseline, open fds and threads from `/proc/<pid>` are within baseline + 5 (after steady-state warmup of the lazy listener pool and mirror runners), and zero worker processes remain after stop.
+
+### Replaying a Record on the Deterministic Scheduler
+
+When a live run fails on a workbook, replay that workbook's recorded syncs, resets, and worker kills (with their inter-event timing) up to the failure across up to 500 random scheduler orders:
+
+```bash
+.venv/bin/python -m tests.harness.compute_mix --replay /tmp/compute-mix-out/record.jsonl --workbook 2
+```
+
+Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record`, the planted-fault replay check, and a 10 s `@pytest.mark.slow` / `@pytest.mark.integration` run live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
