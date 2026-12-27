@@ -834,7 +834,8 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
     assert any(
-        'WRITERAGENT_UNO_TEST_TIMEOUT=60 timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
+        'timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=2 TIER=pr' in cmd
+        and "WRITERAGENT_UNO_TEST_TIMEOUT" not in cmd
         and 'make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"' in cmd
         for cmd in run_steps
     )
@@ -851,7 +852,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
 
 
 def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> None:
-    """Every PR-tier suite runs exactly once across all 3 shards and 4 workers per shard."""
+    """Every PR-tier suite runs exactly once across all 3 shards and 2 workers per shard."""
     repo_root = Path(__file__).resolve().parents[2]
     all_pr = tr.discover_uno_files(repo_root, tier="pr")
     assert all_pr
@@ -865,8 +866,8 @@ def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> No
     seen: list[str] = []
     for shard in range(1, tr.UNO_SHARD_COUNT + 1):
         shard_files = tr.discover_uno_files(repo_root, tier="pr", shard=shard)
-        chunks = tr.pack_uno_subset(shard_files, workers=4)
-        assert len(chunks) == 4
+        chunks = tr.pack_uno_subset(shard_files, workers=2)
+        assert len(chunks) == 2
         assert all(chunks)
         for chunk in chunks:
             seen.extend(chunk)

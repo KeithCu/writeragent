@@ -1130,13 +1130,15 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
-each shard runs 4 isolated LibreOffice workers through
-`make test-uno-shard SHARD=N WORKERS=4 TIER=pr`
-(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`) with
-`WRITERAGENT_UNO_TEST_TIMEOUT=60` (4 concurrent workers run ~2x slower per test
-than serial, pushing 15–18 s tests past the default 30 s watchdog). The parent process
+each shard runs 2 isolated LibreOffice workers through
+`make test-uno-shard SHARD=N WORKERS=2 TIER=pr`
+(`scripts/uno_parallel.py --shard N --workers 2 --tier pr`) with the default
+30 s per-test watchdog. (Ubuntu uses 2 workers instead of 4 because 4 workers
+slowed suites ~1.6–2.5x, pushing 13–23 s tests past the 30 s watchdog, and
+aborted after `TEST returned` with `soffice_exit=134` in two consecutive runs
+of `draw.test_draw_tables_uno`.) The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
-(`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
+(`plugin/testing_runner.py`), packs only those files into 2 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
 absolute file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
