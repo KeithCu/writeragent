@@ -5,7 +5,7 @@
 """UNO job that runs edit checks inside soffice, on its main thread.
 
 Every UNO call from another process is a round trip, so the same checks are many
-times faster in here (``docs/tests/edit-check-speed.md``). :mod:`tests.edit_checks.run`
+times faster in here (``docs/tests/document-fuzzing-speed.md``). :mod:`tests.edit_checks.run`
 loads this file through ``com.sun.star.loader.Python``, stays outside as the
 watchdog, and calls :meth:`EditCheckWorker.execute` once per step. The job keeps one
 ``DocSession`` or ``FileSession``, so documents and first snapshots live across calls.

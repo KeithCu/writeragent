@@ -1,6 +1,6 @@
 # Big isolated projects: candidates
 
-Research notes from 2026-12-21, on `master` at `28960ee`. Candidate 1 was picked the same day, and candidates 1 and 4 are done.
+Research notes from 2026-12-21, on `master` at `28960ee`. Candidates 1, 2 and 4 have been built since.
 
 **Question.** The Calc formula to Python converter fixes and the `TEXT()` port ([#4745](https://github.com/KeithCu/writeragent/pull/4745)) worked well as long, mostly unattended series. What else in this repo has the same shape?
 
@@ -16,9 +16,9 @@ That shape is:
 | # | Candidate | What gives the right answer | Measured today | Size (estimate) |
 |---|-----------|-----------------------------|----------------|-----------------|
 | 1 | [Faster `=PY()` engine](#1-faster-py-engine) | CPython | 99% the same results; loops run tens to hundreds of times slower than CPython | 8 to 12 PRs |
-| 2 | [VBA functions to Python](#2-vba-functions-to-python) | the answer Excel saved, then LibreOffice Basic | 36% of 780 distinct public functions take values and return one | 4 to 7 PRs |
+| 2 | [VBA functions to Python](#2-vba-functions-to-python) | the answer Excel saved, then LibreOffice Basic | built, December 2026; 36% of 780 distinct public functions take values and return one | 4 to 7 PRs |
 | 3 | [Typed numbers and dates](#3-typed-numbers-and-dates) | live Calc | `VALUE()` agrees on 79% (en-US) and 55% (de-DE) of 288 inputs | 3 to 5 PRs |
-| 4 | [Real Word files in Writer](#4-real-word-files-in-writer) | the document before the edit | done in December 2026: files with visible damage went from 69 of 125 to 18, then three more fixes | 13 PRs |
+| 4 | [Real Word files in Writer](#4-real-word-files-in-writer) | the document before the edit | done, December 2026 | 13 PRs |
 
 All sizes are guesses from the size of the code, not from a plan.
 
@@ -58,6 +58,8 @@ All sizes are guesses from the size of the code, not from a plan.
 **Main risk.** A hole in the sandbox. Keep the current engine as the default until the new one passes every existing sandbox test plus a set of escape attempts written for it, and as a fallback after that.
 
 ## 2. VBA functions to Python
+
+**Built, December 2026.** The converter is [`plugin/calc/vba_import`](../../plugin/calc/vba_import/). The rest of this section is the proposal as it was written.
 
 **What it is.** Translate the user-defined functions in a workbook's VBA project (`Function TaxBand(income As Double) …`, called from cells as `=TAXBAND(A1)`) into Python that `=PY()` can call. Only functions that compute a value from their arguments; macros that drive sheets, forms or files stay out.
 
@@ -110,9 +112,9 @@ The last column is the one that matters most, because nothing shows that it went
 
 ## 4. Real Word files in Writer
 
-**Done, December 2026.** The check ran over 125 files saved by Word. 69 showed a change a reader would see in the first run and 18 in the third, and three more fixes were merged after that. What was found, fixed and left alone is in [word-files-round-trip.md](../tests/word-files-round-trip.md#what-125-real-word-files-showed). The rest of this section is the proposal as it was written.
+**Done, December 2026.** How the check works, the files it ran on and what could come next are in [word-files-round-trip.md](../tests/word-files-round-trip.md). The rest of this section is the proposal as it was written.
 
-**What it is.** Run the read-then-write check in [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) over many public `.docx` files saved by Word, and fix what changes. The present corpus is generated, not saved by Word ([word-files-round-trip.md](../tests/word-files-round-trip.md#generated-documents)).
+**What it is.** Run the read-then-write check in [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) over many public `.docx` files saved by Word, and fix what changes. The present corpus is generated, not saved by Word ([word-files-round-trip.md](../tests/word-files-round-trip.md)).
 
 **Why it is less isolated.** The fixes land in Writer edit code that other work changes constantly: `surgical_replace.py` had 25 commits and `format_preserving_replace.py` had 23 between December 7 and 21.
 
@@ -371,11 +373,9 @@ assert cell.Value == 12800.0
 
 ### E. Word files
 
-[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the check over a folder of `.docx` files and tells visible changes from hidden ones ([how to run it](../tests/word-files-round-trip.md#real-files-saved-by-word)). The first measurement used an earlier script that did not tell them apart.
+[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the check over a folder of `.docx` files and tells visible changes from hidden ones ([how to run it](../tests/word-files-round-trip.md#run-it-on-your-own-files)). The first measurement used an earlier script that did not tell them apart.
 
 ## Open
 
-- `[idea L few]` Compile `=PY()` scripts with sandbox checks instead of walking the syntax tree, with the current engine as the fallback; loops run 12 to 124 times faster in a rough prototype. (§ 1. Faster `=PY()` engine)
-- `[idea L few]` Translate the VBA functions a workbook calls from cells into Python, checked against LibreOffice Basic; count such workbooks first. (§ 2. VBA functions to Python)
 - `[idea M few]` Port `ImpSvNumberInputScan` so `VALUE`, `DATEVALUE` and text-to-number conversion read typed text in the office's locale. (§ 3. Typed numbers and dates)
 - `[fidelity S many]` Index text inside tracked insertions, hyperlinks and fields, and headers, footers, notes and comments, of `.docx` files for folder search. (§ Looked at and ruled out)

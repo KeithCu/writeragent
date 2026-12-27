@@ -1,4 +1,4 @@
-# Edit-check speed on big Writer documents
+# Document fuzzing: speed on big Writer documents
 
 **Status:** done. `tests/edit_checks/run.py` runs inside LibreOffice through a Python `XJob` + `AsyncCallback` (the external worker keeps watchdog and JSONL), and the Writer snapshot makes fewer UNO calls and is taken fewer times, with **zero lost coverage**. On the 2,300-paragraph / 150-table document one warm snapshot takes 0.66 s and one edit 4.6 s ([measured](#job-2-result)). `.fodt` snapshots and style-skip heuristics are rejected.
 
@@ -47,7 +47,7 @@ Lossless cuts (1.4× small, 2.5× medium, 2.3× big warm in-process): (1) hoist 
 
 ## Plan (two medium jobs, both done)
 
-Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](edit-checks.md#two-ways-to-run)). One "replace a word" on the Big document took 9.2 s with `--files`.
+Job 1 is done: `run.py` runs inside LibreOffice by default ([how to run](document-fuzzing.md#running-it)). One "replace a word" on the Big document took 9.2 s with `--files`.
 
 **Job 1 — Run `tests/edit_checks/run.py` inside LibreOffice (`XJob`):**
 1. Add dataclass-free `tests/edit_checks/inproc_worker.py` (`open`/`run_sequence`/`close` on `AsyncCallback`), calling `install_from_environ(designated=threading.current_thread())` at the start of **every** `notify()`.

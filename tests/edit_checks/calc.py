@@ -356,7 +356,8 @@ def _cell_runs(cell: Any) -> list[tuple[Any, ...]] | None:
             escapement = int(portion.getPropertyValue("CharEscapement"))
             # A link in a cell is a text field, so its own portion carries the address.
             field = portion.getPropertyValue("TextField")
-            link = str(field.getPropertyValue("URL")) if field is not None else ""
+            is_link = field is not None and field.getPropertySetInfo().hasPropertyByName("URL")
+            link = str(field.getPropertyValue("URL")) if is_link else ""
             styled = styled or bool(link or escapement) or values != cell_look
             weight, posture, *look = map(_enum_value, values)
             runs.append((str(portion.getString()), float(weight), str(posture), link, *look, escapement))
@@ -372,6 +373,8 @@ def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
         ranges = []
         for addr in fmt.getPropertyValue("Range").getRangeAddresses():
             # Rules are compared cell by cell, and a rule on whole columns covers a million rows each.
+            if addr.StartColumn > _USED_COL_CAP or addr.StartRow > _USED_ROW_CAP:
+                raise RuntimeError(f"conditional format on {format_range_address(addr)} starts beyond the snapshot cap")
             addr.EndColumn = min(addr.EndColumn, _USED_COL_CAP)
             addr.EndRow = min(addr.EndRow, _USED_ROW_CAP)
             ranges.append(_range_a1(addr))

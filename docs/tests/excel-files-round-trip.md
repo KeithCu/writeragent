@@ -1,64 +1,58 @@
 # Excel files: read-then-write round trips
 
-If an assistant reads cells and writes the same content back, the workbook should look and calculate the same. This page is about that check for Calc's `read_range` and `write_range` on real workbooks saved by Excel: what it found, what was fixed, and how to run it on your own files. [Word files](word-files-round-trip.md) have the same check for Writer, and [edit checks](edit-checks.md) judge real edits.
+An assistant that reads cells and sends the same content back should leave the workbook looking and calculating the same. This test does exactly that with Calc's two main tools on real workbooks saved by Excel, and compares the workbook before and after. It tests WriterAgent's own reading and writing; LibreOffice is taken to be right, so whatever it changes when it opens an `.xlsx` doesn't count.
 
-## What 264 real Excel files showed
+[Word files](word-files-round-trip.md) have the same test for Writer. [Document fuzzing](document-fuzzing.md) makes real edits, where something does change.
 
-On December 24, 2026, the check ran over 264 workbooks from 171 public GitHub repositories (budgets, dashboards, gradebooks, finance models, risk registers, templates), in LibreOffice 26.8.3. In a copy of each file it wrote blocks of cells back, then single cells, then one formula filled down where Excel had filled it down, and then copied each sheet's content to a new sheet. The open workbook was compared before and after, so what LibreOffice changes when it opens an `.xlsx` doesn't count.
+## How it works
 
-262 files could be compared, and 102 of them had a change that a reader or a formula would notice. A file can have several:
+[`tests/calc/test_excel_files_uno.py`](../../tests/calc/test_excel_files_uno.py) opens a copy of each file in LibreOffice and keeps it open for three rounds:
 
-| What happened | Files | Fix |
+| Round | What it reads and writes back | Why |
 |---|---|---|
-| Words with their own formatting in a cell lost it (bold, color, superscript) | 40 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| An array formula, or Excel's `FILTER`, `UNIQUE` and `SEQUENCE`, turned into fixed values | 34 | [#4922](https://github.com/KeithCu/writeragent/pull/4922) |
-| A number kept as text turned into a number; long IDs lost digits | 22 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| A cell comment was deleted | 16 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| A link in a cell was lost | 16 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| Writing part of an array formula emptied the rest of it | 13 | [#4922](https://github.com/KeithCu/writeragent/pull/4922) |
-| Text that starts with `=` turned into a formula, often an error | 5 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| A time hidden behind a date format was dropped, or fractions of a second were cut | 5 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
-| Text that looks like a date turned into a date | 3 | [#4919](https://github.com/KeithCu/writeragent/pull/4919) |
+| Blocks | every block of 8 columns by 10 rows that holds something | the size a model gets back in full from one read |
+| Single cells | up to about two dozen cells on each sheet, alone: the first of each type, look and mix of formatted words, cells with a comment, and text that looks like a number or a formula | a block write and a one-cell write take different paths |
+| Filled formulas | the first formula of each column where Excel had filled one formula down, written over that whole column part (about 40 rows at most) | it should give Excel's own formulas back |
 
-Two finds beside the count:
+Before the first round and after each one, the workbook snapshot of the fuzzer ([`tests/edit_checks/calc.py`](../../tests/edit_checks/calc.py)) records every sheet: values, formulas, types, fonts, fills, borders and number formats, words formatted on their own, links, comments, merged cells, column widths, hidden rows, conditional formatting, validation, names, charts, pivot tables, filters and protection. The two are then compared. Results of formulas are left out, because `TODAY` and `RAND` move by themselves; the formulas are in.
 
-- **Protected sheets and read-only workbooks (17 files):** locked cells were overwritten when the block had a blank cell; otherwise the tool showed a bare LibreOffice error, or said "ok" and changed nothing. It now refuses with `CELLS_PROTECTED` or `READ_ONLY` ([#4918](https://github.com/KeithCu/writeragent/pull/4918)).
-- **Filtered sheets (both files with an active filter):** a copy left out the hidden rows and still reported all of them as copied. It still leaves them out, as Excel and Calc do, and now says so ([#4916](https://github.com/KeithCu/writeragent/pull/4916)).
+### The APIs it exercises
 
-Fonts, fills, borders, merged cells, column widths, hidden rows, conditional formatting, validation, names and charts all stayed as they were.
+| Direction | Tool | What it does |
+|---|---|---|
+| Read | `read_range` | gives rows of values, plus the formulas, and marks text that would read as something else, such as `'007` or `'=x` ([`inspector.py`](../../plugin/calc/inspector.py)) |
+| Write | `write_range` with rows | works out for each value whether it is a number, date, text or formula, and leaves a cell alone when it already holds that ([`manipulator.py`](../../plugin/calc/manipulator.py)) |
+| Write | `write_range` with one formula over a range | fills it down with its references moved ([`formula_fill.py`](../../plugin/calc/formula_fill.py)) |
 
-### With all four fixes
+A small workbook built in code makes the same trip on every pull request, together with a check that a lost link is noticed.
 
-On December 27 the test now in the repository ran over the same 264 files: 16,709 blocks, 8,512 single cells and 4,455 filled-down formulas.
+## The Excel files
 
-| Result | Files |
-|---|---|
-| Nothing changed | 252 |
-| A change | 1 |
-| Too big to compare (more than 2,000 rows) | 11 |
+264 workbooks from 171 public GitHub repositories, at most three from each, found by searching for everyday kinds of spreadsheets: budgets, invoices, timesheets, gradebooks, sales dashboards, company valuations, inventory lists, Gantt charts, risk registers, surveys, engineering and statistics sheets. All were last saved by Excel. A few are in Chinese, Russian and other languages.
 
-The one change is in a file with an array formula that LibreOffice can't read when it opens the file; it shows `Err:520` there before any write. In 17 files some writes were refused, nearly always because the sheet is protected. With the code from before the fixes, the same test shows the damage in all 18 damaged files it was tried on.
+They hold 1,042 sheets and about 177,000 formulas. Files that have each thing:
 
-### Left alone
+| In the file | Files | In the file | Files |
+|---|---|---|---|
+| formulas | 203 | words formatted on their own in a cell | 42 |
+| merged cells | 132 | validation lists | 39 |
+| names | 119 | array formulas | 35 |
+| charts | 99 | comments | 27 |
+| conditional formatting | 76 | filters | 24 |
+| tables | 60 | protected sheets | 17 |
+| pivot tables | 56 | links | 16 |
 
-- Table formulas whose column title has a line break (2 files) break when they are typed in again, because LibreOffice can't read back its own text for them. An unchanged write leaves them alone.
-- On a copied sheet, `GETPIVOTDATA` formulas show `#REF!`, because the pivot table isn't copied with them.
+The run of December 27, 2026, in LibreOffice 26.8.3, made 16,709 block writes, 8,512 single-cell writes and 4,455 formula fills. 252 files came back unchanged. 11 were too big to compare. One has an array formula that LibreOffice can't read when it opens the file, and it changed. In 17 files the tool turned some writes down, nearly always because the sheet is protected.
 
-### Not checked
+The first run, a few days earlier, showed a change in 102 files. Things it found that small made-up sheets had missed: bold words inside a cell, comments and links that a write removed, long IDs that lost digits, and Excel's `FILTER` and `UNIQUE` formulas that turned into fixed values.
 
-- Saving back to `.xlsx`. The [edit checks](edit-checks.md) save and reopen, on their own workbook.
-- Only 2 files had an active filter, so the set says little about filtered sheets.
-- Copying a sheet's content was part of the first run only; the test in the repository leaves it out.
+The set has only two files where a filter hides rows, so it says little about those. Nothing is saved back to `.xlsx` here; the fuzzer does that on its own workbook.
 
 ## Run it on your own files
-
-[`tests/calc/test_excel_files_uno.py`](../../tests/calc/test_excel_files_uno.py) runs over a folder of `.xlsx` files, and is skipped without the variable:
 
 ```bash
 WRITERAGENT_EXCEL_FILES=~/excel-files make test-uno-full FILTER=tests/calc/test_excel_files_uno.py
 ```
-
-For each file it writes back every block of 8 columns by 10 rows that holds something, then up to about two dozen cells of different kinds alone on each sheet, then the first formula of each column that is one formula filled down. Each of the three prints one line:
 
 ```text
 budget.xlsx 31 blocks: same
@@ -70,18 +64,30 @@ budget.xlsx 29 filled formulas: same
 |---|---|
 | `same` | Nothing changed. |
 | `VISIBLE` | Something changed; the line lists the cells with the value before and after. |
-| `refused` | The tool turned a write down with a planned code, such as `CELLS_PROTECTED`. The line has the number of writes and the first place. |
+| `refused` | The tool turned a write down with a planned code, such as `CELLS_PROTECTED`. |
 | `FAILED` | An error the tool did not plan for. |
 | `too big` | A sheet goes past 256 columns or 2,000 rows, the limit of the comparison. |
 
-The test fails on `VISIBLE` and `FAILED`. Results of formulas are not compared, because `TODAY` and `RAND` move by themselves; the formulas are. The originals are never opened, only copies. Keep the files out of the repository unless their license allows it.
-
-The comparison is the workbook snapshot of the edit checks ([`tests/edit_checks/calc.py`](../../tests/edit_checks/calc.py)).
+The test fails on `VISIBLE` and `FAILED`. Only copies are opened. Keep the files out of the repository unless their license allows it.
 
 ## Ideas for later
 
+Other pairs in Calc that read something and write it back:
+
+| Pair | Worth a round trip? |
+|---|---|
+| Values to Python and back: a `=PY()` that returns the range it was given ([`payload_codec.py`](../../plugin/scripting/payload_codec.py)) | **Yes.** It is WriterAgent's own format, used by every `=PY()`. Its tests use made-up grids; real sheets bring odd dates, errors, blanks and mixed columns. |
+| Charts (`chart_get_info`, `chart_upsert`) | **Yes.** 99 of the files have one. Sending a chart's own title, type and axis titles back should change nothing, and charts have many properties to lose. |
+| Conditional formatting (`conditional_formatting_list`, then `_remove` and `_add`) | **Maybe.** 76 files have rules. The list gives the style by name, so what the add tool can't express is what this would show. |
+| Names (`named_range_get_info`, `named_range_edit`) | **Cheap.** One name, one formula text, 119 files. |
+| Excel's own Python cells, to `=PY()` and back ([`excel_py_convert`](../../plugin/calc/excel_py_convert/)) | **Exists.** `make excel-py-roundtrip` runs it over a folder of sample workbooks. |
+| Filters and comments | **Hardly.** Little to lose, few files, and the fuzzer edits them. |
+| `insert_html` | **No.** Nothing reads cells back as HTML. |
+
 ### Open
 
-- `[eng M many]` Make real edits in real Excel files with the [edit checks](edit-checks.md): `run.py --files` takes Writer documents only.
-- `[eng S few]` Add files with an active filter, which the set hardly has, and compare a copied sheet with its original as the first run did.
+- `[eng S many]` Send every sheet of the real Excel files through a `=PY()` that returns its input, and compare the values.
+- `[eng S many]` Send each chart's and each name's own settings back in the real Excel files and expect no change.
+- `[eng M many]` Make real edits in real Excel files with the fuzzer: `run.py --files` takes Writer documents only.
+- `[eng S few]` Add files where a filter hides rows; the set has two.
 - `[feature S many]` Accept whole columns and rows such as `B:B` and `3:3` in the Calc tools, which answer "Invalid start cell address" today; `B1:B1048576` works.
