@@ -81,7 +81,7 @@ What it found shows what it's good for:
 - **Names that vanish.** A session reset between two cells of a recalculation left the rest of the sheet without the names from above, and nothing noticed.
 - **Waiting for nothing.** After a row was deleted during a recalculation, cells below could wait 5 seconds for a result that would never come. The values were right, so only the check that the sheet goes quiet caught it. The client in the repository ran into it five times in 170,000 orders, the richer one within its first 800.
 
-Both are fixed (#5037, #5065).
+Both are fixed.
 
 Everything else that failed was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
 
