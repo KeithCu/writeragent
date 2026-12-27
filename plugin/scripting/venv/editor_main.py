@@ -412,6 +412,7 @@ class EditorApi:
         session_id: str = "",
         mode: str = "",
         target: Any = None,
+        script_name: str | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "type": "save",
@@ -421,18 +422,34 @@ class EditorApi:
         }
         if action and action != "cell_save":
             payload["action"] = action
+        if script_name is not None:
+            payload["script_name"] = _js_str(script_name)
         session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
         _write_parent(payload)
 
-    def notify_run(self, code: str, session_id: str = "", mode: str = "", target: Any = None) -> None:
-        self.notify_save(code, action="run", session_id=session_id, mode=mode, target=target)
+    def notify_run(
+        self,
+        code: str,
+        session_id: str = "",
+        mode: str = "",
+        target: Any = None,
+        script_name: str | None = None,
+    ) -> None:
+        self.notify_save(code, action="run", session_id=session_id, mode=mode, target=target, script_name=script_name)
 
     def notify_stop_run(self, session_id: str = "", mode: str = "", target: Any = None) -> None:
         session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
         _write_parent({"type": "stop_run"})
 
-    def notify_save_script(self, code: str, session_id: str = "", mode: str = "", target: Any = None) -> None:
-        self.notify_save(code, action="save", session_id=session_id, mode=mode, target=target)
+    def notify_save_script(
+        self,
+        code: str,
+        session_id: str = "",
+        mode: str = "",
+        target: Any = None,
+        script_name: str | None = None,
+    ) -> None:
+        self.notify_save(code, action="save", session_id=session_id, mode=mode, target=target, script_name=script_name)
 
     def request_scripts(self) -> None:
         _write_parent({"type": "request_scripts"})
