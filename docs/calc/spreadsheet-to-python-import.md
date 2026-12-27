@@ -10,7 +10,7 @@ Close neighbours with their own documents:
 - [Microsoft's Python in Excel, `xl()` and the converter for those files](../scripting/ms-py-compatibility.md)
 - [A workbook's own VBA functions to Python](vba-functions-to-python.md)
 
-**Status (December 2026):** works and is in WriterAgent and LibrePy. The Collabora compute bundle does not have it. On 188 public workbooks, 98.3% of the 61,266 converted cells match Calc, and the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
+**Status (December 2026):** works and is in WriterAgent and LibrePy. The Collabora compute bundle does not have it. On 188 public workbooks, 98.3% of the 61,266 converted cells match Calc, and with **Verify recalc** on (the default) the others get their Calc formula back. See [Results](#results) and [What is still worth doing](#what-is-still-worth-doing).
 
 ## Contents
 

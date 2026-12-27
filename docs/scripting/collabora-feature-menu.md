@@ -356,7 +356,7 @@ Until a cell is converted, `=Commission(B2)` still depends on VBA:
 ### Measured coverage
 
 - **How much converts:** 363 of the 621 public functions that only take values (58%), and the functions behind 206,000 of 268,000 cells that call one in the Enron files (77%).
-- **Right answers:** 53,572 of 53,579 Enron cells equal the answer Excel saved, and so do all 75 cells in 61 public `.xlsm` files converted through the menu item. Cells that call `NormSDist` agree to 0.000001, because Excel of that time used a formula good to 7 digits.
+- **Right answers:** 53,572 of 53,579 Enron cells equal the answer Excel saved, and so do all 75 cells that the menu item converted, in 14 of 61 public `.xlsm` files. Cells that call `NormSDist` agree to 0.000001, because Excel of that time used a formula good to 7 digits.
 - **Speed:** about 7 milliseconds per converted call. 1,200 cells take 9 seconds to check and 9 to change.
 
 [The full tables](../calc/vba-functions-to-python.md#results) also compare the translation with LibreOffice Basic.
