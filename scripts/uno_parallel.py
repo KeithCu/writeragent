@@ -48,7 +48,7 @@ from scripts import lo_kill, lo_paths  # noqa: E402
 # LibreOffice startup dominates below ~6 files, so spawning multiple workers is slower than 1 process.
 UNO_PARALLEL_THRESHOLD = 6
 _HEARTBEAT_INTERVAL_SEC = 30.0
-_LOG_TAIL_READ_BYTES = 4096
+_LOG_TAIL_READ_BYTES = 65536
 _FAILURE_LINE_RE = re.compile(
     r"^(?:TEST end .+ FAIL |TIMEOUT |Error loading |SUITE (?:filter|discovery) miss|SUITE end .+ failed=[1-9]|ERROR: LibreOffice UNO bootstrap failed|ERROR: officehelper)"
 )
@@ -223,6 +223,8 @@ def run_workers(
     if install_sigterm:
 
         def _on_sigterm(_signum: int, _frame: object) -> None:
+            # timeout and make each send SIGTERM; a second one would abort the cleanup and log dump.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             raise SystemExit(143)
 
         prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
@@ -388,10 +390,9 @@ def report_worker_results(
                 print(f"{label}: {worker_tag} failures:", file=sys.stderr, flush=True)
                 for line in failure_lines:
                     print(f"  {line}", file=sys.stderr, flush=True)
-            else:
-                last_line = _last_progress_line(res.log_path)
-                if last_line:
-                    print(f"{label}: {worker_tag} last progress: {last_line}", file=sys.stderr, flush=True)
+            last_line = _last_progress_line(res.log_path)
+            if last_line:
+                print(f"{label}: {worker_tag} last progress: {last_line}", file=sys.stderr, flush=True)
         if res.files:
             print(f"{label}: {worker_tag} files:", file=sys.stderr, flush=True)
             for rel in res.files:

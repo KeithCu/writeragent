@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import textwrap
 
@@ -550,6 +551,10 @@ def test_main_shard_cli_validation(tmp_path: Path) -> None:
             "TEST end writer.t.test_a FAIL AssertionError: x t=3.45\n",
             "TEST end writer.t.test_a FAIL AssertionError: x t=3.45",
         ),
+        (
+            "TEST end writer.a.test_1 FAIL AssertionError: x t=1.00\nSUITE end writer.a passed=0 failed=1 t=1.10\nSUITE start writer.b t=1.20\nTEST call writer.b.test_boom t=1.30\nFatal Python error: Segmentation fault\n",
+            "last progress: TEST call writer.b.test_boom t=1.30",
+        ),
     ],
 )
 def test_report_worker_results_names_setup_crash_and_officehelper_failures(
@@ -563,3 +568,54 @@ def test_report_worker_results_names_setup_crash_and_officehelper_failures(
     res = up.WorkerResult(index=1, files=["tests/writer/test_x_uno.py"], returncode=1, log_path=log_path)
     assert up.report_worker_results([res], label="test-uno") == 1
     assert expected_err in capsys.readouterr().err
+
+
+def test_run_workers_ignores_second_sigterm_during_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prev_handler = signal.getsignal(signal.SIGTERM)
+    cleaned: list[int] = []
+    fired = False
+
+    def _cleanup(idx: int) -> None:
+        if idx == 1:
+            signal.raise_signal(signal.SIGTERM)
+        cleaned.append(idx)
+
+    orig_sleep = up.time.sleep
+
+    def _sigterm_once(seconds: float) -> None:
+        nonlocal fired
+        if not fired:
+            fired = True
+            signal.raise_signal(signal.SIGTERM)
+        orig_sleep(seconds)
+
+    monkeypatch.setattr(up.time, "sleep", _sigterm_once)
+    specs = [
+        up.WorkerSpec(
+            index=idx,
+            files=[f"tests/test_{idx}_uno.py"],
+            cmd=[sys.executable, "-c", "import time; time.sleep(30)"],
+            env=os.environ.copy(),
+            cwd=tmp_path,
+            cleanup=lambda i=idx: _cleanup(i),
+        )
+        for idx in (1, 2)
+    ]
+
+    log_dir: Path | None = None
+    try:
+        with pytest.raises(SystemExit) as exc:
+            up.run_workers(specs, label="test-sigterm2")
+        captured = capsys.readouterr()
+        log_dir_line = next(line for line in captured.out.splitlines() if "(logs: " in line)
+        log_dir = Path(log_dir_line.split("(logs: ", 1)[1].rstrip(")"))
+        assert exc.value.code == 143
+        assert cleaned == [1, 2]
+        assert captured.err.count("interrupted (last") == 2
+        assert signal.getsignal(signal.SIGTERM) == prev_handler
+    finally:
+        signal.signal(signal.SIGTERM, prev_handler)
+        if log_dir is not None:
+            shutil.rmtree(log_dir, ignore_errors=True)

@@ -1175,11 +1175,12 @@ same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
 cancels out of the balance. Each `SUITE ` and `TEST ` line printed by the
 runner ends with ` t=<seconds>` (monotonic seconds since runner start), so
 suite durations are the difference between consecutive `SUITE start` values
-within the same worker even after buffered playback. A runner's speed swings by up to about 2x between jobs
-that run the same files (one shard took 193 s of suite time in one run and
-331 s in the next), so average several runs, divide each job's times by that
-job's speed relative to the other jobs, and do not chase differences of 10% or
-less.
+within the same worker even after buffered playback; the last suite in a worker
+uses its own `SUITE end` value. A runner's speed swings by up to about 2x
+between jobs that run the same files (one shard took 193 s of suite time in one
+run and 331 s in the next), so average several runs, divide each job's times by
+that job's speed relative to the other jobs, and do not chase differences of
+10% or less.
 
 Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/3` in
 the job name; `test_pr_ci_shard_matrix_runs_every_shard` fails until the
