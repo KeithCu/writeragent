@@ -5,7 +5,7 @@
 
 """Per-send cancellation scopes and agent activity tracking.
 
-Exposes SendCancellation, agent_session, and stop-checking primitives.
+Exposes SendCancellation, agent_session, send_scope, and stop-checking primitives.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import logging
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -165,6 +165,31 @@ def get_current_send_cancellation() -> SendCancellation | None:
     return _current_send_cancellation.get()
 
 
+class send_scope:
+    """Set the current send only while a callback of that send runs.
+
+    Implemented as a class so UNO exceptions unwind untouched (see
+    docs/framework/exception-policy.md).
+    """
+
+    __slots__: ClassVar[tuple[str, ...]] = ("_scope", "_token")
+
+    def __init__(self, scope: SendCancellation | None) -> None:
+        self._scope: SendCancellation | None = scope
+        self._token: Token[SendCancellation | None] | None = None
+
+    def __enter__(self) -> SendCancellation | None:
+        self._token = _current_send_cancellation.set(self._scope)
+        return self._scope
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        del exc_type, exc, tb
+        token = self._token
+        self._token = None
+        if token is not None:
+            _current_send_cancellation.reset(token)
+
+
 def is_cancelled(scope: SendCancellation | None) -> bool:
     """Return True if *scope* is cancelled.
 
@@ -212,16 +237,12 @@ def agent_session(scope: SendCancellation | None = None) -> Generator[SendCancel
 def _restore_send_cancellation(scope: SendCancellation, token: Token[SendCancellation | None], previous_open: bool) -> None:
     """Undo agent_session's ``set`` without resurrecting a finished scope.
 
-    The event-driven drain keeps a session open across VCL callbacks, so
-    two documents' sessions can exit in either order on the main thread.
-    ``ContextVar.reset`` restores the value from when *this* session
-    started. Exiting A first would reset B's live scope to None; exiting B
-    would then restore A's finished (maybe cancelled) scope, and later
-    main-thread work outside any session would be bound to it (posts
-    dropped by its Stop, LLM lane and indexer waits seeing "cancelled").
-    Leave the variable alone if another session is now current; when this
-    scope is current, restore the earlier value only while that session is
-    still open, otherwise None.
+    ``send_scope`` restores the variable when each callback returns, so this
+    guard covers the rest of the callback in which a session closes. Two
+    documents' sessions can close in either order inside callbacks: leaving
+    the variable alone when another send is current keeps that outer send
+    active, and restoring ``None`` when ``token.old_value`` is no longer open
+    avoids bringing back a finished scope for the remainder of the callback.
     """
     if _current_send_cancellation.get() is not scope:
         return

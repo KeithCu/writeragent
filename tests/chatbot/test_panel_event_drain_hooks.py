@@ -24,7 +24,7 @@ from plugin.chatbot.panel import SendButtonListener
 from plugin.chatbot.tool_loop_actions import assign_send_outcome
 from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.async_stream import DrainOutcome, run_stream_drain_loop
-from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation
 from tests.chatbot.test_panel import _make_send_listener
 from tests.framework.stream_test_helpers import _clear_event_drain
 
@@ -163,6 +163,7 @@ def test_turn_end_hooks_wait_for_the_drain_done_close(ending: str) -> None:
         assert get_drain_owner() is None
         assert get_drain_depth() == 0
         assert _AGENT_OPEN_SCOPES == []
+        assert get_current_send_cancellation() is None
         assert async_stream._event_drain is None
 
 
@@ -236,6 +237,7 @@ def test_dispose_mid_stream_cleans_up_and_drops_turn() -> None:
         assert get_drain_owner() is None
         assert get_drain_depth() == 0
         assert _AGENT_OPEN_SCOPES == []
+        assert get_current_send_cancellation() is None
         assert async_stream._event_drain is None
 
 

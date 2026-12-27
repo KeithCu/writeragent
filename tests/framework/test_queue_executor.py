@@ -2091,3 +2091,23 @@ def test_fn_label_unwraps_partial_without_arguments() -> None:
     label = _fn_label(functools.partial(_Obj().method, 1, x="secret-arg"))
     assert label == _Obj.method.__qualname__
     assert "secret-arg" not in label
+
+
+def test_open_send_does_not_claim_later_main_thread_posts() -> None:
+    ex = mt.MainThread(MagicMock())
+    ex._async_callback_service = MagicMock()
+    ex._callback_instance = MagicMock()
+    ex._initialized = True
+    scope = sc.SendCancellation()
+    session = sc.agent_session(scope)
+    ran: list[str] = []
+    ex.post(session.__enter__, bound_scope=None, force_queue=True)
+    ex.process_queue()
+    try:
+        ex.post(lambda: ran.append("other document"), force_queue=True)
+        scope.bind_executor(ex)
+        scope.cancel()
+        ex.process_queue()
+        assert ran == ["other document"]
+    finally:
+        session.__exit__(None, None, None)

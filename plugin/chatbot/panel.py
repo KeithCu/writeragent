@@ -47,7 +47,13 @@ from plugin.chatbot.tool_loop_actions import (
 from plugin.framework.errors import suppress_disposed, DocumentDisposedError
 from plugin.framework.logging import update_activity_state, note_activity
 from plugin.framework.queue_executor import MainThread, main
-from plugin.framework.send_cancellation import is_cancelled, SendCancellation, agent_session
+from plugin.framework.send_cancellation import (
+    SendCancellation,
+    agent_session,
+    get_current_send_cancellation,
+    is_cancelled,
+    send_scope,
+)
 from plugin.chatbot.send_state import spawn_scope
 from plugin.chatbot.record_gesture import (
     RecordGesture,
@@ -1091,77 +1097,81 @@ class SendButtonListener(BaseActionListener):
         entered = False
         exit_error: BaseException | None = None
         failed_turn: Any = None
-        try:
-            cancel_scope = cm.__enter__()
-            entered = True
-            cancel_scope.bind_executor(self.queue_executor)
-            self._send_cancellation = cancel_scope
-            stopped = self.stop_requested
-            # Safe now: this callback is already running, not a pending post.
-            if stop_before_body and stopped:
-                log.info("Send drain skipped (Stop before drain started)")
-                # Terminal status is "Stopped" so completion and TTS skip
-                # this turn. Leaving it at "Ready" replays the previous
-                # answer when Stop is pressed before the drain begins.
-                assign_send_outcome(self, "stopped")
-                # Drop the take. STT never starts on this path, so it
-                # cannot be kept as text. Stop Rec stores it on
-                # audio_wav_path; if Stop lands before this drain runs,
-                # nothing consumes the WAV and the next typed Send
-                # transcribes or attaches it.
-                clear_pending_audio_wav(self)
-                return
-            if not stopped:
-                body()
-        except Exception as e:
-            exit_error = e
-            failed_turn = current_turn(self)
-            doc_type_for_log = self.initial_doc_type or "unknown"
-            log.exception("Turn drain unhandled exception [doc: %s]", doc_type_for_log)
-        finally:
-            def _close_turn_drain(late_err: BaseException | None = None) -> None:
-                # Clear the scope only once the drain has finished. Doing it
-                # when the event-driven call returns would drop Stop for the
-                # rest of the turn.
-                # Drop _send_cancellation only while the panel is still alive.
-                # An inner finally that clears it after disposing cancelled that
-                # scope leaves a late reader with None on a dead panel.
-                if entered and not self._panel_teardown:
-                    self._send_cancellation = None
-                err = late_err if late_err is not None else exit_error
-                turn_for_err = current_turn(self) if late_err is not None else failed_turn
-                if entered:
-                    try:
-                        if err is None:
-                            cm.__exit__(None, None, None)
+        # Restore the caller's send when returning before the deferred
+        # cm.__exit__ runs, including direct calls outside process_queue
+        # (peer starts, inline posts without AsyncCallback, and tests).
+        with send_scope(get_current_send_cancellation()):
+            try:
+                cancel_scope = cm.__enter__()
+                entered = True
+                cancel_scope.bind_executor(self.queue_executor)
+                self._send_cancellation = cancel_scope
+                stopped = self.stop_requested
+                # Safe now: this callback is already running, not a pending post.
+                if stop_before_body and stopped:
+                    log.info("Send drain skipped (Stop before drain started)")
+                    # Terminal status is "Stopped" so completion and TTS skip
+                    # this turn. Leaving it at "Ready" replays the previous
+                    # answer when Stop is pressed before the drain begins.
+                    assign_send_outcome(self, "stopped")
+                    # Drop the take. STT never starts on this path, so it
+                    # cannot be kept as text. Stop Rec stores it on
+                    # audio_wav_path; if Stop lands before this drain runs,
+                    # nothing consumes the WAV and the next typed Send
+                    # transcribes or attaches it.
+                    clear_pending_audio_wav(self)
+                    return
+                if not stopped:
+                    body()
+            except Exception as e:
+                exit_error = e
+                failed_turn = current_turn(self)
+                doc_type_for_log = self.initial_doc_type or "unknown"
+                log.exception("Turn drain unhandled exception [doc: %s]", doc_type_for_log)
+            finally:
+                def _close_turn_drain(late_err: BaseException | None = None) -> None:
+                    # Clear the scope only once the drain has finished. Doing it
+                    # when the event-driven call returns would drop Stop for the
+                    # rest of the turn.
+                    # Drop _send_cancellation only while the panel is still alive.
+                    # An inner finally that clears it after disposing cancelled that
+                    # scope leaves a late reader with None on a dead panel.
+                    if entered and not self._panel_teardown:
+                        self._send_cancellation = None
+                    err = late_err if late_err is not None else exit_error
+                    turn_for_err = current_turn(self) if late_err is not None else failed_turn
+                    if entered:
+                        try:
+                            if err is None:
+                                cm.__exit__(None, None, None)
+                            else:
+                                cm.__exit__(type(err), err, err.__traceback__)
+                        except Exception:
+                            log.exception("turn drain agent_session close failed")
+                    if err is not None and not self._panel_teardown:
+                        # The tool-loop epilogue already aborted the turn, so
+                        # _append_response would treat this as a late chunk.
+                        # After dispose the turn is aborted and nothing reads the
+                        # outcome or renders the line.
+                        self._project_closing_line("\n\n[Error: %s]\n" % str(err), turn_for_err)
+                        assign_send_outcome(self, "error")
+                    on_close()
+
+                if self._stt_defer_close and exit_error is None:
+                    self._stt_pending_close = _close_turn_drain
+                else:
+                    def _close_unless_stt_inflight() -> None:
+                        # Stop can end the drain while native-audio fallback STT
+                        # still owns _stt_inflight. StartSendEffect refuses every
+                        # send until that clears, so closing now would show Ready
+                        # and strand the next Send on Busy. Park the close;
+                        # start_stt_worker's main-thread finish runs it.
+                        if self._stt_inflight and exit_error is None:
+                            self._stt_pending_close = _close_turn_drain
                         else:
-                            cm.__exit__(type(err), err, err.__traceback__)
-                    except Exception:
-                        log.exception("turn drain agent_session close failed")
-                if err is not None and not self._panel_teardown:
-                    # The tool-loop epilogue already aborted the turn, so
-                    # _append_response would treat this as a late chunk.
-                    # After dispose the turn is aborted and nothing reads the
-                    # outcome or renders the line.
-                    self._project_closing_line("\n\n[Error: %s]\n" % str(err), turn_for_err)
-                    assign_send_outcome(self, "error")
-                on_close()
+                            _close_turn_drain()
 
-            if self._stt_defer_close and exit_error is None:
-                self._stt_pending_close = _close_turn_drain
-            else:
-                def _close_unless_stt_inflight() -> None:
-                    # Stop can end the drain while native-audio fallback STT
-                    # still owns _stt_inflight. StartSendEffect refuses every
-                    # send until that clears, so closing now would show Ready
-                    # and strand the next Send on Busy. Park the close;
-                    # start_stt_worker's main-thread finish runs it.
-                    if self._stt_inflight and exit_error is None:
-                        self._stt_pending_close = _close_turn_drain
-                    else:
-                        _close_turn_drain()
-
-                defer_until_drain_done(_close_unless_stt_inflight)
+                    defer_until_drain_done(_close_unless_stt_inflight)
 
     def _run_send_drain(self) -> None:
         """Run ``_do_send`` on a VCL tick after Send ``actionPerformed`` returns."""
