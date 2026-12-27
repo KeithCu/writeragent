@@ -1675,6 +1675,58 @@ def _moves_run_formatting(parsed_paras: list[_ParsedPara]) -> bool:
     )
 
 
+def _replace_untracked_astral_clipped(
+    text: Any,
+    target_range: Any,
+    old_text: str,
+    new_text: str,
+    joined: str,
+    *,
+    before_write: Callable[[], None] | None = None,
+) -> bool:
+    """Work around LibreOffice clipping one char off the first portion per astral char before the range.
+
+    ``lcl_CreatePortions`` (``sw/source/core/unocore/unoportenum.cxx:1361``) passes UTF-16
+    ``i_nStartPos`` to ``SwUnoCursor::Right()``, which steps by Unicode code points, so each
+    supplementary-plane character (e.g. an emoji) earlier in the paragraph shifts the clipped
+    enumeration right by one character and can skip an object at the range's start. Re-check the
+    full paragraph from offset 0 (where ``i_nStartPos == 0``) to ensure no barrier or bookmark
+    edge lies in *target_range*, then rewrite only ``_changed_spans(old_text, new_text)`` from
+    last to first. This workaround exists only for that LibreOffice bug and can be removed once
+    upstream fixes it.
+    """
+    if not old_text.endswith(joined):
+        return False
+    prefix = text.createTextCursorByRange(target_range.getStart())
+    prefix.gotoStartOfParagraph(True)
+    prefix_text = _normalize(prefix.getString())
+    astral_before = sum(ord(ch) > 0xFFFF for ch in prefix_text)
+    if not astral_before or len(old_text) - len(joined) > astral_before:
+        return False
+    full = text.createTextCursorByRange(target_range.getStart())
+    full.gotoStartOfParagraph(False)
+    full.gotoEndOfParagraph(True)
+    full_parsed = _enumerate_parsed_paragraphs(text, full, field_glyphs=False)
+    if not full_parsed or len(full_parsed) != 1 or full_parsed[0].text != _normalize(full.getString()):
+        return False
+    start = len(prefix_text)
+    end = start + len(old_text)
+    for b in full_parsed[0].barriers:
+        if (b.start < end and b.end > start) if b.end > b.start else (start <= b.start <= end):
+            raise _object_in_replace_error(b.label)
+    if any(start <= bm.start <= end or start <= bm.end <= end for bm in full_parsed[0].bookmarks):
+        return False
+    spans = list(_changed_spans(old_text, new_text))
+    if before_write is not None:
+        before_write()
+    for i1, i2, j1, j2 in reversed(spans):
+        cur = text.createTextCursorByRange(target_range.getStart())
+        _advance(cur, i1)
+        _advance(cur, i2 - i1, True)
+        cur.setString(new_text[j1:j2])
+    return True
+
+
 def _replace_untracked(
     text: Any,
     target_range: Any,
@@ -1726,6 +1778,10 @@ def _replace_untracked(
         if barriers:
             chosen = next((b for b in barriers if b.kind in _TEXT_HIDING_PORTIONS), barriers[0])
             raise _object_in_replace_error(chosen.label)
+        if len(parsed_paras) == 1 and _replace_untracked_astral_clipped(
+            text, target_range, old_text, new_text, joined, before_write=before_write
+        ):
+            return
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     if remapped is not None and _moves_run_formatting(parsed_paras):

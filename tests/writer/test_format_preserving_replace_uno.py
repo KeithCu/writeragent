@@ -1529,3 +1529,144 @@ def test_recorded_strike_over_footnote_and_checkbox_uno(ctx: Any, doc: Any) -> N
         assert doc.getFootnotes().getCount() == 0, kind
         assert body_texts(text) == ["Revised clause"], kind
         assert merged_portions(body_paragraphs(text)[0]) == [("Text", "Revised clause")], kind
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
+    """apply_content edits text after astral emoji while keeping adjacent bold formatting and single-step Undo."""
+    text = doc.getText()
+    um = doc.getUndoManager()
+
+    def _run_weights(para: Any) -> list[tuple[str, float]]:
+        out: list[tuple[str, float]] = []
+        enum = para.createEnumeration()
+        while enum_has_more(enum):
+            pt = enum.nextElement()
+            if str(pt.getPropertyValue("TextPortionType") or "") != "Text":
+                continue
+            s = pt.getString()
+            if not s:
+                continue
+            w = float(pt.getPropertyValue("CharWeight"))
+            if out and out[-1][1] == w:
+                out[-1] = (out[-1][0] + s, w)
+            else:
+                out.append((s, w))
+        return out
+
+    def _insert_styled(para_text: str) -> None:
+        """Insert segments separated by **bold** markers."""
+        parts = re.split(r"(\*\*[^*]+\*\*)", para_text)
+        for part in parts:
+            if not part:
+                continue
+            cur = text.createTextCursorByRange(text.getEnd())
+            if part.startswith("**") and part.endswith("**"):
+                cur.setPropertyValue("CharWeight", 150.0)
+                text.insertString(cur, part[2:-2], False)
+            else:
+                cur.setPropertyValue("CharWeight", 100.0)
+                text.insertString(cur, part, False)
+
+    def _seed(*paras: str) -> None:
+        reset_body(doc, ctx, "")
+        for idx, p in enumerate(paras):
+            if idx:
+                text.insertControlCharacter(text.getEnd(), 0, False)
+            _insert_styled(p)
+        um.clear()
+
+    def _apply(params: dict[str, Any]) -> dict[str, Any]:
+        return TestingFactory.execute_tool(doc, ctx, "apply_content", params, doc_type="writer")
+
+    # 1. Change a word after 🚀 with a bold word next to it; one Undo restores it.
+    _seed("\U0001f680 Launch plan for **bold** brave people")
+    before = body_texts(text)
+    before_runs = _run_weights(body_paragraphs(text)[0])
+    res = _apply({"target": "search", "old_content": "brave", "content": "kind"})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 Launch plan for bold kind people"]
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 Launch plan for ", 100.0),
+        ("bold", 150.0),
+        (" kind people", 100.0),
+    ]
+    um.undo()
+    assert body_texts(text) == before
+    assert _run_weights(body_paragraphs(text)[0]) == before_runs
+
+    # 2. Delete a word after 🚀; adjacent bold word stays bold; one Undo restores it.
+    _seed("\U0001f680 Launch plan for **bold** brave people")
+    before = body_texts(text)
+    before_runs = _run_weights(body_paragraphs(text)[0])
+    res = _apply({"target": "search", "old_content": " brave", "content": ""})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 Launch plan for bold people"]
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 Launch plan for ", 100.0),
+        ("bold", 150.0),
+        (" people", 100.0),
+    ]
+    um.undo()
+    assert body_texts(text) == before
+    assert _run_weights(body_paragraphs(text)[0]) == before_runs
+
+    # 3. Rewrite the whole paragraph as plain text; one Undo restores it.
+    _seed("\U0001f680 Launch plan for **bold** brave people")
+    before = body_texts(text)
+    res = _apply({
+        "target": "search",
+        "old_content": "\U0001f680 Launch plan for bold brave people",
+        "content": "\U0001f680 Updated plan for calm wise folks",
+    })
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 Updated plan for calm wise folks"]
+    um.undo()
+    assert body_texts(text) == before
+
+    # 4. all_matches=True across two paragraphs with emoji; bold words stay bold; one Undo restores both.
+    _seed(
+        "\U0001f680 First **bold** brave item",
+        "\U0001f600 Second **strong** brave item",
+    )
+    before = body_texts(text)
+    res = _apply({"target": "search", "old_content": "brave", "content": "kind", "all_matches": True})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == [
+        "\U0001f680 First bold kind item",
+        "\U0001f600 Second strong kind item",
+    ]
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 First ", 100.0),
+        ("bold", 150.0),
+        (" kind item", 100.0),
+    ]
+    assert _run_weights(body_paragraphs(text)[1]) == [
+        ("\U0001f600 Second ", 100.0),
+        ("strong", 150.0),
+        (" kind item", 100.0),
+    ]
+    um.undo()
+    assert body_texts(text) == before
+
+    # 5. Footnote hidden by the emoji shift at range start still refuses instead of being deleted;
+    #    replacing a later word after the footnote succeeds.
+    reset_body(doc, ctx, "\U0001f680 ")
+    note = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(text.getEnd(), note, False)
+    note.setString("Keep me")
+    text.insertString(text.getEnd(), " brave people", False)
+    p0 = body_paragraphs(text)[0]
+    fn_cur = text.createTextCursorByRange(p0.getStart())
+    fn_cur.goRight(2, False)
+    fn_cur.goRight(7, True)
+    try:
+        replace_preserving_format(doc, fn_cur, "kind")
+        raise AssertionError("Expected OBJECT_IN_REPLACE_RANGE for footnote at clipped start")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE", exc
+    assert doc.getFootnotes().getCount() == 1
+    assert _apply({"target": "search", "old_content": "brave", "content": "kind"}).get("status") == "ok"
+    assert doc.getFootnotes().getCount() == 1
+    assert body_texts(text) == ["\U0001f680 1 kind people"]
