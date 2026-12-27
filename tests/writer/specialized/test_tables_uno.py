@@ -17,6 +17,7 @@ from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework import config
 from plugin.framework.uno_context import create_property_value, enum_has_more
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer import review_authors, write_report
@@ -4785,7 +4786,7 @@ def test_table_row_delete_repairs_end_of_sum_range_uno(ctx, doc):
         assert other.getCellByName("A1").getFormula() == "sum <Items_%s.B2:B3>" % label
         assert other.getCellByName("A1").getString() == total
         assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getFormula() == "sum <B2:B4>"
         assert tbl.getCellByName("B5").getString() == "60"
         assert tbl.getCellByName("B2").getString() == "10"
@@ -4821,7 +4822,7 @@ def test_table_column_delete_repairs_end_of_sum_range_uno(ctx, doc):
         assert other.getCellByName("A1").getFormula() == "sum <Cols_%s.B2:C2>" % label
         assert other.getCellByName("A1").getString() == total
         assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("E2").getFormula() == "sum <B2:D2>"
         assert tbl.getCellByName("E2").getString() == "60"
         assert other.getCellByName("A1").getFormula() == "sum <Cols_%s.B2:D2>" % label
@@ -4859,7 +4860,7 @@ def test_table_delete_warns_when_formula_loses_its_only_cell_uno(ctx, doc):
 def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
     """Deleting a row from a formula-free table adds no extra undo step."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
+    plain = insert_named_table(doc, "Plain", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2"})
     other = insert_named_table(doc, "HasFormula", 2, 2, {"A1": "x", "B1": "1", "A2": "Total"})
     other.getCellByName("B2").setFormula("sum <B1:B1>")
     um = doc.getUndoManager()
@@ -4869,6 +4870,7 @@ def test_table_without_formulas_delete_is_one_undo_uno(ctx, doc):
     assert "warnings" not in res
     assert list(undo_titles(doc) or ()) == ["WriterAgent: Delete row"]
     um.undo()
+    assert plain.getRows().getCount() == 3
     assert other.getCellByName("B2").getString() == "1"
 
 
@@ -4901,9 +4903,9 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
         assert word_res["status"] == "ok", word_res
         # After reopen the Writer formula is a TableFormula field; the repaired total is 50.
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
-        word_um.undo()
+        _run_and_settle(ctx, word_um.undo)
         assert word_tbl.getCellByName("B5").getString() == "60", word_tbl.getCellByName("B5").getString()
-        word_um.redo()
+        _run_and_settle(ctx, word_um.redo)
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
         with reloaded_as_docx(ctx, word_doc) as saved:
             saved_tbl = saved.getTextTables().getByIndex(0)
@@ -5200,7 +5202,7 @@ def test_table_column_delete_skips_formula_in_merged_total_row_uno(ctx, doc):
     res = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name="Inv", index=3)
     assert res["status"] == "ok", res
     assert tbl.getCellByName("A4").getString() == "Total"
-    um.undo()
+    _run_and_settle(ctx, um.undo)
     assert tbl.getCellByName("B4").getFormula() == "sum <D2:D3>"
     assert tbl.getCellByName("B4").getString() == "50"
 
@@ -5231,9 +5233,9 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
         total = tbl.getCellByName("B4")
         assert total.getString() == "EUR 50 net", total.getString()
         assert _field_weight(total) == 150.0
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "EUR 60 net"
-        um.redo()
+        _run_and_settle(ctx, um.redo)
         assert tbl.getCellByName("B4").getString() == "EUR 50 net"
     finally:
         TestingFactory.close_doc(wdoc)
@@ -5258,9 +5260,9 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
         )
         assert res["status"] == "ok", res
         assert tbl.getCellByName("B4").getString() == "50 / 2", tbl.getCellByName("B4").getString()
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "60 / 3"
-        um.redo()
+        _run_and_settle(ctx, um.redo)
         assert tbl.getCellByName("B4").getString() == "50 / 2"
     finally:
         TestingFactory.close_doc(two)
@@ -5290,7 +5292,7 @@ def test_table_row_delete_keeps_word_total_cell_contents_uno(ctx):
         assert res["status"] == "ok", res
         assert tbl.getCellByName("B4").getString() == "50 net", tbl.getCellByName("B4").getString()
         assert pending.getRedlines().getCount() == 1
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "60 net"
         assert pending.getRedlines().getCount() == 1
     finally:
@@ -5360,12 +5362,12 @@ def test_table_row_delete_undo_keeps_redo_when_track_changes_turns_on_uno(ctx, d
     assert res["status"] == "ok", res
     assert tbl.getCellByName("B4").getString() == "50"
     doc.RecordChanges = True
-    um.undo()
+    _run_and_settle(ctx, um.undo)
     assert tbl.getCellByName("B5").getFormula() == "sum <B2:B4>"
     assert tbl.getCellByName("B5").getString() == "60"
     # Restore runs with recording off, so Undo with Track Changes on still leaves Redo.
     assert um.isRedoPossible()
-    um.redo()
+    _run_and_settle(ctx, um.redo)
     assert tbl.getCellByName("B4").getString() == "50"
 
 
@@ -5527,11 +5529,20 @@ def _fill_tax_total_table(tbl) -> None:
     tbl.getCellByName("B6").setFormula("<B5>*0.5")
 
 
-def _assert_undo_redo_rounds(um, check_undo, check_redo, rounds: int) -> None:
+def _run_and_settle(ctx, undo_or_redo) -> None:
+    """Undo or Redo of a row or column delete can leave the total wrong until Writer's idle job lays out the table
+    and recalculates its fields (DocumentTimerManager::DoIdleJobs, sw/source/core/doc/DocumentTimerManager.cxx),
+    so wait for idle before reading it.
+    """
+    undo_or_redo()
+    process_events_to_idle(ctx, force=True)
+
+
+def _assert_undo_redo_rounds(ctx, um, check_undo, check_redo, rounds: int) -> None:
     for _idx in range(rounds):
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         check_undo()
-        um.redo()
+        _run_and_settle(ctx, um.redo)
         check_redo()
 
 
@@ -5559,7 +5570,7 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         )
         assert res["status"] == "ok", res
         assert tbl.getCellByName("B5").getString() == "x"
-        um.undo()
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "60", tbl.getCellByName("B5").getString()
     finally:
         TestingFactory.close_doc(wdoc)
@@ -5591,7 +5602,7 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         def _lone_redo() -> None:
             assert tbl.getCellByName("B4").getString() == "** Expression is faulty **"
 
-        _assert_undo_redo_rounds(um, _lone_undo, _lone_redo, 2)
+        _assert_undo_redo_rounds(ctx, um, _lone_undo, _lone_redo, 2)
     finally:
         TestingFactory.close_doc(lone)
 
@@ -5614,7 +5625,7 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         warnings = res.get("warnings") or []
         assert len(warnings) == 1, res
         assert "now 0" in warnings[0] and "error" not in warnings[0], res
-        only.getUndoManager().undo()
+        _run_and_settle(ctx, only.getUndoManager().undo)
         assert tbl.getCellByName("B3").getString() == "10", tbl.getCellByName("B3").getString()
     finally:
         TestingFactory.close_doc(only)
@@ -5639,8 +5650,8 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         )
         assert res["status"] == "ok", res
         tbl.getCellByName("B4").setString("20 + x")
-        um.undo()
-        um.undo()
+        _run_and_settle(ctx, um.undo)
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "20", tbl.getCellByName("B5").getString()
         assert "<B2>*2" in _word_formula_content(tbl.getCellByName("B5"))
     finally:
@@ -5670,8 +5681,8 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
             tool_ctx, action="delete", axis="row", name=tbl.getName(), index=3
         )
         assert gone["status"] == "ok", gone
-        um.undo()
-        um.undo()
+        _run_and_settle(ctx, um.undo)
+        _run_and_settle(ctx, um.undo)
         assert tbl.getCellByName("B5").getString() == "20", tbl.getCellByName("B5").getString()
         assert "<B2>*2" in _word_formula_content(tbl.getCellByName("B5"))
     finally:
@@ -5700,7 +5711,7 @@ def test_table_row_delete_undo_keeps_total_and_tax_uno(ctx, doc):
         assert body.getCellByName("B4").getString() == "50"
         assert body.getCellByName("B5").getString() == "25"
 
-    _assert_undo_redo_rounds(um, _body_undo, _body_redo, 3)
+    _assert_undo_redo_rounds(ctx, um, _body_undo, _body_redo, 3)
 
     outer = insert_named_table(doc, "TaxOuter", 2, 2)
     host = outer.getCellByName("A2")
@@ -5725,7 +5736,7 @@ def test_table_row_delete_undo_keeps_total_and_tax_uno(ctx, doc):
         assert nested.getCellByName("B4").getString() == "50"
         assert nested.getCellByName("B5").getString() == "25"
 
-    _assert_undo_redo_rounds(um, _nested_undo, _nested_redo, 3)
+    _assert_undo_redo_rounds(ctx, um, _nested_undo, _nested_redo, 3)
 
 
 @native_test
@@ -5761,7 +5772,7 @@ def test_table_row_delete_undo_restores_broken_formula_in_other_table_uno(ctx, d
     def _redo() -> None:
         assert other.getCellByName("A1").getString() == "** Expression is faulty **"
 
-    _assert_undo_redo_rounds(um, _undo, _redo, 2)
+    _assert_undo_redo_rounds(ctx, um, _undo, _redo, 2)
 
 
 @native_test

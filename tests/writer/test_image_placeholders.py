@@ -47,10 +47,12 @@ def test_swap_image_placeholders_refuses_a_picture_it_cannot_keep():
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.image_placeholders import capture_placeholder_images
 
-    with pytest.raises(ToolExecutionError, match="'Assinatura'"):
+    with pytest.raises(ToolExecutionError, match="'Assinatura'") as missing_exc:
         capture_placeholder_images(_graphics_doc(), _FRAME)
-    with pytest.raises(ToolExecutionError, match="without its data"):
+    assert missing_exc.value.code == "INVALID_PARAM"
+    with pytest.raises(ToolExecutionError, match="without its data") as empty_exc:
         capture_placeholder_images(_graphics_doc(), '<p>Novo <img src=""/> texto</p>')
+    assert empty_exc.value.code == "INVALID_PARAM"
 
 
 @pytest.mark.parametrize("markup", [
@@ -463,17 +465,20 @@ def test_capture_placeholder_images_refuses_embedded_object_with_helpful_message
     model.getEmbeddedObjects.return_value.hasByName.side_effect = lambda name: name in ("Object1", "Chart 1")
     with pytest.raises(ToolExecutionError, match="embedded object") as exc_info:
         capture_placeholder_images(model, '<span id="Object1"><img src=""/></span>')
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "'Object1'" in str(exc_info.value)
     assert "target='search'" in str(exc_info.value)
 
     with pytest.raises(ToolExecutionError, match="embedded object") as spaced_exc:
         capture_placeholder_images(model, '<span id="Chart_1"><img src=""/></span>')
+    assert spaced_exc.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "'Chart 1'" in str(spaced_exc.value)
 
     with pytest.raises(ToolExecutionError) as mixed_exc:
         capture_placeholder_images(
             model, '<span id="Object1"><img src=""/></span><span id="MissingPic"><img src=""/></span>'
         )
+    assert mixed_exc.value.code == "OBJECT_IN_REPLACE_RANGE"
     msg = str(mixed_exc.value)
     assert "'Object1'" in msg and "'MissingPic'" in msg
     assert "target='search'" in msg and "include_images=true" in msg
