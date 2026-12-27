@@ -6,7 +6,7 @@
 """Kill LibreOffice processes started on one profile, or every one with ``--all``.
 
     python scripts/lo_kill.py --profile DIR   # only soffice/oosplash with -env:UserInstallation=<DIR url>
-    python scripts/lo_kill.py --all           # old ``make lo-kill`` behaviour
+    python scripts/lo_kill.py --all           # used by ``make lo-kill``
 
 ``--profile`` matches the exact ``-env:UserInstallation=`` argument, so an office the
 user has open on their own profile is never touched. Standard library only: ``ps`` on

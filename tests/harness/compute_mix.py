@@ -1046,7 +1046,7 @@ class _WorkbookCheckState:
     init_script: str | None = None
     highest_seq: int = 0
     full_resend_floor: int = 0
-    # Maps seq -> pass_id only; a move rekeys stored results in formula_mirror.py:510-519,
+    # Maps seq -> pass_id only; a move rekeys stored results in formula_mirror.py:519-530,
     # so a re-polled seq legitimately carries the moved cell position.
     seq_history: dict[int, int] = field(default_factory=dict)
     pending_polls: dict[str, dict[str, Any]] = field(default_factory=dict)
