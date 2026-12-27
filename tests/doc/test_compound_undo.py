@@ -1318,3 +1318,86 @@ def test_edit_with_property_undo_restores_other_targets_after_a_failed_write() -
 
     second.setPropertyValue.assert_called_once_with("B", 2)
     after_write.assert_called_once_with()
+
+
+def test_edit_with_property_undo_resolves_finder_target_on_undo_and_redo() -> None:
+    original = _FakePropTarget({"A": 1})
+    holder = {"obj": original}
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    def find_live() -> _FakePropTarget:
+        return holder["obj"]
+
+    edit_with_property_undo(doc, "Props", [(find_live, ("A",))], lambda: original.setPropertyValue("A", 2))
+    action = um.addUndoAction.call_args.args[0]
+
+    recreated = _FakePropTarget({"A": 2})
+    holder["obj"] = recreated
+    original.writes.clear()
+    action.undo()
+    assert original.writes == []
+    assert recreated.props["A"] == 1
+    assert recreated.writes == [("A", 1)]
+
+    recreated_again = _FakePropTarget({"A": 1})
+    holder["obj"] = recreated_again
+    recreated.writes.clear()
+    action.redo()
+    assert recreated.writes == []
+    assert recreated_again.props["A"] == 2
+    assert recreated_again.writes == [("A", 2)]
+
+
+def test_edit_with_property_undo_skips_missing_finder_target_and_restores_others() -> None:
+    first = _FakePropTarget({"A": 1})
+    second = _FakePropTarget({"B": 2})
+    first_live: _FakePropTarget | None = first
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = False
+    after_write = MagicMock()
+
+    def edit() -> None:
+        first.setPropertyValue("A", 10)
+        second.setPropertyValue("B", 20)
+
+    with patch("plugin.doc.compound_undo.add_undo_action") as add:
+        edit_with_property_undo(
+            doc,
+            "Props",
+            [(lambda: first_live, ("A",)), (lambda: second, ("B",))],
+            edit,
+            after_write=after_write,
+        )
+
+    first_live = None
+    first.writes.clear()
+    second.writes.clear()
+    add.call_args.args[2]()
+
+    assert first.writes == []
+    assert second.writes == [("B", 2)]
+    after_write.assert_called_once_with()
+
+
+def test_edit_with_property_undo_finder_none_adds_nothing() -> None:
+    original = _FakePropTarget({"A": 1})
+    live: _FakePropTarget | None = original
+    um = MagicMock()
+    um.isLocked.return_value = False
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    edit_with_property_undo(doc, "Props", [(lambda: None, ("A",))], lambda: original.setPropertyValue("A", 2))
+    um.addUndoAction.assert_not_called()
+
+    def delete_during_edit() -> None:
+        nonlocal live
+        original.setPropertyValue("A", 3)
+        live = None
+
+    edit_with_property_undo(doc, "Props", [(lambda: live, ("A",))], delete_during_edit)
+    um.addUndoAction.assert_not_called()

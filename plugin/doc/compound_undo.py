@@ -20,6 +20,7 @@ import logging
 import threading
 from dataclasses import dataclass
 from functools import partial
+from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Any, Literal, cast
 import uno
 import unohelper
@@ -378,10 +379,23 @@ def write_object_value(target: Any, name: str, value: Any) -> None:
         target.setPropertyValue(name, value)
 
 
+def _resolve_target(target: Any) -> Any | None:
+    # Match function/method/partial rather than bare callable() because callable
+    # test doubles would return a child double instead of themselves.
+    return uno_read(target, None) if isinstance(target, (FunctionType, MethodType, partial)) else target
+
+
 def _write_values(values: tuple[tuple[Any, str, Any], ...], after_write: Callable[[], Any]) -> None:
+    resolved: dict[int, Any | None] = {}
     for target, name, value in values:
+        tid = id(target)
+        if tid not in resolved:
+            resolved[tid] = _resolve_target(target)
+        obj = resolved[tid]
+        if obj is None:
+            continue
         # An object the user has deleted by hand must not stop the others from being restored.
-        best_effort(partial(write_object_value, target, name, value), "undo: could not restore %s" % name)
+        best_effort(partial(write_object_value, obj, name, value), "undo: could not restore %s" % name)
     after_write()
 
 
@@ -395,23 +409,40 @@ def edit_with_property_undo(
 ) -> Any:
     """Run *edit* and add one undo entry restoring what changed on *targets*.
 
-    *targets* pairs each object with the names to watch: property names, or
-    ``Position`` and ``Size`` for a shape. Undo and Redo write only the values that
-    changed, in the order given, to those same objects, then call *after_write*. Adds
-    nothing when *edit* raises, nothing changed, or *doc* has no unlocked undo manager.
+    *targets* pairs each object (or a function/method/``partial`` that finds the live
+    object, or returns ``None``) with the names to watch: property names, or
+    ``Position`` and ``Size`` for a shape. Undo and Redo resolve any finder target when
+    they run, skip targets that resolve to ``None``, write only the values that changed
+    in the order given, then call *after_write*. Adds nothing when *edit* raises,
+    nothing changed, or *doc* has no unlocked undo manager.
     """
     um = unlocked_undo_manager(doc)
     if um is None:
         return edit()
-    keys = [(target, name) for target, names in targets for name in names]
-    before = [read_object_value(target, name) for target, name in keys]
+    resolved_before: dict[int, Any | None] = {}
+    keys: list[tuple[Any | None, Any, str]] = []
+    for target, names in targets:
+        tid = id(target)
+        if tid not in resolved_before:
+            resolved_before[tid] = _resolve_target(target)
+        obj = resolved_before[tid]
+        for name in names:
+            keys.append((obj, target, name))
+    before = [MISSING_PROP if obj is None else read_object_value(obj, name) for obj, _target, name in keys]
     result = edit()
+    resolved_after: dict[int, Any | None] = {}
     undo_values: list[tuple[Any, str, Any]] = []
     redo_values: list[tuple[Any, str, Any]] = []
-    for (target, name), old in zip(keys, before):
+    for (_obj_before, target, name), old in zip(keys, before):
         if old is MISSING_PROP:
             continue
-        new = read_object_value(target, name)
+        tid = id(target)
+        if tid not in resolved_after:
+            resolved_after[tid] = _resolve_target(target)
+        obj = resolved_after[tid]
+        if obj is None:
+            continue
+        new = read_object_value(obj, name)
         if new is MISSING_PROP or new == old:
             continue
         undo_values.append((target, name, old))

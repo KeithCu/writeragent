@@ -18,6 +18,7 @@
 
 import base64
 import contextlib
+from functools import partial
 import hashlib
 import logging
 import os
@@ -744,6 +745,20 @@ def _insert_image_to_drawpage(
     return image
 
 
+def picture_undo_target(model: Any, graphic: Any, name: str | None = None) -> Any:
+    """Return a target for ``edit_with_property_undo`` that survives delete-and-undo in Writer.
+
+    Writer's Undo of a deleted picture creates a new object, so a Writer picture is looked up
+    by name (across both ``GraphicObjects`` and draw-page pictures) when Undo or Redo runs.
+    """
+    if not visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
+        return graphic
+    pic_name = name if name is not None else str(uno_read(lambda: graphic.getName(), "") or "")
+    if not pic_name:
+        return graphic
+    return partial(visual_helpers.get_graphic_object_by_name, model, pic_name, doc_type="writer")
+
+
 def picture_undo_names(model: Any, *, new_graphic: bool) -> tuple[str, ...]:
     """The picture values LibreOffice records no undo step for when they are set through UNO.
 
@@ -802,8 +817,9 @@ def replace_graphic_source(
         return True
 
     title_text = _("WriterAgent: Replace image")
+    target = picture_undo_target(model, graphic)
     with WriterCompoundUndo(model, title_text):
-        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, new_graphic=True))], _replace)
+        return edit_with_property_undo(model, title_text, [(target, picture_undo_names(model, new_graphic=True))], _replace)
 
 
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager

@@ -18,7 +18,7 @@ import uno
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
 from com.sun.star.drawing import Hatch
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.draw.bridge import DrawBridge
@@ -853,3 +853,137 @@ def test_writer_replaced_pattern_fill_undo_uno(ctx, doc):
 @with_native_doc("draw", reuse=False)
 def test_draw_replaced_pattern_fill_undo_uno(ctx, doc):
     _check_pattern_fill_undo(ctx, doc, "draw")
+
+
+def _writer_crop_left(doc: Any, name: str) -> int:
+    graphics = doc.getGraphicObjects()
+    if graphics.hasByName(name):
+        return graphics.getByName(name).getPropertyValue("GraphicCrop").Left
+    return _writer_shape(doc, name).getPropertyValue("GraphicCrop").Left
+
+
+def _writer_has_object(doc: Any, name: str) -> bool:
+    if doc.getGraphicObjects().hasByName(name):
+        return True
+    page = doc.getDrawPage()
+    return any(getattr(page.getByIndex(i), "Name", "") == name for i in range(page.getCount()))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_image_crop_undo_after_delete_uno(ctx, doc):
+    """Crop Undo/Redo still update a Writer fly or draw-page picture recreated by Undo of delete."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        fly = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    graphic = doc.getGraphicObjects().getByName(fly).getPropertyValue("Graphic")
+    draw_pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    draw_pic.Name = "DrawPic"
+    draw_pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    draw_pic.setPropertyValue("Graphic", graphic)
+    doc.getDrawPage().add(draw_pic)
+    assert not doc.getGraphicObjects().hasByName("DrawPic")
+
+    for name in (fly, "DrawPic"):
+        um.clear()
+        _call(ctx, doc, "writer", "image_set_properties", {"name": name, "crop_left_mm": 5})
+        cropped = _writer_crop_left(doc, name)
+        assert cropped > 0, name
+        _call(ctx, doc, "writer", "image_delete", {"name": name})
+        assert not _writer_has_object(doc, name), name
+
+        um.undo()
+        assert _writer_has_object(doc, name) and _writer_crop_left(doc, name) == cropped, name
+        um.undo()
+        assert _writer_crop_left(doc, name) == 0, name
+
+        um.redo()
+        assert _writer_crop_left(doc, name) == cropped, name
+        um.redo()
+        assert not _writer_has_object(doc, name), name
+
+        um.undo()
+        assert _writer_has_object(doc, name) and _writer_crop_left(doc, name) == cropped, name
+        um.undo()
+        assert _writer_crop_left(doc, name) == 0, name
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_align_undo_after_delete_uno(ctx, doc):
+    """shape_align Undo/Redo still move a Writer shape recreated by Undo of shape_delete."""
+    _writer_boxes(ctx, doc, (("R1", 1000, 1000), ("R2", 9000, 2000)))
+    r2_before = _writer_shape(doc, "R2").getPosition().X
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "shape_align", {"indices": ["R1", "R2"], "alignment": "left"})
+    r2_after = _writer_shape(doc, "R2").getPosition().X
+    assert r2_after != r2_before
+    _call(ctx, doc, "writer", "shape_delete", {"name": "R2"})
+
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_before
+
+    um.redo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.redo()
+    assert not _writer_has_object(doc, "R2")
+
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_undo_skips_deleted_picture_and_shape_uno(ctx, doc):
+    """A picture and shape removed without Undo do not stop Undo for the other objects."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        pic = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    _writer_boxes(ctx, doc, (("R1", 1000, 1000), ("R2", 5000, 2000), ("R3", 9000, 3000)))
+    r3_before = _writer_shape(doc, "R3").getPosition().X
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "image_set_properties", {"name": pic, "crop_left_mm": 5})
+    _call(ctx, doc, "writer", "shape_align", {"indices": ["R1", "R2", "R3"], "alignment": "left"})
+    assert _writer_shape(doc, "R3").getPosition().X != r3_before
+
+    with UndoLock(doc):
+        doc.getGraphicObjects().getByName(pic).dispose()
+        doc.getDrawPage().remove(_writer_shape(doc, "R2"))
+
+    um.undo()
+    assert _writer_shape(doc, "R3").getPosition().X == r3_before
+    um.undo()
+    assert not _writer_has_object(doc, pic)
+    assert not _writer_has_object(doc, "R2")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_connector_spacing_undo_after_delete_uno(ctx, doc):
+    """Clamped Writer connector spacing still undoes and redoes after deleting and restoring the connector."""
+    _writer_boxes(ctx, doc, (("R1", 1000, 2000), ("R2", 9000, 3700)))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    page = doc.getDrawPage()
+    conn = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.getShapeType() == "com.sun.star.drawing.ConnectorShape")
+    conn_name = conn.Name
+    um = doc.getUndoManager()
+    um.clear()
+    conn.setPropertyValue("EdgeNode1HorzDist", 283)
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": "R2", "x": 3400})
+    clamped = _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist")
+    assert clamped != 283
+    page.remove(_writer_shape(doc, conn_name))
+
+    um.undo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == clamped
+    um.undo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == 283
+    um.redo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == clamped
