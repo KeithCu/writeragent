@@ -40,6 +40,7 @@ _inside = threading.local()
 _UNGUARDED_DRAW_HELPERS = (
     ("plugin.draw.tables", "_ensure_table_dims"),
     ("plugin.draw.tables", "edit_table_band"),
+    ("plugin.draw.bridge", "_replace_annotations"),
     ("plugin.draw.comments", "_run_page_comment_mutation"),
 )
 

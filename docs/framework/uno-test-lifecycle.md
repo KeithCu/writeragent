@@ -1134,17 +1134,15 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
-each shard runs 2 isolated LibreOffice workers through
-`make test-uno-shard SHARD=N WORKERS=2 TIER=pr`
-(`scripts/uno_parallel.py --shard N --workers 2 --tier pr`) with the default
-30 s per-test watchdog. (Ubuntu uses 2 workers instead of 4 because 4 workers
-slowed the longest tests by about 1.3–2.5x, taking some 13–23 s tests past
-30 s, and aborted after `TEST returned` with `soffice_exit=134` in two
-consecutive runs of `draw.test_draw_tables_uno`; that abort is a likely match
-for the teardown race described in [Automatic GC and pre-close settle during
-Draw-family close](#automatic-gc-and-pre-close-settle-during-draw-family-close).) The parent process
+each shard runs 4 isolated LibreOffice workers, one per CPU, through
+`make test-uno-shard SHARD=N WORKERS=4 TIER=pr`
+(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`) with the default
+30 s per-test watchdog. On the same runner, 4 workers take about a third less time
+than 2 and a tenth to a sixth less than 3, with the CPUs about 75% busy (2 workers: 50%)
+and 12 of the 16 GB of memory free. A busy runner makes soffice races show up;
+see [Draw methods without SolarMutex](#draw-methods-without-solarmutex). The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
-(`plugin/testing_runner.py`), packs only those files into 2 duration-balanced
+(`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
 absolute file paths so `@native_test(nightly=True)` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
