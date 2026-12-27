@@ -18,7 +18,8 @@ import uno
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
 from com.sun.star.drawing import Hatch
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.text import GraphicCrop
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.draw.bridge import DrawBridge
@@ -847,3 +848,361 @@ def test_writer_replaced_pattern_fill_undo_uno(ctx, doc):
 @with_native_doc("draw", reuse=False)
 def test_draw_replaced_pattern_fill_undo_uno(ctx, doc):
     _check_pattern_fill_undo(ctx, doc, "draw")
+
+
+def _writer_crop_left(doc: Any, name: str) -> int:
+    graphics = doc.getGraphicObjects()
+    if graphics.hasByName(name):
+        return graphics.getByName(name).getPropertyValue("GraphicCrop").Left
+    return _writer_shape(doc, name).getPropertyValue("GraphicCrop").Left
+
+
+def _writer_has_object(doc: Any, name: str) -> bool:
+    if doc.getGraphicObjects().hasByName(name):
+        return True
+    page = doc.getDrawPage()
+    return any(getattr(page.getByIndex(i), "Name", "") == name for i in range(page.getCount()))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_image_crop_undo_after_delete_uno(ctx, doc):
+    """Crop Undo/Redo still update a Writer fly or draw-page picture recreated by Undo of delete."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        fly = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    graphic = doc.getGraphicObjects().getByName(fly).getPropertyValue("Graphic")
+    draw_pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    draw_pic.Name = "DrawPic"
+    draw_pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    draw_pic.setPropertyValue("Graphic", graphic)
+    doc.getDrawPage().add(draw_pic)
+    assert not doc.getGraphicObjects().hasByName("DrawPic")
+
+    for name in (fly, "DrawPic"):
+        um.clear()
+        _call(ctx, doc, "writer", "image_set_properties", {"name": name, "crop_left_mm": 5})
+        cropped = _writer_crop_left(doc, name)
+        assert cropped > 0, name
+        _call(ctx, doc, "writer", "image_delete", {"name": name})
+        assert not _writer_has_object(doc, name), name
+
+        um.undo()
+        assert _writer_has_object(doc, name) and _writer_crop_left(doc, name) == cropped, name
+        um.undo()
+        assert _writer_crop_left(doc, name) == 0, name
+
+        um.redo()
+        assert _writer_crop_left(doc, name) == cropped, name
+        um.redo()
+        assert not _writer_has_object(doc, name), name
+
+        um.undo()
+        assert _writer_has_object(doc, name) and _writer_crop_left(doc, name) == cropped, name
+        um.undo()
+        assert _writer_crop_left(doc, name) == 0, name
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_align_undo_after_delete_uno(ctx, doc):
+    """shape_align Undo/Redo still move a Writer shape recreated by Undo of shape_delete."""
+    _writer_boxes(ctx, doc, (("R1", 1000, 1000), ("R2", 9000, 2000)))
+    r2_before = _writer_shape(doc, "R2").getPosition().X
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "shape_align", {"indices": ["R1", "R2"], "alignment": "left"})
+    r2_after = _writer_shape(doc, "R2").getPosition().X
+    assert r2_after != r2_before
+    _call(ctx, doc, "writer", "shape_delete", {"name": "R2"})
+
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_before
+
+    um.redo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.redo()
+    assert not _writer_has_object(doc, "R2")
+
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_after
+    um.undo()
+    assert _writer_shape(doc, "R2").getPosition().X == r2_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_undo_skips_deleted_picture_and_shape_uno(ctx, doc):
+    """A picture and shape removed without Undo do not stop Undo for the other objects."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        pic = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    _writer_boxes(ctx, doc, (("R1", 1000, 1000), ("R2", 5000, 2000), ("R3", 9000, 3000)))
+    r3_before = _writer_shape(doc, "R3").getPosition().X
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "image_set_properties", {"name": pic, "crop_left_mm": 5})
+    _call(ctx, doc, "writer", "shape_align", {"indices": ["R1", "R2", "R3"], "alignment": "left"})
+    assert _writer_shape(doc, "R3").getPosition().X != r3_before
+
+    with UndoLock(doc):
+        doc.getGraphicObjects().getByName(pic).dispose()
+        doc.getDrawPage().remove(_writer_shape(doc, "R2"))
+
+    um.undo()
+    assert _writer_shape(doc, "R3").getPosition().X == r3_before
+    um.undo()
+    assert not _writer_has_object(doc, pic)
+    assert not _writer_has_object(doc, "R2")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_connector_spacing_undo_after_delete_uno(ctx, doc):
+    """Clamped Writer connector spacing still undoes and redoes after deleting and restoring the connector."""
+    _writer_boxes(ctx, doc, (("R1", 1000, 2000), ("R2", 9000, 3700)))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    page = doc.getDrawPage()
+    conn = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.getShapeType() == "com.sun.star.drawing.ConnectorShape")
+    conn_name = conn.Name
+    um = doc.getUndoManager()
+    um.clear()
+    conn.setPropertyValue("EdgeNode1HorzDist", 283)
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": "R2", "x": 3400})
+    clamped = _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist")
+    assert clamped != 283
+    page.remove(_writer_shape(doc, conn_name))
+
+    um.undo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == clamped
+    um.undo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == 283
+    um.redo()
+    assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == clamped
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_unnamed_connector_spacing_undo_uno(ctx, doc):
+    """An unnamed Writer connector restores its own spacing without writing to the connector at slot 0."""
+    _writer_boxes(ctx, doc, (("A1", 1000, 8000), ("A2", 9000, 8000), ("R1", 1000, 2000), ("R2", 9000, 3700)))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "A1", "end": "A2"})
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    page = doc.getDrawPage()
+    conns = [s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.getShapeType() == "com.sun.star.drawing.ConnectorShape"]
+    other_conn, edited_conn = conns
+    other_conn.setPropertyValue("ZOrder", 0)
+    assert page.getByIndex(0).getShapeType() == "com.sun.star.drawing.ConnectorShape"
+    for conn in (other_conn, edited_conn):
+        conn.setPropertyValue("EdgeNode1HorzDist", 283)
+        conn.Name = ""
+
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": "R2", "x": 3400})
+    other_conn.setPropertyValue("EdgeNode1HorzDist", 200)
+    assert edited_conn.getPropertyValue("EdgeNode1HorzDist") != 283
+
+    while undo_titles(doc):
+        um.undo()
+    assert edited_conn.getPropertyValue("EdgeNode1HorzDist") == 283
+    assert other_conn.getPropertyValue("EdgeNode1HorzDist") == 200
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_image_crop_undo_after_rename_uno(ctx, doc):
+    """Renaming a cropped Writer picture (even giving its old name to another) still undoes on the edited picture."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        name_a = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+        name_b = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    pic_a = doc.getGraphicObjects().getByName(name_a)
+    pic_b = doc.getGraphicObjects().getByName(name_b)
+    _call(ctx, doc, "writer", "image_set_properties", {"name": name_b, "crop_left_mm": 8})
+    crop_b = pic_b.getPropertyValue("GraphicCrop").Left
+    assert crop_b > 0
+
+    um.clear()
+    _call(ctx, doc, "writer", "image_set_properties", {"name": name_a, "crop_left_mm": 5})
+    assert pic_a.getPropertyValue("GraphicCrop").Left > 0
+    pic_a.setName("Logo")
+    pic_b.setName(name_a)
+
+    um.undo()
+    assert doc.getGraphicObjects().getByName("Logo").getPropertyValue("GraphicCrop").Left == 0
+    assert doc.getGraphicObjects().getByName(name_a).getPropertyValue("GraphicCrop").Left == crop_b
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_duplicate_draw_picture_replace_undo_uno(ctx, doc):
+    """Replacing one of two same-named cropped Writer draw-page pictures still records and undoes the crop."""
+    from plugin.writer.images.image_tools import replace_graphic_source
+
+    with tempfile.TemporaryDirectory() as directory:
+        path_a = _picture(directory, "a.png", 40, 20)
+        path_b = _picture(directory, "b.png", 30, 30)
+        fly = _call(ctx, doc, "writer", "image_insert", {"path": path_a, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+        graphic = doc.getGraphicObjects().getByName(fly).getPropertyValue("Graphic")
+        page = doc.getDrawPage()
+        pics = []
+        for _idx in range(2):
+            pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+            pic.Name = "Picture 1"
+            pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            pic.setPropertyValue("Graphic", graphic)
+            crop = GraphicCrop()
+            crop.Left = 500
+            pic.setPropertyValue("GraphicCrop", crop)
+            page.add(pic)
+            pics.append(pic)
+
+        um = doc.getUndoManager()
+        um.clear()
+        assert replace_graphic_source(ctx, doc, pics[0], path_b) is True
+        assert pics[0].getPropertyValue("GraphicCrop").Left == 0
+        assert undo_titles(doc)
+        while undo_titles(doc):
+            um.undo()
+        assert pics[0].getPropertyValue("GraphicCrop").Left == 500
+        assert pics[1].getPropertyValue("GraphicCrop").Left == 500
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_shape_align_undo_after_sheet_delete_uno(ctx, doc):
+    """Calc keeps held objects so Undo restores shape positions even after sheet delete renames a shape."""
+    _call(ctx, doc, "calc", "shape_upsert", {"action": "create", "name": "Shape1", "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 2000, "height": 1500})
+    _call(ctx, doc, "calc", "shape_upsert", {"action": "create", "name": "Shape2", "shape_type": "rectangle", "x": 9000, "y": 2000, "width": 2000, "height": 1500})
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    first_sheet = sheets.getByIndex(0)
+    first_name = first_sheet.Name
+    page = first_sheet.getDrawPage()
+    before_x = [page.getByIndex(i).getPosition().X for i in range(page.getCount())]
+    assert before_x[0] != before_x[1]
+
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "calc", "shape_align", {"indices": ["Shape1", "Shape2"], "alignment": "left"})
+    assert len({page.getByIndex(i).getPosition().X for i in range(page.getCount())}) == 1
+    sheets.removeByName(first_name)
+
+    um.undo()
+    while undo_titles(doc):
+        um.undo()
+    restored_page = sheets.getByIndex(0).getDrawPage()
+    after_x = [restored_page.getByIndex(i).getPosition().X for i in range(restored_page.getCount())]
+    assert sorted(after_x) == sorted(before_x)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_form_control_resize_rename_undo_after_delete_uno(ctx, doc):
+    """Resizing and renaming a Writer form control still undoes after deleting and restoring it."""
+    _call(ctx, doc, "writer", "form_create_control", {"control": "button", "name": "c1", "label": "go"})
+    page = doc.getDrawPage()
+    orig_w = page.getByIndex(0).getSize().Width
+    um = doc.getUndoManager()
+    um.clear()
+
+    _call(ctx, doc, "writer", "form_edit_control", {"index": 0, "name": "c2", "width": 6000, "height": 1500})
+    edited_w = page.getByIndex(0).getSize().Width
+    assert page.getByIndex(0).Name == "c2"
+    assert edited_w != orig_w
+
+    _call(ctx, doc, "writer", "form_delete_control", {"index": 0})
+    um.undo()
+    assert page.getByIndex(0).Name == "c2"
+    assert page.getByIndex(0).getSize().Width == edited_w
+
+    while undo_titles(doc):
+        um.undo()
+    assert page.getByIndex(0).Name == "c1"
+    assert page.getByIndex(0).getSize().Width == orig_w
+
+
+def _check_group_member_delete_before_undo(
+    ctx: Any,
+    doc: Any,
+    doc_type: str,
+    names: tuple[str, str, str, str],
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    """Undo after deleting group member 0.1 without an undo step leaves the surviving members where they were."""
+    for i in range(4):
+        _call(
+            ctx,
+            doc,
+            doc_type,
+            "shape_upsert",
+            {
+                "action": "create",
+                "shape_type": "rectangle",
+                "x": 1000 + 3000 * i,
+                "y": 1000 + 2500 * i,
+                "width": 2000,
+                "height": 1500,
+            },
+        )
+    _call(ctx, doc, doc_type, "shape_group", {"indices": [0, 1, 2, 3]})
+    group = DrawBridge(doc).get_pages().getByIndex(0).getByIndex(0)
+    for i, name in enumerate(names):
+        group.getByIndex(i).Name = name
+    um = doc.getUndoManager()
+    um.clear()
+
+    survivors = [(group.getByIndex(i), group.getByIndex(i).getPosition().X) for i in (0, 2, 3)]
+    _call(ctx, doc, doc_type, tool, args)
+    _call(ctx, doc, doc_type, "shape_delete", {"index": "0.1"})
+    while undo_titles(doc):
+        um.undo()
+
+    # Writer rounds positions to twips.
+    for shape, before_x in survivors:
+        assert abs(shape.getPosition().X - before_x) <= 3, (names, tool, shape.getPosition().X, before_x)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_unnamed_group_align_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "writer",
+        ("", "", "", ""),
+        "shape_align",
+        {"indices": ["0.1", "0.2", "0.3"], "alignment": "left"},
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_same_named_group_align_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "writer",
+        ("a", "Box", "Box", "Box"),
+        "shape_align",
+        {"indices": ["0.1", "0.2", "0.3"], "alignment": "left"},
+    )
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_unnamed_group_edit_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "draw",
+        ("", "", "", ""),
+        "shape_upsert",
+        {"action": "edit", "index": "0.1", "x": 5000},
+    )
