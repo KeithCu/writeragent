@@ -46,13 +46,14 @@ jobs:
   test:
     name: ${{ inputs.test_mock_sidebar == true && format('Mock LLM Sidebar ({0})', matrix.os) || format('Test & Typecheck ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
-    # Ubuntu/macOS: 30 (40 if ci_debug) after the 25-min test step.
-    # 30 cancelled 33447705893 after the xdist replace wedge.
-    # Windows test step is 40; job 50 (55 if ci_debug) so dump/artifacts
-    # and LibrePy/Harper packaging can still run. These Windows limits were
-    # sized when this job also ran UNO (now in test-uno-shard); no pytest-only
-    # Windows timing has been taken to justify lowering them.
-    timeout-minutes: ${{ inputs.test_mock_sidebar == true && 60 || (matrix.os == 'windows-latest' && (inputs.ci_debug == true && 55 || 50) || (inputs.ci_debug == true && 40 || 30)) }}
+    # Typecheck (20) and then pytest (25; Windows 40) run sequentially in this job.
+    # The job limit must exceed setup plus both steps so a wedge ends as a failed
+    # step instead of a cancelled job (which the status page skips).
+    # Ubuntu/macOS: 30 (40 if ci_debug); 30 cancelled 33447705893 after the xdist
+    # replace wedge. Windows: 70 (75 if ci_debug) covers 10 min setup, 20 min
+    # typecheck, and 40 min pytest; no pytest-only Windows timing exists to lower
+    # the pytest limit. Mock sidebar stays at 60.
+    timeout-minutes: ${{ inputs.test_mock_sidebar == true && 60 || (matrix.os == 'windows-latest' && (inputs.ci_debug == true && 75 || 70) || (inputs.ci_debug == true && 40 || 30)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -161,7 +162,7 @@ jobs:
 
       - name: Run typecheck
         if: ${{ inputs.test_mock_sidebar != true }}
-        timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 25 }}
+        timeout-minutes: 20
         # Explicit TYPECHECK_FULL=1 (GitHub Actions also sets CI=true) so PR CI runs full typecheck + thread-safety-lint.
         run: TYPECHECK_FULL=1 make typecheck
 
@@ -245,9 +246,10 @@ jobs:
           unopkg remove org.extension.libreharper || true
           unopkg remove org.extension.librepy || true
 
-      # Dispatch only, and last because make clean removes build/ and __pycache__.
+      # Dispatch only: exercises the Python clean / extract-strings / merge path on each OS. Last because make clean removes build/ and __pycache__.
       - name: Release build (clean + release-build)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_mock_sidebar != true }}
+        timeout-minutes: 10
         continue-on-error: true
         run: |
           make clean
