@@ -51,7 +51,7 @@ from plugin.framework.config import get_api_config, get_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
 from plugin.framework.html_stripper import HTML_TAG_RE
-from plugin.framework.i18n import N_, _
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -291,7 +291,6 @@ def _commit_form_batch(
     what: str,
     rollback_msg: str,
     page_cursors: _PageCursors | None,
-    record_inserts: bool,
 ) -> dict[str, Any] | None:
     """Run *mutate* as one undo step and return its error payload, or None on success.
 
@@ -301,9 +300,9 @@ def _commit_form_batch(
     ``SvxDrawPage::remove`` records a delete (``svx/source/unodraw/unopage.cxx``),
     and then the group undo removes the default form
     ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text
-    written by ``form_generate``. When *record_inserts* is true, a batch
-    that succeeds adds one insert entry per new shape inside the same step.
-    Calc ``form_generate`` leaves it false (see :data:`_CALC_BATCH_UNDO_WARNING`).
+    written by ``form_generate``. A batch that succeeds adds one insert entry
+    per new shape inside the same step, after *mutate* so Undo removes the
+    shapes before replaying any Calc cell undo.
     """
     doc = ctx.doc
     if page_cursors is None:
@@ -321,18 +320,16 @@ def _commit_form_batch(
             raise
         if err is not None:
             page_cursors.remove_added(doc)
-        elif record_inserts:
-            um = doc.getUndoManager()
-            for shape in page_cursors.added_shapes():
-                add_shape_insert_undo(um, title, shape)
+        else:
+            shapes = page_cursors.added_shapes()
+            if shapes:
+                um = doc.getUndoManager()
+                for shape in shapes:
+                    add_shape_insert_undo(um, title, shape)
         return err
 
     return commit_or_rollback_mutation(doc, title, all_or_nothing, what, rollback_msg)
 
-
-# Calc form_generate records no insert entry for its controls: undoing the group would replay
-# the label cells' undo, which turns recording back on and can crash LibreOffice (_create_control).
-_CALC_BATCH_UNDO_WARNING = N_("Undo does not remove the form controls this call added in Calc. Tell the user.")
 
 # XCell.getType() members that can take setString without dropping a number or formula.
 _CALC_APPENDABLE_KINDS = frozenset({"EMPTY", "TEXT"})
@@ -717,7 +714,6 @@ class FormCreate(ToolWriterFormBase):
             "this form creation",
             "Could not create the form fields; the change was rolled back",
             page_cursors,
-            record_inserts=True,
         )
         if batch_err is not None:
             return batch_err
@@ -848,15 +844,11 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             "this form generation",
             "Could not generate the form; the change was rolled back",
             page_cursors,
-            record_inserts=is_draw(doc),
         )
         if batch_err is not None:
             return batch_err
 
         result: dict[str, Any] = {"status": "ok", "message": "Form generation completed and inserted."}
-        # A generated form can be text only, with no control to leave behind.
-        if is_calc(doc) and any(r.get("status") == "ok" for r in field_results):
-            result["warnings"] = [_(_CALC_BATCH_UNDO_WARNING)]
         if any(r.get("tracked") for r in field_results):
             flag_tracked(result)
         return attach_write_report(result, WriteReport(missing_pictures=missing_pictures))

@@ -667,20 +667,77 @@ def test_calc_form_create_then_undo_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_calc_form_generate_then_undo_restores_cell_uno(ctx, doc):
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
     content = (
         "<p>Name:</p>{FIELD:control='text',name='nm'}"
         "<p>Agree</p>{FIELD:control='checkbox',name='ag',label='Yes'}"
     )
     res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
+    assert "warnings" not in res
     assert _calc_a1(doc) == "Name: Agree "
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
+
+    um.redo()
+    assert _calc_a1(doc) == "Name: Agree "
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_generate_existing_form_non_text_cell_undo_uno(ctx, doc):
+    """With an existing form and a number or formula cell, one Undo removes the generated controls and keeps the user's edit."""
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    sheet = doc.getCurrentController().ActiveSheet
+    page = sheet.getDrawPage()
+    um = doc.getUndoManager()
+
+    assert get_tools().get("form_create_control").execute(tctx, control="text", name="seed")["status"] == "ok"
+
+    a1 = sheet.getCellByPosition(0, 0)
+    b2 = sheet.getCellByPosition(1, 1)
+    for label, setup, expected_type, expected_val in (
+        ("number", lambda c: c.setValue(42.0), "VALUE", 42.0),
+        ("formula", lambda c: c.setFormula("=1+2"), "FORMULA", 3.0),
+    ):
+        um.clear()
+        setup(a1)
+        b2.setString(f"user_{label}")
+        doc.getCurrentController().select(a1)
+        titles_before = um.getAllUndoActionTitles()
+        count_before = page.getCount()
+
+        res = FormGenerate()._process_form_content(
+            tctx,
+            f"<p>Lbl</p>{{FIELD:control='text',name='gen_{label}'}}",
+        )
+        assert res["status"] == "ok", res
+        assert "warnings" not in res
+        assert page.getCount() == count_before + 1
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert um.getAllUndoActionTitles() == ("WriterAgent: Form Generate",) + titles_before
+
+        um.undo()
+        assert page.getCount() == count_before
+        assert b2.getString() == f"user_{label}"
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert um.getAllUndoActionTitles() == titles_before
+
+        um.redo()
+        assert page.getCount() == count_before + 1
 
 
 @native_test
@@ -719,18 +776,22 @@ def test_calc_form_generate_unnamed_controls_then_undo_uno(ctx, doc):
     )
     res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
-    assert res["warnings"]
+    assert "warnings" not in res
     assert _calc_a1(doc) == "A B "
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
+    assert page.getCount() == 2
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
 
     um.redo()
     assert _calc_a1(doc) == "A B "
+    assert page.getCount() == 2
 
 
 @native_test
