@@ -341,6 +341,9 @@ class PanelVoiceController:
         self._panel._wait_for_take = False
         self._panel.audio_wav_path = path
 
+        # Neither branch below runs a send drain, so nothing else clears the
+        # scope StartSendEffect armed. Clear it before _close_turn_ui so the
+        # peer kick in that function sees is_busy() as False.
         if path is None:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
             clear_pending_audio_wav(self._panel)

@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+import io
 import queue
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-
+from plugin.audio.recorder_service import Recording
 from plugin.chatbot.panel_voice import PanelVoiceController, stop_tts
 from plugin.chatbot.record_gesture import RecordGesture
-from plugin.chatbot.send_state import SendButtonState, SendMode
+from plugin.chatbot.send_state import SendButtonState, SendEvent, SendEventKind, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
+from plugin.chatbot.tool_loop_actions import assign_send_outcome
 from plugin.framework.async_stream import DrainOutcome, defer_until_drain_done
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.stream_batch import StreamQueueKind
+from tests.chatbot.test_audio_recorder import _settle
+from tests.chatbot.test_panel import _make_send_listener
 from tests.framework.stream_test_helpers import _RecordingRearm, _clear_event_drain, _start_event_drain
 
 
@@ -702,49 +708,9 @@ def test_async_stt_finish_still_defers_close_onto_own_started_drain(tmp_path):
         _clear_event_drain()
 
 
-def _make_real_panel() -> Any:
-    from plugin.chatbot.panel import SendButtonListener
-    from plugin.framework.queue_executor import MainThread
-
-    with (
-        patch("plugin.framework.config.get_config", return_value=""),
-        patch("plugin.chatbot.audio_recorder.AudioRecorder.is_supported", return_value=True),
-    ):
-        session = MagicMock(history_notice="")
-        session.messages = [{"role": "system", "content": "test"}]
-        listener = SendButtonListener(
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
-            session,
-        )
-    listener.queue_executor = MainThread(MagicMock())
-    listener.query_control = None
-    return listener
-
-
-def _settle_recorder(recorder: Any, timeout: float = 5.0) -> None:
-    for attr in ("_start_job", "_stop_job"):
-        job = getattr(recorder, attr, None)
-        if job is not None:
-            job.join(timeout=timeout)
-
-
 @pytest.mark.parametrize("during_init", [False, True])
 def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
     """Stop Rec followed by release_open_microphone returns the panel to idle."""
-    import io
-    import threading
-    from plugin.audio.recorder_service import Recording
-    from plugin.chatbot.send_state import SendEvent, SendEventKind
-    from plugin.framework.managed_subprocess import ManagedSubprocess
-
     wav = tmp_path / "take.wav"
     wav.write_bytes(b"RIFF$\x00\x00\x00WAVEfmt " + b"\x00" * 40)
     proc = MagicMock()
@@ -761,7 +727,8 @@ def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
         assert gate.wait(timeout=5.0)
         return str(wav)
 
-    listener = _make_real_panel()
+    listener = _make_send_listener()
+    listener.query_control = None
     recorder = listener.audio_recorder
     assert recorder is not None
 
@@ -798,7 +765,7 @@ def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
             if during_init:
                 assert entered.wait(timeout=5.0)
             else:
-                _settle_recorder(recorder)
+                _settle(recorder)
             assert listener.sidebar_state.send.is_recording is True
 
             listener.dispatch(SendEvent(SendEventKind.STOP_REC_CLICKED))
@@ -810,11 +777,11 @@ def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
 
             listener._voice.release_open_microphone()
             gate.set()
-            _settle_recorder(recorder)
+            _settle(recorder)
             listener.queue_executor.process_queue()
         finally:
             gate.set()
-            _settle_recorder(recorder)
+            _settle(recorder)
 
     assert seen_paths == [None]
     assert not wav.exists()
@@ -827,10 +794,8 @@ def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
 @pytest.mark.parametrize("path_is_none", [True, False])
 def test_on_capture_stopped_clears_send_cancellation_before_close(tmp_path, path_is_none: bool):
     """Both early-close branches of on_capture_stopped clear _send_cancellation before closing."""
-    from plugin.chatbot.send_state import SendButtonState, SendMode
-    from plugin.chatbot.sidebar_state import SidebarCompositeState
-
-    listener = _make_real_panel()
+    listener = _make_send_listener()
+    listener.query_control = None
     listener._wait_for_take = True
     listener.sidebar_state = SidebarCompositeState(
         send=SendButtonState(SendMode.BUSY, False, False, True),
@@ -868,14 +833,11 @@ def test_on_capture_stopped_clears_send_cancellation_before_close(tmp_path, path
 
 def test_close_turn_ui_clears_audio_wav_when_stopped(tmp_path):
     """A native-audio turn ended by Stop deletes audio_wav_path before the next typed send."""
-    from plugin.chatbot.send_state import SendButtonState, SendMode
-    from plugin.chatbot.sidebar_state import SidebarCompositeState
-    from plugin.chatbot.tool_loop_actions import assign_send_outcome
-
     wav = tmp_path / "native.wav"
     wav.write_bytes(b"RIFF")
 
-    listener = _make_real_panel()
+    listener = _make_send_listener()
+    listener.query_control = None
     listener.audio_wav_path = str(wav)
     listener._send_cancellation = SendCancellation()
     listener._send_cancellation.cancel()

@@ -337,8 +337,7 @@ class AudioRecorder:
                 elif temp_path:
                     best_effort(lambda: os.remove(temp_path), "delete failed stop wav")
         finally:
-            with self._lifecycle_lock:
-                discard = take_discard.is_set()
+            discard = take_discard.is_set()
             if discard and path:
                 best_effort(lambda: os.remove(path), "discard captured wav")
             if committed:
