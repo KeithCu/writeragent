@@ -167,7 +167,9 @@ def ensure_html_linebreaks(content: str, *, close_open_tail: bool = False) -> st
         # content finishes with a non-zero content index (loose text or <br>), it instead
         # overwrites the following paragraph's style and attrs and joins it onto the last line.
         # Appending <p></p> closes any open last line and adds no paragraph when the content is
-        # already closed.
+        # already closed. It also gives a last line closed without spacing (such as loose text
+        # closed by </div>) the paragraph style's bottom spacing via SwHTMLParser::NewPara ->
+        # AddParSpace (swhtml.cxx:3969-3974, 2514-2539).
         if close_open_tail:
             content += "<p></p>"
         return _wrap_html_fragment(content)

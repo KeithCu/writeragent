@@ -1274,10 +1274,12 @@ def test_loose_tail_or_br_before_heading_keeps_heading_uno(ctx: Any, doc: Any) -
             prop.Value = 4  # ARABIC
     rules.replaceByIndex(0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(level0)))
     cases = (
+        ({"target": "beginning"}, "<p>a</p>", ["a"], False),
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], False),
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], True),
         ({"target": "beginning"}, "<p>a</p>tail</div>", ["a", "tail"], False),
         ({"target": "beginning"}, "<p>a</p>tail</div>", ["a", "tail"], True),
+        ({"target": "beginning"}, "<div><p>a</p>tail</div>", ["a", "tail"], False),
         ({"target": "beginning"}, "<dl><dd>tail</dd>", ["tail"], False),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], False),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], True),
@@ -1298,6 +1300,10 @@ def test_loose_tail_or_br_before_heading_keeps_heading_uno(ctx: Any, doc: Any) -
         paras = body_paragraphs(text)
         assert [p.getString() for p in paras[:-1]] == expected_paras, (where, content, track)
         assert _paragraph_state(paras[-1]) == before, (where, content, track)
+        if content == "<div><p>a</p>tail</div>":
+            assert paras[1].getPropertyValue("ParaBottomMargin") == paras[0].getPropertyValue(
+                "ParaBottomMargin"
+            )
 
         if track:
             reject_all_changes(doc, ctx)
