@@ -1142,3 +1142,110 @@ def test_stream_completion_retries_thinking_only_reply_at_low_effort():
     assert finish == "stop"
     second_body = json.loads(conns[1].request.call_args.kwargs["body"])
     assert second_body["output_config"] == {"effort": "low"}
+
+
+class TestSplitSurrogates:
+    """UTF-16 surrogate halves split across SSE JSON chunks are joined; lone halves become U+FFFD."""
+
+    def setup_method(self):
+        self.ctx = MagicMock()
+        self.config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+
+    def _stream(self, lines):
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        thinking_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+            append_callback=content_parts.append,
+            append_thinking_callback=thinking_parts.append,
+        )
+        return content_parts, thinking_parts, result
+
+    def test_split_emoji_in_content_thinking_and_tool_arguments(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"reasoning_content":"Think \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"reasoning_content":"\udf89 ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"Party \uD83C"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\uDF89"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":" time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"foo","arguments":"{\"t\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "Think 🎉 ok"
+        assert result["reasoning_content"] == "Think 🎉 ok"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"t":"🎉"}'
+
+    def test_interleaved_parallel_tool_calls_keep_halves_separate(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"foo","arguments":"{\"a\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","type":"function","function":{"name":"bar","arguments":"{\"b\":\"x\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        _c, _t, result = self._stream(lines)
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":"x"}'}
+
+    def test_thinking_and_usage_chunks_between_content_halves(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"reasoning_content":"pause"}}]}' + b"\n",
+            rb'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\udf89 time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "pause"
+        assert result["usage"]["prompt_tokens"] == 3
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            [
+                rb'data: {"choices":[{"delta":{"content":"a\ud83cb"}}]}' + b"\n",
+                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                b"data: [DONE]\n",
+            ],
+            [
+                rb'data: {"choices":[{"delta":{"content":"a\udf89b"}}]}' + b"\n",
+                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                b"data: [DONE]\n",
+            ],
+            [
+                rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                b"data: [DONE]\n",
+            ],
+            [
+                rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                rb'data: {"choices":[{"delta":{"content":" ok"}}]}' + b"\n",
+                rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                b"data: [DONE]\n",
+            ],
+        ],
+    )
+    def test_lone_surrogate_encodes_to_utf8(self, lines):
+        content_parts, _thinking, result = self._stream(lines)
+
+        "".join(content_parts).encode("utf-8")
+        result["content"].encode("utf-8")
+        if b"a\\" in lines[0]:
+            assert result["content"] == "a\ufffdb"
+        elif b" ok" in lines[1]:
+            assert result["content"] == "Party \ufffd ok"

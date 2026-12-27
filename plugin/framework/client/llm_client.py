@@ -89,9 +89,11 @@ from .request_controls import (
 )
 from .stream_normalizer import (
     THINKING_DELTA_KEYS,
+    SurrogateJoiner,
     ThinkTagStreamSplitter,
     accumulate_streaming_thinking,
     extract_reasoning_replay_from_response,
+    has_surrogate_escape,
     iterate_sse,
     new_streaming_thinking_meta,
     normalize_delta,
@@ -766,6 +768,7 @@ class LlmClient:
                 # LiteLLM: streaming_handler.py ~L198 safety_checker(), issue #5158
                 last_contents: collections.deque[str] = collections.deque(maxlen=REPEATED_STREAMING_CHUNK_LIMIT)
                 think_tag_splitter = ThinkTagStreamSplitter()
+                surrogate_joiner = SurrogateJoiner()
                 requested_model = request_model_from_body(body)
                 used_model = None
                 native_anthropic = provider == "anthropic"
@@ -796,6 +799,9 @@ class LlmClient:
                     # well-formed chunks can still apply.
                     if type(chunk) is not dict:
                         continue
+
+                    if has_surrogate_escape(payload) or surrogate_joiner.has_pending:
+                        chunk = surrogate_joiner.clean(chunk)
 
                     if native_anthropic:
                         diag = self._note_anthropic_cache_facts(chunk, cache_session_id)

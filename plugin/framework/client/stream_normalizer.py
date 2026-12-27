@@ -510,3 +510,77 @@ def strip_think_tags(text: str | None) -> tuple[str, str | None]:
     clean = clean.strip()
     thinking = "\n\n".join(t.strip() for t in thoughts if t.strip()) if thoughts else None
     return clean, thinking
+
+
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def has_surrogate_escape(raw: str | bytes | bytearray) -> bool:
+    """True when raw JSON contains a ``\\ud`` / ``\\uD`` escape (the only way ``json.loads`` can yield a surrogate)."""
+    if isinstance(raw, (bytes, bytearray)):
+        return b"\\ud" in raw or b"\\uD" in raw
+    return "\\ud" in raw or "\\uD" in raw
+
+
+def _replace_lone_surrogates(text: str) -> str:
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+class SurrogateJoiner:
+    """Join UTF-16 surrogate halves split across streamed JSON chunks and replace lone halves with U+FFFD.
+
+    PyUNO's ``pyString2ustring`` (``pyuno/source/module/pyuno_util.cxx:67-68``) passes
+    ``PyUnicode_AsUTF8AndSize``'s error result unchecked to ``OUString``, which crashes
+    LibreOffice on Python 3.13+ if any lone surrogate reaches a UNO call.
+    """
+
+    _hold: bool
+    _held: dict[tuple[Any, ...], str]
+
+    def __init__(self, *, hold: bool = True) -> None:
+        self._hold = hold
+        self._held = {}
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(self._held)
+
+    def _clean_str(self, text: str, path: tuple[Any, ...], *, allow_hold: bool = True) -> str:
+        held = self._held.pop(path, "") if allow_hold else ""
+        if held:
+            text = held + text
+        if not text:
+            return text
+        # Hold a trailing high half only while streaming, never on dict keys or whole bodies.
+        if self._hold and allow_hold and "\ud800" <= text[-1] <= "\udbff":
+            self._held[path] = text[-1]
+            text = text[:-1]
+            if not text:
+                return ""
+        if _SURROGATE_RE.search(text) is None:
+            return text
+        return _replace_lone_surrogates(text)
+
+    def _walk(self, value: Any, path: tuple[Any, ...]) -> Any:
+        if isinstance(value, str):
+            return self._clean_str(value, path)
+        if type(value) is dict:
+            return {
+                (self._clean_str(k, path, allow_hold=False) if isinstance(k, str) else k): self._walk(v, (*path, k))
+                for k, v in value.items()
+            }
+        if type(value) is list:
+            out: list[Any] = []
+            for idx, item in enumerate(value):
+                step: Any = idx
+                if type(item) is dict:
+                    item_index = cast("dict[str, Any]", item).get("index")
+                    if type(item_index) is int:
+                        step = ("index", item_index)
+                out.append(self._walk(item, (*path, step)))
+            return out
+        return value
+
+    def clean(self, value: Any) -> Any:
+        """Walk *value* (strings, dicts, lists), joining split pairs and replacing lone surrogates with U+FFFD."""
+        return self._walk(value, ())

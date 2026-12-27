@@ -355,6 +355,11 @@ def parse_provider_envelope(raw: Any, path: str, *, api_key: str = "") -> dict[s
     parsed = parse_strict_json(raw)
     if not isinstance(parsed, dict):
         raise NetworkError("LLM response was not JSON", code="BAD_RESPONSE", details={"url": public_target(path)})
+    # Bundle: LibrePy and LibreHarper ship errors.py without stream_normalizer.py (scripts/libre*_bundle_paths.py).
+    from plugin.framework.client.stream_normalizer import SurrogateJoiner, has_surrogate_escape
+
+    if has_surrogate_escape(raw):
+        parsed = SurrogateJoiner(hold=False).clean(parsed)
     # The stream loop raises on {"error": ...} inside HTTP 200. Sync chat,
     # images, and STT must do the same, or that body looks like a finished
     # reply and chat_completion_sync returns "". finish_reason=length with
