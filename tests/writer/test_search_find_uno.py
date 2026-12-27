@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
@@ -314,3 +315,94 @@ def test_skipped_index_count_stops_on_single_hit_first_pass_uno(ctx: Any, doc: A
     assert hit is not None
     assert enclosing_index(hit) is None
     assert mode.skipped_index_matches == 1, mode
+
+
+def _insert_page_number_field(doc: Any, body: Any, cur: Any) -> None:
+    field = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+    field.setPropertyValue("NumberingType", uno.getConstantByName("com.sun.star.style.NumberingType.ARABIC"))
+    field.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    body.insertTextContent(cur, field, False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_paragraph_with_a_field_beats_other_case_elsewhere_uno(ctx: Any, doc: Any) -> None:
+    body = doc.getText()
+    cur = body.createTextCursor()
+    body.insertString(cur, "PART ", False)
+    _insert_page_number_field(doc, body, cur)
+    body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    body.insertString(cur, "Part 10 of the Act sets the rules.", False)
+
+    args = {"target": "search", "old_content": "PART 1", "content": "PART 2"}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["code"] == "OBJECT_IN_REPLACE_RANGE", result
+    assert body.getString().endswith("Part 10 of the Act sets the rules.")
+
+
+@native_test
+@with_native_doc("writer")
+def test_end_anchor_with_a_field_beats_other_case_elsewhere_uno(ctx: Any, doc: Any) -> None:
+    body = doc.getText()
+    cur = body.createTextCursor()
+    body.insertString(cur, "Intro.", False)
+    body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    body.insertString(cur, "See Part 1 here.", False)
+    body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    body.insertString(cur, "PART ", False)
+    _insert_page_number_field(doc, body, cur)
+    body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    body.insertString(cur, "Tail.", False)
+    before = body.getString()
+
+    args = {"target": "search", "start_anchor": "Intro.", "end_anchor": "PART 1", "content": "X"}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["code"] == "OBJECT_IN_ANCHOR_RANGE", result
+    assert body.getString() == before
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_paragraph_with_a_field_beats_folded_other_case_uno(ctx: Any, doc: Any) -> None:
+    body = doc.getText()
+    cur = body.createTextCursor()
+    body.insertString(cur, "PART ", False)
+    _insert_page_number_field(doc, body, cur)
+    body.insertString(cur, " \u2013 SCOPE", False)
+    body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    body.insertString(cur, "See Part 1 \u2013 Scope for the rules.", False)
+    before = body.getString()
+
+    args = {"target": "search", "old_content": "PART 1 - SCOPE", "content": "PART 2 - SCOPE"}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["code"] == "OBJECT_IN_REPLACE_RANGE", result
+    assert body.getString() == before
+
+
+@native_test
+@with_native_doc("writer")
+def test_edge_space_needle_skips_tighter_whole_paragraph_uno(ctx: Any, doc: Any) -> None:
+    reset_body(doc, ctx, "The BUYER shall pay. The BUYER agrees.", "Buyer")
+
+    args = {"target": "search", "old_content": "Buyer ", "content": "Purchaser ", "all_matches": True}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["status"] == "ok", result
+    assert result["replaced_count"] == 2, result
+    assert normalize_linebreaks(doc.getText().getString()) == "The Purchaser shall pay. The Purchaser agrees.\nBuyer"
+
+
+@native_test
+@with_native_doc("writer")
+def test_formula_needle_skips_tighter_whole_paragraph_uno(ctx: Any, doc: Any) -> None:
+    reset_body(doc, ctx, "Total", "The total $x$ due.")
+
+    args = {"target": "search", "old_content": "Total $x$", "content": "Sum $x$"}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["status"] == "ok", result
+    assert result["replaced_count"] == 1, result
+    assert normalize_linebreaks(doc.getText().getString()) == "Total\nThe Sum  due."
