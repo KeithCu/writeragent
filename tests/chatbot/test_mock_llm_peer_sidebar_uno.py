@@ -414,7 +414,7 @@ def _clear_chat(which: str) -> None:
 
 
 def _quiesce_dual(ctx) -> None:
-    """Stop leftover turns (P2 hang / inject-now) so the next case starts idle."""
+    """Stop leftover turns (P2 hang / queued peer turn) so the next case starts idle."""
     _press_stop("writer")
     _press_stop("calc")
     _kick_pending_in_soffice(ctx)
@@ -463,7 +463,7 @@ def test_p1_total_row_peer_roundtrip(ctx):
             clear_sidebar_chat(listener=sl)
 
     _send("writer", "Ask the budget workbook to add a Total row", timeout=90.0)
-    # Inject-now / start-later: Writer is Ready before Calc's extracted send begins.
+    # Queue-now / start-later: Writer is Ready before Calc's extracted send begins.
     time.sleep(0.6)
     _kick_pending_in_soffice(ctx)
     assert _wait_calc_envelope(timeout=60.0), (
@@ -550,10 +550,9 @@ def test_p2_wait_after_accepted_deadlocks_peer(ctx):
         time.sleep(0.2)
         uno_click(controls["send"])
 
-    # Inject-now may paint [Peer work from:] on Calc immediately. Lock the hang:
-    # while specialized keeps calling discovery (not finish), Calc must not
-    # start write_range. Do not wait for max_steps — that Readys Writer
-    # and finally-kicks the peer.
+    # Lock the hang: while specialized keeps calling discovery (not finish),
+    # Calc must not start write_range. Do not wait for max_steps — that Readys
+    # Writer and finally-kicks the peer.
     deadline = time.monotonic() + 4.0
     saw_send = False
     saw_wait_loop = False
@@ -584,7 +583,7 @@ def test_p2_wait_after_accepted_deadlocks_peer(ctx):
         _session.config.peer_wait_after_accepted = False
         _press_stop("writer")
         _press_stop("calc")
-        # Consume the inject-now envelope so P3 does not inherit a Calc reply.
+        # Consume the queued peer turn so P3 does not inherit a Calc reply.
         _kick_pending_in_soffice(ctx)
         _wait_both_idle(timeout=12.0)
         _press_stop("writer")

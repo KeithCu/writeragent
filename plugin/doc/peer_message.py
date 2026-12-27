@@ -25,10 +25,7 @@ import unicodedata
 import weakref
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from typing import Any, ClassVar, Protocol
 
 from plugin.framework.doc_type import (
     DOCUMENT_SERVICES,
@@ -146,18 +143,15 @@ class PeerQueue:
                 return listener, turn
         return None
 
-    def _keep(self, pred: Callable[[Any, PeerPendingTurn], bool]) -> None:
+    def drop_listener(self, listener: object) -> None:
+        """Drop all turns for listener; also purges dead listener references."""
         kept: list[tuple[weakref.ref[Any], PeerPendingTurn]] = []
         for ref, turn in self._items:
-            listener = ref()
-            if listener is not None and pred(listener, turn):
+            listener_obj = ref()
+            if listener_obj is not None and listener_obj is not listener:
                 kept.append((ref, turn))
         self._items.clear()
         self._items.extend(kept)
-
-    def drop_listener(self, listener: object) -> None:
-        """Drop all turns for listener; also purges dead listener references."""
-        self._keep(lambda listener_obj, turn: listener_obj is not listener)
 
 
 peer_queue: PeerQueue = PeerQueue()
@@ -373,8 +367,9 @@ def kick_pending_peer_starts() -> None:
         # The turn is already popped from peer_queue so a nested kick after
         # this send's drain does not start it twice. send_state refuses
         # EXTRACTED_SEND while the hands-free mic records and start returns
-        # False. start_extracted_peer_send has no side effects on False, so put
-        # the turn back like the busy case above.
+        # False. Ignoring that would lose the turn. start_extracted_peer_send
+        # has no side effects on False, so put the turn back like the busy case
+        # above.
         try:
             res = listener.start_extracted_peer_send(turn.wrapped_text)
         except Exception:
@@ -420,7 +415,12 @@ add_drain_idle_callback(_on_drain_idle)
 
 
 def schedule_peer_turn(listener: PeerListener, turn: PeerPendingTurn) -> str | None:
-    """Enqueue *turn*, and kick pending starts if the drain owner is unset and the listener is idle."""
+    """Enqueue *turn*, and kick pending starts if the drain owner is unset and the listener is idle.
+
+    The user row is written when the turn starts, not here: a row stored while
+    another turn is still ahead would sit before that turn's answer, and this
+    turn's request would end with an assistant message.
+    """
     err = enqueue_peer_turn(listener, turn)
     if err:
         return err

@@ -1486,7 +1486,7 @@ class SendButtonListener(BaseActionListener):
         sidebar_mode = self._selector_mode()
         if sidebar_mode != CHAT_MODE_CHAT:
             self._append_response(
-                "\n" + _("[Peer send requires Chat mode on this sidebar.]") + "\n"
+                "\n" + _("[Peer send requires Chat mode on this sidebar.]") + "\n" + query_text + "\n"
             )
             assign_send_outcome(self, "error")
             return

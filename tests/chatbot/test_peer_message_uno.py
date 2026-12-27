@@ -1,4 +1,4 @@
-"""UNO tests for A1 peer messaging: addressing, missing deck, inject/queue."""
+"""UNO tests for A1 peer messaging: addressing, missing deck, queue/start."""
 
 from __future__ import annotations
 
@@ -323,7 +323,7 @@ def test_peer_send_switches_sidebar_from_another_deck(ctx):
     _assert_send_opens_deck(ctx, _show_properties)
 
 
-def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:
+def _assert_peer_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:
     listener = _Listener()
     panel = type("P", (), {"send_listener": listener})()
     register_live_panel(target_uid, panel)
@@ -345,7 +345,7 @@ def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) 
 
 
 @native_test
-def test_peer_inject_defers_until_drain_idle(ctx):
+def test_peer_defers_until_drain_idle(ctx):
     with _fresh_peer_queue():
         reset_sentry_state()
         writer = None
@@ -354,7 +354,7 @@ def test_peer_inject_defers_until_drain_idle(ctx):
             writer = _load(ctx, "private:factory/swriter")
             other = _load(ctx, "private:factory/swriter")
             other_uid = get_runtime_uid(other)
-            _assert_inject_defers_and_kicks(ctx, writer, other_uid, "Compute Q4")
+            _assert_peer_defers_and_kicks(ctx, writer, other_uid, "Compute Q4")
         finally:
             _close(other)
             _close(writer)
@@ -437,7 +437,7 @@ def test_peer_unique_name_and_self_reject(ctx):
 
 @native_test
 def test_peer_impress_resolves_as_v1_peer(ctx):
-    """Writer can resolve a live Impress model and inject a queued turn."""
+    """Writer can resolve a live Impress model and queue a turn."""
     with _fresh_peer_queue():
         from plugin.doc.peer_message import v1_peer_type_label
 
@@ -455,7 +455,7 @@ def test_peer_impress_resolves_as_v1_peer(ctx):
             assert model is not None
             assert get_runtime_uid(model) == impress_uid
             assert v1_peer_type_label(model) == "impress"
-            _assert_inject_defers_and_kicks(ctx, writer, impress_uid, "Add a title slide")
+            _assert_peer_defers_and_kicks(ctx, writer, impress_uid, "Add a title slide")
         finally:
             writer, impress = _teardown_peer_pair(writer, impress, ctx)
             reset_sentry_state()

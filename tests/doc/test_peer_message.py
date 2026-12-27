@@ -385,7 +385,7 @@ def test_schedule_does_not_start_while_drain_owned():
     assert pm.peer_queue.pending(listener) == 0
 
 
-def test_user_busy_wins_over_queued_inject():
+def test_user_busy_wins_over_queued_peer_turn():
     listener = _Listener()
     listener.sidebar_state.send.is_busy = True
     turn = PeerPendingTurn("wrapped")

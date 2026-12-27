@@ -2339,17 +2339,41 @@ def test_extracted_peer_send_sets_error_on_missing_document(caplog: pytest.LogCa
     assert send_outcome_terminal_display(listener) == "Error"
 
 
-def test_extracted_peer_send_starts_one_chat_turn() -> None:
-    # A second _do_send_chat_with_tools started a second drain; the first never
-    # finished and kept the "stream" drain owner, stalling queued peer turns.
-    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_CHAT
+def test_extracted_peer_send_shows_message_when_not_in_chat_mode() -> None:
+    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_LIBRARIAN
 
     listener = _make_send_listener()
     listener._require_send_document = MagicMock(return_value=(MagicMock(), "calc"))
     listener._tool_calling = MagicMock()
+    listener._append_response = MagicMock()
+    with patch("plugin.chatbot.panel.mode_from_selector_with_flags", return_value=CHAT_MODE_LIBRARIAN):
+        listener._do_send_extracted_peer("hello from peer")
+    listener._tool_calling._do_send_chat_with_tools.assert_not_called()
+    listener._append_response.assert_called_once()
+    assert "hello from peer" in listener._append_response.call_args[0][0]
+    assert send_outcome_terminal_display(listener) == "Error"
+
+
+def test_extracted_peer_send_starts_one_chat_turn() -> None:
+    # A second _do_send_chat_with_tools started a second drain; the first never
+    # finished and kept the "stream" drain owner, stalling queued peer turns.
+    from plugin.chatbot.chat_session import ChatSession
+    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_CHAT
+
+    listener = _make_send_listener()
+    listener.session = ChatSession()
+    listener._append_response = MagicMock()
+    listener._require_send_document = MagicMock(return_value=(MagicMock(), "calc"))
+    listener._tool_calling = MagicMock()
+    at_start: list[str] = []
+    listener._tool_calling._do_send_chat_with_tools.side_effect = lambda *unused_args, **unused_kwargs: at_start.extend(
+        m["content"] for m in listener.session.messages if m["role"] == "user"
+    )
     with patch("plugin.chatbot.panel.mode_from_selector_with_flags", return_value=CHAT_MODE_CHAT):
         listener._do_send_extracted_peer("hello")
     listener._tool_calling._do_send_chat_with_tools.assert_called_once_with("hello", ANY, "calc", skip_append_user=True)
+    assert at_start == ["hello"]
+    listener._append_response.assert_called_once_with("hello", role="user")
 
 
 def test_clear_greeting_lookup_does_not_log_missing_document(caplog: pytest.LogCaptureFixture) -> None:
