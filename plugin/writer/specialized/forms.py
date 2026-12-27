@@ -28,7 +28,7 @@ from functools import partial
 import json
 import logging
 import re
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -54,6 +54,9 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import main
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger("writeragent.writer.forms")
 
@@ -1087,12 +1090,14 @@ class FormEditControl(ToolWriterFormBase):
                 # this undo entry, so the control has its new name when Undo or Redo runs.
                 captured_ref[:] = [capture_shape_ref(dp, 0, shape, idx)]
 
-        # Writer and Calc record control property changes themselves; Draw and Impress do not,
-        # and no app records a new place or size.
         def _find_live_control() -> Any | None:
             return resolve_live_shape(ctx.doc, captured_ref[0]) if captured_ref else None
 
-        targets: list[Any] = [(shape, ("Position", "Size"), _find_live_control)] if writer else [(shape, ("Position", "Size"))]
+        # Writer and Calc record control property changes themselves; Draw and Impress do not,
+        # and no app records a new place or size.
+        targets: list[tuple[Any, tuple[str, ...]] | tuple[Any, tuple[str, ...], "Callable[[], Any | None]"]] = (
+            [(shape, ("Position", "Size"), _find_live_control)] if writer else [(shape, ("Position", "Size"))]
+        )
         if is_draw(ctx.doc):
             targets += [(shape, ("Name",)), (model, ("Name", "Label", "Date", "Text", "State", "StringItemList", "SelectedItems"))]
         title = _("WriterAgent: Edit form control")

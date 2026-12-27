@@ -253,7 +253,14 @@ _UPRIGHT_SLACK = 10
 def _writer_connector_finder(doc: Any, conn: Any) -> Callable[[], Any | None]:
     """Return a finder for a Writer connector so Undo/Redo survive delete-and-undo."""
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    return partial(resolve_live_shape, doc, capture_shape_ref(page, 0, conn, 0))
+    addr: int | str = 0
+    if not str(uno_read(lambda: conn.Name, "") or "").strip():
+        # A connector whose name was cleared can only be found by its address.
+        for candidate_addr, candidate, _parent in iter_shape_addresses(page):
+            if uno_same(candidate, conn):
+                addr = candidate_addr
+                break
+    return partial(resolve_live_shape, doc, capture_shape_ref(page, 0, conn, addr))
 
 
 def _resync_live_connector(doc: Any, find_conn: Callable[[], Any | None]) -> None:

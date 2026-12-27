@@ -992,6 +992,34 @@ def test_writer_connector_spacing_undo_after_delete_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_writer_unnamed_connector_spacing_undo_uno(ctx, doc):
+    """An unnamed Writer connector restores its own spacing without writing to the connector at slot 0."""
+    _writer_boxes(ctx, doc, (("A1", 1000, 8000), ("A2", 9000, 8000), ("R1", 1000, 2000), ("R2", 9000, 3700)))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "A1", "end": "A2"})
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    page = doc.getDrawPage()
+    conns = [s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.getShapeType() == "com.sun.star.drawing.ConnectorShape"]
+    other_conn, edited_conn = conns
+    other_conn.setPropertyValue("ZOrder", 0)
+    assert page.getByIndex(0).getShapeType() == "com.sun.star.drawing.ConnectorShape"
+    for conn in (other_conn, edited_conn):
+        conn.setPropertyValue("EdgeNode1HorzDist", 283)
+        conn.Name = ""
+
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": "R2", "x": 3400})
+    other_conn.setPropertyValue("EdgeNode1HorzDist", 200)
+    assert edited_conn.getPropertyValue("EdgeNode1HorzDist") != 283
+
+    while undo_titles(doc):
+        um.undo()
+    assert edited_conn.getPropertyValue("EdgeNode1HorzDist") == 283
+    assert other_conn.getPropertyValue("EdgeNode1HorzDist") == 200
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_writer_image_crop_undo_after_rename_uno(ctx, doc):
     """Renaming a cropped Writer picture (even giving its old name to another) still undoes on the edited picture."""
     um = doc.getUndoManager()
