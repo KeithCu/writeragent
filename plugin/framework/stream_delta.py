@@ -41,7 +41,8 @@ def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> 
     """Merge a streaming chunk delta into an accumulated message/snapshot.
 
     Required for tool-calling: used in stream_request_with_tools to build the full
-    assistant message from SSE chunks. List entries merge by ``index``; entries
+    assistant message from SSE chunks. ``tool_calls`` entries with ``index`` go
+    through ``_merge_indexed_tool_call``; other lists merge by ``index``; entries
     without ``index`` merge with the earlier entry that has the same ``id``, or
     are appended; strings are concatenated.
     """
@@ -99,6 +100,10 @@ def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> 
                 if not isinstance(index, int):
                     raise TypeError(f"Unexpected, list delta entry `index` value is not an integer; {index}")
 
+                if key == "tool_calls":
+                    _merge_indexed_tool_call(entries, cast("dict[str, Any]", delta_entry), index)
+                    continue
+
                 try:
                     acc_entry = cast("list[Any]", acc_value)[index]
                 except IndexError:
@@ -112,6 +117,53 @@ def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> 
         acc[key] = acc_value
 
     return acc
+
+
+def _merge_indexed_tool_call(entries: list[Any], delta_entry: dict[str, Any], index: int) -> None:
+    """Merge an indexed ``tool_calls`` fragment into ``entries``.
+
+    Some OpenAI-compatible servers repeat ``id`` and ``function.name`` on every
+    fragment, give parallel calls the same ``index`` with distinct ``id``s, or
+    start numbering above 0. Match by ``index`` value (preferring a matching
+    ``id`` when present, otherwise newest first), append when none matches or
+    when a different ``id`` arrives with a ``name``, and drop repeated ``id``
+    and equal ``name`` strings so they are not concatenated.
+    """
+    entry_id = delta_entry.get("id")
+    match: int | None = None
+    for i in range(len(entries) - 1, -1, -1):
+        entry = entries[i]
+        if not isinstance(entry, dict) or entry.get("index") != index:
+            continue
+        if match is None:
+            match = i
+        if entry_id and entry.get("id") == entry_id:
+            match = i
+            break
+    if match is None:
+        entries.append(delta_entry)
+        return
+
+    acc_entry = cast("dict[str, Any]", entries[match])
+    acc_id = acc_entry.get("id")
+    delta_fn_raw = delta_entry.get("function")
+    delta_fn = cast("dict[str, Any]", delta_fn_raw) if isinstance(delta_fn_raw, dict) else None
+    delta_name = delta_fn.get("name") if delta_fn is not None else None
+    if entry_id and acc_id and entry_id != acc_id and delta_name:
+        entries.append(delta_entry)
+        return
+
+    rest: dict[str, Any] = dict(delta_entry)
+    if acc_id:
+        rest.pop("id", None)
+    acc_fn_raw = acc_entry.get("function")
+    if isinstance(acc_fn_raw, dict) and delta_fn is not None:
+        acc_name = cast("dict[str, Any]", acc_fn_raw).get("name")
+        if acc_name and delta_name == acc_name:
+            fn_rest = dict(delta_fn)
+            fn_rest.pop("name", None)
+            rest["function"] = fn_rest
+    entries[match] = accumulate_delta(cast("dict[object, object]", acc_entry), cast("dict[object, object]", rest))
 
 
 def _tool_name_without_template_suffix(name: str) -> str:
