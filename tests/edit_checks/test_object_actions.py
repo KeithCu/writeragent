@@ -10,6 +10,8 @@ import copy
 import random
 from typing import Any
 
+import pytest
+
 from tests.edit_checks.object_actions import OBJECT_ACTIONS, ObjCall
 from tests.edit_checks.object_snapshot import object_differences
 
@@ -99,3 +101,27 @@ def test_fill_control_keeps_the_other_control_fields() -> None:
     assert call.landed(before, _snap(3, Field={"kind": "control", "name": "Field", "control": filled}))
     relabelled = {**filled, "label": "Changed"}
     assert not call.landed(before, _snap(3, Field={"kind": "control", "name": "Field", "control": relabelled}))
+
+
+def _recharted(snap: Any, **changes: Any) -> Any:
+    out = copy.deepcopy(snap)
+    out["_objects"][0]["0/C"]["chart"].update(changes)
+    return out
+
+
+def test_chart_colors_expects_every_series_to_change() -> None:
+    before = _snap(0, C=_chart(2))
+    before["_objects"][0]["0/C"]["chart"]["colors"] = (1, 2)
+    call = _call("calc", "chart_colors", before)
+    color = int(call.args["colors"][0][1:], 16)
+    assert call.landed(before, _recharted(before, colors=(color, color)))
+    assert not call.landed(before, _recharted(before, colors=(color, 2)))
+
+
+@pytest.mark.parametrize(("key", "other"), [("percent", "stacked"), ("stacked", "percent")])
+def test_chart_stacking_flag_switches_the_other_off(key: str, other: str) -> None:
+    before = _snap(0, C=_chart(2))
+    before["_objects"][0]["0/C"]["chart"].update({key: False, other: True})
+    call = _call("calc", f"chart_{key}", before)
+    assert call.landed(before, _recharted(before, **{key: True, other: False}))
+    assert not call.landed(before, _recharted(before, **{key: True}))

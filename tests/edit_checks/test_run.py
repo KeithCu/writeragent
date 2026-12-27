@@ -1015,8 +1015,10 @@ def test_snapshot_tags_reads_sample_and_all_fourteen_tags() -> None:
         "lists",
         "pictures",
         "frames",
+        "sections",
         "footnotes",
         "comments",
+        "contents_list",
     )
 
     # Build a snapshot containing every single one of the 14 supported tags.

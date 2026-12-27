@@ -646,7 +646,7 @@ def _shape_names(shapes: Any) -> set[str]:
     return names
 
 
-def _store_picture_names(model: Any, images: list[Any]) -> None:
+def store_picture_names(model: Any, images: list[Any]) -> None:
     """Store a document-unique ``Picture N`` name on each unnamed draw-page picture in *images*.
 
     Draw/Impress leave ``GraphicObjectShape`` names empty for linked and embedded inserts
@@ -676,7 +676,7 @@ def name_listed_pictures(model: Any, images: list[Any]) -> None:
     was_modified = model.isModified()
     # SdrObject::SetName records an undo step (svx/source/svdraw/svdobj.cxx:753).
     with UndoLock(model):
-        _store_picture_names(model, images)
+        store_picture_names(model, images)
     if not was_modified:
         model.setModified(False)
 
@@ -728,7 +728,7 @@ def _insert_image_to_drawpage(
         _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
         if is_embedded:
             draw_page.add(image)
-        _store_picture_names(model, [image])
+        store_picture_names(model, [image])
         if calc_target is not None:
             sheet, cell = calc_target
             anchor_shape_at_cell(sheet, image, cell)

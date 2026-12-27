@@ -59,7 +59,7 @@ def _char_class(cps: tuple[int, ...]) -> str:
 
 HORIZONTAL_SPACE_CLASS = _char_class((0x20, 0x09, *_SPACE_CODEPOINTS))
 _HORIZONTAL_SPACE_CHARS = frozenset(chr(cp) for cp in (0x20, 0x09, *_SPACE_CODEPOINTS))
-_SOFT_HYPHEN = "\u00ad"
+SOFT_HYPHEN = "\u00ad"
 
 
 def is_horizontal_space(s: str) -> bool:
@@ -157,7 +157,7 @@ def _fold_cluster(cluster: str, *, case_sensitive: bool, folded: bool) -> str:
     Final sigma is the only context-dependent mapping in ``str.lower``, so folding
     ``ς`` to ``σ`` keeps per-cluster folding equal to whole-string lowering.
     """
-    norm = unicodedata.normalize("NFC", cluster).replace(_SOFT_HYPHEN, "")
+    norm = unicodedata.normalize("NFC", cluster).replace(SOFT_HYPHEN, "")
     norm = norm.translate(_FOLD_NORMALIZE_MAP if folded else SPACE_NORMALIZE_MAP)
     return norm if case_sensitive else norm.lower().replace("ς", "σ")
 
@@ -176,12 +176,12 @@ def fold_with_spans(
     i = 0
     while i < n:
         ch = s[i]
-        if ch == _SOFT_HYPHEN:
+        if ch == SOFT_HYPHEN:
             i += 1
             continue
         if ch in _HORIZONTAL_SPACE_CHARS:
             j = i + 1
-            while j < n and (s[j] in _HORIZONTAL_SPACE_CHARS or s[j] == _SOFT_HYPHEN):
+            while j < n and (s[j] in _HORIZONTAL_SPACE_CHARS or s[j] == SOFT_HYPHEN):
                 j += 1
             chars.append(" ")
             spans.append((i, j))
@@ -203,7 +203,7 @@ def normalize_search_string_for_find(s: str) -> str:
     # Literal search runs with SearchRegularExpression=True, where LibreOffice always strips
     # U+00AD from searched text unless the regex explicitly escapes it
     # (sw/source/core/crsr/findtxt.cxx:758-769).
-    norm = normalize_linebreaks(s).replace(_SOFT_HYPHEN, "")
+    norm = normalize_linebreaks(s).replace(SOFT_HYPHEN, "")
     if not norm.strip():
         return ""
     norm = unicodedata.normalize("NFC", norm.strip("\n"))
@@ -241,7 +241,7 @@ def is_word_char(ch: str) -> bool:
     base character's grapheme cluster, so a word token, range bookmark, or hyperlink must not split
     before them.
     """
-    return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
+    return ch.isalnum() or ch == SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
 
 
 def _tokenize_for_projection(text: str) -> list[str]:

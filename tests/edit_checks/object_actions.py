@@ -244,7 +244,6 @@ def _create_args(kind: str, rng: random.Random) -> dict[str, Any]:
 def _make_create(host: _Host, kind: str) -> ObjAction:
     def make(_view: ObjSnap, rng: random.Random) -> ObjCall:
         args = host.args(**_create_args(kind, rng))
-
         return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, lambda new: _asked(host, args, new[0])))
 
     return _action(f"shape_create_{kind}", "shape_upsert", "shapes", make)
@@ -891,7 +890,8 @@ def _chart_legend(rng: random.Random, chart: Obj) -> ChartSpec:
 
 def _chart_colors(rng: random.Random, _chart: Obj) -> ChartSpec:
     color = rng.choice(_COLORS)
-    return {"colors": [color]}, ("colors",), lambda old, new: new["colors"] == (_rgb(color), *old["colors"][1:])
+    # The tool gives every series a colour and repeats a short list (plugin/calc/charts.py).
+    return {"colors": [color]}, ("colors",), lambda old, new: new["colors"] == (_rgb(color),) * len(old["colors"])
 
 
 def _chart_background(rng: random.Random, _chart: Obj) -> ChartSpec:
@@ -902,7 +902,16 @@ def _chart_background(rng: random.Random, _chart: Obj) -> ChartSpec:
 def _chart_flag(arg: str, key: str) -> Callable[[random.Random, Obj], ChartSpec]:
     def spec(_rng: random.Random, chart: Obj) -> ChartSpec:
         want = not chart[key]
-        return {arg: want}, (key,), lambda _old, new: new[key] == want
+        if key == "3d":
+            return {arg: want}, (key,), lambda _old, new: new[key] == want
+        # LibreOffice holds one stacking mode, so switching "stacked" or "percent" on
+        # switches the other off (chart2 DiagramWrapper.cxx:WrappedStackingProperty).
+        other = "percent" if key == "stacked" else "stacked"
+
+        def check(old: Obj, new: Obj) -> bool:
+            return new[key] == want and new[other] == (False if want else old[other])
+
+        return {arg: want}, (key, other), check
 
     return spec
 

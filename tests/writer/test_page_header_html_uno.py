@@ -564,10 +564,10 @@ def test_header_data_lo_style_and_para_round_trip_uno(ctx, doc):
 @with_native_doc("writer")
 def test_header_unapplied_data_lo_para_is_reported_uno(ctx, doc):
     """A property with no paragraph counterpart warns, and the weight beside it is applied."""
-    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold; letter-spacing:1pt">Footer</p>')
+    res = _set(doc, ctx, "footer", '<p data-lo-para="font-weight:bold; text-shadow:none">Footer</p>')
     assert res["status"] == "ok", res
     assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'letter-spacing' was not applied"}
+        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'text-shadow' was not applied"}
     ], res
     footer = _region_text(doc, "footer")
     assert footer.getString().strip() == "Footer"

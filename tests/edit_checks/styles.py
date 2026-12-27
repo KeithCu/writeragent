@@ -246,7 +246,12 @@ def _apply_para(
             if target == "full_document":
                 if len(before["body"]) != len(after["body"]):
                     return False
-                for b_block, a_block in zip(before["body"], after["body"]):
+                for b_block, a_block, section in zip(before["body"], after["body"], before["body_sections"]):
+                    if section == "<index>":
+                        # A contents row also takes the style, with looks its index owns.
+                        if (a_block.get("ParaStyleName"), a_block.get("text")) != (style, b_block.get("text")):
+                            return False
+                        continue
                     if "cells" in b_block and not _table_shape_same(b_block, a_block):
                         return False
                     b_paras = _block_paras(b_block)

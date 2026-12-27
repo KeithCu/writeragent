@@ -19,12 +19,12 @@
 #     highlight (CharHighlight, when no run in the paragraph carries its own background)
 #     round-trip on full_document, beginning, end, position='before'/'after' block inserts, and
 #     whole-paragraph selection and search replacements with Track Changes on or off.
-#     Paragraph-level font properties and color (PARA_TEXT_NAMES) are imported as inline CSS on
-#     the block. Table cells have those as style="", and take no other data-lo-para; partial
-#     replacements do not apply the rest of it either. Read reports geometry, paragraph
-#     font, and fo:color in data-lo-para from the flat-ODF sidecar (see
-#     parse_fodt_autostyles): the XHTML CSS is flattened and cannot tell an override
-#     from an inherited value.
+#     Paragraph-level font properties, color, underline and letter spacing (PARA_TEXT_NAMES)
+#     are imported as inline CSS on the block. Table cells have those as style="", and take no
+#     other data-lo-para; partial replacements do not apply the rest of it either. Read reports
+#     geometry, paragraph font, fo:color, underline and letter spacing in data-lo-para from the
+#     flat-ODF sidecar (see parse_fodt_autostyles): the XHTML CSS is flattened and cannot tell
+#     an override from an inherited value.
 #   - Inside <table>: paragraph-* classes stripped; no data-lo-style (cell styles out of scope).
 #   - Colliding compact tokens (two UNO names -> same space-free token): read emits exact
 #     names so both round-trip; write prefers exact match before compact matching.
@@ -315,10 +315,10 @@ def xhtml_has_user_bookmark(xhtml: str) -> bool:
 # values were hand-set — reporting it would present a style's own indent as a direct override. The
 # .fodt automatic style holds exactly the overrides and nothing inherited.
 #
-# Geometry, paragraph-level font, and paragraph colour are reported: a .docx reused as a model
-# carries its font as a whole-paragraph override, which is precisely what makes an applied style
-# look like it did nothing. fo:color is included so a centred red paragraph shows its red in
-# data-lo-para, not only in char spans.
+# Geometry, paragraph-level font, paragraph colour, underline and letter spacing are reported: a .docx reused
+# as a model carries its font as a whole-paragraph override, which is precisely what makes an applied style
+# look like it did nothing. fo:color is included so a centred red paragraph shows its red in data-lo-para, not
+# only in char spans.
 #
 # On write, html_import_styles._para_writers() maps each name here onto a paragraph property after
 # the style is set (full_document, beginning, end, position='before'/'after' block inserts, and
@@ -352,11 +352,15 @@ _FODT_TEXT_OVERRIDE_ATTRS = (
     ("fo:font-weight", "font-weight"),
     ("fo:font-style", "font-style"),
     ("fo:color", "color"),
+    ("fo:letter-spacing", "letter-spacing"),
+    ("style:text-underline-style", "text-decoration"),
 )
 _FODT_OVERRIDE_ATTRS = _FODT_PARA_OVERRIDE_ATTRS + _FODT_TEXT_OVERRIDE_ATTRS
 # The text formatting of a whole paragraph. Writes import it as inline CSS on the block, where a
 # span inside keeps its own value.
-PARA_TEXT_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
+PARA_TEXT_NAMES = frozenset(
+    {"font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "text-decoration"}
+)
 READ_PARA_NAMES: frozenset[str] = frozenset(css for _odf, css in _FODT_OVERRIDE_ATTRS) | frozenset({"highlight"})
 _CHAR_BG_DECL_RE = re.compile(r"\bchar-background:([^;]+)")
 
@@ -445,6 +449,14 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str], font_famili
             value = _html.unescape(m.group(1)).strip()
             if not value:
                 continue
+            if css_name == "text-decoration":
+                # ``none`` is not written because LibreOffice's CSS import also clears strikethrough
+                # on it (ParseCSS1_text_decoration, sw/source/filter/html/svxcss1.cxx), so an
+                # underline removed by hand from an underlined style is not reported.
+                if value == "none":
+                    continue
+                # HTML import takes one underline kind, so double, wave and the others become single.
+                value = "underline"
             if css_name == "text-align":
                 value = text_align.get(value, value)
             if odf_attr == "style:font-name":
@@ -1201,6 +1213,7 @@ class _OpenBlock:
     is_block: bool = True
     in_list: bool = False
     struck: bool = False
+    underlined: bool = False
     colored: bool = False
     deleted: bool = False
     lost_child: bool = False
@@ -1953,6 +1966,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # Cells carry no data-lo-para.
             if cell_css := para_text_css(self._autostyle_overrides.get(raw_suffix, "")):
                 raw = edit_style_attr(raw, lambda css: add_css(css, cell_css))
+        if raw_suffix is not None and "text-decoration:underline" in self._autostyle_overrides.get(raw_suffix, ""):
+            self._block_stack[-1].underlined = True
         if raw_suffix is not None and raw_suffix in self._colored_paras:
             self._block_stack[-1].colored = True
         if raw_suffix is not None and (case := self._para_case.get(raw_suffix)):
@@ -2029,6 +2044,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if not text_names:
             return raw
         in_struck_block = any(b.struck for b in self._block_stack)
+        underlined_block = any(b.underlined for b in self._block_stack)
         css_parts: list[str] = []
         for c in text_names:
             decl = self._raw.get(c, "")
@@ -2036,7 +2052,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if suffix in self._text_line_through:
                 decl = _merge_line_through_css(decl)
             elif in_struck_block and suffix in self._text_no_line_through:
+                # The ``none`` that cancels the block's strikethrough also cancels its underline.
+                # A span with no decoration of its own inherits that underline, so restate it.
+                restate = underlined_block and not _TEXT_DECORATION_DECL_RE.search(decl)
                 decl = _merge_no_line_through_css(decl)
+                if restate:
+                    decl = add_css(decl, "text-decoration:underline")
             if case := self._text_case.get(suffix):
                 decl = add_css(decl, case)
             if font := self._text_fonts.get(suffix):

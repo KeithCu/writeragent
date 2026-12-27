@@ -277,6 +277,21 @@ def test_fodt_fo_color_appears_in_data_lo_para():
     assert 'data-lo-para="text-align:center; color:#ff0000"' in line, line
 
 
+def test_fodt_underline_and_letter_spacing_appear_in_data_lo_para():
+    """Any underline kind reads as ``underline``; ``none`` sets no underline."""
+    fodt = """<office:document><office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-underline-style="wave" fo:letter-spacing="0.0071in"/>
+  </style:style>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-underline-style="none" fo:color="#ff0000"/>
+  </style:style>
+ </office:automatic-styles></office:document>"""
+    overrides = parse_fodt_autostyles(fodt)[1]
+    assert overrides["P1"] == "letter-spacing:0.0071in; text-decoration:underline"
+    assert overrides["P2"] == "color:#ff0000"
+
+
 _FODT_QUOTED_FONT = """<office:document>
  <office:automatic-styles>
   <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
