@@ -12,7 +12,7 @@ and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
 UNO tests using changed helpers under ``tests/``),
 excluding user-profile and demo-only suites. Invokes ``UNO_PROBE`` (default
 ``~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh``) in one process when 6 or
-fewer UNO files are selected, or packs them across ``UNO_SHARD_COUNT`` (3)
+fewer UNO files are selected, or packs them across ``UNO_SHARD_COUNT`` (2)
 parallel ``UNO_PROBE`` workers using the checked-in suite durations when more
 than 6 files are selected. Skips (exit 0) when the probe is not installed, when
 ``SKIP_UNO=1``, or when run in the main WriterAgent checkout. Fails the process

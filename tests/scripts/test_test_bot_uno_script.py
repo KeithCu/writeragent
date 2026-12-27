@@ -172,7 +172,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
-def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
+def test_main_runs_two_parallel_probes_above_six_files_and_aggregates_failure(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     monkeypatch.delenv("SKIP_UNO", raising=False)
@@ -202,9 +202,9 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
                 encoding="utf-8",
             )
             deadline = time.monotonic() + 10.0
-            while len(list(sync.glob("*.json"))) < 3 and time.monotonic() < deadline:
+            while len(list(sync.glob("*.json"))) < 2 and time.monotonic() < deadline:
                 time.sleep(0.05)
-            if len(list(sync.glob("*.json"))) < 3:
+            if len(list(sync.glob("*.json"))) < 2:
                 print("workers did not overlap", file=sys.stderr)
                 raise SystemExit(2)
             fail_target = os.environ.get("FAKE_FAIL_FILE", "")
@@ -221,15 +221,15 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
 
     assert tbu.main([], repo_root=tmp_path) == 0
     rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(sync_dir.glob("*.json"))]
-    assert len(rows) == 3
+    assert len(rows) == 2
     for row in rows:
         assert row["args"][:2] == ["--timeout", "900"]
         assert row["per_test_timeout"] == "240"
     file_counts = sorted(len(row["args"]) - 2 for row in rows)
-    assert file_counts == [2, 3, 3]
+    assert file_counts == [4, 4]
     seen_files = sorted(arg for row in rows for arg in row["args"][2:])
     assert seen_files == sorted(str(tmp_path / rel) for rel in files)
-    assert "all 3 worker(s) passed" in capsys.readouterr().out
+    assert "all 2 worker(s) passed" in capsys.readouterr().out
 
     # Failure in any one worker fails the whole run and keeps its log file.
     for path in sync_dir.glob("*.json"):

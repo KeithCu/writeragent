@@ -1134,7 +1134,7 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 ## CI shards
 
-PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
+PR CI runs the PR-tier UNO set as two parallel `UNO Shard N/2 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
 each shard runs 3 isolated LibreOffice workers through
 `make test-uno-shard SHARD=N WORKERS=3 TIER=pr`
@@ -1162,7 +1162,7 @@ assigns to shard N. The assignment packs every file listed in
 so it depends only on that file: adding or deleting a test file never moves
 the others. A file the JSON does not list is still discovered; it takes the
 median recorded duration and joins the lightest shard. The check names stay
-`UNO Shard N/3 (<os>)`, and `UNO_SHARD_COUNT` stays 3.
+`UNO Shard N/2 (<os>)`, and `UNO_SHARD_COUNT` stays 2.
 
 `--tier {all,pr,nightly}` partitions slow UNO tests without changing local
 runs (default `all` runs every discovered test):
@@ -1174,9 +1174,9 @@ runs (default `all` runs every discovered test):
   faster tests in the same file stay on PR CI. Which tests belong there:
   [ci-test-tiers.md](../tests/ci-test-tiers.md).
 - `.github/workflows/nightly-uno.yml` runs `make test-uno-nightly` (the nightly tier on
-  `UNO_SHARD_COUNT` parallel workers) on a daily schedule and `workflow_dispatch` only
-  (never `pull_request`). `plugin/uno_shard_durations.json` records PR-tier weights only
-  so excluded nightly suites do not distort the three PR shards.
+  3 parallel workers via `--all --tier nightly --workers 3`) on a daily schedule and
+  `workflow_dispatch` only (never `pull_request`). `plugin/uno_shard_durations.json` records
+  PR-tier weights only so excluded nightly suites do not distort the two PR shards.
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
@@ -1190,7 +1190,7 @@ run and 331 s in the next), so average several runs, divide each job's times by
 that job's speed relative to the other jobs, and do not chase differences of
 10% or less.
 
-Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/3` in
+Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/2` in
 the job name; `test_pr_ci_shard_matrix_runs_every_shard` fails until the
 matrix matches, `test_uno_shards_cover_every_suite_file` checks that every
 discovered file lands in exactly one non-empty shard,
@@ -1203,21 +1203,22 @@ crash handling: an soffice death inside a suite skips the rest of that suite,
 and the runner starts a new soffice before the next one. The remaining files of
 that worker or shard are skipped only if that restart fails.
 
-There is no aggregate `UNO Tests` job. The UNO checks are the three
-`UNO Shard N/3 (<os>)` jobs, alongside `Test & Typecheck (<os>)`. A failed,
+There is no aggregate `UNO Tests` job. The UNO checks are the two
+`UNO Shard N/2 (<os>)` jobs, alongside `Test & Typecheck (<os>)`. A failed,
 timed-out or cancelled shard is red under its own check name. On a
-pull_request those names are `UNO Shard 1/3 (ubuntu-26.04)`,
-`UNO Shard 2/3 (ubuntu-26.04)`, and `UNO Shard 3/3 (ubuntu-26.04)`.
+pull_request those names are `UNO Shard 1/2 (ubuntu-26.04)` and
+`UNO Shard 2/2 (ubuntu-26.04)`.
 A workflow_dispatch to another OS uses the same pattern with that OS.
 
 ## Local parallel UNO workers
 
 When `make test` (`make test-uno` without `FILTER`) or `make test-bot`
 (`scripts/test_bot_uno.py`) selects more than 6 UNO test files,
-`scripts/uno_parallel.py` runs `UNO_SHARD_COUNT` (3) parallel worker processes
+`scripts/uno_parallel.py` runs `UNO_SHARD_COUNT` (2) parallel worker processes
 sharing the runner's `uno_shard_durations.json` weights. Full-suite fallbacks
-(`--all`) launch `plugin.testing_runner --shard 1..3` so suite discovery stays
-in the runner; explicit subsets use `pack_uno_subset` so every worker gets at
+(`--all` without `--workers`) launch `plugin.testing_runner --shard 1..2` so suite discovery stays
+in the runner; `--all --workers W` (used by `make test-uno-nightly` with `W=3`) packs
+`discover_uno_files(..., tier=...)` across `W` workers, and explicit subsets use `pack_uno_subset` so every worker gets at
 least one file. At 6 or fewer files, both keep a single streaming process.
 
 Each worker runs its own LibreOffice instance with an isolated temporary

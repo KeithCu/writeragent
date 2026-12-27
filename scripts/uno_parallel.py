@@ -7,7 +7,8 @@
 
 Shares ``UNO_SHARD_COUNT`` and duration-balanced packing (``pack_uno_subset``)
 with ``plugin/testing_runner.py``. Full runs (``--all``) launch ``--shard 1..N``
-so suite discovery stays in the runner; CI shard runs (``--shard N --workers W
+so suite discovery stays in the runner (or pack ``discover_uno_files`` across
+``--workers`` when given); CI shard runs (``--shard N --workers W
 --tier T``) discover shard ``N`` via ``discover_uno_files``, pack those files
 across ``W`` workers, and forward ``--tier T`` so individual test exclusions
 still apply. Each worker gets its own temporary directory
@@ -590,7 +591,7 @@ def run_lo_uno_files(
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []
     try:
-        if all_shards:
+        if all_shards and workers <= 0:
             for idx in range(1, UNO_SHARD_COUNT + 1):
                 specs.append(
                     _make_lo_worker_spec(
@@ -604,7 +605,17 @@ def run_lo_uno_files(
                     )
                 )
         else:
-            if shard:
+            if all_shards:
+                all_files = discover_uno_files(repo_root, tier=tier)
+                if not all_files:
+                    print(
+                        f"error: no UNO test files discovered (tier={tier})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return 1
+                chunks = pack_uno_subset(all_files, workers)
+            elif shard:
                 shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
                 if not shard_files:
                     print(
@@ -684,7 +695,14 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 2
 
     if args.all:
-        return run_lo_uno_files([], lo_python=lo_python, repo_root=repo_root, all_shards=True, tier=args.tier)
+        return run_lo_uno_files(
+            [],
+            lo_python=lo_python,
+            repo_root=repo_root,
+            all_shards=True,
+            workers=args.workers,
+            tier=args.tier,
+        )
     if args.shard:
         return run_lo_uno_files(
             [],

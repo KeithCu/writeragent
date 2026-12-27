@@ -89,7 +89,7 @@ class RunOptions:
 # number of CI shards and the default local worker count (fitting memory under
 # uno-probe's 4G MemoryMax per worker); Ubuntu's workers per shard are set in
 # ``.github/workflows/pr-ci.yml``.
-UNO_SHARD_COUNT = 3
+UNO_SHARD_COUNT = 2
 _UNO_SHARD_DURATIONS_NAME = "uno_shard_durations.json"
 _uno_shard_durations_cache: dict[str, float] | None = None
 
