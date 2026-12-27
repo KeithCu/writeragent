@@ -15,7 +15,9 @@ Runs in two phases across ``spawn`` worker processes:
 
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
 and normalized message) are saved once under ``build/compute-fuzz/``, then shrunk for
-at most 60 seconds (fewer events, then fewer threads).
+at most 60 seconds (fewer events, then fewer threads). A worker that dies or gets stuck
+also makes the run exit 1 and is listed under ``worker errors`` (with what it was
+running when available).
 """
 
 from __future__ import annotations
@@ -85,10 +87,12 @@ _MAX_REPORT_KINDS = 10
 _ROUND_BATCH_SIZE = 10
 _CHAIN_50_BATCH_SIZE = 4
 _JOIN_GRACE_SEC = 5.0
+_CURRENT_ITEM_BYTES = 256
 _HEX_DIGEST_RE = re.compile(r"\b(?:0x[0-9a-f]+|[0-9a-f]{16})\b")
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _WS_RE = re.compile(r"\s+")
-_REPEATED_ITEM_RE = re.compile(r"([^\s,\[\]]+)(?:, \1)+")
+_BRACKET_LIST_RE = re.compile(r"\[[^\[\]]*\]")
+_REPEATED_ITEM_RE = re.compile(r"(?<!\S)([^\s,]+)(?:, \1)+(?![^\s,])")
 
 FailureKey = tuple[str, str, str]
 FailureCount = tuple[dict[str, Any], int]
@@ -108,13 +112,34 @@ class FailureRecord:
 
 
 def normalize_failure_message(message: str) -> str:
-    """Strip hex digests, numbers, and repeated list items so one bug counts once."""
+    """Strip hex digests, numbers, bracketed lists, and repeated items so one bug counts once."""
     first_line = message.splitlines()[0] if message else ""
     # Cell values are 16-char hex digests whose letters differ across seeds.
     stripped = _HEX_DIGEST_RE.sub("", first_line)
     stripped = _NUMBER_RE.sub("", stripped)
     collapsed = _WS_RE.sub(" ", stripped).strip()
-    return _REPEATED_ITEM_RE.sub(r"\1", collapsed)
+    return _REPEATED_ITEM_RE.sub(r"\1", _BRACKET_LIST_RE.sub("[…]", collapsed))
+
+
+def is_worker_error(exitcode: int | None, now: float, deadline: float) -> bool:
+    """Return True when a finished worker indicates an error rather than a deadline stop."""
+    return exitcode != 0 or now < deadline
+
+
+def _set_current_item(slot: Any, text: str) -> None:
+    slot.value = text.encode("utf-8", errors="replace")[: _CURRENT_ITEM_BYTES - 1]
+
+
+def _read_current_item(slot: Any) -> str:
+    raw: bytes = slot.value
+    return raw.decode("utf-8", errors="replace").strip()
+
+
+def _format_worker_error(name: str, detail: str, slot: Any) -> str:
+    current = _read_current_item(slot)
+    if current:
+        return f"worker {name} {detail} (running: {current})"
+    return f"worker {name} {detail}"
 
 
 def failure_key(scenario: str, check: str, message: str) -> FailureKey:
@@ -425,6 +450,7 @@ def _worker_main(
     stop_event: MpEvent,
     deadline: float,
     planted_spec: dict[str, str] | None,
+    current_slot: Any,
 ) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     # Keep expected service warnings (e.g. during shutdown tests) off stderr during healthy runs.
@@ -444,7 +470,9 @@ def _worker_main(
             kind = task[0]
             if kind == "pair":
                 _unused, event_a, event_b = task
+                _set_current_item(current_slot, f"pair ({event_a}, {event_b})")
                 steps_run, failures = _run_event_pair_sweep(event_a, event_b, _should_stop)
+                _set_current_item(current_slot, "")
                 result_queue.put(("batch_done", {SCENARIO_EVENT_PAIRS: steps_run}, failures))
             elif kind == "batch":
                 _unused, items = task
@@ -453,14 +481,21 @@ def _worker_main(
                 for scenario, mode_config, seed, use_line_trace in items:
                     if _should_stop():
                         break
+                    _set_current_item(
+                        current_slot,
+                        f"{scenario} mode={mode_config.get('mode', '-')} seed={seed} line_trace={use_line_trace}",
+                    )
                     counts[scenario] = counts.get(scenario, 0) + 1
                     failure = _run_one_order(scenario, mode_config, seed, use_line_trace=use_line_trace)
                     if failure is not None:
                         _group_failure(by_key, failure)
+                _set_current_item(current_slot, "")
                 result_queue.put(("batch_done", counts, list(by_key.values())))
             elif kind == "shrink":
                 _unused, path_str, payload, max_sec = task
+                _set_current_item(current_slot, f"shrink {payload.get('scenario')} seed={payload.get('seed')}")
                 shrunk = _shrink_failure(payload, _should_stop, deadline, max_sec)
+                _set_current_item(current_slot, "")
                 result_queue.put(("shrink_done", path_str, shrunk))
 
 
@@ -572,6 +607,68 @@ def _save_new_failure(
     return path, full_payload, replay
 
 
+def _wind_down_workers(
+    workers: list[SpawnProcess],
+    task_queue: Queue[Any],
+    result_queue: Queue[Any],
+    stop_event: MpEvent,
+    handle_result: Callable[[Any], None],
+    *,
+    current_by_name: dict[str, Any],
+    reported_workers: set[str],
+    worker_errors: list[str],
+    join_grace_sec: float,
+) -> None:
+    """Stop workers while draining ``result_queue`` so full pipes cannot block exit."""
+    stop_event.set()
+    join_deadline = time.monotonic() + join_grace_sec
+    while any(proc.is_alive() for proc in workers) and time.monotonic() < join_deadline:
+        try:
+            msg = result_queue.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        handle_result(msg)
+
+    terminated_any = False
+    for proc in workers:
+        if proc.is_alive():
+            terminated_any = True
+            if proc.name not in reported_workers:
+                reported_workers.add(proc.name)
+                worker_errors.append(
+                    _format_worker_error(
+                        proc.name,
+                        "did not exit before join deadline (terminated)",
+                        current_by_name[proc.name],
+                    )
+                )
+            proc.terminate()
+    for proc in workers:
+        proc.join(timeout=2.0)
+        if proc.exitcode not in (0, None) and proc.name not in reported_workers:
+            reported_workers.add(proc.name)
+            worker_errors.append(
+                _format_worker_error(
+                    proc.name,
+                    f"exited with code {proc.exitcode}",
+                    current_by_name[proc.name],
+                )
+            )
+    # In this final drain, never read after terminate() or a signal kill, which can leave a half message.
+    killed_by_signal = any(proc.exitcode is not None and proc.exitcode < 0 for proc in workers)
+    if not terminated_any and not killed_by_signal:
+        while True:
+            try:
+                msg = result_queue.get_nowait()
+            except queue.Empty:
+                break
+            handle_result(msg)
+    task_queue.cancel_join_thread()
+    task_queue.close()
+    result_queue.cancel_join_thread()
+    result_queue.close()
+
+
 def run_fuzz(
     *,
     minutes: float,
@@ -595,6 +692,7 @@ def run_fuzz(
     result_queue: Queue[Any] = ctx.Queue()
     stop_event: MpEvent = ctx.Event()
     workers: list[SpawnProcess] = []
+    current_by_name: dict[str, Any] = {}
 
     pair_tasks = _build_pair_tasks()
     pair_cursor = 0
@@ -603,7 +701,6 @@ def run_fuzz(
     seed_box = [random.SystemRandom().randrange(0, 2**30)]
     rng = random.Random(seed_box[0])
     inflight = 0
-    terminated_any = False
 
     def _next_task() -> Any | None:
         nonlocal pair_cursor, round_tasks, round_idx
@@ -618,6 +715,7 @@ def run_fuzz(
 
     def _check_dead_workers() -> int:
         nonlocal inflight
+        now = time.monotonic()
         alive = 0
         for proc in workers:
             if proc.is_alive():
@@ -626,7 +724,14 @@ def run_fuzz(
             if proc.name not in reported_workers:
                 reported_workers.add(proc.name)
                 inflight = max(0, inflight - 1)
-                worker_errors.append(f"worker {proc.name} exited early with code {proc.exitcode}")
+                if is_worker_error(proc.exitcode, now, deadline):
+                    worker_errors.append(
+                        _format_worker_error(
+                            proc.name,
+                            f"exited early with code {proc.exitcode}",
+                            current_by_name[proc.name],
+                        )
+                    )
         return alive
 
     def _fill_queue(alive_workers: int) -> None:
@@ -687,20 +792,15 @@ def run_fuzz(
                 }
                 _write_artifact(Path(path_str), full_payload)
 
-    def _drain_results() -> None:
-        while True:
-            try:
-                msg = result_queue.get_nowait()
-            except queue.Empty:
-                return
-            _handle_result(msg)
-
     try:
         for idx in range(jobs):
+            name = f"compute-fuzz-{idx}"
+            slot = ctx.Array("c", _CURRENT_ITEM_BYTES, lock=False)
+            current_by_name[name] = slot
             proc = ctx.Process(
                 target=_worker_main,
-                args=(task_queue, result_queue, stop_event, deadline, planted_spec),
-                name=f"compute-fuzz-{idx}",
+                args=(task_queue, result_queue, stop_event, deadline, planted_spec, slot),
+                name=name,
             )
             proc.start()
             workers.append(proc)
@@ -722,35 +822,17 @@ def run_fuzz(
     except KeyboardInterrupt:
         stop_event.set()
     finally:
-        stop_event.set()
-        # Keep draining result_queue while workers wind down so a full pipe cannot deadlock exit.
-        join_deadline = time.monotonic() + _JOIN_GRACE_SEC
-        while any(proc.is_alive() for proc in workers) and time.monotonic() < join_deadline:
-            try:
-                msg = result_queue.get(timeout=0.05)
-            except queue.Empty:
-                continue
-            _handle_result(msg)
-        for proc in workers:
-            if proc.is_alive():
-                terminated_any = True
-                if proc.name not in reported_workers:
-                    reported_workers.add(proc.name)
-                    worker_errors.append(f"worker {proc.name} did not exit before join deadline (terminated)")
-                proc.terminate()
-        for proc in workers:
-            proc.join(timeout=2.0)
-            if proc.exitcode not in (0, None) and proc.name not in reported_workers:
-                reported_workers.add(proc.name)
-                worker_errors.append(f"worker {proc.name} exited with code {proc.exitcode}")
-        # Never read from result_queue after terminate() or a signal kill, which can leave a half message.
-        killed_by_signal = any(proc.exitcode is not None and proc.exitcode < 0 for proc in workers)
-        if not terminated_any and not killed_by_signal:
-            _drain_results()
-        task_queue.cancel_join_thread()
-        task_queue.close()
-        result_queue.cancel_join_thread()
-        result_queue.close()
+        _wind_down_workers(
+            workers,
+            task_queue,
+            result_queue,
+            stop_event,
+            _handle_result,
+            current_by_name=current_by_name,
+            reported_workers=reported_workers,
+            worker_errors=worker_errors,
+            join_grace_sec=_JOIN_GRACE_SEC,
+        )
 
     elapsed = time.monotonic() - started
     report = format_report(

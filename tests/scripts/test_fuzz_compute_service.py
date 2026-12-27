@@ -8,12 +8,14 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import typing
+from typing import Any
 
 import pytest
 
@@ -30,6 +32,10 @@ _NEED_RESET_SPEC = {
     "old": "need_reset_to_init = reset_namespace_per_pass and not did_reset",
     "new": "need_reset_to_init = False",
 }
+
+
+def _put_large_payload_and_exit(result_queue: Any, size_bytes: int, marker: str) -> None:
+    result_queue.put((marker, "x" * size_bytes))
 
 
 def _scenario_order_count(report: str, scenario: str) -> int:
@@ -129,6 +135,12 @@ def test_planted_fault_reports_once_saves_file_and_replays(tmp_path: Path) -> No
     assert "not quiet within" in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
 
 
+def test_is_worker_error() -> None:
+    assert fuzzer.is_worker_error(0, now=1.0, deadline=5.0) is True
+    assert fuzzer.is_worker_error(0, now=6.0, deadline=5.0) is False
+    assert fuzzer.is_worker_error(-9, now=6.0, deadline=5.0) is True
+
+
 def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind() -> None:
     msg_a = "Sheet not quiet within 4.0s after last edit (elapsed=4.012s, running=True, after=3)"
     msg_b = "Sheet not quiet within 4.0s after last edit (elapsed=5.901s, running=True, after=17)"
@@ -136,6 +148,11 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
     msg_hex_b = "Cell (0, 1, 0) value mismatch: got '735ffb8a611b2fea', expected '7512deadbeef0001'"
     msg_list_a = "Session 'wb-main' lost names ['c0_1', 'c2_3'] before c1_0 without session_reset: true"
     msg_list_b = "Session 'wb-main' lost names ['c0_1', 'c2_3', 'c3_4', 'c4_0'] before c5_0 without session_reset: true"
+    msg_cells_a = "Cells missing an answer: [(0, 0, 0)]"
+    msg_cells_b = "Cells missing an answer: [(0, 0, 0), (0, 1, 0)]"
+    msg_deadlock_a = "Deadlock at t=1.2s: client-0@Condition.wait"
+    msg_deadlock_b = "Deadlock at t=3.4s: client-0@Condition.wait, client-1@Condition.wait"
+    msg_dict = "call c1 answered QUEUE_TIMEOUT: {'status': 'error', 'code': 'QUEUE_TIMEOUT', 'error': 'x'}"
     msg_other = "Cell (0, 1, 0) ended with status='error'"
 
     key_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_a)
@@ -144,6 +161,10 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
     key_hex_b = fuzzer.failure_key(fuzzer.SCENARIO_EVENT_PAIRS, "AssertionError", msg_hex_b)
     key_list_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_a)
     key_list_b = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_b)
+    key_cells_a = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_a)
+    key_cells_b = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_b)
+    key_deadlock_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_a)
+    key_deadlock_b = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_b)
     key_other = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_other)
     key_diff_scenario = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_a)
     key_diff_check = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "RuntimeError", msg_a)
@@ -151,6 +172,11 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
     assert key_a == key_b
     assert key_hex_a == key_hex_b
     assert key_list_a == key_list_b
+    assert key_cells_a == key_cells_b
+    assert key_deadlock_a == key_deadlock_b
+    assert fuzzer.normalize_failure_message(msg_cells_a) == "Cells missing an answer: […]"
+    assert fuzzer.normalize_failure_message(msg_deadlock_b) == "Deadlock at t=s: client-@Condition.wait"
+    assert "'status': 'error', 'code': 'QUEUE_TIMEOUT', 'error': 'x'" in fuzzer.normalize_failure_message(msg_dict)
     assert key_a != key_other
     assert key_a != key_diff_scenario
     assert key_a != key_diff_check
@@ -210,14 +236,53 @@ def test_dead_worker_fails_run_and_names_worker(tmp_path: Path) -> None:
     assert "code 1" in proc.stdout, proc.stdout
 
 
-@pytest.mark.parametrize("shrink_sec", [0, 60])
-def test_large_failing_batches_shut_down_cleanly(tmp_path: Path, shrink_sec: int) -> None:
+def test_wind_down_drains_large_worker_messages() -> None:
+    ctx = multiprocessing.get_context("spawn")
+    task_queue: Any = ctx.Queue()
+    result_queue: Any = ctx.Queue()
+    stop_event: Any = ctx.Event()
+    size_bytes = 300_000
+    workers = []
+    current_by_name: dict[str, Any] = {}
+    for idx in range(2):
+        name = f"large-msg-{idx}"
+        current_by_name[name] = ctx.Array("c", fuzzer._CURRENT_ITEM_BYTES, lock=False)
+        proc = ctx.Process(target=_put_large_payload_and_exit, args=(result_queue, size_bytes, name), name=name)
+        proc.start()
+        workers.append(proc)
+
+    received: list[tuple[str, int]] = []
+    reported: set[str] = set()
+    worker_errors: list[str] = []
+    fuzzer._wind_down_workers(
+        workers,
+        task_queue,
+        result_queue,
+        stop_event,
+        lambda msg: received.append((msg[0], len(msg[1]))),
+        current_by_name=current_by_name,
+        reported_workers=reported,
+        worker_errors=worker_errors,
+        join_grace_sec=5.0,
+    )
+    assert worker_errors == []
+    assert sorted(received) == [("large-msg-0", size_bytes), ("large-msg-1", size_bytes)]
+
+
+def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
+    stuck_spec = {
+        "owner": "compute_service.formula_mirror:GeometricSessionManager",
+        "method": "_run_pass",
+        "old": '            if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "new": "            while True:\n                pass\n            if False:",
+    }
     driver = (
         "import json, sys; from pathlib import Path; "
         "from scripts import fuzz_compute_service as f; "
-        "f._build_pair_tasks = lambda: []; "
-        f"spec = json.loads({json.dumps(json.dumps(_NEED_RESET_SPEC))}); "
-        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=2, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec={shrink_sec}); "
+        'f._build_pair_tasks = lambda: [("pair", "run", "other_crash")]; '
+        "f._JOIN_GRACE_SEC = 0.5; "
+        f"spec = json.loads({json.dumps(json.dumps(stuck_spec))}); "
+        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=2, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0); "
         "print(report); sys.exit(rc)"
     )
     proc = subprocess.run(
@@ -229,7 +294,9 @@ def test_large_failing_batches_shut_down_cleanly(tmp_path: Path, shrink_sec: int
         timeout=30,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "kind of failure" in proc.stdout or "kinds of failure" in proc.stdout, proc.stdout
+    assert "worker error" in proc.stdout, proc.stdout
+    assert "did not exit before join deadline (terminated)" in proc.stdout, proc.stdout
+    assert "pair (run, other_crash)" in proc.stdout, proc.stdout
 
 
 def test_planted_option_is_hidden_from_help() -> None:
