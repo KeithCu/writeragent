@@ -1131,3 +1131,84 @@ def test_writer_form_control_resize_rename_undo_after_delete_uno(ctx, doc):
         um.undo()
     assert page.getByIndex(0).Name == "c1"
     assert page.getByIndex(0).getSize().Width == orig_w
+
+
+def _check_group_member_delete_before_undo(
+    ctx: Any,
+    doc: Any,
+    doc_type: str,
+    names: tuple[str, str, str, str],
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    """Undo after deleting group member 0.1 without an undo step leaves the surviving members where they were."""
+    for i in range(4):
+        _call(
+            ctx,
+            doc,
+            doc_type,
+            "shape_upsert",
+            {
+                "action": "create",
+                "shape_type": "rectangle",
+                "x": 1000 + 3000 * i,
+                "y": 1000 + 2500 * i,
+                "width": 2000,
+                "height": 1500,
+            },
+        )
+    _call(ctx, doc, doc_type, "shape_group", {"indices": [0, 1, 2, 3]})
+    group = DrawBridge(doc).get_pages().getByIndex(0).getByIndex(0)
+    for i, name in enumerate(names):
+        group.getByIndex(i).Name = name
+    um = doc.getUndoManager()
+    um.clear()
+
+    survivors = [(group.getByIndex(i), group.getByIndex(i).getPosition().X) for i in (0, 2, 3)]
+    _call(ctx, doc, doc_type, tool, args)
+    _call(ctx, doc, doc_type, "shape_delete", {"index": "0.1"})
+    while undo_titles(doc):
+        um.undo()
+
+    # Writer rounds positions to twips.
+    for shape, before_x in survivors:
+        assert abs(shape.getPosition().X - before_x) <= 3, (names, tool, shape.getPosition().X, before_x)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_unnamed_group_align_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "writer",
+        ("", "", "", ""),
+        "shape_align",
+        {"indices": ["0.1", "0.2", "0.3"], "alignment": "left"},
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_same_named_group_align_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "writer",
+        ("a", "Box", "Box", "Box"),
+        "shape_align",
+        {"indices": ["0.1", "0.2", "0.3"], "alignment": "left"},
+    )
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_unnamed_group_edit_undo_after_member_delete_uno(ctx, doc):
+    _check_group_member_delete_before_undo(
+        ctx,
+        doc,
+        "draw",
+        ("", "", "", ""),
+        "shape_upsert",
+        {"action": "edit", "index": "0.1", "x": 5000},
+    )

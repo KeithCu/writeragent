@@ -45,7 +45,8 @@ from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
 from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, page_shape_names, readable_control_type
-from plugin.draw.undo_helpers import capture_shape_ref, resolve_live_shape
+# Cycle: undo_helpers imports plugin.writer, which imports this module, so its names are read when used.
+from plugin.draw import undo_helpers
 from plugin.framework.config import get_api_config, get_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
@@ -1088,10 +1089,10 @@ class FormEditControl(ToolWriterFormBase):
             if writer:
                 # Capture after any rename above: LibreOffice records the rename before
                 # this undo entry, so the control has its new name when Undo or Redo runs.
-                captured_ref[:] = [capture_shape_ref(dp, 0, shape, idx)]
+                captured_ref[:] = [undo_helpers.capture_shape_ref(dp, 0, shape, idx)]
 
         def _find_live_control() -> Any | None:
-            return resolve_live_shape(ctx.doc, captured_ref[0]) if captured_ref else None
+            return undo_helpers.resolve_live_shape(ctx.doc, captured_ref[0]) if captured_ref else None
 
         # Writer and Calc record control property changes themselves; Draw and Impress do not,
         # and no app records a new place or size.

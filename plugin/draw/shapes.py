@@ -1617,8 +1617,9 @@ def _record_shape_edit_undo(
 
     Separate from ``edit_with_property_undo`` because a shape edit also restores rich text,
     compares complex colours that never compare equal, and writes geometry (points, angle,
-    size, position) after the text. It looks the shape up by page, name and address when it
-    runs, so a shape deleted since the edit, or one that lost its name, is not written to.
+    size, position) after the text. It uses the edited shape while it is on the page, and
+    looks it up by name or address after a delete and undo, so a shape deleted since the
+    edit is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
     changed_names: set[str] = set()
