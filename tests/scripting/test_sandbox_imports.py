@@ -265,7 +265,6 @@ def test_disposal_raised_inside_a_script_call_passes_through_the_engine() -> Non
         raise DisposedException("document closed")
 
     executor = SandboxExecutor([])
-    executor.send_tools({})
     executor.send_variables({"gone": gone})
     with pytest.raises(DisposedException):
         executor("gone()")
@@ -281,7 +280,6 @@ def test_extra_plugin_does_not_open_the_executor_package() -> None:
     """Extra modules = plugin still refuses the executor package and keeps DANGEROUS_MODULES immutable."""
     policy = build_sandbox_policy(extra=("plugin",))
     executor = SandboxExecutor(["plugin"], policy=policy)
-    executor.send_tools({})
     with pytest.raises(InterpreterError, match="not allowed"):
         executor("import plugin.contrib.compiled_python_executor._modules")
     with pytest.raises(InterpreterError, match="not allowed"):
