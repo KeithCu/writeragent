@@ -62,7 +62,7 @@ def content_ends_with_table(content: str) -> bool:
     """True when *content* ends with ``</table>`` (ignoring wrapper close tags, comments, and whitespace)."""
     return bool(
         re.search(
-            r"</table>(?:\s|<!--[\s\S]*?-->|</(?:div|body|html|section|article|main|aside)>)*$",
+            r"</table>(?:\s|<!--(?:(?!-->)[\s\S])*-->|</(?:div|body|html|section|article|main|aside)>)*$",
             content,
             re.IGNORECASE,
         )

@@ -693,18 +693,56 @@ def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
 _AUTO_ESCAPEMENT = 14000
 
 
-def _restore_escapement(text_obj: Any, nonce: str, *, model: Any) -> None:
-    """Give raised and lowered text the size its ``[[WA-ESC:<nonce>:<percent>:<length>]]`` token names, and delete the token."""
-    prefix = html_import_prep.escapement_token_prefix(nonce)
-    for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.ESCAPEMENT_TOKEN_RE, model=model):
+def _set_underline_on_underlined(cursor: Any, kind: int) -> None:
+    """Set ``CharUnderline`` to *kind* on the parts of *cursor* that the import left underlined."""
+    text_obj = cursor.getText()
+    targets: list[Any] = []
+    for para in iter_elements(enumerable_range(cursor).createEnumeration()):
+        if not supports_service(para, "com.sun.star.text.Paragraph"):
+            continue
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+                continue
+            if text_obj.compareRegionEnds(portion, cursor.getStart()) != -1:
+                continue
+            if text_obj.compareRegionStarts(portion, cursor.getEnd()) != 1:
+                continue
+            if not portion.getPropertyValue("CharUnderline"):
+                continue
+            start = cursor.getStart() if text_obj.compareRegionStarts(portion, cursor.getStart()) == 1 else portion.getStart()
+            end = cursor.getEnd() if text_obj.compareRegionEnds(portion, cursor.getEnd()) == -1 else portion.getEnd()
+            part = text_obj.createTextCursorByRange(start)
+            part.gotoRange(end, True)
+            targets.append(part)
+    for part in targets:
+        part.setPropertyValue("CharUnderline", kind)
+
+
+def _restore_dropped_css(text_obj: Any, nonce: str, *, model: Any) -> None:
+    """Restore hidden text, visibility, underline kind, and raised/lowered size from ``[[WA-ESC:...]]`` tokens, then delete them."""
+    prefix = html_import_prep.dropped_css_token_prefix(nonce)
+    pending: list[tuple[Any, str]] = []
+    for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.DROPPED_CSS_TOKEN_RE, model=model):
         cursor.setString("")
         go_left(cursor, int(m[3]), True)
-        height = cursor.getPropertyValue("CharEscapement")
-        if not height or cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
-            log.warning("_restore_escapement: the raised text did not match its token")
-            continue
-        cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if height > 0 else -_AUTO_ESCAPEMENT)
-        cursor.setPropertyValue("CharEscapementHeight", int(m[2]))
+        pending.append((cursor, m[2]))
+    # Apply last-to-first (outermost-to-innermost): nested tokens end after their inner ones,
+    # so reversing lets an inner span's plain underline, visibility, or kind override its container.
+    for cursor, marks in reversed(pending):
+        for mark in marks.split(","):
+            if mark == "h":
+                cursor.setPropertyValue("CharHidden", True)
+            elif mark == "v":
+                cursor.setPropertyValue("CharHidden", False)
+            elif mark.startswith("u"):
+                _set_underline_on_underlined(cursor, int(mark[1:]))
+            elif mark.startswith("e"):
+                height = cursor.getPropertyValue("CharEscapement")
+                if not height or cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
+                    log.warning("_restore_dropped_css: the raised text did not match its token")
+                    continue
+                cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if height > 0 else -_AUTO_ESCAPEMENT)
+                cursor.setPropertyValue("CharEscapementHeight", int(mark[1:]))
 
 
 def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
@@ -744,7 +782,7 @@ def finish_html_import(
     marked_empty: bool = False,
     marked_tabs: bool = False,
     marked_astral: bool = False,
-    marked_escapement: bool = False,
+    marked_dropped_css: bool = False,
     marked_fields: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
@@ -768,9 +806,9 @@ def finish_html_import(
         if bookmark_ranges
         else PlacedBookmarks([], {})
     )
-    if marked_escapement:
-        # After the bookmarks, whose tokens can stand between the raised text and its own.
-        _restore_escapement(text_obj, nonce, model=model)
+    if marked_dropped_css:
+        # After the bookmarks, whose tokens can stand between the marked text and its own.
+        _restore_dropped_css(text_obj, nonce, model=model)
     if normalize_nbsp:
         normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
@@ -1044,14 +1082,37 @@ def _clear_one_html_paragraph_space(
     )
 
 
+_HEADING_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+
+
+def _reset_zero_heading_indents(para: Any) -> None:
+    """Reset direct zero indents that StarWriter writes onto ``<h1>``–``<h6>`` with inline CSS.
+
+    ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4858-4895``) sets all
+    three indent items directly to ``0`` whenever their defaults differ from the heading style's,
+    hiding the style's indents. Indents asked for by ``data-lo-para`` or inline ``style`` are
+    written afterwards and still win.
+    """
+    states = para.getPropertyStates(_HEADING_INDENT_PROPS)
+    vals = para.getPropertyValues(_HEADING_INDENT_PROPS)
+    zero = [
+        name
+        for name, state, val in zip(_HEADING_INDENT_PROPS, states, vals)
+        if state.value == "DIRECT_VALUE" and val == 0
+    ]
+    if zero:
+        reset_properties_to_default(para, zero)
+
+
 def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
-    """Reset the 0.5 cm bottom margin that LibreOffice's HTML import adds to paragraphs.
+    """Reset the 0.5 cm bottom margin and zero heading indents that LibreOffice's HTML import adds.
 
     LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
     ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
     show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin also reads 499
-    and is reset. A direct top margin that differs from the style is kept. ``data-lo-para``, inline
-    ``style`` margins and host restores are written afterwards and win.
+    and is reset. A direct top margin that differs from the style is kept. For headings in
+    ``_HTML_HEADING_STYLES``, direct zero left, right, and first-line indents are reset too.
+    ``data-lo-para``, inline ``style`` margins and host restores are written afterwards and win.
     """
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
@@ -1061,11 +1122,17 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
         return
     with record_changes.record_changes(model, False):
         for walk_cur in _paragraph_starts(text_obj, start, end):
-            if walk_cur.getPropertyValue("ParaBottomMargin") != _HTML_PARSPACE:
+            is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
+            is_heading = walk_cur.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
+            if not is_parspace and not is_heading:
                 continue
             para = paragraph_at(text_obj, walk_cur)
-            if para is not None:
+            if para is None:
+                continue
+            if is_parspace:
                 _clear_one_html_paragraph_space(fam, element_names, para)
+            if is_heading:
+                _reset_zero_heading_indents(para)
 
 
 def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
@@ -2035,7 +2102,7 @@ def insert_mixed_or_plain_html(
         marked_empty=prepped.marked_empty,
         marked_tabs=prepped.marked_tabs,
         marked_astral=prepped.marked_astral,
-        marked_escapement=prepped.marked_escapement,
+        marked_dropped_css=prepped.marked_dropped_css,
         marked_fields=prepped.marked_fields,
         bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
@@ -2284,7 +2351,7 @@ class PreparedImportHtml(NamedTuple):
     marked_empty: bool
     marked_tabs: bool
     marked_astral: bool
-    marked_escapement: bool
+    marked_dropped_css: bool
     marked_fields: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
@@ -2318,7 +2385,6 @@ def prep_import_html(
     nonce = uuid.uuid4().hex[:8]
     prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     marked_fields = prepared != html
-    prepared, marked_escapement = html_import_prep.tag_superscripts(prepared, nonce)
     formulas: list[MathSegment] = []
     if math:
         prepared, formulas = math_placeholders(prepared, nonce)
@@ -2334,12 +2400,14 @@ def prep_import_html(
         block_html = prepared
         extracted = html_import_styles.ExtractedBlockStyles(prepared, [], [])
     # Expand literal \n and \t before StarWriter import (outside TeX/MathML when math stays
-    # literal), then hold inline tabs and line breaks across import.
+    # literal), then tag dropped CSS (after extract_block_lo_styles moved data-lo-para text
+    # formatting to inline CSS) and hold inline tabs and line breaks across import.
     prepared = (
         html_import_styles.expand_escapes(prepared)
         if math
         else html_import_styles.expand_prose_escapes(prepared)
     )
+    prepared, marked_dropped_css = html_import_prep.tag_dropped_css(prepared, nonce)
     prepared, held_breaks = html_import_prep.hold_line_breaks(prepared, nonce)
     prepared, held_starts = html_import_prep.hold_run_starts(prepared, nonce)
     prepared, marked_tabs = html_import_prep.mark_inline_tabs(prepared, nonce)
@@ -2363,7 +2431,7 @@ def prep_import_html(
         marked_empty=marked_empty or held_breaks or held_starts,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
-        marked_escapement=marked_escapement,
+        marked_dropped_css=marked_dropped_css,
         marked_fields=marked_fields,
         bookmarks=prepared_bm,
     )

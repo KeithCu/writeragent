@@ -33,8 +33,8 @@ Keith's premise: even when calls run serially, letting the model return several 
 
 ### 2.1 Parsing and the assistant message
 
-- Streaming chunks are merged by `accumulate_delta` (`plugin/framework/stream_delta.py:40-114`). Entries with an `index` merge by index (OpenAI, Anthropic, Responses); entries without one (Google's OpenAI-compatible endpoint streams each call whole) merge by `id` or are appended (`stream_delta.py:81-96`, test `tests/framework/test_stream_delta.py:92`).
-- `coalesce_split_tool_calls` (`stream_delta.py:130-176`) folds a nameless "phantom" call (an OpenRouter/gpt-oss stream split) into the previous call. Real parallel calls always carry a name, so this does not merge them.
+- Streaming chunks are merged by `accumulate_delta` (`plugin/framework/stream_delta.py`). Entries in `tool_calls` with an `index` merge by `index` and `id` via `_merge_indexed_tool_call` (keeping parallel calls separate even when they share an `index`, and avoiding repeated `id`/`name` concatenation); entries without one (Google's OpenAI-compatible endpoint streams each call whole) merge by `id` or are appended (tested in `tests/framework/test_stream_delta.py`).
+- `coalesce_split_tool_calls` (`plugin/framework/stream_delta.py`) folds a nameless "phantom" call (an OpenRouter/gpt-oss stream split) into the previous call. Real parallel calls always carry a name, so this does not merge them.
 - Anthropic: `content_block_start` / `input_json_delta` per block index become tool-call deltas (`parse_response_chunk` in `anthropic_shim.py`); sync responses go through `_tool_calls_from_content_blocks` (`anthropic_shim.py`).
 - Responses API: `function_call` output items map by `output_index` (`plugin/framework/client/responses_shim.py:401-406`); a reused call id across turns gets a `_dupN` wire id (`responses_shim.py:100-109`).
 
