@@ -1675,10 +1675,27 @@ def _edit_chart(
         _apply_chart_data_arrays(chart_doc, kwargs.get("headers"), kwargs.get("rows"))
 
         chart_type = kwargs.get("chart_type")
+        style_kwargs = kwargs
         if chart_type:
+            old_diagram = chart_doc.getDiagram()
+            preserved: dict[str, bool] = {}
+            if old_diagram:
+                for key, prop in (("is_3d", "Dim3D"), ("stacked", "Stacked"), ("percent", "Percent")):
+                    if kwargs.get(key) is None and getattr(old_diagram, prop, None) is True:
+                        preserved[key] = True
+                # Stacked and Percent share one StackMode in LibreOffice
+                # (WrappedStackingProperty, chart2/source/controller/chartapiwrapper/DiagramWrapper.cxx),
+                # and _apply_chart_styling writes Percent after Stacked, so an explicit True on either
+                # must not be overwritten by the other's preserved value.
+                if kwargs.get("stacked") is True:
+                    preserved.pop("percent", None)
+                if kwargs.get("percent") is True:
+                    preserved.pop("stacked", None)
             chart_doc.setDiagram(chart_doc.createInstance(CHART_SERVICE_MAP[chart_type]))
+            if preserved:
+                style_kwargs = {**kwargs, **preserved}
 
-        warnings.extend(_apply_chart_styling(chart_doc, **kwargs))
+        warnings.extend(_apply_chart_styling(chart_doc, **style_kwargs))
     except Exception as e:
         _raise_chart_op_error(e, prefix="Failed to edit chart", code="CHART_EDIT_ERROR")
 
