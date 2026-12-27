@@ -5296,7 +5296,7 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert "frame_set_properties" in res["message"]
 
 
-def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, props: tuple[str, ...], hint: str) -> None:
+def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:
     upsert = UpsertShape()
     empty_res = upsert.execute(tctx, action="edit", index=shape_idx, text="")
     assert empty_res["status"] == "ok", f"{kind} empty text: {empty_res!r}"
@@ -5309,8 +5309,6 @@ def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, props:
         ("line_width", 100),
         ("line_style", "solid"),
     ):
-        if prop not in props:
-            continue
         res = upsert.execute(tctx, action="edit", index=shape_idx, **{prop: value})
         assert res["status"] == "ok", f"{kind} {prop}: {res!r}"
         warnings = " ".join(res.get("warnings", []))
@@ -5329,8 +5327,7 @@ def test_writer_group_edit_warns_unsupported_props_uno(ctx, doc):
         tctx,
         start,
         kind="writer group",
-        props=("text", "gradient", "transparency", "line_width", "line_style"),
-        hint="address or name",
+        hint="index (such as 2.0) or name",
     )
 
 
@@ -5344,8 +5341,7 @@ def test_impress_group_edit_warns_unsupported_props_uno(ctx, doc):
         tctx,
         start,
         kind="impress group",
-        props=("text", "gradient", "transparency", "line_width", "line_style"),
-        hint="address or name",
+        hint="index (such as 2.0) or name",
     )
 
 
@@ -5360,6 +5356,8 @@ def test_impress_table_edit_warns_unsupported_props_uno(ctx, doc):
         tctx,
         table["index"],
         kind="impress table",
-        props=("text", "gradient", "transparency", "line_width", "line_style"),
         hint="table_set_cell",
     )
+    rot_res = UpsertShape().execute(tctx, action="edit", index=table["index"], rotation_angle=30)
+    assert rot_res["status"] == "ok", f"impress table rotation_angle: {rot_res!r}"
+    assert "rotation_angle" in " ".join(rot_res.get("warnings", [])), f"impress table rotation_angle missing from warnings: {rot_res!r}"

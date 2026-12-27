@@ -3023,10 +3023,10 @@ def test_failed_props_warning_adds_table_and_group_hints():
     group_text = _failed_props_warning(group, ["text", "transparency"])
     assert "text" in group_text
     assert "transparency" in group_text
-    assert "address or name" in group_text
+    assert "index (such as 2.0) or name" in group_text
 
     group_grad = _failed_props_warning(group, ["gradient"])
     assert "gradient" in group_grad
-    assert "address or name" in group_grad
+    assert "index (such as 2.0) or name" in group_grad
 
     assert _failed_props_warning(rect, ["fill_color"]) == "Failed to apply properties: fill_color"
