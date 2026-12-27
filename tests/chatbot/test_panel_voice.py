@@ -19,7 +19,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.stream_batch import StreamQueueKind
 from tests.chatbot.test_audio_recorder import _settle
-from tests.chatbot.test_panel import _make_send_listener
+from tests.chatbot.test_panel import _AskBox, _make_send_listener
 from tests.framework.stream_test_helpers import _RecordingRearm, _clear_event_drain, _start_event_drain
 
 
@@ -854,28 +854,6 @@ def test_close_turn_ui_clears_audio_wav_when_stopped(tmp_path):
     assert not wav.exists()
 
 
-class _AskBox:
-    def __init__(self, text: str = "") -> None:
-        self._text = text
-
-    def getText(self) -> str:
-        return self._text
-
-    def setText(self, text: str) -> None:
-        self._text = text
-
-    def getModel(self) -> Any:
-        return self
-
-    @property
-    def Text(self) -> str:
-        return self._text
-
-    @Text.setter
-    def Text(self, text: str) -> None:
-        self._text = text
-
-
 def _listener_with_ask(text: str) -> tuple[Any, _AskBox]:
     listener = _make_send_listener()
     box = _AskBox(text)
@@ -907,5 +885,73 @@ def test_stop_during_transcription_puts_before_transcript_and_after_in_ask() -> 
 def test_transcription_error_keeps_text_typed_during_stt() -> None:
     listener, box = _listener_with_ask("after")
     listener._voice._record_stt_error(RuntimeError("stt failed"), "before", append_ui=False)
-    assert "after" in box.getText()
-    assert box.getText().startswith("before")
+    assert box.getText() == "before\nafter"
+
+
+def test_reap_stopped_take_appends_transcript_after_typed_text() -> None:
+    listener, box = _listener_with_ask("before")
+    listener.audio_wav_path = "/tmp/take.wav"
+    with (
+        patch.object(listener._voice, "transcribe_audio", return_value="V"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value=""),
+    ):
+        listener._voice._reap_stopped_take_into_ask()
+    assert box.getText() == "before\nV"
+
+
+def test_nothing_to_restore_leaves_typed_draft_untouched() -> None:
+    listener, box = _listener_with_ask("typing now ")
+    box.writes = 0
+    listener._voice._record_stt_error(RuntimeError("x"), "", append_ui=False)
+    assert box.getText() == "typing now "
+    assert box.writes == 0
+
+
+def test_restore_merge_puts_caret_at_end() -> None:
+    from types import SimpleNamespace
+
+    listener, box = _listener_with_ask("after")
+
+    def _selection(_name: str, *args: Any, **kwargs: Any) -> Any:
+        if args:
+            return SimpleNamespace(Min=args[0], Max=args[1])
+        return SimpleNamespace(**kwargs)
+
+    with patch("plugin.chatbot.panel.uno.createUnoStruct", side_effect=_selection):
+        listener._restore_query_text("before")
+    assert box.getText() == "before\nafter"
+    assert box.selection.Min == len("before\nafter")
+    assert box.selection.Max == len("before\nafter")
+
+
+def test_async_stt_send_raise_restores_before_transcript_and_after(tmp_path: Any) -> None:
+    wav = tmp_path / "take.wav"
+    wav.write_bytes(b"RIFF")
+    listener = _make_send_listener()
+    box = _AskBox("after")
+    listener.query_control = box
+    listener.audio_wav_path = str(wav)
+    listener._append_response = MagicMock()
+    posted: list[Any] = []
+    listener.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    listener.queue_executor.is_marshal_ready = lambda: True
+
+    def _boom(_query: str) -> None:
+        raise RuntimeError("x")
+
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: fn()),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", return_value="V"),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+        patch("plugin.framework.client.model_fetcher.get_text_model", return_value="chat"),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value="whisper-1"),
+        patch("plugin.framework.config.get_current_endpoint", return_value="https://example"),
+        patch("plugin.chatbot.panel_voice.get_current_endpoint", return_value="https://example"),
+    ):
+        assert listener._voice.try_start_async_stt("before", on_resolved=_boom) is True
+        assert len(posted) == 1
+        posted[0]()
+
+    assert box.getText() == "before\nV\nafter"

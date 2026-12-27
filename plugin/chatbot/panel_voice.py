@@ -51,21 +51,23 @@ def stop_tts() -> None:
 
 
 def stop_playback_if_speaking(host: Any) -> bool:
-    """If speech is active, stop playback and exit hands-free. Leave Stop enabled while recording."""
+    """If speech is active, stop playback. During a take, leave hands-free and Stop as they are."""
     # Lazy: heavy/optional TTS backend.
     from plugin.audio.tts_service import is_speaking
 
     if is_speaking():
         stop_tts()
+        # A take still needs Stop, and the ActionEvent owns the step-down.
+        # Exiting hands-free here would make one click both stop speech and
+        # leave sticky.
+        if host.sidebar_state.send.is_recording:
+            return True
         if not host._send_busy:
             # Playback-only Stop does not dispatch STOP_CLICKED. Still leave
             # hands-free, or the TTS poll would arm the mic again.
             host._voice.exit_hands_free_record()
-            # A take still needs Stop enabled: greying it here would leave
-            # recording with no Stop click.
-            if not host.sidebar_state.send.is_recording:
-                set_model_enabled(host.stop_control, False, "disable stop on speech stopped")
-            return True
+            set_model_enabled(host.stop_control, False, "disable stop on speech stopped")
+        return True
     return False
 
 
@@ -104,8 +106,8 @@ class _CancellableWaiter:
         run_in_background(_worker, name=name, dedicated=True)
 
 
-def _join_voice_text(a: str, b: str) -> str:
-    """Combine voice transcript with typed text separated by a newline."""
+def join_voice_text(a: str, b: str) -> str:
+    """Combine two Ask fragments with a newline. Empty sides drop out."""
     if a and b:
         return (a + "\n" + b).strip()
     return a or b
@@ -537,7 +539,7 @@ class PanelVoiceController:
 
         if transcript:
             self._empty_take_count = 0
-            query_text = _join_voice_text(query_text, transcript)
+            query_text = join_voice_text(query_text, transcript)
 
         # WAV is deleted in transcribe_audio finally. Empty STT must not
         # fall through into a chat POST with a blank user message.
@@ -645,6 +647,7 @@ class PanelVoiceController:
             self._panel._stt_pending_close = None
             self._panel._stt_defer_close = False
             exit_err: BaseException | None = None
+            resolved_query = query_text
             try:
                 if self._panel._panel_teardown:
                     return
@@ -657,13 +660,14 @@ class PanelVoiceController:
                 new_query, should_exit = self._apply_stt_transcript(transcript, query_text)
                 if should_exit:
                     return
+                resolved_query = new_query
                 on_resolved(new_query)
             except BaseException as exc:
                 exit_err = exc
 
                 turn = current_turn(self._panel)
                 if turn is None or not turn.stored_user_row():
-                    self._panel._restore_query_text(query_text)
+                    self._panel._restore_query_text(resolved_query)
                 log.exception("Async STT continuation unhandled exception")
             finally:
                 if close_drain is not None:
@@ -676,7 +680,7 @@ class PanelVoiceController:
 
     def _put_stopped_transcript_in_ask(self, transcript: str, query_text: str) -> None:
         """Put a finished transcript in Ask when the send was stopped (not auto-send)."""
-        self._panel._restore_query_text(_join_voice_text(query_text, transcript))
+        self._panel._restore_query_text(join_voice_text(query_text, transcript))
         self._panel.sync_has_text_from_query()
 
     def _reap_stopped_take_into_ask(self) -> None:
@@ -692,8 +696,10 @@ class PanelVoiceController:
         try:
             transcript = self.transcribe_audio(self._panel.audio_wav_path, stt_model)
             if transcript:
-                # Ask was never emptied on this path, so restore only the transcript.
-                self._put_stopped_transcript_in_ask(transcript, "")
+                # Ask was never emptied on this path. Read it after transcription
+                # so typing during that wait stays, then append the transcript.
+                self._panel._append_query_text(transcript)
+                self._panel.sync_has_text_from_query()
         except Exception as exc:
             log.debug("Transcription failed on stop during reap: %s", exc)
 
@@ -780,6 +786,8 @@ class PanelVoiceController:
                             self._speech_gen += 1
                             speech_gen = self._speech_gen
 
+                            last_tts_status: str | None = None
+
                             def _disable_stop() -> None:
                                 if speech_gen != self._speech_gen:
                                     return
@@ -793,10 +801,16 @@ class PanelVoiceController:
                                             self._panel._set_status(hands_free_status_text())
                                     else:
                                         set_model_enabled(self._panel.stop_control, False, "disable stop after speech")
-                                        self._panel._set_status(_(prior_status))
+                                        # Restore only while this speech's last line is still showing.
+                                        # A failed send, Record error, or Clear may already have replaced it.
+                                        if last_tts_status is not None and self._panel.status_control:
+                                            if self._panel.status_control.getText() == last_tts_status:
+                                                self._panel._set_status(_(prior_status))
 
                             def _apply_tts_status(message: str) -> None:
+                                nonlocal last_tts_status
                                 if not self._panel_gone():
+                                    last_tts_status = message
                                     self._panel._set_status(message)
 
                             def _on_tts_status(message: str) -> None:

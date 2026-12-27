@@ -93,6 +93,7 @@ from plugin.chatbot.chat_sidebar_mode import (
 from plugin.chatbot.panel_events import PanelEventsController, relabel_button
 from plugin.chatbot.panel_voice import (
     PanelVoiceController,
+    join_voice_text,
     stop_tts,
     stop_playback_if_speaking,
     strip_audio_from_last_user_message,
@@ -1072,9 +1073,11 @@ class SendButtonListener(BaseActionListener):
 
         Completion always clears has_text, so text typed while a reply streamed,
         and the extracted-peer path that never clears Ask, then look empty. With
-        recording support the button becomes Record. The FSM still forces
-        False so a missed text listener cannot leave has_text true on an
-        empty box. This event corrects it from the control.
+        recording support the button becomes Record. ERROR_OCCURRED keeps
+        has_text, so an emptied Ask box would otherwise leave the button on
+        Send. The FSM still forces False on completion so a missed text
+        listener cannot leave has_text true on an empty box. This event
+        corrects it from the control.
         """
         if self.query_control is None:
             return
@@ -1266,21 +1269,48 @@ class SendButtonListener(BaseActionListener):
 
             set_control_text(self.query_control, text)
 
+    def _place_query_caret_at_end(self) -> None:
+        """Put the Ask caret at the end after a programmatic rewrite.
+
+        setText leaves the caret at the start (ImpVclMEdit::SetText ends with
+        SetSelection(TextSelection()), vcl/source/edit/vclmedit.cxx:415-422),
+        so the next keys would land in front of the restored draft.
+        """
+        with suppress_disposed("_place_query_caret_at_end", logger=log):
+            if self.query_control:
+                model = self.query_control.getModel()
+                if model and hasattr(self.query_control, "setSelection"):
+                    text = model.Text or ""
+                    length = len(text)
+                    self.query_control.setSelection(
+                        uno.createUnoStruct("com.sun.star.awt.Selection", length, length)
+                    )
+
     def _restore_query_text(self, text: str) -> None:
         """Put text back in the Ask box after a send returns early (Stop, STT error).
 
         _do_send clears the Ask box before transcription, so restored text goes
-        in front of anything typed since. The same string already in the box is
-        left alone so a second restore does not duplicate it.
+        in front of anything typed since. Nothing to restore, or the same
+        string already in the box, is left alone so a failed transcription
+        does not rewrite a draft the user is typing, and a second restore
+        does not duplicate it.
         """
         current = read_query_text(self.query_control)
-        if current == text:
+        if not text or current == text:
             return
-        if text and current:
-            text = (text + "\n" + current).strip()
-        elif current:
-            text = current
-        self._set_query(text)
+        self._set_query(join_voice_text(text, current))
+        self._place_query_caret_at_end()
+
+    def _append_query_text(self, text: str) -> None:
+        """Append text to whatever is in Ask now. Used when Ask was never emptied."""
+        if not text:
+            return
+        current = read_query_text(self.query_control)
+        joined = join_voice_text(current, text)
+        if joined == current:
+            return
+        self._set_query(joined)
+        self._place_query_caret_at_end()
 
     def _fail_send(
         self,
@@ -1662,11 +1692,15 @@ def notify_stop_mouse_pressed(send_listener: Any) -> None:
     if send_listener._approval_event is not None:
         return
 
+    send = send_listener.sidebar_state.send
+    # During a take the ActionEvent owns the whole click, including stopping
+    # speech. Handling playback here would leave Stop enabled, so the same
+    # click would also deliver ActionEvent and step the take down.
+    if send.is_recording:
+        return
     if stop_playback_if_speaking(send_listener):
         return
-    send = send_listener.sidebar_state.send
-    # Not busy includes a take: StopButtonListener's ActionEvent owns that
-    # step-down. Acting here too would take two steps on one click.
+    # Not busy: StopButtonListener's ActionEvent owns any remaining work.
     if not send.is_busy:
         return
     log.info("StopButtonListener: STOP_CLICKED (mousePressed)")
@@ -1738,13 +1772,12 @@ class StopButtonListener(BaseActionListener):
         if self.send_listener._stop_button_action == ButtonAction.CHANGE:
             self.send_listener._events.open_web_search_change_dialog()
             return
-        # During a take Stop steps down (leave hands-free, then cancel). Only
-        # this ActionEvent path does it; mousePressed returns while not busy,
-        # so one click is one step.
-        if self.send_listener._voice.stop_during_take():
-            return
-
+        # During a take the first click while speech plays only stops the
+        # speech. A later click steps down (leave hands-free, then cancel).
+        # mousePressed returns during a take, so one click is one step.
         if stop_playback_if_speaking(self.send_listener):
+            return
+        if self.send_listener._voice.stop_during_take():
             return
         log.info("StopButtonListener: STOP_CLICKED")
         self.send_listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))

@@ -113,12 +113,18 @@ class _AskBox:
 
     def __init__(self, text: str = "") -> None:
         self._text = text
+        self.writes = 0
+        self.selection: Any = None
 
     def getText(self) -> str:
         return self._text
 
     def setText(self, text: str) -> None:
+        self.writes += 1
         self._text = text
+
+    def setSelection(self, selection: Any) -> None:
+        self.selection = selection
 
     def getModel(self) -> Any:
         return self
@@ -1285,18 +1291,79 @@ class TestTtsStopInteraction:
         second["on_complete"]()
         assert stop_model.Enabled is False
 
-    def test_stop_during_recording_leaves_stop_enabled_while_speech_plays(self) -> None:
+    def test_late_speech_complete_keeps_error_status(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        listener.status_control = _FakeStatusControl("Ready")
+        captured = self._speak_ready_reply(listener, "Hello there")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        listener.status_control.setText("Error")
+        captured["on_complete"]()
+        assert listener.status_control.getText() == "Error"
+        assert stop_model.Enabled is False
+
+    def test_speech_complete_restores_status_when_download_line_still_shows(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        listener.status_control = _FakeStatusControl("Ready")
+        captured = self._speak_ready_reply(listener, "Hello there")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        captured["on_status"]("Downloading voice...")
+        assert listener.status_control.getText() == "Downloading voice..."
+        captured["on_complete"]()
+        assert listener.status_control.getText() == "Ready"
+        assert stop_model.Enabled is False
+
+    @pytest.mark.parametrize("sticky", [False, True])
+    def test_stop_during_recording_leaves_stop_enabled_while_speech_plays(self, sticky: bool) -> None:
         listener, _send_model = _hands_free_listener()
-        listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
+        if sticky:
+            notify_record_mouse_pressed(listener)
+            listener._voice._on_record_hold_elapsed()
+            notify_record_mouse_released(listener)
+            listener.on_action_performed(MagicMock())
+        else:
+            listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
         assert listener.sidebar_state.send.is_recording
+        assert listener._record_gesture.sticky is sticky
         stop_model = listener.stop_control.getModel()
         stop_model.Enabled = True
-        with patch("plugin.audio.tts_service.is_speaking", return_value=True):
-            with patch("plugin.audio.tts_service.stop_speech") as mock_stop:
-                notify_stop_mouse_pressed(listener)
-                mock_stop.assert_called_once()
-        assert stop_model.Enabled is True
-        assert listener.sidebar_state.send.is_recording is True
+        speaking = [True]
+
+        def _stop_speech() -> None:
+            speaking[0] = False
+
+        def _click_stop() -> None:
+            notify_stop_mouse_pressed(listener)
+            StopButtonListener(listener).on_action_performed(MagicMock())
+
+        with (
+            patch("plugin.audio.tts_service.is_speaking", side_effect=lambda: speaking[0]),
+            patch("plugin.audio.tts_service.stop_speech", side_effect=_stop_speech),
+        ):
+            _click_stop()
+            assert speaking[0] is False
+            assert stop_model.Enabled is True
+            assert listener.sidebar_state.send.is_recording is True
+            assert listener._record_gesture.sticky is sticky
+            _click_stop()
+        if sticky:
+            assert listener._record_gesture.sticky is False
+            assert listener.sidebar_state.send.is_recording is True
+            listener.audio_recorder.cleanup.assert_not_called()
+        else:
+            assert listener.sidebar_state.send.is_recording is False
+            listener.audio_recorder.cleanup.assert_called_once()
 
 
 def _hands_free_listener() -> tuple[SendButtonListener, Any]:
@@ -3501,7 +3568,7 @@ class TestStopDuringSetup:
 
         self._drain(listener, ask, _body)
 
-        assert ask["text"] == "a newer draft"
+        assert ask["text"] == "Summarize this doc\na newer draft"
         assert status.getText() == "Stopped"
         assert appended == []
         assert len(listener.session.messages) == 1
