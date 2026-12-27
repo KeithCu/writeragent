@@ -24,6 +24,8 @@ import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Callable
 
+from plugin.framework.send_cancellation import send_scope
+
 if TYPE_CHECKING:
     from collections.abc import Generator
 
@@ -158,7 +160,7 @@ def note_suppressed_vcl_pump(owner: str | None = None) -> None:
 
 
 def add_drain_idle_callback(fn: Callable[[], None]) -> None:
-    """Register *fn* to run when drain depth hits 0 (outside the sentry lock)."""
+    """Register *fn* to run when drain depth hits 0 (outside the sentry lock and any send)."""
     # Take ``_drain_lock`` for the membership test and the append.
     # ``_notify_drain_idle`` copies the list under the same lock, so a
     # registration cannot be missed by an idle pass or appended twice.
@@ -197,7 +199,11 @@ def _notify_drain_idle() -> None:
                 callbacks = list(_drain_idle_callbacks)
             for cb in callbacks:
                 try:
-                    cb()
+                    # Idle callbacks belong to no send; running under the finishing
+                    # send's scope binds queued work (e.g. next selection task, peer
+                    # kick) to it so stopping that send drops unrelated work.
+                    with send_scope(None):
+                        cb()
                 except Exception:
                     log.exception("drain idle callback failed")
             if not _idle_notify.again:
