@@ -16,7 +16,8 @@ or both scopes.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import os
 import threading
@@ -48,6 +49,7 @@ _LINE_FILES = (
     os.path.realpath(send_cancellation.__file__),
 )
 _VCL_DELAYS_SEC = (0.0, 0.0, 0.020, 0.200)
+_WORK_DELAYS_SEC = (0.0, 0.0, 0.1, 0.5)
 _WORKER_PAUSES_SEC = (0.0, 0.005, 0.015, 0.040)
 _LATE_CTX_DELAYS_SEC = (0.0, 0.010, 0.050, 0.250)
 _STOP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.080, 0.250)
@@ -72,6 +74,11 @@ class _OpRecord:
     kind: str  # "post" or "call"
     scope: SendCancellation | None
     behavior: str  # "ok", "raise", or "repost"
+    timeout: float | None = None
+    started_at: float = 0.0
+    ended_at: float = 0.0
+    context_ready_at_start: bool = False
+    smgr_failed_during_call: bool = False
     outcome: str = "pending"
     returned_value: Any = None
     returned_error: BaseException | None = None
@@ -150,6 +157,7 @@ def _scope_label(scope: SendCancellation | None, scope_a: SendCancellation, scop
 def _check_invariants(
     ops: list[_OpRecord],
     stopped_scopes: set[SendCancellation],
+    cancel_done_at: dict[SendCancellation, float],
     vcl: _FakeVclLoop,
     executor: MainThread,
     scope_a: SendCancellation,
@@ -188,6 +196,17 @@ def _check_invariants(
             elif op.outcome == "call_timeout":
                 # Check 3: A call that timed out has not run, and doesn't run later.
                 assert len(op.runs) == 0, f"timed-out call {op.work_id} still ran {len(op.runs)} times"
+                assert op.timeout is not None
+                waited = op.ended_at - op.started_at
+                assert waited >= op.timeout - 1e-6, (
+                    f"call {op.work_id} timed out early: waited {waited:.4f}s of {op.timeout}s"
+                )
+                if op.scope is not None and op.scope in cancel_done_at:
+                    deadline = op.started_at + op.timeout
+                    assert cancel_done_at[op.scope] >= deadline - 1e-6, (
+                        f"call {op.work_id} timed out at {op.ended_at:.4f}s although its send ({label}) "
+                        f"was stopped at {cancel_done_at[op.scope]:.4f}s before deadline {deadline:.4f}s"
+                    )
             elif op.outcome == "call_cancelled":
                 # Check 3 & 4: A cancelled call has not run, and only says cancelled when its own send was stopped.
                 assert len(op.runs) == 0, f"cancelled call {op.work_id} still ran {len(op.runs)} times"
@@ -196,6 +215,9 @@ def _check_invariants(
                 )
             elif op.outcome == "call_unavailable":
                 assert len(op.runs) == 0, f"refused call {op.work_id} still ran {len(op.runs)} times"
+                assert not op.context_ready_at_start or op.smgr_failed_during_call, (
+                    f"call {op.work_id} refused as unavailable although context was set and service did not fail"
+                )
             else:
                 raise AssertionError(f"call {op.work_id} ended in unexpected state {op.outcome!r}")
         else:
@@ -205,6 +227,10 @@ def _check_invariants(
                     assert len(op.runs) == 1, f"accepted post {op.work_id} ({label}) did not run"
             elif op.outcome == "post_timeout":
                 assert len(op.runs) == 0, f"timed-out post {op.work_id} still ran {len(op.runs)} times"
+                waited = op.ended_at - op.started_at
+                assert waited >= queue_executor._PENDING_POST_WAIT_SEC - 1e-6, (
+                    f"post {op.work_id} timed out early: waited {waited:.4f}s of {queue_executor._PENDING_POST_WAIT_SEC}s"
+                )
             else:
                 raise AssertionError(f"post {op.work_id} ended in unexpected state {op.outcome!r}")
 
@@ -219,10 +245,20 @@ def _check_invariants(
 
     # Check 8: At the end nothing waits: no callback, no item, no pending post.
     assert len(vcl.callbacks) == 0, f"{len(vcl.callbacks)} VCL callback(s) still queued"
-    assert executor.pending_work_count() == 0 and executor._work_queue.empty(), (
-        f"{executor.pending_work_count()} work item(s) still queued"
-    )
+    assert executor.pending_work_count() == 0, f"{executor.pending_work_count()} work item(s) still queued"
     assert len(executor._pending_posts) == 0, f"{len(executor._pending_posts)} pending post(s) still waiting"
+
+
+@contextmanager
+def _patched_queue_modules(sched: Scheduler) -> Generator[None, None, None]:
+    """Patch queue_executor and send_cancellation onto *sched*, including the module-level lock."""
+    orig_agent_lock = send_cancellation._AGENT_ACTIVE_LOCK
+    with patched(sched, (queue_executor, send_cancellation), passthrough_threading=True):
+        send_cancellation._AGENT_ACTIVE_LOCK = sched.threading_facade().Lock()
+        try:
+            yield
+        finally:
+            send_cancellation._AGENT_ACTIVE_LOCK = orig_agent_lock
 
 
 def run_main_thread_order(
@@ -267,6 +303,8 @@ def run_main_thread_order(
             smgr = _FakeServiceManager(fake_ctx, vcl)
             failures_left = initial_failures
             service_failed = False
+            context_set = False
+            active_calls: dict[str, _OpRecord] = {}
 
             def fake_get_service_manager(ctx: Any) -> Any:
                 nonlocal failures_left, service_failed
@@ -274,6 +312,9 @@ def run_main_thread_order(
                 if failures_left > 0:
                     failures_left -= 1
                     service_failed = True
+                    caller_op = active_calls.get(thread_guard.get_background_task_name() or "")
+                    if caller_op is not None:
+                        caller_op.smgr_failed_during_call = True
                     run.record(f"t={sched.now:.3f} get_service_manager -> fail (left={failures_left})")
                     raise RuntimeError("fake service manager unavailable")
                 run.record(f"t={sched.now:.3f} get_service_manager -> ok")
@@ -284,11 +325,12 @@ def run_main_thread_order(
             queue_executor.make_xcallback = _FakeCallback
             uno_context.get_service_manager = fake_get_service_manager
 
-            with patched(sched, (queue_executor, send_cancellation), passthrough_threading=True):
+            with _patched_queue_modules(sched):
                 executor = MainThread()
                 scope_a = SendCancellation()
                 scope_b = SendCancellation()
                 stopped_scopes: set[SendCancellation] = set()
+                cancel_done_at: dict[SendCancellation, float] = {}
                 ops: list[_OpRecord] = []
                 next_work_id = 0
                 next_run_seq = 0
@@ -311,6 +353,9 @@ def run_main_thread_order(
                 def make_fn(op: _OpRecord) -> Callable[[], Any]:
                     def _work() -> Any:
                         nonlocal next_run_seq, next_vcl_seq
+                        work_delay = _WORK_DELAYS_SEC[sched.choose(len(_WORK_DELAYS_SEC), "work_delay")]
+                        if work_delay > 0.0:
+                            sched.sleep(work_delay)
                         run_seq = next_run_seq
                         next_run_seq += 1
                         seen = get_current_send_cancellation()
@@ -323,7 +368,9 @@ def run_main_thread_order(
                             child_seq = next_vcl_seq
                             next_vcl_seq += 1
                             child = new_op("vcl", child_seq, "post", op.scope, "ok")
+                            child.started_at = sched.now
                             executor.post(make_fn(child))
+                            child.ended_at = sched.now
                             child.outcome = "post_accepted"
                             run.record(
                                 f"t={sched.now:.3f} repost op={op.work_id} -> child={child.work_id} "
@@ -352,6 +399,7 @@ def run_main_thread_order(
                             label = _scope_label(scope, scope_a, scope_b)
                             fn = make_fn(op)
                             if kind == "post":
+                                op.started_at = sched.now
                                 with send_scope(scope):
                                     try:
                                         executor.post(fn)
@@ -359,30 +407,39 @@ def run_main_thread_order(
                                         op.outcome = "post_timeout"
                                     else:
                                         op.outcome = "post_accepted"
+                                op.ended_at = sched.now
                                 run.record(
                                     f"t={sched.now:.3f} {name} post op={op.work_id} "
                                     f"scope={label} beh={behavior} -> {op.outcome}"
                                 )
                             else:
                                 timeout = _CALL_TIMEOUTS_SEC[sched.choose(len(_CALL_TIMEOUTS_SEC), "call_timeout")]
-                                with send_scope(scope):
-                                    try:
-                                        val = executor.call(fn, timeout=timeout)
-                                    except _OpError as err:
-                                        op.outcome = "call_error"
-                                        op.returned_error = err
-                                    except SendCancelled:
-                                        op.outcome = "call_cancelled"
-                                    except TimeoutError:
-                                        op.outcome = "call_timeout"
-                                    except RuntimeError as err:
-                                        if "AsyncCallback unavailable" in str(err):
-                                            op.outcome = "call_unavailable"
+                                op.timeout = timeout
+                                op.context_ready_at_start = context_set
+                                op.started_at = sched.now
+                                active_calls[name] = op
+                                try:
+                                    with send_scope(scope):
+                                        try:
+                                            val = executor.call(fn, timeout=timeout)
+                                        except _OpError as err:
+                                            op.outcome = "call_error"
+                                            op.returned_error = err
+                                        except SendCancelled:
+                                            op.outcome = "call_cancelled"
+                                        except TimeoutError:
+                                            op.outcome = "call_timeout"
+                                        except RuntimeError as err:
+                                            if "AsyncCallback unavailable" in str(err):
+                                                op.outcome = "call_unavailable"
+                                            else:
+                                                raise
                                         else:
-                                            raise
-                                    else:
-                                        op.outcome = "call_ok"
-                                        op.returned_value = val
+                                            op.outcome = "call_ok"
+                                            op.returned_value = val
+                                finally:
+                                    active_calls.pop(name, None)
+                                    op.ended_at = sched.now
                                 run.record(
                                     f"t={sched.now:.3f} {name} call op={op.work_id} "
                                     f"scope={label} timeout={timeout} beh={behavior} -> {op.outcome}"
@@ -406,30 +463,36 @@ def run_main_thread_order(
                         stopped_scopes.add(target)
                         run.record(f"t={sched.now:.3f} stop {_scope_label(target, scope_a, scope_b)}")
                         target.cancel()
+                        cancel_done_at[target] = sched.now
 
                 def late_set_context() -> None:
+                    nonlocal context_set
                     delay = _LATE_CTX_DELAYS_SEC[sched.choose(len(_LATE_CTX_DELAYS_SEC), "late_ctx_delay")]
                     if delay > 0.0:
                         sched.sleep(delay)
                     run.record(f"t={sched.now:.3f} set_context(late)")
                     executor.set_context(fake_ctx)
+                    context_set = True
 
                 def recovery_post() -> None:
                     thread_guard.set_background_task("recovery")
                     try:
                         op = new_op("recovery", 0, "post", None, "ok")
+                        op.started_at = sched.now
                         executor.post(make_fn(op), bound_scope=None)
+                        op.ended_at = sched.now
                         op.outcome = "post_accepted"
                         run.record(f"t={sched.now:.3f} recovery post op={op.work_id}")
                     finally:
                         thread_guard.set_background_task(None)
 
                 def driver() -> None:
-                    nonlocal failures_left
+                    nonlocal failures_left, context_set
                     vcl_handle = sched.spawn(vcl.pump, "vcl")
                     if not late_context:
                         run.record(f"t={sched.now:.3f} set_context(start)")
                         executor.set_context(fake_ctx)
+                        context_set = True
 
                     worker_handles = [sched.spawn(lambda idx=idx: worker(idx), f"worker-{idx}") for idx in range(3)]
                     stop_handle = sched.spawn(stopper, "stopper")
@@ -442,6 +505,7 @@ def run_main_thread_order(
                         late_handle.join()
 
                     # When the service failed at first, a later post has to rediscover it and flush pending posts.
+                    # Clear remaining failures so the recovery post does not itself go pending with nothing left to flush it.
                     if service_failed:
                         failures_left = 0
                         rec_handle = sched.spawn(recovery_post, "recovery")
@@ -453,7 +517,7 @@ def run_main_thread_order(
                 sched.spawn(driver, "driver")
                 sched.run()
 
-                _check_invariants(ops, stopped_scopes, vcl, executor, scope_a, scope_b)
+                _check_invariants(ops, stopped_scopes, cancel_done_at, vcl, executor, scope_a, scope_b)
 
             return list(sched.trace)
     finally:
@@ -463,13 +527,18 @@ def run_main_thread_order(
         uno_context.get_service_manager = orig_get_smgr
 
 
-def test_main_thread_orders() -> None:
+def _run_chat_orders(orders: int, *, respect_env: bool = False) -> None:
     run_orders(
         lambda run: run_main_thread_order(random_chooser(run.seed), run),
-        _DEFAULT_ORDERS,
+        orders,
+        respect_env=respect_env,
         seed_env=CHAT_SEED_ENV,
         orders_env=CHAT_ORDERS_ENV,
     )
+
+
+def test_main_thread_orders() -> None:
+    _run_chat_orders(_DEFAULT_ORDERS, respect_env=True)
 
 
 def test_same_seed_gives_identical_trace() -> None:
@@ -487,16 +556,25 @@ def test_same_seed_gives_identical_trace() -> None:
     assert len(seen) > 1
 
 
+def test_line_traced_is_agent_active_does_not_hang_on_module_lock() -> None:
+    turn = 0
+
+    def round_robin(n: int, _kind: str) -> int:
+        nonlocal turn
+        turn += 1
+        return turn % n
+
+    with Scheduler(round_robin, max_steps=500, max_virtual_sec=60.0, line_files=_LINE_FILES, line_share=1.0) as sched:
+        with _patched_queue_modules(sched):
+            sched.spawn(send_cancellation.is_agent_active, "a")
+            sched.spawn(send_cancellation.is_agent_active, "b")
+            sched.run()
+
+
 def test_planted_wait_for_result_missing_cancel() -> None:
     with planted(MainThread, "_wait_for_result", "item.cancelled = True", "pass"):
         with pytest.raises(OrderFailure, match="timed-out call"):
-            run_orders(
-                lambda run: run_main_thread_order(random_chooser(run.seed), run),
-                50,
-                respect_env=False,
-                seed_env=CHAT_SEED_ENV,
-                orders_env=CHAT_ORDERS_ENV,
-            )
+            _run_chat_orders(50)
 
 
 def test_planted_cancel_pending_work_ignores_scope() -> None:
@@ -507,13 +585,7 @@ def test_planted_cancel_pending_work_ignores_scope() -> None:
         "if False:",
     ):
         with pytest.raises(OrderFailure, match=r"(not stopped|did not run)"):
-            run_orders(
-                lambda run: run_main_thread_order(random_chooser(run.seed), run),
-                200,
-                respect_env=False,
-                seed_env=CHAT_SEED_ENV,
-                orders_env=CHAT_ORDERS_ENV,
-            )
+            _run_chat_orders(200)
 
 
 def test_planted_flush_pending_posts_reversed() -> None:
@@ -524,13 +596,7 @@ def test_planted_flush_pending_posts_reversed() -> None:
         "for fn, args, kwargs, scope in reversed(pending):",
     ):
         with pytest.raises(OrderFailure, match="out of submission order"):
-            run_orders(
-                lambda run: run_main_thread_order(random_chooser(run.seed), run),
-                100,
-                respect_env=False,
-                seed_env=CHAT_SEED_ENV,
-                orders_env=CHAT_ORDERS_ENV,
-            )
+            _run_chat_orders(100)
 
 
 def test_planted_process_queue_no_repoke() -> None:
@@ -541,22 +607,55 @@ def test_planted_process_queue_no_repoke() -> None:
         "if False:",
     ):
         with pytest.raises(OrderFailure, match=r"(work item\(s\) still queued|did not run)"):
-            run_orders(
-                lambda run: run_main_thread_order(random_chooser(run.seed), run),
-                100,
-                respect_env=False,
-                seed_env=CHAT_SEED_ENV,
-                orders_env=CHAT_ORDERS_ENV,
-            )
+            _run_chat_orders(100)
 
 
 def test_planted_set_context_skips_pending_init() -> None:
     with planted(MainThread, "set_context", "if has_pending:", "if False:"):
         with pytest.raises(OrderFailure, match=r"(pending post\(s\) still waiting|did not run)"):
-            run_orders(
-                lambda run: run_main_thread_order(random_chooser(run.seed), run),
-                400,
-                respect_env=False,
-                seed_env=CHAT_SEED_ENV,
-                orders_env=CHAT_ORDERS_ENV,
-            )
+            _run_chat_orders(400)
+
+
+def test_planted_call_always_refused() -> None:
+    with planted(
+        MainThread,
+        "call",
+        "self.policy is not Policy.test_marshal and self._get_async_callback() is None",
+        "True",
+    ):
+        with pytest.raises(OrderFailure, match="refused as unavailable although context was set"):
+            _run_chat_orders(50)
+
+
+def test_planted_post_always_timeout_when_pending() -> None:
+    with planted(
+        MainThread,
+        "_await_pending_slot_locked",
+        "deadline = time.monotonic() + _PENDING_POST_WAIT_SEC",
+        "deadline = time.monotonic()",
+    ):
+        with pytest.raises(OrderFailure, match=r"post \d+ timed out early"):
+            _run_chat_orders(50)
+
+
+def test_planted_call_instant_timeout() -> None:
+    with planted(
+        MainThread,
+        "_wait_for_result",
+        "if not item.event.wait(timeout):",
+        "if not item.event.wait(0.0):",
+    ):
+        with pytest.raises(OrderFailure, match=r"call \d+ timed out early"):
+            _run_chat_orders(50)
+
+
+def test_planted_abandon_does_not_wake() -> None:
+    with planted(MainThread, "_abandon_unstarted", "item.event.set()", "pass"):
+        with pytest.raises(OrderFailure, match="before deadline"):
+            _run_chat_orders(50)
+
+
+def test_planted_inflight_call_raises_timeout() -> None:
+    with planted(MainThread, "_wait_for_result", "claimed = item._claimed", "claimed = False"):
+        with pytest.raises(OrderFailure, match="timed-out call"):
+            _run_chat_orders(100)

@@ -103,12 +103,14 @@ def _replay_command(seed: int, replay: str | None, *, seed_env: str = COMPUTE_SE
     if replay is not None:
         return f"{seed_env}={seed} {replay}"
     current = os.environ.get("PYTEST_CURRENT_TEST", "").strip()
-    target = current.split(" ", 1)[0] if current else "tests/compute_service/test_pass_orders.py"
-    return f"{seed_env}={seed} .venv/bin/python -m pytest {target}"
+    if current:
+        target = current.split(" ", 1)[0]
+        return f"{seed_env}={seed} .venv/bin/python -m pytest {target}"
+    return f"{seed_env}={seed} .venv/bin/python -m pytest"
 
 
 def format_order_diagnostics(run: OrderRun) -> str:
-    """Format the request/reply log and trailing scheduler trace for a failure message."""
+    """Format the event log and trailing scheduler trace for a failure message."""
     events_text = "\n".join(f"  {line}" for line in run.events) if run.events else "  (none)"
     trace_rows = run.scheduler.trace[-_TRACE_TAIL:] if run.scheduler is not None else []
     trace_text = (
@@ -117,7 +119,7 @@ def format_order_diagnostics(run: OrderRun) -> str:
         else "  (none)"
     )
     return (
-        f"Requests and replies ({len(run.events)}):\n{events_text}\n"
+        f"Events ({len(run.events)}):\n{events_text}\n"
         f"Last {len(trace_rows)} trace steps:\n{trace_text}"
     )
 

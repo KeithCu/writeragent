@@ -50,3 +50,16 @@ def test_custom_env_vars_override_seeds_and_replay_command(monkeypatch: pytest.M
         )
 
     assert f"Replay: {CHAT_SEED_ENV}=11 pytest tests/framework/test_main_thread_orders.py::test_x" in str(exc_info.value)
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    with pytest.raises(OrderFailure) as exc_info_no_target:
+        run_orders(
+            failing,
+            3,
+            seed_env=CHAT_SEED_ENV,
+            orders_env=CHAT_ORDERS_ENV,
+        )
+    msg_no_target = str(exc_info_no_target.value)
+    assert f"Replay: {CHAT_SEED_ENV}=11 .venv/bin/python -m pytest" in msg_no_target
+    assert "test_pass_orders.py" not in msg_no_target
+    assert "Events (0):" in msg_no_target

@@ -773,6 +773,8 @@ def test_queue_facade_blocking_timeout_and_deadlock() -> None:
     with Scheduler(random_chooser(1), max_steps=200, max_virtual_sec=60.0) as sched:
         qf = sched.queue_facade()
         assert qf.Empty is queue.Empty
+        with pytest.raises(TypeError):
+            qf.Queue(maxsize=1)
         q = qf.Queue()
         assert isinstance(q, qf.Queue)
         assert q.empty()

@@ -289,11 +289,10 @@ class _Event:
 class _Queue:
     """Scheduler-backed FIFO queue built on :class:`_Condition`."""
 
-    __slots__ = ("_sched", "_maxsize", "_items", "_cond")
+    __slots__ = ("_sched", "_items", "_cond")
 
-    def __init__(self, sched: Scheduler, maxsize: int = 0) -> None:
+    def __init__(self, sched: Scheduler) -> None:
         self._sched = sched
-        self._maxsize = maxsize
         self._items: deque[Any] = deque()
         self._cond = _Condition(sched, _Lock(sched))
 
@@ -406,8 +405,8 @@ class Scheduler:
         self._event_cls: type[_Event] = _BoundEvent
 
         class _BoundQueue(_Queue):
-            def __init__(self, maxsize: int = 0) -> None:
-                super().__init__(sched, maxsize)
+            def __init__(self) -> None:
+                super().__init__(sched)
 
         _BoundQueue.__name__ = "Queue"
         _BoundQueue.__qualname__ = "Queue"
