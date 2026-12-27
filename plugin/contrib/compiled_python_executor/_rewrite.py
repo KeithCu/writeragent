@@ -140,7 +140,7 @@ class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
 
     The input has passed ``validate_sandbox_ast``: node types outside ``_gates.BASE_SYNTAX`` and
-    ``EXTRA_SYNTAX``, decorators, blocked imports and forbidden dunder attributes are refused there.
+    ``EXTRA_SYNTAX``, decorators, relative imports and forbidden dunder attributes are refused there.
     """
 
     def __init__(self, tools: frozenset[str], direct: frozenset[str]) -> None:

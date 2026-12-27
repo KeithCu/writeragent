@@ -29,9 +29,12 @@ class CompiledPythonExecutor:
     ``state["_print_outputs"]``.
 
     The adapter keeps ``files=False``, ``network=False`` and ``process=False``. The import rule
-    never opens native code, subinterpreters, ``os`` or file-module functions. For file functions,
-    use ``Executor(policy=Policy(files=True, ...))``. For the real ``os`` module, use
-    ``Policy(imports=Allow("os"), process=True)``, which also allows ``subprocess``,
+    never opens native code, subinterpreters, ``os`` or file-module functions. Passing
+    ``"subprocess"`` or ``"*"`` in *additional_authorized_imports* opens process spawning by
+    design (``Policy.relaxed_roots``), even though the adapter keeps ``process=False``;
+    ``"os"`` gives a filtered ``os`` proxy (without ``os.getpid``, ``os.system``, etc.).
+    For file functions, use ``Executor(policy=Policy(files=True, ...))``. For the real ``os``
+    module, use ``Policy(imports=Allow("os"), process=True)``, which also allows ``subprocess``,
     ``multiprocessing`` and ``pty``. For a single operation, pass a host Python function that
     wraps it in *additional_functions* (e.g. ``def pid(): return os.getpid()``); passing
     ``os.getpid`` itself is refused. No policy opens native code or subinterpreters.

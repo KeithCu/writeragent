@@ -5,7 +5,7 @@
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
-"""Static AST sandbox policy checks and in-memory parse/validation hot cache (extras + blocklist)."""
+"""Static AST sandbox policy checks and in-memory parse/validation hot cache."""
 
 from __future__ import annotations
 
@@ -13,16 +13,11 @@ import ast
 import hashlib
 import re
 import threading
-import functools
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
-from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, check_import_authorized, is_forbidden_dunder_attribute
-from .policy import BLOCKED_SYNTAX_LABELS, Policy, active_policy
+from ._gates import BASE_SYNTAX, PHYSICAL_LINE_END_RE, is_forbidden_dunder_attribute
+from .policy import BLOCKED_SYNTAX_LABELS
 
 _DEFAULT_MAX_ENTRIES = 256
 _MAX_CACHED_SOURCE_CHARS = 65536
@@ -36,7 +31,6 @@ _HELPER_NODES = (
 
 def validate_sandbox_ast(
     module: ast.Module,
-    authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> tuple[str, int | None] | None:
     """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``.
@@ -62,23 +56,13 @@ def validate_sandbox_ast(
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
             lineno = node.decorator_list[0].lineno
             return f"Decorators are not supported in the sandbox on line {lineno}.", lineno
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                # The active import rule decides here, before the import runs and can load the module.
-                if not check_import_authorized(alias.name, authorized_imports):
-                    # Keep the message short. Never leak the blocklist or extras.
-                    lineno = node.lineno
-                    return f"Import of {alias.name} is not allowed on line {lineno}.", lineno
-        elif isinstance(node, ast.ImportFrom):
+        if isinstance(node, ast.ImportFrom):
             if node.level:
-                # Relative imports (from . import x) are not supported in the sandbox.
+                # Relative imports (from . import x) are not supported in the sandbox;
+                # the rewriter drops level, so allowing them statically would turn
+                # ``from .os import x`` into ``from os import x``.
                 lineno = node.lineno
                 return f"Relative imports are not allowed on line {lineno}.", lineno
-            module_name = node.module or ""
-            if not check_import_authorized(module_name, authorized_imports):
-                # Keep the message short. Never leak the blocklist or extras.
-                lineno = node.lineno
-                return f"Import from {module_name} is not allowed on line {lineno}.", lineno
             for alias in node.names:
                 if alias.name != "*" and is_forbidden_dunder_attribute(alias.name):
                     lineno = node.lineno
@@ -92,7 +76,7 @@ def validate_sandbox_ast(
 
 @dataclass(frozen=True)
 class HotEntry:
-    """Cached parse + static validation for one code + import-policy key."""
+    """Cached parse + static validation for one source and ``extra_syntax`` key."""
 
     module: ast.Module | None
     error: str | None
@@ -102,37 +86,17 @@ class HotEntry:
 TOO_DEEPLY_NESTED = "Code parsing failed: expression is too deeply nested"
 
 _lock = threading.Lock()
-_cache: OrderedDict[tuple[str, Policy | None], HotEntry] = OrderedDict()
-
-
-@functools.cache
-def _fingerprint(names: tuple[str, ...]) -> str:
-    # SandboxExecutor.authorized_imports is a set union, so order is not
-    # the policy. Sort and dedupe or the same allowlist misses the cache.
-    # Names are joined with newline. A newline or NUL in a name would alias
-    # two allowlists; test_blocked_entries_fit_cache_key locks that out.
-    # _cache_key then joins source and these fingerprints with NUL. No
-    # fingerprint contains NUL, so the key material splits uniquely at its
-    # last three NULs, and a NUL inside the source cannot alias another key.
-    return "\n".join(sorted(set(names)))
+_cache: OrderedDict[str, HotEntry] = OrderedDict()
 
 
 def _cache_key(
     code: str,
-    authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
-) -> tuple[str, Policy | None]:
-    policy = active_policy()
-    material = (
-        code
-        + "\0"
-        + _fingerprint(tuple(authorized_imports))
-        + "\0"
-        + _fingerprint(tuple(policy.blocked))
-        + "\0"
-        + _fingerprint(tuple(node_type.__name__ for node_type in extra_syntax))
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest(), policy if isinstance(policy, Policy) else None
+) -> str:
+    # Sort node names so the same extra_syntax set hits the cache regardless of iteration order.
+    syntax = "\n".join(sorted(node_type.__name__ for node_type in extra_syntax))
+    material = code + "\0" + syntax
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
@@ -145,12 +109,12 @@ def rejection_lineno(message: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-_REFUSED_IMPORT_RE = re.compile(r"^Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed(?: on line \d+)?\.")
+_REFUSED_IMPORT_RE = re.compile(r"Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed\.")
 
 
 def refused_import(message: str) -> str | None:
     """The module named in the message of a refused import, or ``None`` for any other message."""
-    match = _REFUSED_IMPORT_RE.match(message)
+    match = _REFUSED_IMPORT_RE.search(message)
     return match.group(1) if match else None
 
 
@@ -176,7 +140,6 @@ def _format_syntax_error(exc: SyntaxError) -> str:
 
 def _build_entry(
     code: str,
-    authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]],
 ) -> HotEntry:
     # A long 1+1+... chain makes ast.parse or validate_sandbox_ast raise
@@ -193,7 +156,7 @@ def _build_entry(
                 error=f"Code parsing failed due to: {type(exc).__name__}: {exc}",
             )
         compile(module, "<sandbox>", "exec", dont_inherit=True)
-        rejection = validate_sandbox_ast(module, authorized_imports, extra_syntax)
+        rejection = validate_sandbox_ast(module, extra_syntax)
         if rejection is None:
             return HotEntry(module=module, error=None)
         msg, lineno = rejection
@@ -211,18 +174,17 @@ def _build_entry(
 
 def get_hot_entry(
     code: str,
-    authorized_imports: Sequence[str],
     extra_syntax: frozenset[type[ast.stmt]] = frozenset(),
 ) -> HotEntry:
     """Return cached or freshly built parse + static validation for *code*."""
     if len(code) > _MAX_CACHED_SOURCE_CHARS:
-        return _build_entry(code, authorized_imports, extra_syntax)
-    key = _cache_key(code, authorized_imports, extra_syntax)
+        return _build_entry(code, extra_syntax)
+    key = _cache_key(code, extra_syntax)
     with _lock:
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
-    entry = _build_entry(code, authorized_imports, extra_syntax)
+    entry = _build_entry(code, extra_syntax)
     with _lock:
         _cache[key] = entry
         if len(_cache) > _DEFAULT_MAX_ENTRIES:

@@ -78,7 +78,7 @@ def test_empty_list_refuses(module: str) -> None:
     executor = _make_executor()
     kind, message, _logs = _step(executor, f"import {module}")
     assert kind == "error"
-    assert f"Import of {module} is not allowed on line 1." in message
+    assert f"Import of {module} is not allowed." in message
 
 
 def test_numpy_alone_does_not_open_its_submodules() -> None:
@@ -86,7 +86,7 @@ def test_numpy_alone_does_not_open_its_submodules() -> None:
     narrow = _make_executor(["numpy"])
     kind_sub, msg_sub, _logs = _step(narrow, "import numpy.random")
     assert kind_sub == "error"
-    assert "Import of numpy.random is not allowed on line 1." in msg_sub
+    assert "Import of numpy.random is not allowed." in msg_sub
 
     kind_attr, msg_attr, _logs = _step(narrow, "import numpy as np\nnp.random")
     assert kind_attr == "error"
@@ -170,3 +170,45 @@ def test_require_audit_forwarded_to_executor(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(executor_mod, "audit_window", None)
     with pytest.raises(RuntimeError, match="audit.install"):
         CompiledPythonExecutor([], require_audit=True)
+
+
+def test_disallowed_import_runs_prior_statements_and_keeps_state() -> None:
+    executor = _make_executor()
+    kind, message, logs = _step(executor, "x = 1\nimport os")
+    assert kind == "error"
+    assert "ImportError: Import of os is not allowed." in message
+    assert executor.state["x"] == 1
+    assert logs == ""
+
+    kind, message, logs = _step(executor, "print('a')\nimport os")
+    assert kind == "error"
+    assert "ImportError: Import of os is not allowed." in message
+    assert logs == "a\n"
+
+
+def test_disallowed_import_in_unreached_branch_or_uncalled_def() -> None:
+    executor = _make_executor()
+    assert _step(executor, "if False:\n    import os\n'ran'") == ("step", "ran", "")
+
+    assert _step(executor, "def f():\n    import os\n'ran'") == ("step", "ran", "")
+    kind, message, _logs = _step(executor, "f()")
+    assert kind == "error"
+    assert "ImportError: Import of os is not allowed." in message
+
+
+def test_disallowed_import_caught_by_except_exception_and_import_error() -> None:
+    executor = _make_executor()
+    assert _step(executor, "try:\n    import sys\nexcept Exception:\n    sys = None\n'ran'") == ("step", "ran", "")
+
+    code = (
+        "try:\n"
+        "    import foo\n"
+        "except ImportError as exc:\n"
+        "    caught = exc.name\n"
+        "try:\n"
+        "    from bar import baz\n"
+        "except ImportError as exc:\n"
+        "    caught_from = exc.name\n"
+        "(caught, caught_from)"
+    )
+    assert _step(executor, code) == ("step", ("foo", "bar"), "")

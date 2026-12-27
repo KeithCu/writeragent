@@ -827,8 +827,11 @@ class _Guards:
 
         def managed(manager: Any, shape: tuple[Any, ...]) -> _Managed:
             # ``with`` looks for both methods on the type, not on its metaclass, before it runs anything.
-            if not all(any(name in vars(base) for base in type(manager).__mro__) for name in ("__enter__", "__exit__")):
-                raise TypeError(f"'{type(manager).__name__}' object does not support the context manager protocol")
+            # CPython 3.14 checks ``__exit__`` first and appends ``(missed <name> method)``.
+            for name in ("__exit__", "__enter__"):
+                if not any(name in vars(base) for base in type(manager).__mro__):
+                    detail = f" (missed {name} method)" if sys.version_info >= (3, 14) else ""
+                    raise TypeError(f"'{type(manager).__name__}' object does not support the context manager protocol{detail}")
             return _Managed(manager, (lambda value: unpack(check(value), shape)) if shape else check)
 
         def catchable(kind: Any) -> Any:
