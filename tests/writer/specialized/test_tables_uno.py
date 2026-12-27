@@ -53,8 +53,10 @@ from tests.writer.doc_builders import (
     word_run,
 )
 from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.lang import Locale
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.util.NumberFormat import PERCENT
 
 
 @native_test
@@ -4625,8 +4627,6 @@ def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, d
 @with_native_doc("writer", reuse=False)
 def test_table_currency_value_keeps_format_and_formula_html_uno(ctx, doc):
     """Currency VALUE cells keep their NumberFormat and total across table_set_cell, search, selection, .odt reload, and Undo/Redo; HTML on a formula cell preserves it when text is unchanged and warns + undoes when text changes."""
-    from com.sun.star.lang import Locale
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     nf = doc.getNumberFormats()
     loc = Locale("en", "US", "")
@@ -4722,6 +4722,94 @@ def test_table_currency_value_keeps_format_and_formula_html_uno(ctx, doc):
     um.undo()
     assert a3.getType().value == "FORMULA" and a3.getFormula() == "sum <A1:A2>"
     assert a3.getString() == "60"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_builtin_format_restored_on_undo_uno(ctx, doc):
+    """Undo restores built-in non-General NumberFormats on VALUE and FORMULA cells after non-numeric text writes."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    pct_key = doc.getNumberFormats().getStandardFormat(PERCENT, Locale("en", "US", ""))
+    tbl = insert_named_table(doc, "BuiltinFmt", 3, 1)
+    a1, a2, a3 = tbl.getCellByName("A1"), tbl.getCellByName("A2"), tbl.getCellByName("A3")
+    a1.setValue(0.15)
+    a1.setPropertyValue("NumberFormat", pct_key)
+    a2.setValue(0.25)
+    a2.setPropertyValue("NumberFormat", pct_key)
+    a3.setFormula("sum <A1:A2>")
+    a3.setPropertyValue("NumberFormat", pct_key)
+
+    before_val = (a1.getType().value, a1.getPropertyValue("NumberFormat"), a1.getString())
+    before_fml = (a3.getType().value, a3.getPropertyValue("NumberFormat"), a3.getString())
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    res_val = TableSetCell().execute_safe(tool_ctx, name="BuiltinFmt", cell="A1", text="TBD")
+    assert res_val["status"] == "ok", res_val
+    assert a1.getType().value == "TEXT"
+    um.undo()
+    assert (a1.getType().value, a1.getPropertyValue("NumberFormat"), a1.getString()) == before_val
+
+    res_fml = TableSetCell().execute_safe(tool_ctx, name="BuiltinFmt", cell="A3", text="TBD")
+    assert res_fml["status"] == "ok", res_fml
+    assert a3.getType().value == "TEXT"
+    um.undo()
+    assert (a3.getType().value, a3.getPropertyValue("NumberFormat"), a3.getString()) == before_fml
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_value_cell_inexact_shapes_undo_uno(ctx, doc):
+    """Value cells with an AT_PARAGRAPH graphic or multiple paragraphs use recorded setString so Undo restores them."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    # (i) VALUE cell with an AT_PARAGRAPH graphic cleared with text="" -> Undo restores the graphic and text.
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    tbl1 = insert_named_table(doc, "ParaGphVal", 1, 1)
+    c1 = tbl1.getCellByName("A1")
+    c1.setValue(500.0)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(png)
+        img_path = f.name
+    try:
+        g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        g.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        g.setPropertyValue("Width", 400)
+        g.setPropertyValue("Height", 400)
+        c1.insertTextContent(c1.getStart(), g, False)
+    finally:
+        os.unlink(img_path)
+
+    assert doc.getGraphicObjects().getCount() == 1
+    um.clear()
+    res_empty = TableSetCell().execute_safe(tool_ctx, name="ParaGphVal", cell="A1", text="")
+    assert res_empty["status"] == "ok", res_empty
+    um.undo()
+    assert doc.getGraphicObjects().getCount() == 1
+    assert c1.getString() == "500"
+
+    # (ii) Two-paragraph VALUE cell -> Undo restores both paragraphs' text.
+    tbl2 = insert_named_table(doc, "MultiParaVal", 1, 1)
+    c2 = tbl2.getCellByName("A1")
+    c2.setValue(42.0)
+    cur = c2.createTextCursor()
+    cur.gotoEnd(False)
+    c2.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    c2.insertString(cur, "second line", False)
+    before_paras = [p.getString() for p in iter_elements(c2.createEnumeration())]
+    assert before_paras == ["42", "second line"], before_paras
+
+    um.clear()
+    res_mp = TableSetCell().execute_safe(tool_ctx, name="MultiParaVal", cell="A1", text="TBD")
+    assert res_mp["status"] == "ok", res_mp
+    um.undo()
+    after_paras = [p.getString() for p in iter_elements(c2.createEnumeration())]
+    assert after_paras == before_paras, after_paras
 
 
 @native_test

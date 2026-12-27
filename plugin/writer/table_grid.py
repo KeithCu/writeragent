@@ -29,6 +29,7 @@ from plugin.framework.errors import uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import supports_service
+from plugin.writer.edit_locks import plain_text_blockers
 from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
@@ -405,12 +406,9 @@ def _cell_by_name(doc: Any, table_name: str, cell_name: str) -> Any:
     return uno_read(lambda: table.getCellByName(cell_name), None)
 
 
-def _cell_location(cell: Any) -> tuple[str, str] | None:
-    cell_name = uno_read(lambda: str(cell.CellName), "")
-    table = uno_read(lambda: cell.createTextCursor().getPropertyValue("TextTable"), None)
-    table_name = uno_read(lambda: str(table.getName()), "") if table is not None else ""
-    if not cell_name or not table_name:
-        return None
+def _cell_location(cell: Any) -> tuple[str, str]:
+    cell_name = str(cell.CellName)
+    table_name = str(cell.createTextCursor().getPropertyValue("TextTable").getName())
     return table_name, cell_name
 
 
@@ -447,32 +445,48 @@ def _apply_cell_state(
     value: float,
     formula: str,
     text: str,
+    cell: Any = None,
 ) -> None:
-    cell = _cell_by_name(doc, table_name, cell_name)
+    """Apply a cell's type, content, and (for VALUE/FORMULA) NumberFormat.
+
+    Pass *cell* for the forward write so a live cell proxy is updated directly; omit it on
+    Undo/Redo to look the cell up by table and cell name. Setting ``NumberFormat`` after the
+    value or formula avoids ``SwTableBoxFormat::BoxAttributeChanged``
+    (``sw/source/core/table/swtable.cxx``, tdf#131025) dropping a built-in format when the
+    cell still holds non-numeric text.
+    """
     if cell is None:
-        return
+        cell = _cell_by_name(doc, table_name, cell_name)
+        if cell is None:
+            return
     with record_changes(doc, False):
         if cell_type == "FORMULA":
-            if fmt_key >= 0:
-                cell.setPropertyValue("NumberFormat", fmt_key)
             cell.setFormula(formula)
         elif cell_type == "VALUE":
-            if fmt_key >= 0:
-                cell.setPropertyValue("NumberFormat", fmt_key)
             cell.setValue(value)
         else:
             cell.setString(text)
+        if cell_type in ("FORMULA", "VALUE") and fmt_key >= 0:
+            cell.setPropertyValue("NumberFormat", fmt_key)
 
 
 class CellValueBackup:
     """Keep a VALUE cell's NumberFormat when numeric, and restore VALUE/FORMULA state on Undo/Redo.
 
+    An in-place text replace leaves ``RES_BOXATR_VALUE`` and ``RES_BOXATR_FORMULA`` intact, so
+    an ``.odt`` reload would revert to the old number or formula; rewriting the whole cell
+    through this helper updates or clears those box attributes cleanly.
+
     ``sw_setString`` (``sw/source/core/unocore/unotbl.cxx:680``) clears ``RES_BOXATR_FORMULA``,
     ``RES_BOXATR_VALUE``, and resets ``RES_BOXATR_FORMAT`` without recording Undo. ``sw_setValue``
     (``unotbl.cxx:698``) calls ``sw_setString`` before ``SetTableBoxFormulaAttrs``, so its own
-    ``SwUndoTableNumFormat`` duplicates cell text on Undo. Wrapping the cell write in ``UndoLock``
-    and pairing it with ``add_undo_action`` keeps Undo and Redo exact for both ``table_set_cell``
-    and ``apply_content``.
+    ``SwUndoTableNumFormat`` duplicates cell text on Undo. Wrapping an exact write in ``UndoLock``
+    and pairing ``record_undo()`` before the write with a redo-only action after it keeps Undo
+    and Redo exact for both ``table_set_cell`` and ``apply_content``.
+
+    When the cell holds paragraph-anchored objects or multiple paragraphs, neither
+    ``sw_setValue`` nor unrecorded ``sw_setString`` can restore it accurately, so ``write`` falls
+    back to a recorded ``cell.setString(text)`` with no ``UndoLock``.
     """
 
     _doc: Any
@@ -483,6 +497,7 @@ class CellValueBackup:
     _value: float
     _formula: str
     before_text: str
+    _exact_restore: bool
     _applied: bool
     _undo_recorded: bool
     _new_type: str
@@ -500,6 +515,7 @@ class CellValueBackup:
         value: float,
         formula: str,
         before_text: str,
+        exact_restore: bool,
     ) -> None:
         self._doc = doc
         self._table_name = table_name
@@ -509,6 +525,7 @@ class CellValueBackup:
         self._value = value
         self._formula = formula
         self.before_text = before_text
+        self._exact_restore = exact_restore
         self._applied = False
         self._undo_recorded = False
         self._new_type = "TEXT"
@@ -529,14 +546,12 @@ class CellValueBackup:
         if cell_type not in ("VALUE", "FORMULA"):
             return None
         if not table_name or not cell_name:
-            loc = _cell_location(cell)
-            if loc is None:
-                return None
-            table_name, cell_name = loc
-        fmt_key = uno_read(lambda: int(cell.getPropertyValue("NumberFormat")), -1)
-        value = float(uno_read(lambda: cell.getValue(), 0.0)) if cell_type == "VALUE" else 0.0
-        formula = str(uno_read(lambda: cell.getFormula(), "")) if cell_type == "FORMULA" else ""
-        before_text = str(uno_read(lambda: cell.getString(), ""))
+            table_name, cell_name = _cell_location(cell)
+        fmt_key = int(cell.getPropertyValue("NumberFormat"))
+        value = float(cell.getValue()) if cell_type == "VALUE" else 0.0
+        formula = str(cell.getFormula()) if cell_type == "FORMULA" else ""
+        before_text = str(cell.getString())
+        exact_restore = not plain_text_blockers(doc, cell, include_paragraph_anchored=True)
         return cls(
             doc,
             table_name,
@@ -546,14 +561,15 @@ class CellValueBackup:
             value=value,
             formula=formula,
             before_text=before_text,
+            exact_restore=exact_restore,
         )
 
     def text_changed(self, cell: Any) -> bool:
         """True when *cell*'s visible text now differs from the snapshot."""
-        return str(uno_read(lambda: cell.getString(), "")) != self.before_text
+        return str(cell.getString()) != self.before_text
 
     def record_undo(self) -> None:
-        """Register an undo-only restore action before an in-place text edit mutates the cell."""
+        """Register an undo-only restore action before the cell write mutates the cell."""
         if self._undo_recorded:
             return
         self._undo_recorded = True
@@ -591,23 +607,24 @@ class CellValueBackup:
             text=self._new_text,
         )
 
-    def write(
-        self,
-        uno_ctx: Any,
-        text: str,
-        *,
-        allow_value: bool,
-        split_undo: bool = False,
-    ) -> bool:
-        """Write *text* as a formatted value when allowed and exact, else as plain text.
+    def write(self, uno_ctx: Any, cell: Any, text: str) -> bool:
+        """Write *text* as a formatted value when exact and safe, else as plain text.
 
-        Returns True when the cell kept ``VALUE`` type and its ``NumberFormat``, False when it
-        was reset to ``TEXT``. Pass ``split_undo=True`` after calling ``record_undo()`` ahead of
-        an in-place text replace; otherwise both Undo and Redo are registered here.
+        Call ``record_undo()`` before the write (and any preceding in-place text replace);
+        this method registers the matching redo-only action. Returns True when the cell kept
+        ``VALUE`` type and its ``NumberFormat``, False when it was reset to ``TEXT``.
         """
+        if not (
+            self._exact_restore
+            and not plain_text_blockers(self._doc, cell, include_paragraph_anchored=True)
+        ):
+            # Recorded setString keeps Undo able to restore the text plus any paragraph-anchored
+            # objects or extra paragraphs; the cell remains plain text on Undo.
+            cell.setString(text)
+            return False
         parsed = (
             parse_cell_number(self._doc, uno_ctx, self.fmt_key, text)
-            if allow_value and self.cell_type == "VALUE"
+            if self.cell_type == "VALUE"
             else None
         )
         if parsed is not None:
@@ -630,23 +647,16 @@ class CellValueBackup:
                 value=self._new_value,
                 formula="",
                 text=self._new_text,
+                cell=cell,
             )
         self._applied = True
         um = uno_read(lambda: self._doc.getUndoManager(), None)
         if um is not None and not is_undo_locked(um):
-            if split_undo:
-                add_undo_action(
-                    um,
-                    _("WriterAgent: Restore table cell"),
-                    on_redo=self._reapply,
-                )
-            else:
-                add_undo_action(
-                    um,
-                    _("WriterAgent: Restore table cell"),
-                    on_undo=self._restore,
-                    on_redo=self._reapply,
-                )
+            add_undo_action(
+                um,
+                _("WriterAgent: Restore table cell"),
+                on_redo=self._reapply,
+            )
         return kept
 
 

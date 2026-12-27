@@ -416,7 +416,7 @@ _ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
 }
 
 
-def _reset_value_cell(
+def _rewrite_value_cell(
     session: EditReviewSession,
     doc: Any,
     uno_ctx: Any,
@@ -427,8 +427,13 @@ def _reset_value_cell(
     original: str,
     plain: str,
 ) -> None:
-    """Keep a matching VALUE cell's format and number, or reset the cell to plain text."""
-    # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
+    """Validate and rewrite a number or formula cell so .odt reload keeps the edit.
+
+    An in-place replace leaves ``RES_BOXATR_VALUE`` and ``RES_BOXATR_FORMULA`` intact, so an
+    ``.odt`` reload would revert to the old number or formula. Runs blocker checks before
+    skipping unchanged text so rich content like a same-text hyperlink is still refused.
+    """
+    # The rewrite keeps AT_PARAGRAPH objects; only in-text content is flattened or refused.
     blockers = edit_locks.plain_text_blockers(
         doc, cell, include_paragraph_anchored=False
     )
@@ -440,15 +445,10 @@ def _reset_value_cell(
             f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
             code="RICH_CONTENT_NOT_SUPPORTED",
         )
-    # SwXCell::setValue calls sw_setString(rCell, "", true), which deletes AT_PARAGRAPH objects;
-    # keep those cells on the setString path.
-    allow_value = backup.cell_type == "VALUE" and not edit_locks.plain_text_blockers(
-        doc, cell, include_paragraph_anchored=True
-    )
+    if not backup.text_changed(cell):
+        return
     kept_value = session.record_mutation(
-        lambda: backup.write(
-            uno_ctx, str(uno_read(lambda: cell.getString(), "")), allow_value=allow_value, split_undo=True
-        ),
+        lambda: backup.write(uno_ctx, cell, str(cell.getString())),
         original_preview=original,
         proposed_preview=plain,
     )
@@ -688,10 +688,10 @@ def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
     return refused
 
 
-def _maybe_reset_selection_value_cell(
+def _maybe_rewrite_selection_value_cell(
     doc: Any, uno_ctx: Any, cell: Any, backup: CellValueBackup
 ) -> bool:
-    """Update a VALUE cell in its own format or reset a VALUE/FORMULA cell to plain text.
+    """Rewrite a VALUE/FORMULA cell after an unrecorded selection edit (see ``_rewrite_value_cell``).
 
     Skips without refusing when recording or blocked by objects or pending tracked changes.
     Returns True when the cell was reset to plain text.
@@ -702,12 +702,7 @@ def _maybe_reset_selection_value_cell(
         return False
     if _cell_untracked_refusal(doc, cell) is not None:
         return False
-    allow_value = backup.cell_type == "VALUE" and not edit_locks.plain_text_blockers(
-        doc, cell, include_paragraph_anchored=True
-    )
-    return not backup.write(
-        uno_ctx, str(uno_read(lambda: cell.getString(), "")), allow_value=allow_value, split_undo=True
-    )
+    return not backup.write(uno_ctx, cell, str(cell.getString()))
 
 
 def _edit_selection(
@@ -824,7 +819,7 @@ def _edit_selection(
                     and sel_text is not None
                     and backup is not None
                     and backup.text_changed(sel_text)
-                    and _maybe_reset_selection_value_cell(ctx.doc, ctx.ctx, sel_text, backup)
+                    and _maybe_rewrite_selection_value_cell(ctx.doc, ctx.ctx, sel_text, backup)
                 ):
                     rep.note_formatting(write_report.FORMATTING_RESET)
                 return rep
@@ -1200,7 +1195,7 @@ class ApplyDocumentContent(ToolBase):
         (which refuses when undo is unavailable); an outline URL goes through ``_outline_undo``
         instead. *has_table* verifies that a table import added a table inside the undo group.
         *refresh* is the shared ``TableFormulaRefresh`` from ``all_matches``, entered without
-        exiting here so recalculation runs once after the value-cell resets that follow the loop;
+        exiting here so recalculation runs once after the value-cell rewrites that follow the loop;
         when None, this match owns its own refresh.
         Returns the hyperlink reports; failures raise ToolExecutionError with the code the caller publishes.
         """
@@ -1229,7 +1224,12 @@ class ApplyDocumentContent(ToolBase):
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
             in_cell = is_table_cell(cell)
-            backup = CellValueBackup.capture(doc, cell) if in_cell and cell is not None else None
+            backup: CellValueBackup | None = None
+            if in_cell and cell is not None:
+                if batch and value_cells is not None:
+                    backup = next((b for c, b in value_cells if uno_same(c, cell)), None)
+                if backup is None:
+                    backup = CellValueBackup.capture(doc, cell)
             if cell is not None and backup is not None:
                 cell_name = uno_read(lambda: cell.CellName, "")
                 label = f"Cell {cell_name}" if cell_name else "This cell"
@@ -1306,14 +1306,15 @@ class ApplyDocumentContent(ToolBase):
                 # Writer extends Word's styled leading space over words inserted after it; see clear_note_number_style_on_words.
                 if in_note and not had_styled_note_words:
                     edit_locks.clear_note_number_style_on_words(doc, cell)
+                # In all_matches, defer the rewrite until after the loop: a whole-cell write
+                # would collapse remaining match ranges in that cell.
                 if (
                     cell is not None
                     and backup is not None
                     and fmt != write_report.FORMATTING_UNCHANGED
                     and not batch
-                    and backup.text_changed(cell)
                 ):
-                    _reset_value_cell(
+                    _rewrite_value_cell(
                         session,
                         doc,
                         ctx.ctx,
@@ -1975,18 +1976,19 @@ class ApplyDocumentContent(ToolBase):
                             refresh=refresh)
                         link_reports.extend(reports)
                         count += 1
+                    # Rewrite once per cell after the loop: a whole-cell write would collapse
+                    # the remaining match ranges in that cell.
                     for cell, backup in value_cells:
-                        if backup.text_changed(cell):
-                            _reset_value_cell(
-                                session,
-                                doc,
-                                ctx.ctx,
-                                cell,
-                                backup,
-                                report,
-                                original=backup.before_text,
-                                plain=params.plain,
-                            )
+                        _rewrite_value_cell(
+                            session,
+                            doc,
+                            ctx.ctx,
+                            cell,
+                            backup,
+                            report,
+                            original=backup.before_text,
+                            plain=params.plain,
+                        )
                 if doomed:
                     tracked_delete = record_table_deletions(session, doc, ctx, doomed)
                 # The same content goes into every match, so a match cannot reorder headings without repeating their titles.

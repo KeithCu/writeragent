@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from com.sun.star.util import NotNumericException
 
 from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
@@ -418,8 +419,6 @@ def test_band_insert_formula_notes_skips_running_total() -> None:
 
 
 def _make_formatter_ctx(converted: dict[tuple[int, str], float], formatted: dict[tuple[int, float], str]) -> MagicMock:
-    from com.sun.star.util import NotNumericException
-
     formatter = MagicMock()
 
     def _to_num(key: int, text: str) -> float:
@@ -463,7 +462,7 @@ def test_parse_cell_number_requires_exact_roundtrip() -> None:
 
 
 def test_cell_value_backup_skips_restore_when_not_applied() -> None:
-    """A split-undo backup whose text never changed leaves the cell untouched on Undo."""
+    """A backup whose write never ran leaves the cell untouched on Undo."""
     cell = MagicMock()
     cell.getType.return_value = SimpleNamespace(value="FORMULA")
     cell.getPropertyValue.return_value = 100
@@ -478,9 +477,37 @@ def test_cell_value_backup_skips_restore_when_not_applied() -> None:
     doc.getPropertyValue.return_value = False
     doc.getTextTables.return_value.getByName.return_value.getCellByName.return_value = cell
 
-    backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="B4")
+    with patch("plugin.writer.table_grid.plain_text_blockers", return_value=[]):
+        backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="B4")
     assert backup is not None
     backup.record_undo()
     assert len(actions) == 1
     actions[0].undo()  # type: ignore[union-attr]
     cell.setFormula.assert_not_called()
+
+
+def test_cell_value_backup_uses_recorded_set_string_when_inexact() -> None:
+    """Cells with paragraph-anchored objects or multiple paragraphs bypass UndoLock and keep Undo recorded."""
+    cell = MagicMock()
+    cell.getType.return_value = SimpleNamespace(value="VALUE")
+    cell.getPropertyValue.return_value = 100
+    cell.getValue.return_value = 500.0
+    cell.getString.return_value = "500"
+    um = MagicMock()
+    um.isLocked.return_value = False
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+    doc.getPropertyValue.return_value = False
+
+    with patch("plugin.writer.table_grid.plain_text_blockers", return_value=["multiple paragraphs"]):
+        backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="A1")
+        assert backup is not None
+        backup.record_undo()
+        kept = backup.write(MagicMock(), cell, "TBD")
+    assert kept is False
+    cell.setString.assert_called_once_with("TBD")
+    um.lock.assert_not_called()
+    # Only the pre-write undo-only action was added (no redo action); _applied stayed False.
+    assert um.addUndoAction.call_count == 1
+    um.addUndoAction.call_args.args[0].undo()
+    cell.setValue.assert_not_called()

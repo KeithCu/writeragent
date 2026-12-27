@@ -843,13 +843,13 @@ class TableSetCell(ToolWriterTableBase):
                         recording=recording,
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
-                    allow_value = backup.cell_type == "VALUE" and not plain_text_blockers(
-                        ctx.doc, cell, include_paragraph_anchored=True
-                    )
                     _before_write([cell])
-                    kept_value = session.record_mutation(
-                        lambda: backup.write(uno_ctx, normalized_new, allow_value=allow_value)
-                    )
+
+                    def _write_value_cell() -> bool:
+                        backup.record_undo()
+                        return backup.write(uno_ctx, cell, normalized_new)
+
+                    kept_value = session.record_mutation(_write_value_cell)
                     return (
                         write_report.FORMATTING_KEPT if kept_value else write_report.FORMATTING_RESET,
                         recording,

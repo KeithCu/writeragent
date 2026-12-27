@@ -5981,7 +5981,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     assert a1.getString() == "500", (a1.getValue(), a1.getString(), a1.getType().value)
     assert doc.getGraphicObjects().getCount() == 0
 
-    # (c) Hyperlink in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
+    # (c) Hyperlink in replacement refuses with RICH_CONTENT_NOT_SUPPORTED (both changed and same text) and rolls back.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(500)
     res_link = tool.execute(
@@ -5992,6 +5992,18 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     )
     assert res_link.get("status") == "error", res_link
     assert res_link.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_link
+    assert tbl.getCellByName("A1").getString() == "500"
+
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(500)
+    res_same_link = tool.execute(
+        tctx,
+        target="search",
+        old_content="500",
+        content='<p><a href="http://example.com/">500</a></p>',
+    )
+    assert res_same_link.get("status") == "error", res_same_link
+    assert res_same_link.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_same_link
     assert tbl.getCellByName("A1").getString() == "500"
 
     # (d) Numeric value-cell replace keeps VALUE with no reset warning; non-numeric replace resets and drops formatting claim.
@@ -6117,6 +6129,10 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     graphic = doc.getGraphicObjects().getByIndex(0)
     assert uno_same(graphic.getAnchor().getText(), cell)
     assert graphic.getPropertyValue("AnchorType") == AT_PARAGRAPH
+
+    doc.getUndoManager().undo()
+    assert doc.getGraphicObjects().getCount() == 1
+    assert cell.getString() == "500"
 
 
 @native_test(nightly=True)
