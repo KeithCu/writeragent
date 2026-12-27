@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+import queue
 import threading
 import time
 import types
@@ -727,3 +729,145 @@ def test_lock_acquire_timeout_and_condition_notify_all() -> None:
 
         assert timed_out == [(False, 2.5)]
         assert sorted(woke) == ["w1", "w2", "w3"]
+
+
+def test_threading_facade_passthrough_and_event_class() -> None:
+    with Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0) as sched:
+        tf_default = sched.threading_facade()
+        for name in ("current_thread", "main_thread", "Thread", "_DummyThread", "local", "Barrier"):
+            with pytest.raises(AttributeError):
+                getattr(tf_default, name)
+
+        tf_pass = sched.threading_facade(passthrough=True)
+        assert tf_pass.current_thread is threading.current_thread
+        assert tf_pass.main_thread is threading.main_thread
+        assert tf_pass.Thread is threading.Thread
+        assert tf_pass._DummyThread is threading._DummyThread
+        assert tf_pass.local is threading.local
+        with pytest.raises(AttributeError):
+            getattr(tf_pass, "Barrier")
+
+        assert isinstance(tf_default.Event, type)
+        assert tf_default.Event is tf_pass.Event
+        ev = tf_default.Event()
+        assert isinstance(ev, tf_default.Event)
+        assert isinstance(ev, tf_pass.Event)
+        ev.approved = True
+        ev.query_override = "refined"
+        assert ev.approved is True
+        assert ev.query_override == "refined"
+
+        mod = types.SimpleNamespace(threading=threading, queue=queue)
+        with patched(sched, [mod]):
+            assert not hasattr(mod.threading, "current_thread")
+            assert mod.queue is queue
+        with patched(sched, [mod], passthrough_threading=True, patch_queue=True):
+            assert mod.threading.current_thread is threading.current_thread
+            assert mod.queue is not queue
+            assert mod.queue.Empty is queue.Empty
+        assert mod.threading is threading
+        assert mod.queue is queue
+
+
+def test_queue_facade_blocking_timeout_and_deadlock() -> None:
+    with Scheduler(random_chooser(1), max_steps=200, max_virtual_sec=60.0) as sched:
+        qf = sched.queue_facade()
+        assert qf.Empty is queue.Empty
+        q = qf.Queue()
+        assert isinstance(q, qf.Queue)
+        assert q.empty()
+        assert q.qsize() == 0
+
+        with pytest.raises(queue.Empty):
+            q.get_nowait()
+        with pytest.raises(queue.Empty):
+            q.get(block=False)
+        with pytest.raises(queue.Empty):
+            q.get(timeout=0.0)
+        with pytest.raises(ValueError, match="non-negative"):
+            q.get(timeout=-1.0)
+
+        results: dict[str, Any] = {}
+        pushed_second = sched.threading_facade().Event()
+
+        def producer() -> None:
+            sched.sleep(1.5)
+            q.put("first")
+            q.put("second")
+            pushed_second.set()
+
+        def blocking_consumer() -> None:
+            results["first"] = (q.get(), sched.now)
+            pushed_second.wait()
+            results["size_after_first"] = q.qsize()
+            results["empty_after_first"] = q.empty()
+            results["second"] = q.get_nowait()
+            results["empty_after_second"] = q.empty()
+
+        def timeout_consumer() -> None:
+            try:
+                q.get(timeout=0.5)
+            except queue.Empty:
+                results["timeout_at"] = sched.now
+
+        sched.spawn(producer, "producer")
+        sched.spawn(blocking_consumer, "consumer")
+        sched.spawn(timeout_consumer, "waiter")
+        sched.run()
+
+        assert results == {
+            "first": ("first", 1.5),
+            "size_after_first": 1,
+            "empty_after_first": False,
+            "second": "second",
+            "empty_after_second": True,
+            "timeout_at": 0.5,
+        }
+
+    with Scheduler(random_chooser(0), max_steps=50, max_virtual_sec=60.0) as sched:
+        q = sched.queue_facade().Queue()
+        sched.spawn(q.get, "stuck-consumer")
+        with pytest.raises(Deadlock, match="stuck-consumer@Condition.wait"):
+            sched.run()
+
+
+def test_run_in_background_copies_caller_contextvars() -> None:
+    tag_var: ContextVar[str] = ContextVar("scheduler_test_tag", default="unset")
+    seen: dict[str, str] = {}
+
+    with Scheduler(random_chooser(0), max_steps=100, max_virtual_sec=60.0) as sched:
+
+        def launcher() -> None:
+            token = tag_var.set("parent-scope")
+            try:
+                def worker() -> None:
+                    seen["worker_initial"] = tag_var.get()
+                    tag_var.set("worker-mutated")
+                    seen["worker_after"] = tag_var.get()
+
+                def failing_worker() -> None:
+                    raise RuntimeError("boom")
+
+                def on_error(_err: Any) -> None:
+                    seen["error_cb"] = tag_var.get()
+
+                h1 = sched.run_in_background(worker, name="bg-ctx")
+                h2 = sched.run_in_background(failing_worker, name="bg-err", error_callback=on_error)
+                # Mutating the caller's context after launch must not affect already-launched tasks.
+                tag_var.set("parent-changed")
+                h1.join()
+                h2.join()
+                seen["launcher_after"] = tag_var.get()
+            finally:
+                tag_var.reset(token)
+
+        sched.spawn(launcher, "launcher")
+        sched.run()
+
+    assert seen == {
+        "worker_initial": "parent-scope",
+        "worker_after": "worker-mutated",
+        "error_cb": "parent-scope",
+        "launcher_after": "parent-changed",
+    }
+    assert tag_var.get() == "unset"
