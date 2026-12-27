@@ -268,10 +268,11 @@ jobs:
             ~/AppData/Roaming/LibreOffice/4/user/config/writeragent_debug.log*
           if-no-files-found: warn
 
-  # The UNO suites run as three parallel jobs per OS, each with its own soffice.
-  # plugin/testing_runner.py packs the PR-tier *_uno.py files into one shard by
-  # recorded duration; the shard list below must match UNO_SHARD_COUNT
-  # (tests/framework/test_testing_runner.py checks this).
+  # The UNO suites run as three parallel jobs per OS. Ubuntu splits each shard
+  # across 4 isolated LibreOffice workers; macOS and Windows keep the serial
+  # shard command. plugin/testing_runner.py packs the PR-tier *_uno.py files
+  # into one shard by recorded duration; the shard list below must match
+  # UNO_SHARD_COUNT (tests/framework/test_testing_runner.py checks this).
   test-uno-shard:
     name: UNO Shard ${{ matrix.shard }}/3 (${{ matrix.os }})
     if: ${{ inputs.test_mock_sidebar != true }}
@@ -372,7 +373,11 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
+          else
+            make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
+          fi
 
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}

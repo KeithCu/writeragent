@@ -7,12 +7,16 @@
 
 Shares ``UNO_SHARD_COUNT`` and duration-balanced packing (``pack_uno_subset``)
 with ``plugin/testing_runner.py``. Full runs (``--all``) launch ``--shard 1..N``
-so suite discovery stays in the runner. Each worker gets its own temporary
-directory (``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, and
-random UNO pipe name; parallel workers write output to log files under a
-separate ``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean
-runs delete the log directory; failed or interrupted runs intentionally leave it
-on disk for the user to inspect.
+so suite discovery stays in the runner; CI shard runs (``--shard N --workers W
+--tier T``) discover shard ``N`` via ``discover_uno_files``, pack those files
+across ``W`` workers, and forward ``--tier T`` so individual test exclusions
+still apply. Each worker gets its own temporary directory
+(``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, optional
+``WRITERAGENT_CI_DEBUG_DIR/worker-<i>`` subdirectory, and random UNO pipe name;
+parallel workers write output to log files under a separate
+``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean runs
+delete the log directory; failed or interrupted runs intentionally leave it on
+disk for the user to inspect.
 """
 
 from __future__ import annotations
@@ -35,11 +39,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from plugin.testing_runner import UNO_SHARD_COUNT, pack_uno_subset  # noqa: E402
+from plugin.testing_runner import (  # noqa: E402
+    UNO_SHARD_COUNT,
+    discover_uno_files,
+    pack_uno_subset,
+)
 from scripts import lo_kill, lo_paths  # noqa: E402
 
 # LibreOffice startup dominates below ~6 files, so spawning multiple workers is slower than 1 process.
 UNO_PARALLEL_THRESHOLD = 6
+_HEARTBEAT_INTERVAL_SEC = 30.0
+_LOG_TAIL_READ_BYTES = 4096
+_FAILURE_LINE_RE = re.compile(
+    r"^(?:TEST end .+ FAIL |TIMEOUT |Error loading |SUITE (?:filter|discovery) miss|ERROR: LibreOffice UNO bootstrap failed)"
+)
 
 
 def uno_worker_chunks(files: Sequence[str]) -> list[list[str]]:
@@ -117,6 +130,27 @@ def _read_log_text(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return f"(could not read worker log {path}: {exc})\n"
+
+
+def _last_progress_line(path: Path) -> str:
+    """Return the latest ``SUITE`` or ``TEST`` line from the tail of *path*, or empty."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _LOG_TAIL_READ_BYTES))
+            chunk = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in reversed(chunk.splitlines()):
+        if line.startswith(("SUITE ", "TEST ")):
+            return line
+    return ""
+
+
+def _extract_failure_lines(path: Path) -> list[str]:
+    """Return runner failure marker lines from *path* so the summary names failed tests."""
+    return [line for line in _read_log_text(path).splitlines() if _FAILURE_LINE_RE.match(line)]
 
 
 def _dump_interrupted_logs(
@@ -229,21 +263,59 @@ def run_workers(
                         spec.index, spec.files, 1, None, spec.timeout_label, spec.target_label
                     )
 
-        for spec, proc in launched:
-            rc = int(proc.wait())
-            results_by_index[spec.index] = WorkerResult(
-                spec.index,
-                spec.files,
-                rc,
-                log_paths.get(spec.index),
-                spec.timeout_label,
-                spec.target_label,
-            )
-            if total_workers > 1:
-                print(
-                    f"{label}: worker {spec.index}/{total_workers} finished (exit {rc})",
-                    flush=True,
+        if total_workers == 1:
+            for spec, proc in launched:
+                rc = int(proc.wait())
+                results_by_index[spec.index] = WorkerResult(
+                    spec.index,
+                    spec.files,
+                    rc,
+                    log_paths.get(spec.index),
+                    spec.timeout_label,
+                    spec.target_label,
                 )
+        else:
+            poll_interval = min(0.2, max(0.01, _HEARTBEAT_INTERVAL_SEC / 2))
+            start_time = time.monotonic()
+            next_heartbeat = start_time + _HEARTBEAT_INTERVAL_SEC
+            pending = list(launched)
+            while pending:
+                still_running: list[tuple[WorkerSpec, subprocess.Popen[str]]] = []
+                for spec, proc in pending:
+                    rc = proc.poll()
+                    if rc is None:
+                        still_running.append((spec, proc))
+                        continue
+                    results_by_index[spec.index] = WorkerResult(
+                        spec.index,
+                        spec.files,
+                        int(rc),
+                        log_paths.get(spec.index),
+                        spec.timeout_label,
+                        spec.target_label,
+                    )
+                    elapsed = time.monotonic() - start_time
+                    print(
+                        f"{label}: worker {spec.index}/{total_workers} finished (exit {rc}, {elapsed:.1f}s)",
+                        flush=True,
+                    )
+                pending = still_running
+                if not pending:
+                    break
+                now = time.monotonic()
+                if now >= next_heartbeat:
+                    elapsed = now - start_time
+                    parts = []
+                    for spec, _proc in pending:
+                        path = log_paths.get(spec.index)
+                        latest = _last_progress_line(path) if path is not None else ""
+                        parts.append(f"worker {spec.index}: {latest}" if latest else f"worker {spec.index}")
+                    print(
+                        f"{label}: {elapsed:.0f}s elapsed, {len(pending)}/{total_workers} running ({'; '.join(parts)})",
+                        flush=True,
+                    )
+                    next_heartbeat = now + _HEARTBEAT_INTERVAL_SEC
+                time.sleep(poll_interval)
     except BaseException:
         interrupted = True
         raise
@@ -312,6 +384,11 @@ def report_worker_results(
             print(f"{label}: {worker_tag} failed (exit {res.returncode})", file=sys.stderr, flush=True)
         if res.log_path is not None:
             print(f"{label}: {worker_tag} log: {res.log_path}", file=sys.stderr, flush=True)
+            failure_lines = _extract_failure_lines(res.log_path)
+            if failure_lines:
+                print(f"{label}: {worker_tag} failures:", file=sys.stderr, flush=True)
+                for line in failure_lines:
+                    print(f"  {line}", file=sys.stderr, flush=True)
         if res.files:
             print(f"{label}: {worker_tag} files:", file=sys.stderr, flush=True)
             for rel in res.files:
@@ -384,14 +461,21 @@ def _make_lo_worker_spec(
     runner_args: list[str],
     files: list[str],
     target_label: str = "",
+    debug_subdir: str | None = None,
 ) -> WorkerSpec:
     worker_tmp = make_worker_tempdir(idx)
+    env = worker_tempdir_env(base_env, worker_tmp)
+    if debug_subdir and env.get("WRITERAGENT_CI_DEBUG_DIR"):
+        worker_debug_dir = Path(env["WRITERAGENT_CI_DEBUG_DIR"]) / debug_subdir
+        env["WRITERAGENT_CI_DEBUG_DIR"] = str(worker_debug_dir)
+        if env.get("WRITERAGENT_CI_DEBUG") == "1":
+            worker_debug_dir.mkdir(parents=True, exist_ok=True)
     cmd = [lo_python, "-u", "-m", "plugin.testing_runner", *runner_args]
     return WorkerSpec(
         index=idx,
         files=files,
         cmd=cmd,
-        env=worker_tempdir_env(base_env, worker_tmp),
+        env=env,
         cwd=repo_root,
         cleanup=lambda: cleanup_worker_tempdir(worker_tmp),
         target_label=target_label,
@@ -404,12 +488,18 @@ def run_lo_uno_files(
     lo_python: str,
     repo_root: Path = REPO_ROOT,
     all_shards: bool = False,
+    shard: int = 0,
+    workers: int = 0,
+    tier: str = "all",
 ) -> int:
     """Run UNO tests via ``plugin.testing_runner`` (1 process at <=6 files, parallel workers above)."""
+    if workers < 0:
+        raise ValueError("workers must be >= 0")
     items = list(files)
-    if not all_shards and not items:
+    if not all_shards and not shard and not items:
         return 0
 
+    tier_args = ["--tier", tier] if tier != "all" else []
     reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []
@@ -422,13 +512,23 @@ def run_lo_uno_files(
                         lo_python=lo_python,
                         base_env=base_env,
                         repo_root=repo_root,
-                        runner_args=["--shard", str(idx)],
+                        runner_args=[*tier_args, "--shard", str(idx)],
                         files=[],
                         target_label=f"--shard {idx}/{UNO_SHARD_COUNT}",
+                        debug_subdir=f"worker-{idx}" if UNO_SHARD_COUNT > 1 else None,
                     )
                 )
-        else:
-            chunks = uno_worker_chunks(items)
+        elif shard:
+            shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
+            if not shard_files:
+                print(
+                    f"error: no UNO test files discovered for shard {shard}/{UNO_SHARD_COUNT} (tier={tier})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 1
+            worker_count = workers if workers > 0 else UNO_SHARD_COUNT
+            chunks = pack_uno_subset(shard_files, worker_count)
             for idx, chunk in enumerate(chunks, start=1):
                 specs.append(
                     _make_lo_worker_spec(
@@ -436,8 +536,24 @@ def run_lo_uno_files(
                         lo_python=lo_python,
                         base_env=base_env,
                         repo_root=repo_root,
-                        runner_args=[str(repo_root / rel) for rel in chunk],
+                        runner_args=[*tier_args, *chunk],
                         files=chunk,
+                        target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files",
+                        debug_subdir=f"worker-{idx}" if len(chunks) > 1 else None,
+                    )
+                )
+        else:
+            chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
+            for idx, chunk in enumerate(chunks, start=1):
+                specs.append(
+                    _make_lo_worker_spec(
+                        idx,
+                        lo_python=lo_python,
+                        base_env=base_env,
+                        repo_root=repo_root,
+                        runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
+                        files=chunk,
+                        debug_subdir=f"worker-{idx}" if len(chunks) > 1 else None,
                     )
                 )
     except BaseException:
@@ -451,13 +567,33 @@ def run_lo_uno_files(
 
 
 def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
-    """CLI entry point used by ``make test-uno`` for incremental and full-fallback UNO runs."""
+    """CLI entry point used by ``make test-uno`` and ``make test-uno-shard``."""
     parser = argparse.ArgumentParser(description="Run UNO tests via plugin.testing_runner (parallel above 6 files).")
     parser.add_argument("--lo-python", required=True, help="LibreOffice Python interpreter path.")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--all",
         action="store_true",
         help="Run the full UNO suite across all runner shards (--shard 1..N).",
+    )
+    mode.add_argument(
+        "--shard",
+        type=int,
+        choices=range(1, UNO_SHARD_COUNT + 1),
+        default=0,
+        help="Run one CI shard of UNO_SHARD_COUNT packed across --workers parallel workers.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="Parallel worker count (0 keeps the default threshold / UNO_SHARD_COUNT behavior).",
+    )
+    parser.add_argument(
+        "--tier",
+        choices=("all", "pr", "nightly"),
+        default="all",
+        help="Suite tier passed to shard discovery and every worker.",
     )
     parser.add_argument("files", nargs="*", help="UNO test file paths (relative to repo root or absolute).")
     args = parser.parse_args(argv)
@@ -466,15 +602,30 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     if not lo_python:
         print("error: LO_PYTHON is empty", file=sys.stderr, flush=True)
         return 1
+    if args.workers < 0:
+        print("error: --workers must be >= 0", file=sys.stderr, flush=True)
+        return 2
+    if args.shard and args.files:
+        print("error: --shard cannot be combined with explicit file paths", file=sys.stderr, flush=True)
+        return 2
 
     if args.all:
-        return run_lo_uno_files([], lo_python=lo_python, repo_root=repo_root, all_shards=True)
+        return run_lo_uno_files([], lo_python=lo_python, repo_root=repo_root, all_shards=True, tier=args.tier)
+    if args.shard:
+        return run_lo_uno_files(
+            [],
+            lo_python=lo_python,
+            repo_root=repo_root,
+            shard=args.shard,
+            workers=args.workers,
+            tier=args.tier,
+        )
 
     files = list(args.files)
     if not files:
         print("test-uno: no matching UNO files — nothing to test", flush=True)
         return 0
-    return run_lo_uno_files(files, lo_python=lo_python, repo_root=repo_root)
+    return run_lo_uno_files(files, lo_python=lo_python, repo_root=repo_root, workers=args.workers, tier=args.tier)
 
 
 if __name__ == "__main__":

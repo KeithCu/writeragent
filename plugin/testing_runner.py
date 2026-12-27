@@ -1104,6 +1104,60 @@ def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> l
 PROBE_DIR_PREFIX = "_wa_probe_"
 
 
+def discover_uno_files(
+    repo_root: str | Path,
+    *,
+    use_user_profile: bool = False,
+    tier: str = "all",
+    filters: Sequence[str] = (),
+    shard: int = 0,
+) -> list[str]:
+    """Return sorted repo-relative POSIX paths for discovered ``test_*_uno.py`` suites.
+
+    Applies profile, demo, probe-dir, and *tier* filtering before shard
+    assignment so ``--shard N --tier pr`` produces the exact PR CI shard set
+    whether invoked from the runner directly or from ``scripts/uno_parallel.py``.
+    """
+    root_str = str(repo_root)
+    tests_root = os.path.join(root_str, "tests")
+    if not os.path.isdir(tests_root):
+        return []
+    has_scripts = os.path.isdir(os.path.join(root_str, "scripts"))
+    demo_enabled = os.environ.get("WRITERAGENT_DEMO") == "1"
+    rel_paths: list[str] = []
+    for walk_root, dirs, files in os.walk(tests_root):
+        if walk_root == tests_root:
+            if not has_scripts and "scripts" in dirs:
+                dirs.remove("scripts")
+            # Skip sibling uno-probe.sh throwaway copies unless explicitly targeted by filter.
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(PROBE_DIR_PREFIX)
+                or any(d in token.replace("\\", "/") for token in filters)
+            ]
+        for filename in files:
+            if not (filename.startswith("test_") and filename.endswith("_uno.py")):
+                continue
+            # Demo scenes drive the user's real profile, so they are user-profile-only too.
+            user_only = filename in _USER_PROFILE_ONLY_UNO or filename in _DEMO_ONLY_UNO
+            if user_only != use_user_profile:
+                continue
+            # Demo scenes only via make demo-video (WRITERAGENT_DEMO=1).
+            if filename in _DEMO_ONLY_UNO and not demo_enabled:
+                continue
+            full_path = os.path.join(walk_root, filename)
+            rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
+            if not _uno_file_in_tier(rel_path, tier):
+                continue
+            rel_paths.append(rel_path)
+    if shard and rel_paths:
+        # Pack the full discovered set first so ``--shard N --tier pr`` matches CI.
+        shard_of = _uno_shards_for(rel_paths)
+        rel_paths = [path for path in rel_paths if shard_of[path] == shard]
+    return sorted(rel_paths)
+
+
 def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     """Split runner flags from suite filters.
 
@@ -2256,36 +2310,15 @@ def run_all_tests(ctx: Any) -> str:
 
         if os.path.isdir(tests_root):
             # Discover ``*_uno.py`` recursively under tests/ (collocated with the module).
-            # Gather all candidates
-            test_candidates = []
-            has_scripts = os.path.isdir(os.path.join(repo_root, "scripts"))
-
-            for root, dirs, files in os.walk(tests_root):
-                if root == tests_root:
-                    if not has_scripts and "scripts" in dirs:
-                        dirs.remove("scripts")
-                    # Skip sibling uno-probe.sh throwaway copies unless explicitly targeted by filter.
-                    dirs[:] = [
-                        d
-                        for d in dirs
-                        if not d.startswith(PROBE_DIR_PREFIX)
-                        or any(d in token.replace("\\", "/") for token in options.filters)
-                    ]
-                for filename in files:
-                    if not (filename.startswith("test_") and filename.endswith("_uno.py")):
-                        continue
-                    # Demo scenes drive the user's real profile, so they are user-profile-only too.
-                    user_only = filename in _USER_PROFILE_ONLY_UNO or filename in _DEMO_ONLY_UNO
-                    if user_only != options.use_user_profile:
-                        continue
-                    # Demo scenes only via make demo-video (WRITERAGENT_DEMO=1).
-                    if filename in _DEMO_ONLY_UNO and os.environ.get("WRITERAGENT_DEMO") != "1":
-                        continue
-                    full_path = os.path.join(root, filename)
-                    rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
-                    if not _uno_file_in_tier(rel_path, options.tier):
-                        continue
-                    test_candidates.append(full_path)
+            test_candidates = [
+                os.path.join(repo_root, rel_path.replace("/", os.sep))
+                for rel_path in discover_uno_files(
+                    repo_root,
+                    use_user_profile=options.use_user_profile,
+                    tier=options.tier,
+                    filters=options.filters,
+                )
+            ]
 
             bare_err: str | None = None
             if options.filters:

@@ -789,10 +789,39 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-ci.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     shard_job = jobs["test-uno-shard"]
+    assert shard_job["name"] == "UNO Shard ${{ matrix.shard }}/3 (${{ matrix.os }})"
     assert shard_job["strategy"]["matrix"]["shard"] == list(range(1, tr.UNO_SHARD_COUNT + 1))
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
-    assert any('--tier pr' in cmd and '--shard ${{ matrix.shard }}' in cmd for cmd in run_steps)
+    assert any(
+        'make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
+        and 'make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"' in cmd
+        for cmd in run_steps
+    )
+
+
+def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> None:
+    """Every PR-tier suite runs exactly once across all 3 shards and 4 workers per shard."""
+    repo_root = Path(__file__).resolve().parents[2]
+    all_pr = tr.discover_uno_files(repo_root, tier="pr")
+    assert all_pr
+    assert not [path for path in all_pr if tr.is_nightly_uno_file(path)]
+    assert not [
+        path
+        for path in all_pr
+        if Path(path).name in tr._USER_PROFILE_ONLY_UNO or Path(path).name in tr._DEMO_ONLY_UNO
+    ]
+
+    seen: list[str] = []
+    for shard in range(1, tr.UNO_SHARD_COUNT + 1):
+        shard_files = tr.discover_uno_files(repo_root, tier="pr", shard=shard)
+        chunks = tr.pack_uno_subset(shard_files, workers=4)
+        assert len(chunks) == 4
+        assert all(chunks)
+        for chunk in chunks:
+            seen.extend(chunk)
+    assert len(seen) == len(set(seen))
+    assert sorted(seen) == all_pr
 
 
 def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:

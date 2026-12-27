@@ -1129,15 +1129,32 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 ## CI shards
 
 PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
-(`test-uno-shard` in `.github/workflows/pr-ci.yml`), each with its own
-soffice, through `make test-uno-full FILTER="--shard N --tier pr"`. `--shard N`
+(`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
+each shard runs 4 isolated LibreOffice workers through
+`make test-uno-shard SHARD=N WORKERS=4 TIER=pr`
+(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`). The parent process
+discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
+(`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
+chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
+repo-relative file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
+the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
+`UserInstallation` profile (seeded from the installed WriterAgent extension),
+random UNO pipe, and `WRITERAGENT_CI_DEBUG_DIR/worker-<i>` subdirectory when
+`WRITERAGENT_CI_DEBUG_DIR` is set. `MPLCONFIGDIR`, `MPLBACKEND`, and
+`WRITERAGENT_ROUNDTRIP_FULL` are preserved. While waiting for all workers,
+`run_workers` prints completion lines immediately and emits a 30 s heartbeat
+showing the latest `SUITE`/`TEST` line per live worker; `report_worker_results`
+prints every worker's full grouped log (preserving `SUITE start`/`end` and
+`TEST call`/`end` timing lines on success) and lists extracted failure lines
+for any failed worker. macOS and Windows keep the serial
+`make test-uno-full FILTER="--shard N --tier pr"` command. `--shard N`
 keeps only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
 assigns to shard N. The assignment packs every file listed in
 `plugin/uno_shard_durations.json` (suite seconds) by longest-processing-time,
 so it depends only on that file: adding or deleting a test file never moves
 the others. A file the JSON does not list is still discovered; it takes the
 median recorded duration and joins the lightest shard. The check names stay
-`UNO Shard N/3 (<os>)`.
+`UNO Shard N/3 (<os>)`, and `UNO_SHARD_COUNT` stays 3.
 
 `--tier {all,pr,nightly}` partitions slow UNO tests without changing local
 runs (default `all` runs every discovered test):
