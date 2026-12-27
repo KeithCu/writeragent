@@ -40,6 +40,19 @@ def _write_record(tmp_path: Path, lines: list[dict[str, Any]], name: str = "reco
     return path
 
 
+def _shared_req(req_id: str, name: str, t: float) -> dict[str, Any]:
+    return {"t": t, "kind": "req", "req_id": req_id, "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": make_shared_cell_code(name), "timeout_ms": 5000}}
+
+
+def _shared_rep(req_id: str, seen: list[str], t: float, *, status: str = "ok", session_reset: bool = False) -> dict[str, Any]:
+    reply: dict[str, Any] = {"status": status}
+    if status == "ok":
+        reply["result"] = seen
+    if session_reset:
+        reply["session_reset"] = True
+    return {"t": t, "kind": "reply", "req_id": req_id, "workbook": "shared-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.005, "reply": reply}
+
+
 def _expected_two_cells(init_script: str | None = None) -> tuple[str, str, dict[tuple[int, int, int], str]]:
     c0 = make_real_cell_code("v0", 1)
     c1 = make_real_cell_code("v1", 2)
@@ -217,6 +230,76 @@ def test_check_record_breaks_check3_shared_lost_name(tmp_path: Path) -> None:
     assert failures[0].check == "check3_shared_names"
     assert failures[0].workbook == "shared-0"
     assert "sh_1" in failures[0].message
+
+
+def test_check_record_shared_names_with_many_resets(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 1, "seconds": 1.0, "workbooks": 0, "workers": 1, "worker_max_tasks": 50, "shared_session": "shared-0"},
+    ]
+    epoch_names: list[str] = []
+    for idx in range(3000):
+        name = f"sh_{idx}"
+        reset = idx % 50 == 0
+        if reset:
+            epoch_names = []
+        seen = [n for n in epoch_names if not (idx == 1525 and n == "sh_1510")]
+        t = idx * 0.01
+        lines.append({"t": t, "kind": "req", "req_id": f"sh{idx}", "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": make_shared_cell_code(name), "timeout_ms": 5000}})
+        reply: dict[str, Any] = {"status": "ok", "result": seen}
+        if reset:
+            reply["session_reset"] = True
+        lines.append({"t": t + 0.005, "kind": "reply", "req_id": f"sh{idx}", "workbook": "shared-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.005, "reply": reply})
+        epoch_names.append(name)
+
+    failures = check_record(_write_record(tmp_path, lines))
+    assert len(failures) == 1
+    assert failures[0].check == "check3_shared_names"
+    assert failures[0].workbook == "shared-0"
+    assert "sh1525" in failures[0].message
+    assert "sh_1510" in failures[0].message
+
+
+def test_check_record_shared_names_kill_window_without_reset(tmp_path: Path) -> None:
+    # Explicit counters keep sh2 starting inside the kill window (7 < 8) and sh3 starting at its end (8 == 8).
+    raw = [
+        {"counter": 0, "t": 0.0, "kind": "header", "seed": 1, "seconds": 1.0, "workbooks": 0, "workers": 1, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {"counter": 1, **_shared_req("sh1", "sh_1", 0.1)},
+        {"counter": 2, **_shared_rep("sh1", [], 0.11)},
+        {"counter": 3, "t": 0.2, "kind": "trouble", "action": "kill", "workbook": None, "phase": "start"},
+        {"counter": 7, **_shared_req("sh2", "sh_2", 0.24)},
+        {"counter": 8, "t": 0.25, "kind": "trouble", "action": "kill", "workbook": None, "phase": "done"},
+        {"counter": 8, **_shared_req("sh3", "sh_3", 0.25)},
+        {"counter": 9, **_shared_rep("sh2", [], 0.26)},
+        {"counter": 10, **_shared_rep("sh3", [], 0.31)},
+        {"counter": 11, **_shared_req("sh4", "sh_4", 0.4)},
+        {"counter": 12, **_shared_rep("sh4", [], 0.41)},
+    ]
+    path = tmp_path / "kill_overlap.jsonl"
+    with path.open("w", encoding="utf-8") as fh:
+        for rec in raw:
+            fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+
+    failures = check_record(path)
+    assert len(failures) == 1
+    assert failures[0].check == "check3_shared_names"
+    assert failures[0].workbook == "shared-0"
+    assert "sh4" in failures[0].message
+    assert "sh_3" in failures[0].message
+
+
+def test_check_record_shared_names_skips_overlap_and_failed_reset(tmp_path: Path) -> None:
+    lines = [
+        {"t": 0.0, "kind": "header", "seed": 1, "seconds": 1.0, "workbooks": 0, "workers": 1, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        _shared_req("sh1", "sh_1", 0.1),
+        _shared_req("sh2", "sh_2", 0.11),
+        _shared_rep("sh1", [], 0.12),
+        _shared_rep("sh2", [], 0.13),
+        _shared_req("sh3", "sh_3", 0.2),
+        _shared_rep("sh3", [], 0.21, status="error", session_reset=True),
+        _shared_req("sh4", "sh_4", 0.3),
+        _shared_rep("sh4", [], 0.31),
+    ]
+    assert check_record(_write_record(tmp_path, lines)) == []
 
 
 def test_check_record_breaks_check4_503_name_appeared(tmp_path: Path) -> None:

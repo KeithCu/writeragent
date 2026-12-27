@@ -2090,6 +2090,7 @@ def _assert_polygon_placement(ctx, doc, doc_type):
     open_row = GetDrawSummary().execute(tctx, match="poly_open")["shapes"][0]
     assert "PolyLineShape" in open_row["type"]
     assert "text" not in open_row
+    assert abs(open_row["x"] - 1000) <= 1 and abs(open_row["y"] - 1000) <= 1, open_row
 
     # Adjacent filled polygons with line_style='none' keep LineStyle NONE (even with line_color/line_width),
     # do not pad bbox by line_width (only LO's inherent RecalcBoundRect margin: <=3 Draw, <=6 Writer),
