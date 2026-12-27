@@ -168,6 +168,7 @@ jobs:
             cat "$RUNNER_TEMP/compute-mix-report.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # The upload step runs when either step fails; drop a passing mix's record so it is not uploaded with a fuzz failure.
           if [ "$rc" -eq 0 ]; then
             rm -rf build/compute-mix
           fi

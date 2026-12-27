@@ -875,11 +875,11 @@ compute-fuzz:
 	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_compute_service.py \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
 
-SECONDS ?= 30
-WORKBOOKS ?= 4
-SEED ?= 7
-OUT_DIR ?= build/compute-mix
-
+# Target-scoped so OUT_DIR stays unset for eval-ab, which treats a set OUT_DIR as an override.
+compute-mix: SECONDS ?= 30
+compute-mix: WORKBOOKS ?= 4
+compute-mix: SEED ?= 7
+compute-mix: OUT_DIR ?= build/compute-mix
 compute-mix:
 	$(NICE) "$(PYTHON)" -m tests.harness.compute_mix \
 		--seconds "$(SECONDS)" --workbooks "$(WORKBOOKS)" --seed "$(SEED)" --rough --out "$(OUT_DIR)"
