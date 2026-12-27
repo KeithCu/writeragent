@@ -437,7 +437,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             right = f"({right} * 1.0)"
         return f"({left} ** {right})"
     if op in _COMPARISON_OPS and (
-        _may_be_range(node.left) or _may_be_range(node.right) or _is_text_literal(node.left) or _is_text_literal(node.right)
+        _may_be_range(node.left) or _may_be_range(node.right) or _holds_text(node.left, state) or _holds_text(node.right, state)
         # calc.num gives a type test its error as NaN, and NaN < 2 is a plain False.
         or (state.func_stack and state.func_stack[-1] in _TYPE_TESTS and "calc.num(" in left + right)
     ):
@@ -1780,7 +1780,7 @@ def translate_formula(
     named column in a one-value position can be intersected like a literal range.
 
     ``text_cells`` are the cells of the formula's own sheet that hold text ("A1"): arithmetic on
-    one of them reads the number in the text.
+    one of them reads the number in the text, and a comparison with one uses Calc's rules.
     """
     if not formula or not formula.strip().startswith("="):
         return TranslationResult(ok=False, reason="PARSE_ERROR")

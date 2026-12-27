@@ -2533,6 +2533,26 @@ def test_arithmetic_reads_the_number_in_a_text(formula, cell, expected):
     assert eval(res.code, {"calc": calc, "np": np, "math": math, "data": CalcRange([[cell]])}) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("formula", "values", "text_cells", "expected"),
+    [
+        pytest.param('=IF(A1<B1;"less";"no")', [5.0, "X"], {"B1"}, "less", id="number_below_text"),
+        pytest.param('=IF(A1=B1;"same";"no")', ["abc", "ABC"], {"A1", "B1"}, "same", id="case_insensitive_text"),
+        pytest.param("=IF(LEFT(A1;1)=B1;1;0)", ["abc", "A"], set(), 1, id="text_function_vs_cell"),
+    ],
+)
+def test_comparison_with_text_uses_calc_rules(formula, values, text_cells, expected):
+    res = translate_formula(formula, "Z1", text_cells=text_cells)
+    assert res.ok
+    assert exec_result(res, values) == expected
+
+
+def test_comparison_of_two_number_cells_stays_plain():
+    res = translate_formula('=IF(A1<B1;"less";"no")', "Z1")
+    assert res.ok
+    assert res.code == "('less' if (data[0] < data[1]) else 'no')"
+
+
 def test_arithmetic_on_text_that_is_no_number_is_an_error():
     # lo-logical-iferror A15: a NaN would compare as false and pick a branch of the IF.
     assert exec_result(translate_formula('=IFERROR(IF("foo"+1<=1;0;1);"bad")', "Z1"), []) == "bad"
