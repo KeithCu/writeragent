@@ -105,7 +105,7 @@ Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
 WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
 ```
 
-Run every non-excluded pair across all steps of A and print the full pair table (overnight / manual job; pass `--timeout=0` and `-s` to see the table):
+Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table):
 
 ```bash
 WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs
@@ -116,7 +116,7 @@ WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/co
 `test_event_table_covers_service_surface` fails whenever a new field on `CellsSyncRequest`, a new `CellOp` dataclass in `compute_service/json_forward.py`, or a new public method on `FormulaProcessPool` or `GeometricSessionManager` has no row in [`tests/harness/compute_events.py`](../../tests/harness/compute_events.py) (and is not in the explicit `NON_EVENT_*` sets). To add a new event:
 
 1. Write an `_ev_<name>(env: EventEnv) -> None` helper in [`tests/harness/compute_events.py`](../../tests/harness/compute_events.py) using `env.client` (`SheetClient` from [`tests/harness/compute_sim.py`](../../tests/harness/compute_sim.py)), `env.pool`, or `env.manager`. Hold `env.client.lock` around any client-side sync or sleep that pauses the client, and respect `env.client.shutdown_started` on `MirrorShutdownError`.
-2. Add an `EventSpec` row to `EVENTS` with its `name`, `group`, `action`, chain `weight`, and `covers_sync_fields` / `covers_cell_ops` / `covers_pool_methods` / `covers_manager_methods` metadata.
+2. Add an `EventSpec` row to `EVENTS` with its `name`, `action`, chain `weight`, and `covers_sync_fields` / `covers_cell_ops` / `covers_pool_methods` / `covers_manager_methods` metadata.
 3. Set `empties_session=True` if the event drops the main workbook's worker namespace (for example, killing the worker or resetting the session); `_build_excluded()` automatically excludes it with `pool_execute` and with other session-emptying events in `EXCLUDED`. If another pair hits a suspected service bug, add it to `EXCLUDED` with `"possible bug"` as the reason instead of loosening checks.
 4. Keep the chain weights of `COMMON_EVENT_NAMES` at 9/10 of the total weight (if you add a rare event with `weight=1`, adjust the common weights by `+9` so `common_weight * 10 == total_weight * 9` still holds).
 5. Run `.venv/bin/python -m pytest tests/compute_service/test_event_pairs.py` to verify surface coverage, the pair report, CI pairs, and chains.

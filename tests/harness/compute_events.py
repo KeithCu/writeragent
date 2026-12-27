@@ -23,9 +23,9 @@ from typing import Any
 
 from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings
-from compute_service.formula_mirror import GeometricSessionManager, MirrorShutdownError
+from compute_service.formula_mirror import GeometricSessionManager
 from compute_service.formula_pool import FormulaProcessPool
-from compute_service.json_forward import CellsResultsRequest, DeleteCell, MoveCell, SetCell
+from compute_service.json_forward import DeleteCell, MoveCell, SetCell
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     DIRECT_VAR_PREFIX,
@@ -52,6 +52,7 @@ NON_EVENT_POOL_METHODS: frozenset[str] = frozenset(
         "lease_specific",
         "leased",
         "release_worker",
+        "should_recycle_worker",
     }
 )
 NON_EVENT_MANAGER_METHODS: frozenset[str] = frozenset({"session_status"})
@@ -67,7 +68,7 @@ class EventEnv:
     client: SheetClient
     run: OrderRun
     settings: ComputeSettings
-    main_faults: deque[str] = field(default_factory=deque)
+    main_faults: deque[tuple[int, str]] = field(default_factory=deque)
     targeted_faults: dict[str, str] = field(default_factory=dict)
     main_timeout_fired: bool = False
     _next_ext: int = 1
@@ -85,24 +86,15 @@ class EventEnv:
         code = str(payload.get("code") or "")
         if sid == MAIN_SESSION and self.main_faults and not code.startswith(DIRECT_VAR_PREFIX):
             self.main_timeout_fired = True
-            return self.main_faults.popleft()
+            _token, fault_code = self.main_faults.popleft()
+            return fault_code
         return None
 
     def is_pass_running(self) -> bool:
         """Check via zero-wait ``manager.results`` whether a pass is active on the main workbook."""
         with self.client.lock:
-            after = self.client.after
-            try:
-                reply, _raw = self.manager.results(
-                    MAIN_SESSION,
-                    CellsResultsRequest(req_id=self.next_ext_id("probe")[1], after=after),
-                    deadline=Deadline(0.0),
-                )
-            except MirrorShutdownError:
-                if not self.client.shutdown_started:
-                    raise
-                return True
-            return bool(reply["running"])
+            reply = self.client.probe_results_locked(req_id=self.next_ext_id("probe")[1])
+            return True if reply is None else bool(reply["running"])
 
 
 @dataclass(frozen=True)
@@ -110,7 +102,6 @@ class EventSpec:
     """One row of the compute-service event table."""
 
     name: str
-    group: str
     action: Callable[[EventEnv], None]
     weight: int
     empties_session: bool = False
@@ -216,9 +207,18 @@ def _ev_other_crash(env: EventEnv) -> None:
 
 
 def _trigger_main_timeout(env: EventEnv, fault_code: str, label: str) -> None:
-    env.main_faults.append(fault_code)
+    token, _rid = env.next_ext_id("fault")
+    env.main_faults.append((token, fault_code))
     env.run.record(f"t={env.sched.now:.3f} {label}(armed)")
-    if not env.is_pass_running() and not env.client.shutdown_started:
+    # Wait for an already-running pass to consume the fault or finish before starting a new run;
+    # calling run_all() unconditionally would cancel the in-flight pass and only ever fault cell 0.
+    while (
+        any(tok == token for tok, _code in env.main_faults)
+        and not env.client.shutdown_started
+        and env.is_pass_running()
+    ):
+        env.sched.sleep(env.settings.results_poll_sec)
+    if any(tok == token for tok, _code in env.main_faults) and not env.client.shutdown_started:
         env.client.run_all()
 
 
@@ -251,15 +251,7 @@ def _ev_idle_worker_evict(env: EventEnv) -> None:
             env.sched.sleep(step_sec)
             if env.client.shutdown_started:
                 return
-            try:
-                env.manager.results(
-                    MAIN_SESSION,
-                    CellsResultsRequest(req_id=env.next_ext_id("keepalive")[1], after=env.client.after),
-                    deadline=Deadline(0.0),
-                )
-            except MirrorShutdownError:
-                if not env.client.shutdown_started:
-                    raise
+            if env.client.probe_results_locked(req_id=env.next_ext_id("keepalive")[1]) is None:
                 return
         env.client.last_edit_time = env.sched.now
 
@@ -280,31 +272,34 @@ COMMON_EVENT_NAMES: frozenset[str] = frozenset(
 
 EVENTS: tuple[EventSpec, ...] = (
     # Cells
-    EventSpec("edit_code", "cells", _ev_edit_code, weight=30, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
-    EventSpec("edit_data", "cells", _ev_edit_data, weight=24, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
-    EventSpec("add_cell", "cells", _ev_add_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
-    EventSpec("delete_cell", "cells", _ev_delete_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(DeleteCell,), covers_manager_methods=("sync",)),
-    EventSpec("move", "cells", _ev_move, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(MoveCell,), covers_manager_methods=("sync",)),
-    EventSpec("run", "cells", _ev_run, weight=12, covers_sync_fields=("run",), covers_manager_methods=("sync",)),
-    EventSpec("reset", "cells", _ev_reset, weight=1, covers_sync_fields=("reset",), covers_manager_methods=("sync",)),
-    EventSpec("init_script", "cells", _ev_init_script, weight=1, covers_sync_fields=("init_script",), covers_manager_methods=("sync",)),
-    EventSpec("full_resend", "cells", _ev_full_resend, weight=1, covers_sync_fields=("partial", "cells", "ops"), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("edit_code", _ev_edit_code, weight=30, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("edit_data", _ev_edit_data, weight=24, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("add_cell", _ev_add_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("delete_cell", _ev_delete_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(DeleteCell,), covers_manager_methods=("sync",)),
+    EventSpec("move", _ev_move, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(MoveCell,), covers_manager_methods=("sync",)),
+    EventSpec("run", _ev_run, weight=12, covers_sync_fields=("run",), covers_manager_methods=("sync",)),
+    EventSpec("reset", _ev_reset, weight=1, covers_sync_fields=("reset",), covers_manager_methods=("sync",)),
+    EventSpec("init_script", _ev_init_script, weight=1, covers_sync_fields=("init_script",), covers_manager_methods=("sync",)),
+    EventSpec("full_resend", _ev_full_resend, weight=1, covers_sync_fields=("partial", "cells", "ops"), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
     # Client
-    EventSpec("poll", "client", _ev_poll, weight=24, covers_manager_methods=("results",)),
-    EventSpec("lost_poll", "client", _ev_lost_poll, weight=1, covers_manager_methods=("results",)),
-    EventSpec("expire_and_return", "client", _ev_expire_and_return, weight=1),
+    EventSpec("poll", _ev_poll, weight=24, covers_manager_methods=("results",)),
+    EventSpec("lost_poll", _ev_lost_poll, weight=1, covers_manager_methods=("results",)),
+    EventSpec("expire_and_return", _ev_expire_and_return, weight=1),
     # Other callers
-    EventSpec("other_wb", "other_callers", _ev_other_wb, weight=1, covers_pool_methods=("execute",)),
-    EventSpec("one_shot", "other_callers", _ev_one_shot, weight=1, covers_pool_methods=("execute",)),
-    EventSpec("reset_session", "other_callers", _ev_reset_session, weight=1, empties_session=True, covers_pool_methods=("reset_session",)),
-    EventSpec("pool_execute", "other_callers", _ev_pool_execute, weight=1, covers_pool_methods=("execute",)),
+    EventSpec("other_wb", _ev_other_wb, weight=1, covers_pool_methods=("execute",)),
+    EventSpec("one_shot", _ev_one_shot, weight=1, covers_pool_methods=("execute",)),
+    EventSpec("reset_session", _ev_reset_session, weight=1, empties_session=True, covers_pool_methods=("reset_session",)),
+    EventSpec("pool_execute", _ev_pool_execute, weight=1, covers_pool_methods=("execute",)),
     # Service
-    EventSpec("other_crash", "service", _ev_other_crash, weight=1, empties_session=True),
-    EventSpec("timeout_kill", "service", _ev_timeout_kill, weight=1, empties_session=True),
-    EventSpec("timeout_no_kill", "service", _ev_timeout_no_kill, weight=1),
-    EventSpec("worker_recycle", "service", _ev_worker_recycle, weight=1, empties_session=True, covers_pool_methods=("should_recycle_worker",)),
-    EventSpec("idle_worker_evict", "service", _ev_idle_worker_evict, weight=1, empties_session=True),
-    EventSpec("shutdown", "service", _ev_shutdown, weight=0, covers_pool_methods=("shutdown",), covers_manager_methods=("shutdown",)),
+    EventSpec("other_crash", _ev_other_crash, weight=1, empties_session=True),
+    EventSpec("timeout_kill", _ev_timeout_kill, weight=1, empties_session=True),
+    EventSpec("timeout_no_kill", _ev_timeout_no_kill, weight=1),
+    # Both kill the worker while it holds the main session (worker_recycle sets pending_exit so
+    # release_worker reaps the slot even with active sessions, compute_service/worker_base.py:379-380;
+    # the idle reaper evicts a worker with sessions too), so both count as a worker kill in EXCLUDED.
+    EventSpec("worker_recycle", _ev_worker_recycle, weight=1, empties_session=True),
+    EventSpec("idle_worker_evict", _ev_idle_worker_evict, weight=1, empties_session=True),
+    EventSpec("shutdown", _ev_shutdown, weight=0, covers_pool_methods=("shutdown",), covers_manager_methods=("shutdown",)),
 )
 
 EVENTS_BY_NAME: dict[str, EventSpec] = {ev.name: ev for ev in EVENTS}

@@ -39,6 +39,7 @@ from compute_service.formula_mirror import GeometricSessionManager, MirrorShutdo
 from compute_service.json_forward import (
     CellOp,
     CellPos,
+    CellsResultsReply,
     CellsResultsRequest,
     CellsSyncRequest,
     DeleteCell,
@@ -494,6 +495,21 @@ def _replay_command(seed: int, replay: str | None) -> str:
     return f"{COMPUTE_SEED_ENV}={seed} .venv/bin/python -m pytest {target}"
 
 
+def format_order_diagnostics(run: OrderRun) -> str:
+    """Format the request/reply log and trailing scheduler trace for a failure message."""
+    events_text = "\n".join(f"  {line}" for line in run.events) if run.events else "  (none)"
+    trace_rows = run.scheduler.trace[-_TRACE_TAIL:] if run.scheduler is not None else []
+    trace_text = (
+        "\n".join(f"  t={t:.4f}s {name} @ {where}" for t, name, where in trace_rows)
+        if trace_rows
+        else "  (none)"
+    )
+    return (
+        f"Requests and replies ({len(run.events)}):\n{events_text}\n"
+        f"Last {len(trace_rows)} trace steps:\n{trace_text}"
+    )
+
+
 def run_orders(
     scenario: Callable[[OrderRun], object],
     seeds: Iterable[int] | int,
@@ -507,18 +523,10 @@ def run_orders(
         try:
             scenario(run)
         except Exception as exc:
-            events_text = "\n".join(f"  {line}" for line in run.events) if run.events else "  (none)"
-            trace_rows = run.scheduler.trace[-_TRACE_TAIL:] if run.scheduler is not None else []
-            trace_text = (
-                "\n".join(f"  t={t:.4f}s {name} @ {where}" for t, name, where in trace_rows)
-                if trace_rows
-                else "  (none)"
-            )
             msg = (
                 f"Order failed on seed={seed}\n"
                 f"Failed check: {type(exc).__name__}: {exc}\n"
-                f"Requests and replies ({len(run.events)}):\n{events_text}\n"
-                f"Last {len(trace_rows)} trace steps:\n{trace_text}\n"
+                f"{format_order_diagnostics(run)}\n"
                 f"Replay: {_replay_command(seed, replay)}"
             )
             raise OrderFailure(msg) from exc
@@ -851,6 +859,30 @@ class SheetClient:
         """Send an empty partial sync while holding ``self.lock`` (triggers refill on ``unknown_session``)."""
         self._send_sync_locked(partial=True, cells=None, ops=(), label=label, update_edit_time=True)
 
+    def probe_results_locked(self, *, req_id: str) -> CellsResultsReply | None:
+        """Send a zero-wait ``manager.results`` probe while holding ``self.lock``.
+
+        Bypasses ``_poll_lock`` safely: ``GeometricSessionManager.results`` only refuses a
+        second poller when ``after < trimmed_before_seq`` or ``after >= next_seq``
+        (``compute_service/formula_mirror.py:560``). Because the caller holds ``self.lock``—
+        the only lock under which ``self.after`` moves in ``_poll_once_serialized`` and
+        ``_full_resend_locked``—sending ``self.after`` with ``Deadline(0.0)`` repeats the
+        in-flight poll's cursor (or ``0`` right after a full resend that reset
+        ``trimmed_before_seq``, ``formula_mirror.py:536-539``) and never trims unapplied rows.
+        Returns ``None`` if the manager shut down after ``shutdown_started``.
+        """
+        try:
+            reply, _raw = self.manager.results(
+                self.session_id,
+                CellsResultsRequest(req_id=req_id, after=self.after),
+                deadline=Deadline(0.0),
+            )
+        except MirrorShutdownError:
+            if not self.shutdown_started:
+                raise
+            return None
+        return reply
+
     def do_edit_step(self, *, allow_poll: bool) -> None:
         # Weighted mix favoring edits, moves, deletes, run/reset/init, and (when single-threaded) polls.
         choices = [
@@ -1016,14 +1048,11 @@ def assert_clean_shutdown(
     pool: formula_pool.FormulaProcessPool,
     manager: GeometricSessionManager,
     created_workers: list[Any],
-    *,
-    check_recycling: bool = True,
 ) -> None:
     """Check 3: verify no leases, gates, sessions, or live workers remain after shutdown."""
     assert not pool._leased, f"Leased workers left after shutdown: {pool._leased!r}"
     assert not pool._session_locks, f"Session gates left after shutdown: {pool._session_locks!r}"
-    if check_recycling:
-        assert not pool._recycling, f"Recycling marks left after shutdown: {pool._recycling!r}"
+    assert not pool._recycling, f"Recycling marks left after shutdown: {pool._recycling!r}"
     assert not pool._sessions, f"Pool sessions left after shutdown: {pool._sessions!r}"
     assert not manager._sessions, f"Manager sessions left after shutdown: {manager._sessions!r}"
     assert not manager._draining, f"Draining sessions left after shutdown: {manager._draining!r}"

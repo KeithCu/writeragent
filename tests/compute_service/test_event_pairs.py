@@ -50,6 +50,7 @@ from tests.harness.compute_sim import (
     OrderRun,
     SheetClient,
     assert_clean_shutdown,
+    format_order_diagnostics,
     planted,
     run_orders,
     simulated_service,
@@ -58,7 +59,7 @@ from tests.harness.thread_scheduler import Scheduler, random_chooser
 
 COMPUTE_PAIR_ENV = "WRITERAGENT_COMPUTE_PAIR"
 COMPUTE_PAIRS_ENV = "WRITERAGENT_COMPUTE_PAIRS"
-_TRACE_TAIL = 40
+_PAST_END_STEP = 10**6
 _CHAIN_PAUSE_MAX_MS = 200
 _FULL_CI_PAIRS: tuple[tuple[str, str], ...] = (
     ("run", "reset_session"),
@@ -112,19 +113,11 @@ def _format_pair_failure(
     run: OrderRun,
     exc: Exception,
 ) -> str:
-    events_text = "\n".join(f"  {line}" for line in run.events) if run.events else "  (none)"
-    trace_rows = run.scheduler.trace[-_TRACE_TAIL:] if run.scheduler is not None else []
-    trace_text = (
-        "\n".join(f"  t={t:.4f}s {name} @ {where}" for t, name, where in trace_rows)
-        if trace_rows
-        else "  (none)"
-    )
     seed_note = "deterministic (choose=0)" if seed is None else f"seed={seed}"
     return (
         f"Event pair ({event_a}, {event_b}) failed at step={step} ({seed_note})\n"
         f"Failed check: {type(exc).__name__}: {exc}\n"
-        f"Requests and replies ({len(run.events)}):\n{events_text}\n"
-        f"Last {len(trace_rows)} trace steps:\n{trace_text}\n"
+        f"{format_order_diagnostics(run)}\n"
         f"Replay: {_pair_replay_cmd(event_a, event_b, step, seed)}"
     )
 
@@ -144,7 +137,7 @@ def _make_run_objects(
     sched: Scheduler,
     run: OrderRun,
     env_box: list[EventEnv],
-) -> tuple[FormulaProcessPool, GeometricSessionManager, SheetClient, EventEnv]:
+) -> EventEnv:
     pool = FormulaProcessPool(settings=_PAIR_SETTINGS)
     manager = GeometricSessionManager(lambda: pool, _PAIR_SETTINGS)
     client_lock = sched.threading_facade().Lock()
@@ -158,43 +151,14 @@ def _make_run_objects(
         settings=_PAIR_SETTINGS,
     )
     env_box.append(env)
-    return pool, manager, client, env
+    return env
 
 
 def _worker_factory(sched: Scheduler, env_box: list[EventEnv]) -> Any:
     def _pick(worker: FakeWorker, payload: dict[str, Any]) -> str | None:
-        return env_box[0].fault_picker(worker, payload) if env_box else None
+        return env_box[0].fault_picker(worker, payload)
 
     return lambda wid: FakeWorker(sched, wid, fault_picker=_pick)
-
-
-def _measure_event_steps(event_a: str) -> int:
-    """Return the deterministic scheduler step count of *event_a* on its own."""
-    spec_a = EVENTS_BY_NAME[event_a]
-    run = OrderRun(seed=0)
-    a_steps = 0
-    env_box: list[EventEnv] = []
-    with Scheduler(lambda _n, _kind: 0, max_steps=15_000, max_virtual_sec=60.0) as sched:
-        run.scheduler = sched
-        with simulated_service(sched, _worker_factory(sched, env_box)):
-            def driver() -> None:
-                nonlocal a_steps
-                pool, manager, client, env = _make_run_objects(sched, run, env_box)
-                client.start_chain_snapshot(3)
-                client.wait_until_quiet()
-                start_step = len(sched.trace)
-                sched.block(None, None, "a-start")
-                spec_a.action(env)
-                if not client.shutdown_started:
-                    client.wait_until_quiet()
-                a_steps = len(sched.trace) - start_step
-                if not client.shutdown_started:
-                    manager.shutdown(wait=True, timeout=5.0)
-                    pool.shutdown()
-
-            sched.spawn(driver, "client-driver")
-            sched.run()
-    return a_steps
 
 
 def run_event_pair(
@@ -222,9 +186,6 @@ def run_event_pair(
         with Scheduler(choose, max_steps=15_000, max_virtual_sec=60.0) as sched:
             run.scheduler = sched
             with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
-                pool_box: list[FormulaProcessPool] = []
-                manager_box: list[GeometricSessionManager] = []
-
                 def event_b_thread() -> None:
                     nonlocal b_after_a
                     sched.block(
@@ -234,14 +195,14 @@ def run_event_pair(
                     )
                     b_after_a = a_done and (len(sched.trace) - a_start_step < step)
                     env = env_box[0]
-                    run.record(f"t={sched.now:.3f} B:{event_b} at step={len(sched.trace) - a_start_step}")
+                    step_label = f"step={step} (after A)" if b_after_a else f"step={step}"
+                    run.record(f"t={sched.now:.3f} B:{event_b} at {step_label}")
                     spec_b.action(env)
 
                 def driver() -> None:
                     nonlocal a_started, a_done, a_start_step, a_steps
-                    pool, manager, client, env = _make_run_objects(sched, run, env_box)
-                    pool_box.append(pool)
-                    manager_box.append(manager)
+                    env = _make_run_objects(sched, run, env_box)
+                    client = env.client
 
                     # Step 1: initial 3-cell dependency chain, wait until quiet.
                     client.start_chain_snapshot(3)
@@ -263,15 +224,15 @@ def run_event_pair(
                     if not client.shutdown_started:
                         client.wait_until_quiet()
                         _check_and_recover(env)
-                        manager.shutdown(wait=True, timeout=5.0)
-                        pool.shutdown()
+                        env.manager.shutdown(wait=True, timeout=5.0)
+                        env.pool.shutdown()
 
                 # Put B first in the scheduler's thread list so choose=0 runs B immediately at step k.
                 b_handle_box.append(sched.spawn(event_b_thread, f"event-b:{event_b}"))
                 sched.spawn(driver, f"client-a:{event_a}")
                 sched.run()
 
-                assert_clean_shutdown(pool_box[0], manager_box[0], created_workers)
+                assert_clean_shutdown(env_box[0].pool, env_box[0].manager, created_workers)
     except Exception as exc:
         raise PairFailure(_format_pair_failure(event_a, event_b, step, seed, run, exc)) from exc
 
@@ -327,7 +288,7 @@ def format_pair_report(rows: list[PairReportRow]) -> str:
 
 def _deterministic_step_for_pair(event_a: str, event_b: str, a_steps: int) -> int:
     digest = hashlib.blake2b(f"{event_a},{event_b}".encode("utf-8"), digest_size=4).digest()
-    return int.from_bytes(digest, "big") % max(1, a_steps + 1)
+    return int.from_bytes(digest, "big") % (a_steps + 1)
 
 
 def _parse_pair_env(raw: str) -> tuple[str, str, int, int | None]:
@@ -360,13 +321,9 @@ def _run_event_chain(run: OrderRun, length: int) -> None:
     with Scheduler(random_chooser(run.seed), max_steps=40_000, max_virtual_sec=120.0) as sched:
         run.scheduler = sched
         with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
-            pool_box: list[FormulaProcessPool] = []
-            manager_box: list[GeometricSessionManager] = []
-
             def driver() -> None:
-                pool, manager, client, env = _make_run_objects(sched, run, env_box)
-                pool_box.append(pool)
-                manager_box.append(manager)
+                env = _make_run_objects(sched, run, env_box)
+                client = env.client
 
                 client.start_chain_snapshot(3)
                 client.wait_until_quiet()
@@ -386,13 +343,13 @@ def _run_event_chain(run: OrderRun, length: int) -> None:
 
                 client.wait_until_quiet()
                 _check_and_recover(env)
-                manager.shutdown(wait=True, timeout=5.0)
-                pool.shutdown()
+                env.manager.shutdown(wait=True, timeout=5.0)
+                env.pool.shutdown()
 
             sched.spawn(driver, "chain-driver")
             sched.run()
 
-            assert_clean_shutdown(pool_box[0], manager_box[0], created_workers)
+            assert_clean_shutdown(env_box[0].pool, env_box[0].manager, created_workers)
 
 
 def test_event_table_covers_service_surface() -> None:
@@ -494,7 +451,7 @@ def test_event_pairs() -> None:
         return
 
     # CI mode: every non-excluded pair once at a deterministic step, plus two pairs in full.
-    step_counts = {ev.name: _measure_event_steps(ev.name) for ev in EVENTS}
+    step_counts = {ev.name: run_event_pair(ev.name, "poll", _PAST_END_STEP).a_steps for ev in EVENTS}
     full_set = set(_FULL_CI_PAIRS)
     for a in EVENTS:
         for b in EVENTS:
