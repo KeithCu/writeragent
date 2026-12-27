@@ -648,3 +648,43 @@ def test_edit_rename_refuses_shadow_conflicts():
     assert res_local["code"] == "INVALID_PARAM"
     assert "shadow" in res_local["message"]
     local_rate.setName.assert_not_called()
+
+
+def test_edit_allows_case_only_rename():
+    """Case-only rename succeeds despite LibreOffice's case-insensitive hasByName."""
+
+    def _ci_container(items: dict[str, MagicMock]) -> MagicMock:
+        folded = {k.casefold(): v for k, v in items.items()}
+        container = MagicMock()
+        container.getElementNames.return_value = list(items)
+        container.hasByName.side_effect = lambda n: n.casefold() in folded
+        container.getByName.side_effect = lambda n: folded[n.casefold()]
+        return container
+
+    qty = _nr("Qty", "$Sales.$A$1")
+    amount = _nr("Amount", "$Sales.$A$2")
+    local_qty = _nr("Qty", "$Sales.$B$1")
+    sales = _sheet("Sales", {})
+    sales.NamedRanges = _ci_container({"Qty": local_qty})
+    sales.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
+    ctx = _workbook("Sales", [sales], {})
+    ctx.doc.NamedRanges = _ci_container({"Qty": qty, "Amount": amount})
+    tool = calc_tool("named_range_edit")
+
+    # Exact same spelling and case is a no-op.
+    res_same = tool.execute_safe(ctx, name="Qty", new_name="Qty", scope="global")
+    assert res_same["status"] == "ok"
+    qty.setName.assert_not_called()
+
+    # Case-only rename calls setName even when the same spelling exists in another scope.
+    res_case = tool.execute_safe(ctx, name="Qty", new_name="QTY", scope="global")
+    assert res_case["status"] == "ok"
+    assert "QTY" in res_case["message"]
+    qty.setName.assert_called_once_with("QTY")
+    local_qty.setName.assert_not_called()
+
+    # A real case-insensitive collision with a different name is still refused.
+    res_coll = tool.execute_safe(ctx, name="Qty", new_name="AMOUNT", scope="global")
+    assert res_coll["status"] == "error"
+    assert res_coll["code"] == "NAMED_RANGE_EXISTS"
+    qty.setName.assert_called_once_with("QTY")
