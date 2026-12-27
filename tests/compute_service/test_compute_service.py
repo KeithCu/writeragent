@@ -667,6 +667,7 @@ class TestComputeHttp:
         assert body["status"] == "ok"
         assert body["result"] == 81
 
+    @pytest.mark.nightly
     def test_id_echo_on_success(self, compute_url: str) -> None:
         body = _post_execute(compute_url, {"id": "test-req-1", "code": "result = 42"})
         assert body["status"] == "ok"
@@ -692,16 +693,19 @@ class TestComputeHttp:
         assert body["status"] == "ok"
         assert body["result"] == 25.0
 
+    @pytest.mark.nightly
     def test_error_field_not_only_message(self, compute_url: str) -> None:
         body = _post_execute(compute_url, {"code": "import subprocess\nresult = 1"})
         assert body["status"] == "error"
         assert "not allowed" in body.get("error", "")
 
+    @pytest.mark.nightly
     def test_harmless_os_read_allowed(self, compute_url: str) -> None:
         body = _post_execute(compute_url, {"code": "import os\nresult = os.name"})
         assert body["status"] == "ok"
         assert isinstance(body["result"], str)
 
+    @pytest.mark.nightly
     def test_ndarray_matrix_over_http(self, compute_url: str) -> None:
         body = _post_execute(compute_url, {"code": "import numpy as np\nresult = np.array([[1.0, float('nan')], [3.0, 4.0]])"})
         assert body["status"] == "ok"
@@ -748,6 +752,7 @@ class TestComputeHttp:
         assert r2["status"] == "error"
         assert "prior_name" in r2.get("error", "") or "NameError" in r2.get("error", "")
 
+    @pytest.mark.nightly
     def test_matplotlib_images_top_level(self, compute_url: str) -> None:
         body = _post_execute(compute_url, {"code": ("import matplotlib.pyplot as plt\nfig, ax = plt.subplots()\nax.plot([0, 1], [0, 1])\nresult = fig")})
         assert body["status"] == "ok"
@@ -758,6 +763,7 @@ class TestComputeHttp:
         decoded = base64.b64decode(images[0]["data_b64"])
         assert decoded.startswith(b"\x89PNG\r\n\x1a\n")
 
+    @pytest.mark.nightly
     def test_response_rejects_literal_nan_token(self, compute_url: str) -> None:
         # Server uses allow_nan=False; body was already loaded by json.loads in _post_execute
         body = _post_execute(compute_url, {"code": "result = [float('nan'), float('inf')]"})
@@ -2998,6 +3004,7 @@ def _shared_query_session_app():
         shutdown_formula_pool()
 
 
+@pytest.mark.nightly
 def test_query_session_id_selects_shared_ignoring_client_mode(_shared_query_session_app) -> None:
     """?session_id= enables sticky shared state even when the body still says mode=isolated."""
     sid = "query-sid-overrides-mode"
@@ -3009,6 +3016,7 @@ def test_query_session_id_selects_shared_ignoring_client_mode(_shared_query_sess
     assert status3.startswith("200") and third.get("result") == 9
 
 
+@pytest.mark.nightly
 def test_omitted_query_session_id_is_isolated_even_with_mode_shared(_shared_query_session_app) -> None:
     """Without ?session_id=, leftover mode=shared in JSON does not keep state."""
     _s1, _h1, r1 = _wsgi_post(_shared_query_session_app, json.dumps({"code": "flag = 3\nresult = flag", "mode": "shared"}).encode("utf-8"), path="/v1/execute", headers={"Content-Type": "application/json"})
@@ -3303,6 +3311,7 @@ def test_vision_image_bytes_not_parsed_as_json() -> None:
     assert fake_pool.execute.call_args.kwargs["image"] == raw_img
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(sys.platform == "win32", reason="subprocess SIGTERM is TerminateProcess and is not delivered to the Python handler")
 def test_sigterm_abandons_inflight_execute_and_exits(tmp_path: Path) -> None:
     """SIGTERM during a slow cell closes the listener, logs the drain warning, and exits 0.

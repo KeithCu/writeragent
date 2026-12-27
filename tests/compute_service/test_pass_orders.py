@@ -47,6 +47,7 @@ from compute_service.formula_mirror import GeometricSessionManager
 from compute_service.formula_pool import FormulaProcessPool
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
+    DirectSheetTransport,
     FakeWorker,
     OrderFailure,
     OrderRun,
@@ -123,7 +124,15 @@ def _run_pass_order_scenario(
             pool = FormulaProcessPool(settings=settings_obj)
             manager = GeometricSessionManager(lambda: pool, settings_obj)
             client_lock = sched.threading_facade().Lock()
-            client = SheetClient(sched, manager, run, client_lock, session_id=_MAIN_SESSION, faults_active=(picked_mode == "own_faults"))
+            transport = DirectSheetTransport(manager, _MAIN_SESSION)
+            client = SheetClient(
+                sched.choose,
+                lambda: sched.now,
+                transport,
+                client_lock,
+                record=run.record,
+                faults_active=(picked_mode == "own_faults"),
+            )
             fault_switch.editor_done = lambda: client.editor_done
 
             def poller_loop() -> None:

@@ -46,6 +46,7 @@ from tests.harness.compute_events import (
     exclusion_reason,
 )
 from tests.harness.compute_sim import (
+    DirectSheetTransport,
     FakeWorker,
     OrderRun,
     SheetClient,
@@ -141,7 +142,15 @@ def _make_run_objects(
     pool = FormulaProcessPool(settings=_PAIR_SETTINGS)
     manager = GeometricSessionManager(lambda: pool, _PAIR_SETTINGS)
     client_lock = sched.threading_facade().Lock()
-    client = SheetClient(sched, manager, run, client_lock, session_id=MAIN_SESSION)
+    transport = DirectSheetTransport(manager, MAIN_SESSION)
+    client = SheetClient(
+        sched.choose,
+        lambda: sched.now,
+        transport,
+        client_lock,
+        record=run.record,
+        poll_lock=sched.threading_facade().Lock(),
+    )
     env = EventEnv(
         sched=sched,
         pool=pool,

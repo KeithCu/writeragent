@@ -241,7 +241,7 @@ help:
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
 	@echo "  make test-bot               Incremental pytest on changed files, then the branch's added/modified UNO tests via isolated uno-probe.sh (skipped if the probe is absent; sets WRITERAGENT_ROUNDTRIP_FULL=1)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
-	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial)"
+	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
@@ -726,7 +726,9 @@ endif
 # sessionstart, or the xdist controller wait, and it cannot abort a native or
 # subprocess block (33447705893: 261s gap, no Failed: Timeout). Not in
 # pyproject addopts — vhs/slowtests need longer.
-PYTEST_UNIT_FLAGS = -m "not slow and not integration" --ignore-glob="*_uno.py" --timeout=300 --timeout-method=thread $(PYTEST_XDIST) $(PYTEST_CI_DEBUG_FLAGS)
+# PYTEST_TIER=pr leaves out the tests marked nightly, PYTEST_TIER=nightly runs only those; default is both.
+PYTEST_TIER_MARK = $(if $(filter pr,$(PYTEST_TIER)), and not nightly)$(if $(filter nightly,$(PYTEST_TIER)), and nightly)
+PYTEST_UNIT_FLAGS = -m "not slow and not integration$(PYTEST_TIER_MARK)" --ignore-glob="*_uno.py" --timeout=300 --timeout-method=thread $(PYTEST_XDIST) $(PYTEST_CI_DEBUG_FLAGS)
 PYTEST_UNIT = PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" -u -m pytest tests $(PYTEST_UNIT_FLAGS)
 
 pytest: proxy-stubs
@@ -772,7 +774,7 @@ TIER ?= all
 
 # Run one CI shard split across isolated parallel LibreOffice workers (no lo-kill).
 test-uno-shard: proxy-stubs _check-lo-python
-	@if [ -z "$(strip $(SHARD))" ]; then echo "error: SHARD is required (e.g. make test-uno-shard SHARD=1 WORKERS=2 TIER=pr)" >&2; exit 2; fi
+	@if [ -z "$(strip $(SHARD))" ]; then echo "error: SHARD is required (e.g. make test-uno-shard SHARD=1 WORKERS=4 TIER=pr)" >&2; exit 2; fi
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --shard "$(SHARD)" --tier "$(TIER)" $(if $(strip $(WORKERS)),--workers "$(WORKERS)")
 
 # The nightly tier (docs/tests/ci-test-tiers.md) across parallel isolated LibreOffice workers.

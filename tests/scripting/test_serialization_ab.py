@@ -201,6 +201,7 @@ def test_identity_echo_roundtrip(case: AbGridCase) -> None:
 # =============================================================================
 
 
+@pytest.mark.nightly
 @given(grid=rectangular_grid())
 @settings(max_examples=_EX["codec"], deadline=None, suppress_health_check=[HealthCheck.filter_too_much])
 @example([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0], [9.0, 10.0]])
@@ -261,6 +262,7 @@ def test_multi_range_venv_echo(grids: list[list[Any] | list[list[Any]]], label: 
         assert flatten_semantic_cells(grid) == flatten_semantic_cells(result[idx]), f"{label}[{idx}]"
 
 
+@pytest.mark.nightly
 @given(grids=multi_range_grid())
 @settings(max_examples=_EX["multi_range"], deadline=None, suppress_health_check=[HealthCheck.filter_too_much])
 def test_hypothesis_multi_range_venv_echo(grids: list[list[Any] | list[list[Any]]]) -> None:

@@ -23,9 +23,9 @@ from typing import Any
 
 from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings
-from compute_service.formula_mirror import GeometricSessionManager
+from compute_service.formula_mirror import GeometricSessionManager, MirrorShutdownError
 from compute_service.formula_pool import FormulaProcessPool
-from compute_service.json_forward import DeleteCell, MoveCell, SetCell
+from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, DeleteCell, MoveCell, SetCell
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     DIRECT_VAR_PREFIX,
@@ -90,10 +90,34 @@ class EventEnv:
             return fault_code
         return None
 
+    def probe_results_locked(self, *, req_id: str) -> CellsResultsReply | None:
+        """Send a zero-wait ``manager.results`` probe while holding ``self.client.lock``.
+
+        Bypasses ``SheetClient._poll_lock`` safely: ``GeometricSessionManager.results`` only refuses a
+        second poller when ``after < trimmed_before_seq`` or ``after >= next_seq``
+        (``compute_service/formula_mirror.py:560``). Because the caller holds ``self.client.lock``—
+        the only lock under which ``self.client.after`` moves in ``_poll_once_serialized`` and
+        ``_full_resend_locked``—sending ``self.client.after`` with ``Deadline(0.0)`` repeats the
+        in-flight poll's cursor (or ``0`` right after a full resend that reset
+        ``trimmed_before_seq``, ``formula_mirror.py:536-539``) and never trims unapplied rows.
+        Returns ``None`` if the manager shut down after ``shutdown_started``.
+        """
+        try:
+            reply, _raw = self.manager.results(
+                MAIN_SESSION,
+                CellsResultsRequest(req_id=req_id, after=self.client.after),
+                deadline=Deadline(0.0),
+            )
+        except MirrorShutdownError:
+            if not self.client.shutdown_started:
+                raise
+            return None
+        return reply
+
     def is_pass_running(self) -> bool:
         """Check via zero-wait ``manager.results`` whether a pass is active on the main workbook."""
         with self.client.lock:
-            reply = self.client.probe_results_locked(req_id=self.next_ext_id("probe")[1])
+            reply = self.probe_results_locked(req_id=self.next_ext_id("probe")[1])
             return True if reply is None else bool(reply["running"])
 
 
@@ -254,7 +278,7 @@ def _ev_idle_worker_evict(env: EventEnv) -> None:
             env.sched.sleep(step_sec)
             if env.client.shutdown_started:
                 return
-            if env.client.probe_results_locked(req_id=env.next_ext_id("keepalive")[1]) is None:
+            if env.probe_results_locked(req_id=env.next_ext_id("keepalive")[1]) is None:
                 return
         env.client.last_edit_time = env.sched.now
 

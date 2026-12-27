@@ -199,7 +199,8 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          make pytest PYTEST_WORKERS="${PYTEST_WORKERS:-6}"
+          # A manual run is the only one on macOS and Windows, so it keeps the nightly tier.
+          make pytest PYTEST_WORKERS="${PYTEST_WORKERS:-6}" PYTEST_TIER=${{ github.event_name == 'pull_request' && 'pr' || '' }}
           make excel-py-roundtrip
 
       - name: Dump leftover processes (CI debug)
@@ -387,11 +388,9 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ]; then
             # Actions signals only the step shell on timeout/cancel, so end before
             # the 25m step limit to let uno_parallel.py dump worker log tails.
-            # Keep the default 30s per-test watchdog. With WORKERS=4, two of two
-            # runs aborted in draw.test_draw_tables_uno after TEST returned, and
-            # some 13-23s tests took over 30s; see
+            # Keep the default 30s per-test watchdog. One worker per CPU:
             # docs/framework/uno-test-lifecycle.md (CI shards).
-            timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=2 TIER=pr
+            timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
           else
             make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
           fi
