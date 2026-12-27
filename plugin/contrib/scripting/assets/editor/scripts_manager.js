@@ -242,6 +242,7 @@
     }
     syncDropdownOnly = true;
     updateToolbarState();
+    var sentSelect = false;
     var select = getSelectEl();
     var hadDeletedScript = !!deletedScriptName;
     deletedScriptName = null;
@@ -255,9 +256,8 @@
         setEditorValueClean("");
         setDataBindingVisible(false);
       }
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-        window.pywebview.api.select_script(newName || "");
-      }
+      sendSelectScript(newName);
+      sentSelect = true;
     }
     // Show the new script only once the host lists it, so the text always belongs to currentSelectedName.
     // An edit or a script switch made while New was in flight stays.
@@ -270,6 +270,7 @@
       if (pendingUnsavedAction === null && deferredAction === null && shown === created.from && window.editor && window.editor.getValue() === created.text) {
         select.value = created.key;
         switchToSelected();
+        sentSelect = true;
       }
     }
     if (msg.status_ok_text) {
@@ -281,6 +282,13 @@
     // Yes in the unsaved prompt: run the deferred action only after the save succeeded.
     if (deferredAction !== null && savedCode !== null && !msg.status_error_text) {
       runUnsavedAction(deferredAction);
+      if (deferredAction.type === "switch") {
+        sentSelect = true;
+      }
+    }
+    // Keep LibreOffice's selection in step when the window stays on another script than the list named.
+    if (!sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
+      sendSelectScript(currentSelectedName);
     }
   }
 
@@ -426,6 +434,16 @@
     }
   };
 
+  window.waShownScript = function() {
+    return currentSelectedName;
+  };
+
+  function sendSelectScript(name) {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
+      window.pywebview.api.select_script(name || "");
+    }
+  }
+
   function updateDropdown() {
     var select = getSelectEl();
     if (!select) return;
@@ -531,9 +549,7 @@
     } else {
       setDataBindingVisible(false);
     }
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-      window.pywebview.api.select_script(name || "");
-    }
+    sendSelectScript(name);
   }
 
   // Save As prefills the storage name. The dropdown value for a document or

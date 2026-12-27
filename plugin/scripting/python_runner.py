@@ -673,13 +673,22 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
     # empty one, and those share one key.
     doc_uid = get_runtime_uid(doc)
 
-    def on_save(code: str, _save_as_plain: bool, data_binding: str | None = None, action: str = "run") -> dict[str, Any] | DeferredEditorResult:
+    def on_save(
+        code: str,
+        _save_as_plain: bool,
+        data_binding: str | None = None,
+        action: str = "run",
+        script_name: str | None = None,
+    ) -> dict[str, Any] | DeferredEditorResult:
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
         if action != "save" and doc_uid in _monaco_run_in_flight:
             return {"type": "error", "message": _("A script is already running.")}
-        # Save the edited code back to the currently selected script
-        name_config_key = resolve_run_script_name_config_key(doc)
-        last_name = str(get_config(name_config_key) or "").strip()
+        # Save the edited code back to the script the window shows; fall back to config when omitted.
+        if script_name is None:
+            name_config_key = resolve_run_script_name_config_key(doc)
+            last_name = str(get_config(name_config_key) or "").strip()
+        else:
+            last_name = script_name.strip()
         persisted = False
         if not last_name:
             if action == "save":

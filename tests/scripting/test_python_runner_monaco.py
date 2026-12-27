@@ -1218,3 +1218,54 @@ def test_run_python_monaco_stale_doc_run_keeps_config_and_user_scripts() -> None
                 assert [m["type"] for m in sent] == ["script_stored", "saved"]
                 assert store["last_python_script_name_writer"] == "[Doc] a"
                 assert store["saved_python_scripts"] == {"mine": "MINE - precious"}
+
+
+def test_run_python_monaco_uses_message_script_name_over_config() -> None:
+    """A Run carrying script_name stores that script or skips storing when empty."""
+    doc = MagicMock()
+    doc.RuntimeUID = "u-msg-name"
+    store: dict[str, object] = {
+        "saved_python_scripts": {"a": "a0", "c": "c0"},
+        "last_python_script_name_writer": "c",
+    }
+    captured: dict = {}
+
+    def _get(k: str, *_a: object) -> object:
+        return store.get(k, "")
+
+    with (
+        patch.object(cfg, "get_config", _get),
+        patch.object(cfg, "save", lambda d, *_a, **_k: store.update(d)),
+        patch.object(pr, "get_config", _get),
+        patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.WRITER),
+        patch("plugin.scripting.sample_scripts.get_document_type", side_effect=lambda d: DocumentType.WRITER if d is not None else None),
+        patch.object(pr, "launch_monaco_editor", side_effect=lambda _c, **k: captured.update(k) or True),
+        patch.object(
+            pr,
+            "start_native_script_run",
+            side_effect=lambda *_a, **k: k["on_complete"]({"ok": True, "status_ok_text": "done"}),
+        ),
+    ):
+        assert pr._run_python_monaco(
+            MagicMock(), doc, initial_code="a0", selected_script_name="a", exe="/venv/bin/python"
+        ) is True
+
+        pe = eh.PersistentEditor()
+        pe.executor = MagicMock()
+        pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+        sent: list[dict[str, object]] = []
+        pe.send = lambda msg, session=None: sent.append(dict(msg))  # type: ignore[method-assign]
+        pe.register_session(eh.EditorSessionState("s", "run_script", {"script_name": "a"}, on_save=captured["on_save"]))
+
+        pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "a1", "action": "run", "script_name": "a"})
+        assert store["saved_python_scripts"] == {"a": "a1", "c": "c0"}
+        assert sent[0]["type"] == "script_stored"
+        assert sent[0]["name"] == "a"
+        assert sent[1]["type"] == "saved"
+        assert sent[1].get("persisted") is not False
+
+        sent.clear()
+        pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "scratch", "action": "run", "script_name": ""})
+        assert store["saved_python_scripts"] == {"a": "a1", "c": "c0"}
+        assert [m["type"] for m in sent] == ["saved"]
+        assert sent[0]["persisted"] is False

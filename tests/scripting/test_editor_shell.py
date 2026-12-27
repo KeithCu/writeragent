@@ -1281,3 +1281,45 @@ def test_editor_shell_run_script_stored_does_not_answer_delete() -> None:
     )
     assert out["text"] == "b0"
     assert out["selectValue"] == "b"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_names_shown_script_after_new_and_delete() -> None:
+    template = '# A simple script\nresult = "Hello from Python!"\n'
+    sections_a = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a0"}}]
+    sections_ac = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a0", "c": template}}]
+
+    new_out = _run_shell_scenario(
+        f"""
+        backend.focus = () => {{}};
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_a)}, selected_script_name: "a"}});
+        el("btn-new-script").click();
+        el("new-script-name-input").value = "c";
+        el("btn-new-script-create").click();
+        type("a1");
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ac)}, selected_script_name: "c"}});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    runs = [m for m in new_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert runs == [{"type": "run", "code": "a1", "scriptName": "a"}]
+    selects = [m for m in new_out["sent"] if isinstance(m, dict) and m.get("type") == "select_script"]
+    assert selects == [{"type": "select_script", "name": "a"}]
+
+    delete_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        win.pywebview.api.delete_script = () => {{}};
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_a)}, selected_script_name: "a"}});
+        el("btn-delete-script").click();
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    del_runs = [m for m in delete_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert del_runs == [{"type": "run", "code": "a0", "scriptName": ""}]
