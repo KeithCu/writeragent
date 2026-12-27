@@ -28,7 +28,7 @@ from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
-from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, reraise_if_disposed, uno_call, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
@@ -558,7 +558,7 @@ class DrawBridge:
         """Deletes the slide at the specified index."""
         pages = self.get_pages()
         page = pages.getByIndex(index)
-        count = int(pages.getCount())
+        last = int(pages.getCount()) - 1
         # In Slide Sorter, CurrentSlideManager::HandleModelChange
         # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx:252-260)
         # leaves mpCurrentSlide null when mnCurrentSlideIndex falls past the new
@@ -567,40 +567,20 @@ class DrawBridge:
         # no null check. Move off the last slide before removing any slide when
         # the sorter is parked on the last slide.
         prev: Any | None = None
-        if count > 1:
-            controller = uno_read(lambda: self.doc.getCurrentController(), None)
-            if controller is not None and _is_slide_sorter(controller):
-                last_page = pages.getByIndex(count - 1)
-                current = uno_read(lambda: controller.getCurrentPage(), None)
-                if current is not None and uno_same(current, last_page):
-                    prev = show_first_slide_in_sorter(self.doc)
-        if prev is None:
-            pages.remove(page)
-            return
-        removed = False
-        disposed = False
+        controller = uno_read(lambda: self.doc.getCurrentController(), None)
+        if controller is not None and _is_slide_sorter(controller) and uno_same(controller.getCurrentPage(), pages.getByIndex(last)):
+            prev = show_first_slide_in_sorter(self.doc)
         try:
             pages.remove(page)
-            removed = True
         except Exception as exc:
-            disposed = is_disposal(exc)
+            if not is_disposal(exc):
+                best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
             raise
-        finally:
-            if not disposed:
-                # Deleting the last slide in a 3+ slide deck selects the new last
-                # slide; a 2-slide deck is already on slide 0 from show_first_slide_in_sorter.
-                target = (
-                    (pages.getByIndex(count - 2) if count > 2 else None)
-                    if removed and uno_same(page, prev)
-                    else prev
-                )
-                if target is not None:
-                    try:
-                        restore_slide_in_sorter(self.doc, target)
-                    except Exception as restore_exc:
-                        if is_disposal(restore_exc):
-                            raise
-                        log.debug("delete_slide: could not restore Slide Sorter page: %s", restore_exc)
+        if prev is not None and index == last:
+            # The slide the sorter was on is gone. Select the new last slide; a
+            # 2-slide deck is already on slide 0 from show_first_slide_in_sorter.
+            prev = pages.getByIndex(last - 1) if last > 1 else None
+        best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
 
     def duplicate_slide(self, index: int, switch: bool = True) -> Any:
         """Duplicate the slide via UNO ``XDrawPageDuplicator.duplicate`` (full shape copy)."""
