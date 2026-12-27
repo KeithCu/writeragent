@@ -603,6 +603,7 @@ _ENDLESS = [
 ]
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize(
     "code, alarm",
     # Off the main thread, and on Windows, the limit comes from another thread; a few shapes are enough there.
@@ -638,6 +639,7 @@ def test_time_limit_holds_without_the_alarm() -> None:
     assert executor("1 + 1").output == 2
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
 def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.MonkeyPatch, alarm: bool) -> None:
     """A changed policy or tool gives later cells new guards. A function keeps the ones it was compiled with."""
@@ -652,6 +654,7 @@ def test_time_limit_holds_in_a_function_with_other_guards(monkeypatch: pytest.Mo
     assert executor("1 + 1").output == 2
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize("library", ["x = 1", "while True:\n    pass"], ids=["loads", "never-loads"])
 @pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
 @pytest.mark.filterwarnings("ignore::SyntaxWarning")
@@ -668,6 +671,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
     assert executor("1 + 1").output == 2
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize("alarm", [True, False], ids=["alarm", "thread"])
 def test_timeouts_do_not_chain_while_a_script_unwinds(monkeypatch: pytest.MonkeyPatch, alarm: bool) -> None:
     """CPython walks the chain on every raise, so a long one takes longer than the script's own time."""
@@ -719,6 +723,7 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
     assert executor("1 + 1").output == 2
 
 
+@pytest.mark.nightly
 def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
     refuse_sigalrm(monkeypatch)
     release = threading.Event()
@@ -781,6 +786,7 @@ def test_second_thread_on_a_busy_runner_is_refused() -> None:
     assert "Another thread" in str(errors[0])
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_watchdog_ends_with_its_deadline_and_the_next_run_gets_one() -> None:
     executor = _executor(timeout_seconds=1)
@@ -1447,6 +1453,7 @@ def test_gc_collect_is_allowed() -> None:
     assert res["result"] is True
 
 
+@pytest.mark.nightly
 def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     import signal
     from plugin.scripting.venv.venv_sandbox import reset_sandbox_session
@@ -2415,6 +2422,7 @@ raise E
     assert exc_info.value.user_traceback.endswith("\nE: x")
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_alarm_while_a_script_exception_is_handled_is_a_timeout() -> None:
     ex = Executor(policy=Policy(imports=Allow("functools", "operator")), timeout=1, interrupt="signal")

@@ -1248,6 +1248,7 @@ except TypeError:
     assert "is not iterable" in str(exc_info.value)
 
 
+@pytest.mark.nightly
 def test_slice9_timeout_validation_and_unwinding():
     import time
     from concurrent.futures import ThreadPoolExecutor as TPE
@@ -1827,6 +1828,7 @@ except Exception as result:
     assert r["result"] is None
 
 
+@pytest.mark.nightly
 def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest.MonkeyPatch):
     # Tip: thread-pool fallback waits for the worker thread to finish before abandoning.
     import time
@@ -1850,6 +1852,7 @@ def test_timeout_fallback_drains_short_sleep_without_abandon(monkeypatch: pytest
     assert executor.state["x"] == 1
 
 
+@pytest.mark.nightly
 def test_drain_reports_a_script_thread_that_is_stuck(monkeypatch: pytest.MonkeyPatch):
     import threading
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
@@ -3012,6 +3015,7 @@ def test_timeout_user_traceback_names_running_line() -> None:
     _assert_spin_timeout_traceback()
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="SIGALRM path; the thread-pool path has its own test",
@@ -3143,6 +3147,7 @@ def test_user_traceback_survives_failing_str_in_chain() -> None:
     assert tb.splitlines()[-1].startswith("ValueError:")
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="SIGALRM path; thread-pool timeouts print without the chain",
@@ -3168,6 +3173,7 @@ def test_user_traceback_survives_timeout_in_str_during_chain() -> None:
     assert tb.splitlines()[-1].startswith("ExecutionTimeoutError:")
 
 
+@pytest.mark.nightly
 def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError
@@ -3189,6 +3195,7 @@ def test_thread_pool_timeout_traceback_names_blocked_line(monkeypatch: pytest.Mo
     assert lines[-1].startswith("ExecutionTimeoutError:")
 
 
+@pytest.mark.nightly
 def test_thread_pool_timeout_wins_over_later_worker_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import time
     from plugin.contrib.compiled_python_executor._gates import ExecutionTimeoutError

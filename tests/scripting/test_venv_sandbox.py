@@ -157,6 +157,7 @@ def test_timed_out_cell_that_ends_late_leaves_the_prior_result(monkeypatch: pyte
     assert sandbox_run("result", session_id=sid)["result"] == 7
 
 
+@pytest.mark.nightly
 def test_figure_a_timed_out_cell_opens_late_is_not_the_next_cells_value(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
     """pyplot is shared by every session, so a figure left open would be what another workbook's cell returns."""
     plt = pytest.importorskip("matplotlib.pyplot")
@@ -713,6 +714,7 @@ def test_isolated_init_lru_evicts_oldest_and_refreshes_on_reuse(
     assert sum(store.executor(f"isolated:{i}:init") is not None for i in range(34)) == 32
 
 
+@pytest.mark.nightly
 def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
     """A script stuck in a call past its limit gets its timeout frame, then the process exits."""
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
@@ -755,6 +757,7 @@ def test_harness_calls_exit_on_abandoned_timeout(monkeypatch: pytest.MonkeyPatch
     assert err_frame["code"] == "EXECUTION_TIMEOUT"
 
 
+@pytest.mark.nightly
 def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -818,6 +821,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     assert err_frame.get("code") == "EXECUTION_TIMEOUT"
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize(
     "code",
     [
@@ -1116,6 +1120,7 @@ def test_sandbox_policy_shared_session_rebuild():
         reset_sandbox_session(sid)
 
 
+@pytest.mark.nightly
 def test_sandbox_policy_timeout_wins_over_subprocess():
     code_sub = f"""
 import subprocess
@@ -1631,6 +1636,7 @@ def test_run_sandboxed_code_arms_the_cell_from_the_request_budget(fresh_sandbox_
     assert exe.timeout_seconds <= 2
 
 
+@pytest.mark.nightly
 def test_time_of_the_auto_imports_counts_against_the_limit(monkeypatch: pytest.MonkeyPatch, fresh_sandbox_sessions) -> None:
     import time as time_mod
 
@@ -1648,6 +1654,7 @@ def test_time_of_the_auto_imports_counts_against_the_limit(monkeypatch: pytest.M
     assert fresh_sandbox_sessions.executor(sid).timeout_seconds <= 2
 
 
+@pytest.mark.nightly
 def test_timeout_message_names_the_limit_of_the_request(fresh_sandbox_sessions) -> None:
     """The cell is armed with what the init script left over, one second here."""
     sid = "calc:timeout-message"
@@ -1684,6 +1691,7 @@ def test_scan_user_code_handles_value_error_on_nul(monkeypatch: pytest.MonkeyPat
     assert vs._scan_user_code("a\x00b") is None
 
 
+@pytest.mark.nightly
 @pytest.mark.parametrize(
     "code",
     [
@@ -1700,6 +1708,7 @@ def test_script_code_run_for_the_reply_has_the_time_limit(code: str) -> None:
     assert res["stdout"] == "kept\n"
 
 
+@pytest.mark.nightly
 def test_endless_deepcopy_of_an_init_value_times_out(fresh_sandbox_sessions) -> None:
     init = "class C:\n    def __deepcopy__(self, memo):\n        while True: pass\nc = C()"
     res = sandbox_run("1", timeout_sec=1, init_script=init, init_session_id="calc:deepcopy-loop:init")
