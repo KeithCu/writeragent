@@ -18,10 +18,8 @@ from compute_service import error_codes as ec
 from compute_service.json_forward import (
     CellResult,
     CellsResultsReply,
-    DeleteCell,
     ExecuteRequestError,
     ExecuteRequestParts,
-    MoveCell,
     SetCell,
     SyncStatus,
     dumps_cells_results,
@@ -36,37 +34,33 @@ from tests.harness.vhs_budget import vhs_max_examples
 _KNOWN_EXECUTE_KEYS = frozenset({"id", "code", "mode", "timeout_ms", "init_script", "session_id", "calc_settings", "data", "data_json"})
 _RESULT_SCAN_KEYS = ("status", "result", "error", "images")
 
-_SURROGATE_TEXT = st.text(alphabet=st.characters(exclude_categories=()), max_size=24)
+def _surrogate_text(max_size: int) -> st.SearchStrategy[str]:
+    return st.one_of(
+        st.text(max_size=max_size),
+        st.text(alphabet=st.one_of(st.characters(codec="ascii"), st.characters(categories=("Cs",))), max_size=max_size),
+    )
 
-_JSON_VALUES: st.SearchStrategy[Any] = st.recursive(
-    st.one_of(
-        st.none(),
-        st.booleans(),
-        st.integers(min_value=-(10**18), max_value=10**18),
-        st.floats(allow_nan=False, allow_infinity=False),
-        st.text(max_size=20),
-    ),
-    lambda children: st.one_of(
-        st.lists(children, max_size=4),
-        st.dictionaries(st.text(max_size=12), children, max_size=4),
-    ),
-    max_leaves=12,
-)
 
-_SURROGATE_JSON_VALUES: st.SearchStrategy[Any] = st.recursive(
-    st.one_of(
-        st.none(),
-        st.booleans(),
-        st.integers(min_value=-(10**18), max_value=10**18),
-        st.floats(allow_nan=False, allow_infinity=False),
-        _SURROGATE_TEXT,
-    ),
-    lambda children: st.one_of(
-        st.lists(children, max_size=4),
-        st.dictionaries(_SURROGATE_TEXT, children, max_size=4),
-    ),
-    max_leaves=12,
-)
+def _json_values(text: st.SearchStrategy[str]) -> st.SearchStrategy[Any]:
+    return st.recursive(
+        st.one_of(
+            st.none(),
+            st.booleans(),
+            st.integers(min_value=-(10**18), max_value=10**18),
+            st.floats(allow_nan=False, allow_infinity=False),
+            text,
+        ),
+        lambda children: st.one_of(
+            st.lists(children, max_size=4),
+            st.dictionaries(text, children, max_size=4),
+        ),
+        max_leaves=12,
+    )
+
+
+_SURROGATE_TEXT = _surrogate_text(24)
+_JSON_VALUES = _json_values(st.text(max_size=20))
+_SURROGATE_JSON_VALUES = _json_values(_surrogate_text(20))
 
 _REQ_IDS = st.one_of(st.none(), st.integers(min_value=-(10**12), max_value=10**12), st.text(max_size=20))
 _SURROGATE_REQ_IDS = st.one_of(st.none(), st.integers(min_value=-(10**12), max_value=10**12), _SURROGATE_TEXT)
@@ -88,8 +82,18 @@ _EXECUTE_DELIMITER_PIECES = (
 _VISION_DELIMITER_PIECES = (
     b"--wa-vision",
     b"--wa-vision--",
-    b"--wa-compute",
-    b"--wa-compute--",
+    *_EXECUTE_DELIMITER_PIECES,
+)
+
+# Every placeholder piece stays a near miss (text before it on the same line, or
+# a character after it extending the token). A bare placeholder could form a real
+# delimiter line once replaced with ``--wa-compute``.
+_NEAR_MISS_PLACEHOLDER = b"@@wa-compute"
+_NEAR_MISS_PIECES = (
+    b"x@@wa-compute",
+    b"@@wa-compute-1",
+    b"@@wa-computeX",
+    b"@@wa-compute--x",
     b"\r\n",
     b"\n",
     b"\r",
@@ -120,9 +124,8 @@ def _delimiter_bytes(pieces: tuple[bytes, ...], *, max_size: int = 12) -> st.Sea
     return st.lists(st.sampled_from(pieces), max_size=max_size).map(b"".join)
 
 
-def _shuffled_object(data: st.DataObject, items: list[tuple[str, Any]]) -> dict[str, Any]:
-    ordered = data.draw(st.permutations(items))
-    return dict(ordered)
+def _swap_placeholder(value: bytes | None) -> bytes | None:
+    return None if value is None else value.replace(_NEAR_MISS_PLACEHOLDER, b"--wa-compute")
 
 
 def _execute_dict_strategy(*, text: st.SearchStrategy[str], req_id: st.SearchStrategy[Any], json_values: st.SearchStrategy[Any]) -> st.SearchStrategy[dict[str, Any]]:
@@ -165,10 +168,14 @@ def _execute_meta_strategy() -> st.SearchStrategy[dict[str, Any]]:
 def _assert_execute_parts_match_json(body: bytes) -> None:
     expected = json.loads(body.decode("utf-8"))
     parts = parse_execute_request(body, "application/json")
+    expected_timeout = expected.get("timeout_ms")
+    expected_id = expected.get("id")
     assert parts.code == expected.get("code")
     assert parts.init_script == expected.get("init_script")
-    assert parts.timeout_ms == expected.get("timeout_ms")
-    assert parts.req_id == expected.get("id")
+    assert parts.timeout_ms == expected_timeout
+    assert type(parts.timeout_ms) is type(expected_timeout)
+    assert parts.req_id == expected_id
+    assert type(parts.req_id) is type(expected_id)
     if "data" in expected:
         assert parts.data_json is not None
         assert json.loads(parts.data_json.decode("utf-8")) == expected["data"]
@@ -190,15 +197,15 @@ def _mutate_bytes(base: bytes, ops: list[tuple[str, int, int]]) -> bytes:
     return bytes(buf)
 
 
-def _cell_sync_strategy() -> st.SearchStrategy[tuple[dict[str, Any], list[tuple[int, int, int]], list[dict[str, Any]]]]:
+def _cell_sync_strategy() -> st.SearchStrategy[tuple[dict[str, Any], list[tuple[int, int, int]]]]:
     @st.composite
-    def _build(draw: st.DrawFn) -> tuple[dict[str, Any], list[tuple[int, int, int]], list[dict[str, Any]]]:
+    def _build(draw: st.DrawFn) -> tuple[dict[str, Any], list[tuple[int, int, int]]]:
         positions = sorted(draw(st.lists(_CELL_POS, unique=True, max_size=6)))
         ops: list[dict[str, Any]] = []
         for pos in positions:
             op: dict[str, Any] = {"op": "set", "cell": list(pos), "code": draw(st.text(max_size=24))}
             if draw(st.booleans()):
-                op["data"] = draw(_JSON_VALUES)
+                op["data"] = draw(_SURROGATE_JSON_VALUES)
             if draw(st.booleans()):
                 op["timeout_ms"] = draw(st.one_of(st.none(), st.integers(min_value=0, max_value=600_000)))
             if draw(st.booleans()):
@@ -218,7 +225,7 @@ def _cell_sync_strategy() -> st.SearchStrategy[tuple[dict[str, Any], list[tuple[
             payload["run"] = draw(st.booleans())
         if draw(st.booleans()):
             payload["reset"] = draw(st.booleans())
-        return payload, positions, ops
+        return payload, positions
 
     return _build()
 
@@ -260,6 +267,21 @@ def test_hypothesis_multipart_execute_round_trips_bytes(meta: dict[str, Any], co
     assert parts.code == code
     assert parts.init_script == init_script
     assert parts.data_json == data_json
+
+
+@given(
+    code=_delimiter_bytes(_NEAR_MISS_PIECES),
+    init_script=st.one_of(st.none(), _delimiter_bytes(_NEAR_MISS_PIECES)),
+    data_json=st.one_of(st.none(), _delimiter_bytes(_NEAR_MISS_PIECES)),
+)
+@settings(max_examples=vhs_max_examples(60, 2500), deadline=None)
+def test_hypothesis_multipart_execute_ignores_near_miss_boundaries(code: bytes, init_script: bytes | None, data_json: bytes | None) -> None:
+    content_type, body = encode_multipart_execute({"id": 1}, data_json, code=code, init_script=init_script)
+    swapped_body = body.replace(_NEAR_MISS_PLACEHOLDER, b"--wa-compute")
+    parts = parse_execute_request(swapped_body, content_type)
+    assert parts.code == _swap_placeholder(code)
+    assert parts.init_script == _swap_placeholder(init_script)
+    assert parts.data_json == _swap_placeholder(data_json)
 
 
 @given(
@@ -328,9 +350,12 @@ def test_hypothesis_damaged_multipart_execute_body_returns_parts_or_error(meta: 
 
 @given(sample=_cell_sync_strategy())
 @settings(max_examples=vhs_max_examples(60, 2500), deadline=None)
-def test_hypothesis_parse_cells_sync_round_trips_fields(sample: tuple[dict[str, Any], list[tuple[int, int, int]], list[dict[str, Any]]]) -> None:
-    payload, positions, raw_ops = sample
+def test_hypothesis_parse_cells_sync_round_trips_fields(sample: tuple[dict[str, Any], list[tuple[int, int, int]]]) -> None:
+    payload, positions = sample
     body = json.dumps(payload, allow_nan=False).encode("utf-8")
+    # Compare ops against json.loads(body) rather than the drawn dict because
+    # json.loads joins a high and low surrogate drawn side by side into one char.
+    expected_ops = json.loads(body.decode("utf-8"))["ops"]
     parsed = parse_cells_sync(body, "application/json")
     assert parsed.req_id == payload.get("id")
     assert parsed.partial == payload.get("partial", False)
@@ -338,11 +363,9 @@ def test_hypothesis_parse_cells_sync_round_trips_fields(sample: tuple[dict[str, 
     assert parsed.run == payload.get("run", False)
     assert parsed.reset == payload.get("reset", False)
     assert parsed.cells == tuple(positions)
-    assert list(parsed.cells) == sorted(parsed.cells)
-    assert len(parsed.ops) == len(raw_ops)
-    for op, raw in zip(parsed.ops, raw_ops):
+    assert len(parsed.ops) == len(expected_ops)
+    for op, raw in zip(parsed.ops, expected_ops):
         assert isinstance(op, SetCell)
-        assert not isinstance(op, (DeleteCell, MoveCell))
         assert op.cell == tuple(raw["cell"])
         assert op.code == raw["code"]
         expected_data = raw.get("data")
@@ -410,7 +433,7 @@ def test_hypothesis_scan_worker_result_json_matches_json_loads(data: st.DataObje
     if data.draw(st.booleans()):
         extra_key = data.draw(st.text(max_size=12).filter(lambda k: k not in _RESULT_SCAN_KEYS and k != "id"))
         items.append((extra_key, data.draw(_JSON_VALUES)))
-    obj = _shuffled_object(data, items)
+    obj = dict(data.draw(st.permutations(items)))
     buf = json.dumps(obj, indent=indent, ensure_ascii=ensure_ascii, allow_nan=False).encode("utf-8")
     scanned = scan_worker_result_json(buf)
     expected_keys = {k for k in obj if k in _RESULT_SCAN_KEYS}
@@ -460,21 +483,5 @@ def test_hypothesis_dumps_cells_results_preserves_each_entry(data: st.DataObject
 
     encoded = dumps_cells_results(reply, raw_list)
     decoded = json.loads(encoded.decode("utf-8"))
-    assert decoded["status"] == reply["status"]
-    assert decoded["pass_id"] == reply["pass_id"]
-    assert decoded["running"] == reply["running"]
-    if "id" in reply:
-        assert decoded["id"] == reply["id"]
-    else:
-        assert "id" not in decoded
-    assert len(decoded["results"]) == len(entries)
-    for entry, raw_bytes, expected_val, got in zip(entries, raw_list, expected_values, decoded["results"]):
-        if raw_bytes:
-            assert got["seq"] == entry["seq"]
-            assert got["pass_id"] == entry["pass_id"]
-            assert got["cell"] == entry["cell"]
-            assert got["status"] == entry["status"]
-            assert "result" in got
-            assert got["result"] == expected_val
-        else:
-            assert got == entry
+    expected = [{**entry, "result": value} if raw_bytes else entry for entry, raw_bytes, value in zip(entries, raw_list, expected_values)]
+    assert decoded == {**reply, "results": expected}
