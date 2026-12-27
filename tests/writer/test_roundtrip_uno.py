@@ -1287,8 +1287,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
-    # --- W5 plain ---
-    ("text_unicode_astral", "plain"): Xfail("in-place plain replace fails to advance selection past astral character", "did not advance"),
     # --- W6 selection (paragraph) ---
     ("superscript", "paragraph"): _SUPER,
     ("word_run_features_docx", "paragraph"): Xfail("CHARACTER-01: selection write drops Word character styles and run properties", "body[0].runs: length 5 ->"),  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05

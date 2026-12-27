@@ -1612,18 +1612,25 @@ def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
     assert body_texts(text) == before
     assert _run_weights(body_paragraphs(text)[0]) == before_runs
 
-    # 3. Rewrite the whole paragraph as plain text; one Undo restores it.
+    # 3. Rewrite the whole paragraph as plain text; bold stays on "bold" and one Undo restores it.
     _seed("\U0001f680 Launch plan for **bold** brave people")
     before = body_texts(text)
+    before_runs = _run_weights(body_paragraphs(text)[0])
     res = _apply({
         "target": "search",
         "old_content": "\U0001f680 Launch plan for bold brave people",
-        "content": "\U0001f680 Updated plan for calm wise folks",
+        "content": "\U0001f680 Launch plan for bold kind folks",
     })
     assert res.get("status") == "ok", res
-    assert body_texts(text) == ["\U0001f680 Updated plan for calm wise folks"]
+    assert body_texts(text) == ["\U0001f680 Launch plan for bold kind folks"]
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 Launch plan for ", 100.0),
+        ("bold", 150.0),
+        (" kind folks", 100.0),
+    ]
     um.undo()
     assert body_texts(text) == before
+    assert _run_weights(body_paragraphs(text)[0]) == before_runs
 
     # 4. all_matches=True across two paragraphs with emoji; bold words stay bold; one Undo restores both.
     _seed(
@@ -1650,7 +1657,53 @@ def test_replace_in_paragraph_with_emoji_uno(ctx: Any, doc: Any) -> None:
     um.undo()
     assert body_texts(text) == before
 
-    # 5. Footnote hidden by the emoji shift at range start still refuses instead of being deleted;
+    # 5. Comment on the word and bookmark on the word both allow the edit and survive.
+    _seed("\U0001f680 see brave people")
+    hit = find_first(doc, "brave")
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.Author = "Reviewer"
+    ann.Content = "Keep me"
+    text.insertTextContent(hit, ann, True)
+    res = _apply({"target": "search", "old_content": "brave", "content": "kind"})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 see kind people"]
+    assert any(
+        fld.supportsService("com.sun.star.text.textfield.Annotation")
+        for fld in iter_elements(doc.getTextFields().createEnumeration())
+    )
+
+    _seed("\U0001f680 see brave people")
+    hit = find_first(doc, "brave")
+    add_range_bookmark(doc, text, hit.getStart(), hit.getEnd(), "emoji_bm")
+    res = _apply({"target": "search", "old_content": "brave", "content": "kind"})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 see kind people"]
+    assert doc.getBookmarks().hasByName("emoji_bm")
+
+    # 6. Overshoot into the next paragraph: the first paragraph changes, the second stays untouched.
+    _seed("Go \U0001f680\U0001f680\U0001f680ok", "ok")
+    res = _apply({"target": "search", "old_content": "ok", "content": "now"})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["Go \U0001f680\U0001f680\U0001f680now", "ok"]
+
+    # 7. Repeated word next to a bold copy: deleting the first plain copy keeps the bold copy.
+    _seed("\U0001f680 a very **very **good plan")
+    res = _apply({"target": "search", "old_content": "a very ", "content": "a "})
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["\U0001f680 a very good plan"]
+    assert _run_weights(body_paragraphs(text)[0]) == [
+        ("\U0001f680 a ", 100.0),
+        ("very ", 150.0),
+        ("good plan", 100.0),
+    ]
+
+    # 8. Phrase crossing a bold word reports that formatting boundaries may have shifted.
+    _seed("\U0001f680 plan for **bold** brave people")
+    res = _apply({"target": "search", "old_content": "for bold brave", "content": "with calm wise"})
+    assert res.get("status") == "ok", res
+    assert "may have shifted" in str(res.get("message", "")), res
+
+    # 9. Footnote hidden by the emoji shift at range start still refuses instead of being deleted;
     #    replacing a later word after the footnote succeeds.
     reset_body(doc, ctx, "\U0001f680 ")
     note = doc.createInstance("com.sun.star.text.Footnote")
