@@ -16,6 +16,8 @@ Provides:
   planted-fault verification tests.
 - :func:`run_orders`: runs a seeded fuzz scenario across many orders and formats
   a rich failure report with a one-line replay command.
+- :class:`SheetClient`: simulated Calc workbook client enforcing the sync/poll
+  rules and plain-run / quiet checks shared by pass-order and event-pair suites.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import inspect
+import json
 import os
 import sys
 import textwrap
@@ -32,14 +35,31 @@ from typing import Any
 
 from compute_service import error_codes as ec
 from compute_service import formula_mirror, formula_pool, worker_base
-from compute_service.json_forward import dumps_response
+from compute_service.formula_mirror import GeometricSessionManager, MirrorShutdownError
+from compute_service.json_forward import (
+    CellOp,
+    CellPos,
+    CellsResultsRequest,
+    CellsSyncRequest,
+    DeleteCell,
+    MoveCell,
+    SetCell,
+    dumps_response,
+)
 from plugin.framework import child_runtime
-from plugin.framework.child_runtime import error_dict
+from plugin.framework.child_runtime import Deadline, error_dict
 from tests.harness.thread_scheduler import Scheduler, patched
 
 COMPUTE_SEED_ENV = "WRITERAGENT_COMPUTE_SEED"
 COMPUTE_ORDERS_ENV = "WRITERAGENT_COMPUTE_ORDERS"
+DIRECT_VAR_PREFIX = "_direct_"
+SOFT_EXECUTION_TIMEOUT = "SOFT_EXECUTION_TIMEOUT"
+RETIRE_AFTER_RUN = "RETIRE_AFTER_RUN"
 _TRACE_TAIL = 40
+_QUIET_LIMIT_SEC = 4.0
+# Loose backstop while own-cell faults are active so an endless poll loop reports
+# a quiet-limit failure before the scheduler's virtual-time cap trips.
+_FAULT_QUIET_LIMIT_SEC = 15.0
 
 
 class OrderFailure(AssertionError):
@@ -113,6 +133,8 @@ def eval_fake_cell(
     h.update(data_json if data_json is not None else b"")
     h.update(b"\x00")
     for key, val in sorted(names.items()):
+        if key.startswith(DIRECT_VAR_PREFIX):
+            continue
         h.update(key.encode("utf-8"))
         h.update(b"=")
         h.update(val.encode("utf-8"))
@@ -146,6 +168,8 @@ _SUPPORTED_FAULTS = frozenset(
         ec.EXECUTION_TIMEOUT,
         ec.WORKER_SPAWN_FAILED,
         ec.WORKER_PIPE_BROKEN,
+        SOFT_EXECUTION_TIMEOUT,
+        RETIRE_AFTER_RUN,
     }
 )
 
@@ -256,11 +280,12 @@ class FakeWorker:
             sid_raw = payload.get("session_id")
             use_sid = sid_raw if isinstance(sid_raw, str) and sid_raw else None
 
+            fault_code: str | None = None
             if self._fault_picker is not None:
                 fault_code = self._fault_picker(self, payload)
-                if fault_code is not None:
-                    if fault_code not in _SUPPORTED_FAULTS:
-                        raise ValueError(f"Unsupported fake fault code: {fault_code!r}")
+                if fault_code is not None and fault_code not in _SUPPORTED_FAULTS:
+                    raise ValueError(f"Unsupported fake fault code: {fault_code!r}")
+                if fault_code is not None and fault_code not in (SOFT_EXECUTION_TIMEOUT, RETIRE_AFTER_RUN):
                     if fault_code in (ec.WORKER_CRASHED, ec.EXECUTION_TIMEOUT) and self._history is not None:
                         self._history.append(
                             FakeCallRecord(
@@ -302,11 +327,49 @@ class FakeWorker:
                         ns.names.clear()
                 names = ns.names
 
+            session_reset = expect_namespace and created
+            if fault_code == SOFT_EXECUTION_TIMEOUT:
+                # Matches formula_worker._handle_request: worker stays alive and sends EXECUTION_TIMEOUT with result_json.
+                self.tasks_executed += 1
+                if self._history is not None:
+                    self._history.append(
+                        FakeCallRecord(
+                            worker_id=self.worker_id,
+                            start=start,
+                            end=self._scheduler.now,
+                            session=use_sid,
+                            name=cell_var_name(code),
+                            seen=frozenset(names),
+                            session_reset=session_reset,
+                            died=True,
+                        )
+                    )
+                err_body: dict[str, Any] = {
+                    "status": "error",
+                    "code": ec.EXECUTION_TIMEOUT,
+                    "error": f"Simulated soft {ec.EXECUTION_TIMEOUT} on worker #{self.worker_id}",
+                    "stdout": "",
+                }
+                if req_id is not None:
+                    err_body["id"] = req_id
+                if session_reset:
+                    err_body["session_reset"] = True
+                return {
+                    "id": req_id,
+                    "status": "error",
+                    "code": ec.EXECUTION_TIMEOUT,
+                    "result_json": dumps_response(err_body),
+                    "namespace_created": created,
+                    "session_reset": session_reset,
+                }
+
             seen = frozenset(names)
             result_val = eval_fake_cell(code, data_bytes, init_script, names)
             self.tasks_executed += 1
+            if fault_code == RETIRE_AFTER_RUN:
+                # Matches BaseProcessWorker.execute marking pending_exit when a child replies with exiting=True.
+                self.pending_exit = True
 
-            session_reset = expect_namespace and created
             if self._history is not None:
                 self._history.append(
                     FakeCallRecord(
@@ -459,3 +522,509 @@ def run_orders(
                 f"Replay: {_replay_command(seed, replay)}"
             )
             raise OrderFailure(msg) from exc
+
+
+@dataclass
+class ClientCell:
+    """One ``=PY()`` cell tracked by :class:`SheetClient`."""
+
+    code: str
+    deps: tuple[CellPos, ...]
+    extra_data: int | None = None
+
+
+def _encode_cell_data(
+    deps: tuple[CellPos, ...],
+    values: dict[CellPos, tuple[str, Any]],
+    extra_data: int | None = None,
+) -> bytes | None:
+    if not deps and extra_data is None:
+        return None
+    dep_vals = [values[dep][1] if dep in values and values[dep][0] == "ok" else None for dep in deps]
+    if extra_data is None:
+        return dumps_response(dep_vals)
+    return dumps_response([extra_data, *dep_vals])
+
+
+def plain_run(cells: dict[CellPos, ClientCell], init_script: str | None) -> dict[CellPos, str]:
+    """Evaluate *cells* sequentially from row 0 with an empty namespace table."""
+    names: dict[str, str] = {}
+    out: dict[CellPos, str] = {}
+    out_values: dict[CellPos, tuple[str, Any]] = {}
+    for pos in sorted(cells):
+        cell = cells[pos]
+        data_json = _encode_cell_data(cell.deps, out_values, cell.extra_data)
+        digest = eval_fake_cell(cell.code, data_json, init_script, names)
+        out[pos] = digest
+        out_values[pos] = ("ok", digest)
+    return out
+
+
+class SheetClient:
+    """Simulated Calc workbook client driving ``GeometricSessionManager``.
+
+    Enforces the three client rules:
+    - Syncs and reply handling serialize on ``self.lock``.
+    - ``move`` and full resend bump ``poll_epoch`` so in-flight polls are discarded.
+    - Full resend, ``unknown_session``, and ``out_of_order`` clear cached values and reset ``after`` to 0.
+    """
+
+    def __init__(
+        self,
+        sched: Scheduler,
+        manager: GeometricSessionManager,
+        run: OrderRun,
+        lock: Any,
+        *,
+        session_id: str = "wb-main",
+        faults_active: bool = False,
+    ) -> None:
+        self.sched = sched
+        self.manager = manager
+        self.run = run
+        self.lock = lock
+        # Serializes polls with each other (matching formula_mirror's single-poller assumption)
+        # while leaving self.lock free during manager.results so syncs can overlap in-flight polls.
+        self._poll_lock = sched.threading_facade().Lock()
+        self.session_id = session_id
+        self.faults_active = faults_active
+
+        self.cells: dict[CellPos, ClientCell] = {}
+        self.values: dict[CellPos, tuple[str, Any]] = {}
+        self.init_script: str | None = None
+        self.after: int = 0
+        self.highest_seq: int = 0
+        self.poll_epoch: int = 0
+        self.sync_version: int = 0
+        self.editor_done: bool = False
+        self.last_edit_time: float = 0.0
+        self.shutdown_started: bool = False
+
+        self._next_var = 0
+        self._next_ver = 1
+        self._next_init = 1
+        self._next_req = 1
+
+    def _req_id(self, prefix: str) -> str:
+        rid = f"{prefix}-{self._next_req}"
+        self._next_req += 1
+        return rid
+
+    def _new_code(self, var_name: str | None = None) -> str:
+        if var_name is None:
+            var_name = f"v{self._next_var}"
+            self._next_var += 1
+        ver = self._next_ver
+        self._next_ver += 1
+        return f"{var_name} = {ver}"
+
+    def _pick_deps(self, pos: CellPos) -> tuple[CellPos, ...]:
+        above = [p for p in sorted(self.cells) if p < pos]
+        if not above:
+            return ()
+        picked: list[CellPos] = []
+        for cand in above:
+            if self.sched.choose(3, "add_dep") != 0:
+                picked.append(cand)
+        return tuple(picked)
+
+    def _make_set_op(self, pos: CellPos) -> SetCell:
+        cell = self.cells[pos]
+        return SetCell(
+            cell=pos,
+            code=cell.code,
+            data_json=_encode_cell_data(cell.deps, self.values, cell.extra_data),
+            timeout_ms=None,
+            waits_on=cell.deps,
+            seen=self.after,
+        )
+
+    def _send_sync_locked(
+        self,
+        *,
+        partial: bool,
+        cells: tuple[CellPos, ...] | None,
+        ops: tuple[CellOp, ...],
+        run: bool = False,
+        reset: bool = False,
+        bumps_poll_epoch: bool = False,
+        label: str,
+        update_edit_time: bool = False,
+    ) -> None:
+        if bumps_poll_epoch:
+            self.poll_epoch += 1
+        self.sync_version += 1
+        req = CellsSyncRequest(
+            req_id=self._req_id("s"),
+            partial=partial,
+            cells=cells,
+            ops=ops,
+            init_script=self.init_script,
+            run=run,
+            reset=reset,
+        )
+        try:
+            reply = self.manager.sync(self.session_id, req, deadline=Deadline(5.0))
+        except MirrorShutdownError:
+            if not self.shutdown_started:
+                raise
+            self.run.record(f"t={self.sched.now:.3f} sync({label}) -> shutdown")
+            return
+        self.run.record(
+            f"t={self.sched.now:.3f} sync({label}, partial={partial}, run={run}, reset={reset}) "
+            f"-> {reply['status']} pass={reply['pass_id']} started={reply['started']}"
+        )
+        # No step produces out_of_order; highest_seq is kept for it because a full resend on a live
+        # session keeps next_seq (formula_mirror.py:536-540), while a new session restarts at 1 (formula_mirror.py:459).
+        if reply["status"] in ("unknown_session", "out_of_order"):
+            if reply["status"] == "unknown_session":
+                self.highest_seq = 0
+            self._full_resend_locked(reason=reply["status"])
+        if update_edit_time:
+            self.last_edit_time = self.sched.now
+
+    def _full_resend_locked(self, *, reason: str, update_edit_time: bool = False) -> None:
+        # Rule 2 & 3: forget all values, reset after=0, and invalidate in-flight polls.
+        self.values.clear()
+        self.after = 0
+        self.poll_epoch += 1
+        self.sync_version += 1
+        positions = tuple(sorted(self.cells))
+        ops = tuple(self._make_set_op(pos) for pos in positions)
+        req = CellsSyncRequest(
+            req_id=self._req_id("full"),
+            partial=False,
+            cells=positions,
+            ops=ops,
+            init_script=self.init_script,
+            run=False,
+            reset=False,
+        )
+        try:
+            reply = self.manager.sync(self.session_id, req, deadline=Deadline(5.0))
+        except MirrorShutdownError:
+            if not self.shutdown_started:
+                raise
+            self.run.record(f"t={self.sched.now:.3f} full_resend({reason}) -> shutdown")
+            return
+        self.run.record(f"t={self.sched.now:.3f} full_resend({reason}, n={len(positions)}) -> {reply['status']} pass={reply['pass_id']}")
+        assert reply["status"] == "ok", f"Full resend failed with {reply!r}"
+        if update_edit_time:
+            self.last_edit_time = self.sched.now
+
+    def start_initial_snapshot(self) -> None:
+        with self.lock:
+            for row in range(3):
+                pos = (0, row, 0)
+                deps = self._pick_deps(pos)
+                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+            self._full_resend_locked(reason="init", update_edit_time=True)
+
+    def start_chain_snapshot(self, count: int = 3) -> None:
+        """Create *count* cells in column 0 where each cell waits on the one above it."""
+        with self.lock:
+            for row in range(count):
+                pos = (0, row, 0)
+                deps = ((0, row - 1, 0),) if row > 0 else ()
+                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+            self._full_resend_locked(reason="init_chain", update_edit_time=True)
+
+    def _edit_code_locked(self) -> None:
+        positions = sorted(self.cells)
+        pos = positions[self.sched.choose(len(positions), "edit_pos")]
+        old = self.cells[pos]
+        self.cells[pos] = ClientCell(code=self._new_code(cell_var_name(old.code)), deps=old.deps, extra_data=old.extra_data)
+        self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"edit {pos}", update_edit_time=True)
+
+    def _edit_data_locked(self) -> None:
+        positions = sorted(self.cells)
+        pos = positions[self.sched.choose(len(positions), "edit_data_pos")]
+        old = self.cells[pos]
+        self.cells[pos] = ClientCell(code=old.code, deps=old.deps, extra_data=(old.extra_data or 0) + 1)
+        self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"data {pos}", update_edit_time=True)
+
+    def _add_cell_locked(self) -> None:
+        used_rows = {pos[1] for pos in self.cells}
+        max_row = max(used_rows) if used_rows else 0
+        free_rows = [r for r in range(max_row + 3) if r not in used_rows]
+        row = free_rows[self.sched.choose(len(free_rows), "add_row")]
+        pos = (0, row, 0)
+        deps = self._pick_deps(pos)
+        self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+        self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"add {pos}", update_edit_time=True)
+
+    def _delete_cell_locked(self) -> None:
+        if len(self.cells) <= 1:
+            # Keep at least one cell so Check 1 stays non-vacuous.
+            self._edit_code_locked()
+            return
+        positions = sorted(self.cells)
+        pos = positions[self.sched.choose(len(positions), "del_pos")]
+        del self.cells[pos]
+        self.values.pop(pos, None)
+        ops: list[CellOp] = [DeleteCell(cell=pos)]
+        for other_pos in sorted(self.cells):
+            other = self.cells[other_pos]
+            if pos in other.deps:
+                new_deps = tuple(d for d in other.deps if d != pos)
+                self.cells[other_pos] = ClientCell(code=other.code, deps=new_deps, extra_data=other.extra_data)
+                ops.append(self._make_set_op(other_pos))
+        self._send_sync_locked(partial=True, cells=None, ops=tuple(ops), label=f"del {pos}", update_edit_time=True)
+
+    def _move_down_locked(self) -> None:
+        positions = sorted(self.cells)
+        max_row = max(pos[1] for pos in positions)
+        insert_at = self.sched.choose(max_row + 1, "insert_row")
+        move_map: dict[CellPos, CellPos] = {
+            pos: (pos[0], pos[1] + 1, pos[2]) for pos in positions if pos[1] >= insert_at
+        }
+        if not move_map:
+            return
+        new_cells: dict[CellPos, ClientCell] = {}
+        for pos, cell in self.cells.items():
+            dst = move_map.get(pos, pos)
+            new_deps = tuple(sorted(move_map.get(d, d) for d in cell.deps))
+            new_cells[dst] = ClientCell(code=cell.code, deps=new_deps, extra_data=cell.extra_data)
+        self.cells = new_cells
+        self.values = {move_map.get(pos, pos): val for pos, val in self.values.items()}
+        ops_move: tuple[CellOp, ...] = tuple(MoveCell(src=src, dst=dst) for src, dst in sorted(move_map.items()))
+        self._send_sync_locked(
+            partial=True,
+            cells=None,
+            ops=ops_move,
+            bumps_poll_epoch=True,
+            label=f"insert_row@{insert_at}",
+            update_edit_time=True,
+        )
+
+    def _run_all_locked(self) -> None:
+        self._send_sync_locked(partial=True, cells=None, ops=(), run=True, label="run", update_edit_time=True)
+
+    def _reset_all_locked(self) -> None:
+        self._send_sync_locked(partial=True, cells=None, ops=(), reset=True, label="reset", update_edit_time=True)
+
+    def _change_init_script_locked(self) -> None:
+        if self.init_script is not None and self.sched.choose(3, "clear_init") == 0:
+            self.init_script = None
+        else:
+            self.init_script = f"INIT = {self._next_init}"
+            self._next_init += 1
+        self._send_sync_locked(partial=True, cells=None, ops=(), label=f"init={self.init_script!r}", update_edit_time=True)
+
+    def edit_code(self) -> None:
+        with self.lock:
+            self._edit_code_locked()
+
+    def edit_data(self) -> None:
+        with self.lock:
+            self._edit_data_locked()
+
+    def add_cell(self) -> None:
+        with self.lock:
+            self._add_cell_locked()
+
+    def delete_cell(self) -> None:
+        with self.lock:
+            self._delete_cell_locked()
+
+    def move_down(self) -> None:
+        with self.lock:
+            self._move_down_locked()
+
+    def run_all(self) -> None:
+        with self.lock:
+            self._run_all_locked()
+
+    def reset_all(self) -> None:
+        with self.lock:
+            self._reset_all_locked()
+
+    def change_init_script(self) -> None:
+        with self.lock:
+            self._change_init_script_locked()
+
+    def full_resend(self, *, reason: str = "full_resend") -> None:
+        with self.lock:
+            self._full_resend_locked(reason=reason, update_edit_time=True)
+
+    def sync_noop_locked(self, *, label: str = "noop") -> None:
+        """Send an empty partial sync while holding ``self.lock`` (triggers refill on ``unknown_session``)."""
+        self._send_sync_locked(partial=True, cells=None, ops=(), label=label, update_edit_time=True)
+
+    def do_edit_step(self, *, allow_poll: bool) -> None:
+        # Weighted mix favoring edits, moves, deletes, run/reset/init, and (when single-threaded) polls.
+        choices = [
+            "edit_code",
+            "edit_code",
+            "edit_code",
+            "add_cell",
+            "delete_cell",
+            "insert_row",
+            "run",
+            "reset",
+            "init_script",
+        ]
+        if allow_poll:
+            choices.extend(["poll", "poll", "lost_poll"])
+        action = choices[self.sched.choose(len(choices), "step_kind")]
+
+        if action == "poll":
+            self.poll_once(drop_reply=False)
+            return
+        if action == "lost_poll":
+            self.poll_once(drop_reply=True)
+            self.poll_once(drop_reply=False)
+            return
+
+        with self.lock:
+            if action == "edit_code":
+                self._edit_code_locked()
+            elif action == "add_cell":
+                self._add_cell_locked()
+            elif action == "delete_cell":
+                self._delete_cell_locked()
+            elif action == "insert_row":
+                self._move_down_locked()
+            elif action == "run":
+                self._run_all_locked()
+            elif action == "reset":
+                self._reset_all_locked()
+            elif action == "init_script":
+                self._change_init_script_locked()
+
+    def poll_once(self, *, drop_reply: bool = False) -> bool:
+        """Poll once without holding ``self.lock``, then apply the reply under ``self.lock``.
+
+        Returns True when edits have finished, no sync landed during this poll,
+        the reply was applied cleanly, ``running`` is False, and no new results
+        or dependent resends occurred (or when ``shutdown_started`` stopped the manager).
+        """
+        with self._poll_lock:
+            return self._poll_once_serialized(drop_reply=drop_reply)
+
+    def _poll_once_serialized(self, *, drop_reply: bool) -> bool:
+        with self.lock:
+            after = self.after
+            sent_epoch = self.poll_epoch
+            sent_sync_version = self.sync_version
+
+        req = CellsResultsRequest(req_id=self._req_id("r"), after=after)
+        try:
+            reply, raw_list = self.manager.results(self.session_id, req, deadline=Deadline(5.0))
+        except MirrorShutdownError:
+            if not self.shutdown_started:
+                raise
+            self.run.record(f"t={self.sched.now:.3f} poll(after={after}) -> shutdown")
+            return True
+
+        with self.lock:
+            if self.shutdown_started:
+                return True
+            if sent_epoch != self.poll_epoch:
+                # Rule 2: a move or full resend went out while this poll was in flight.
+                self.run.record(f"t={self.sched.now:.3f} poll(after={after}) -> discarded (stale epoch)")
+                return False
+            if drop_reply:
+                self.run.record(f"t={self.sched.now:.3f} poll(after={after}) -> lost reply (n={len(reply['results'])})")
+                return False
+
+            status = reply["status"]
+            items = reply["results"]
+            self.run.record(f"t={self.sched.now:.3f} poll(after={after}) -> {status} running={reply['running']} n={len(items)}")
+
+            if status in ("unknown_session", "out_of_order"):
+                if status == "unknown_session":
+                    self.highest_seq = 0
+                self._full_resend_locked(reason=f"poll:{status}")
+                return False
+
+            changed_positions: set[CellPos] = set()
+            for entry, raw_bytes in zip(items, raw_list):
+                seq = entry["seq"]
+                assert seq > self.highest_seq, f"seq did not strictly increase: got {seq} after {self.highest_seq}"
+                self.highest_seq = seq
+                self.after = seq
+
+                pos: CellPos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
+                cell_status = entry["status"]
+                if cell_status == "ok":
+                    val = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else None
+                    new_val: tuple[str, Any] = ("ok", val)
+                else:
+                    new_val = (cell_status, entry.get("error"))
+                if pos in self.cells and self.values.get(pos) != new_val:
+                    self.values[pos] = new_val
+                    changed_positions.add(pos)
+
+            resent = False
+            if changed_positions:
+                dep_ops: list[CellOp] = []
+                for pos in sorted(self.cells):
+                    if any(dep in changed_positions for dep in self.cells[pos].deps):
+                        dep_ops.append(self._make_set_op(pos))
+                if dep_ops:
+                    resent = True
+                    self._send_sync_locked(partial=True, cells=None, ops=tuple(dep_ops), label=f"resend_deps({len(dep_ops)})")
+
+            if self.editor_done and not items and not resent and not reply["running"] and sent_sync_version == self.sync_version:
+                return True
+
+            if self.editor_done:
+                limit = _FAULT_QUIET_LIMIT_SEC if self.faults_active else _QUIET_LIMIT_SEC
+                elapsed = self.sched.now - self.last_edit_time
+                if elapsed > limit:
+                    raise AssertionError(
+                        f"Sheet not quiet within {limit:.1f}s after last edit "
+                        f"(elapsed={elapsed:.3f}s, running={reply['running']}, after={self.after})"
+                    )
+            return False
+
+    def wait_until_quiet(self) -> None:
+        """Poll until the sheet reports quiet (or shutdown stopped the manager)."""
+        with self.lock:
+            self.editor_done = True
+            self.last_edit_time = max(self.last_edit_time, self.sched.now)
+        while not self.poll_once(drop_reply=False):
+            pass
+
+    def send_recovery_run(self) -> None:
+        with self.lock:
+            self.faults_active = False
+            self.editor_done = True
+            self._send_sync_locked(partial=True, cells=None, ops=(), run=True, label="recovery_run", update_edit_time=True)
+
+    def check_every_cell_answered(self, *, allowed_statuses: frozenset[str] | None = None) -> None:
+        missing = [pos for pos in sorted(self.cells) if pos not in self.values]
+        assert not missing, f"Cells missing an answer: {missing}"
+        if allowed_statuses is not None:
+            for pos in sorted(self.cells):
+                status, detail = self.values[pos]
+                assert status in allowed_statuses, (
+                    f"Cell {pos} ended with unexpected status={status!r}, detail={detail!r}"
+                )
+
+    def check_matches_plain_run(self) -> None:
+        self.check_every_cell_answered()
+        expected = plain_run(self.cells, self.init_script)
+        for pos in sorted(self.cells):
+            status, got = self.values[pos]
+            assert status == "ok", f"Cell {pos} ended with status={status!r}, detail={got!r}"
+            assert got == expected[pos], f"Cell {pos} value mismatch: got {got!r}, expected {expected[pos]!r}"
+
+
+def assert_clean_shutdown(
+    pool: formula_pool.FormulaProcessPool,
+    manager: GeometricSessionManager,
+    created_workers: list[Any],
+    *,
+    check_recycling: bool = True,
+) -> None:
+    """Check 3: verify no leases, gates, sessions, or live workers remain after shutdown."""
+    assert not pool._leased, f"Leased workers left after shutdown: {pool._leased!r}"
+    assert not pool._session_locks, f"Session gates left after shutdown: {pool._session_locks!r}"
+    if check_recycling:
+        assert not pool._recycling, f"Recycling marks left after shutdown: {pool._recycling!r}"
+    assert not pool._sessions, f"Pool sessions left after shutdown: {pool._sessions!r}"
+    assert not manager._sessions, f"Manager sessions left after shutdown: {manager._sessions!r}"
+    assert not manager._draining, f"Draining sessions left after shutdown: {manager._draining!r}"
+    assert all(not w.is_alive() for w in created_workers), "Workers still alive after shutdown"
