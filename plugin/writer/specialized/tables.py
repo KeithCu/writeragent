@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -1043,6 +1043,7 @@ class ManageTableStructure(ToolWriterTableBase):
                             % axis_arg,
                             code="TABLE_BAND_NOT_DELETED",
                         )
+                    finish_formulas_after_band_delete(ctx.doc, formula_state)
                     formula_warnings.extend(warnings_after_band_delete(formula_state, axis_arg))
                     return False
 
