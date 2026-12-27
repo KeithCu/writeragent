@@ -19,6 +19,7 @@ Environment controls:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import dataclasses
 import hashlib
 import inspect
@@ -80,6 +81,10 @@ _CHAIN_TOTAL_WEIGHT: int = sum(ev.weight for ev in _CHAIN_EVENTS)
 
 class PairFailure(AssertionError):
     """Failure raised by :func:`run_event_pair` with pair, step, log, trace, and replay info."""
+
+    def __init__(self, message: str, *, order_run: OrderRun | None = None) -> None:
+        super().__init__(message)
+        self.order_run = order_run
 
 
 @dataclasses.dataclass(frozen=True)
@@ -243,7 +248,7 @@ def run_event_pair(
 
                 assert_clean_shutdown(env_box[0].pool, env_box[0].manager, created_workers)
     except Exception as exc:
-        raise PairFailure(_format_pair_failure(event_a, event_b, step, seed, run, exc)) from exc
+        raise PairFailure(_format_pair_failure(event_a, event_b, step, seed, run, exc), order_run=run) from exc
 
     return PairStepOutcome(a_steps=a_steps, b_after_a=b_after_a)
 
@@ -253,6 +258,8 @@ def sweep_event_pair(
     event_b: str,
     *,
     stop_on_failure: bool = True,
+    stop_check: Callable[[], bool] | None = None,
+    on_failure: Callable[[int, PairFailure], None] | None = None,
 ) -> PairReportRow:
     """Sweep ``k = 0, 1, ...`` until *event_a* is over."""
     reason = exclusion_reason(event_a, event_b)
@@ -260,16 +267,35 @@ def sweep_event_pair(
         return PairReportRow(event_a=event_a, event_b=event_b, excluded_reason=reason)
 
     step = 0
+    steps_tried = 0
+    first_failed_step: int | None = None
+    max_steps: int | None = None
     while True:
+        if stop_check is not None and stop_check():
+            return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=steps_tried, failed_step=first_failed_step)
+        if max_steps is not None and step > max_steps:
+            return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=steps_tried, failed_step=first_failed_step)
+        steps_tried += 1
         try:
             outcome = run_event_pair(event_a, event_b, step)
-        except PairFailure:
+        except PairFailure as exc:
+            if on_failure is not None:
+                on_failure(step, exc)
+            if first_failed_step is None:
+                first_failed_step = step
             if stop_on_failure:
                 raise
-            return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=step + 1, failed_step=step)
+            if max_steps is None:
+                try:
+                    max_steps = run_event_pair(event_a, "poll", _PAST_END_STEP).a_steps
+                except PairFailure:
+                    # Event A itself is broken, so further steps cannot establish a bound.
+                    return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=steps_tried, failed_step=first_failed_step)
+            step += 1
+            continue
         step += 1
         if outcome.b_after_a:
-            return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=step)
+            return PairReportRow(event_a=event_a, event_b=event_b, steps_tried=steps_tried, failed_step=first_failed_step)
 
 
 def format_pair_report(rows: list[PairReportRow]) -> str:
@@ -324,10 +350,24 @@ def _pick_chain_event(sched: Scheduler) -> EventSpec:
     return _CHAIN_EVENTS[-1]
 
 
-def _run_event_chain(run: OrderRun, length: int) -> None:
+def run_event_chain(
+    run: OrderRun,
+    length: int,
+    *,
+    line_files: tuple[str, ...] = (),
+    line_share: float = 0.0,
+    line_seed: int = 0,
+) -> None:
     """Run a weighted random chain of *length* events with 0–200 ms pauses."""
     env_box: list[EventEnv] = []
-    with Scheduler(random_chooser(run.seed), max_steps=40_000, max_virtual_sec=120.0) as sched:
+    with Scheduler(
+        random_chooser(run.seed),
+        max_steps=40_000,
+        max_virtual_sec=120.0,
+        line_files=line_files,
+        line_share=line_share,
+        line_seed=line_seed,
+    ) as sched:
         run.scheduler = sched
         with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
             def driver() -> None:
@@ -489,15 +529,15 @@ def test_event_pair_with_random_chooser() -> None:
 
 
 def test_event_chains_10() -> None:
-    run_orders(lambda run: _run_event_chain(run, 10), 60)
+    run_orders(lambda run: run_event_chain(run, 10), 60)
 
 
 def test_event_chains_20() -> None:
-    run_orders(lambda run: _run_event_chain(run, 20), 10)
+    run_orders(lambda run: run_event_chain(run, 20), 10)
 
 
 def test_event_chains_50() -> None:
-    run_orders(lambda run: _run_event_chain(run, 50), 20)
+    run_orders(lambda run: run_event_chain(run, 50), 20)
 
 
 @pytest.mark.parametrize("name", ["other_crash", "reset_session", "worker_recycle"])
@@ -507,7 +547,7 @@ def test_chain_goes_quiet_before_repeated_session_loss(name: str, monkeypatch: p
     def scenario(run: OrderRun) -> None:
         picks = iter(("run", name, name))
         monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: EVENTS_BY_NAME[next(picks)])
-        _run_event_chain(run, 3)
+        run_event_chain(run, 3)
 
     run_orders(scenario, 10, respect_env=False)
 

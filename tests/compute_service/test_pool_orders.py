@@ -111,7 +111,7 @@ _RECYCLING_SHARED_CALLS: tuple[tuple[str, str | None], ...] = (
     ("reset_session", "a"),
     ("reset_session", "b"),
 )
-_LINE_FILES: tuple[str, ...] = tuple(
+LINE_FILES: tuple[str, ...] = tuple(
     path
     for path in (formula_pool.__file__, worker_base.__file__, formula_mirror.__file__)
     if path is not None
@@ -267,24 +267,37 @@ def _check_history_and_replies(
             )
 
 
-def _run_pool_order_scenario(
+def run_pool_order(
     run: OrderRun,
     *,
     mode: RunMode,
     fault_pct: int | None = None,
+    workers_override: int | None = None,
+    clients_override: int | None = None,
+    calls_override: int | None = None,
+    line_files: tuple[str, ...] = (),
+    line_share: float = 0.0,
+    line_seed: int = 0,
 ) -> None:
     sched_kwargs: dict[str, Any] = {"max_steps": 50_000, "max_virtual_sec": 120.0}
     if mode == "line_trace":
-        sched_kwargs["line_files"] = _LINE_FILES
+        sched_kwargs["line_files"] = LINE_FILES
         sched_kwargs["line_share"] = 0.25
         sched_kwargs["line_seed"] = run.seed
+    else:
+        sched_kwargs["line_files"] = line_files
+        sched_kwargs["line_share"] = line_share
+        sched_kwargs["line_seed"] = line_seed
 
     with Scheduler(random_chooser(run.seed), **sched_kwargs) as sched:
         run.scheduler = sched
-        n_workers = 1 + sched.choose(3, "workers")
+        drawn_workers = 1 + sched.choose(3, "workers")
+        n_workers = drawn_workers if workers_override is None else workers_override
         max_tasks = 1 if mode == "recycling" else 3
-        n_clients = 3 + sched.choose(2, "clients")
-        calls_per_client = 6 if mode == "recycling" else 4
+        drawn_clients = 3 + sched.choose(2, "clients")
+        n_clients = drawn_clients if clients_override is None else clients_override
+        default_calls = 6 if mode == "recycling" else 4
+        calls_per_client = default_calls if calls_override is None else calls_override
         idle_ttl = _IDLE_TTL_SEC if mode == "idle" else 0.0
         shutdown_during_run = mode == "shutdown"
 
@@ -431,27 +444,27 @@ def _run_pool_order_scenario(
 
 
 def test_pool_orders_healthy() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="healthy"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="healthy"), _DEFAULT_ORDERS)
 
 
 def test_pool_orders_recycling() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="recycling"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="recycling"), _DEFAULT_ORDERS)
 
 
 def test_pool_orders_faults() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="faults"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="faults"), _DEFAULT_ORDERS)
 
 
 def test_pool_orders_idle_cleanup() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="idle"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="idle"), _DEFAULT_ORDERS)
 
 
 def test_pool_orders_shutdown() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="shutdown"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="shutdown"), _DEFAULT_ORDERS)
 
 
 def test_pool_orders_line_trace() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="line_trace"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pool_order(run, mode="line_trace"), _DEFAULT_ORDERS)
 
 
 def test_planted_session_gate_broken() -> None:
@@ -459,7 +472,7 @@ def test_planted_session_gate_broken() -> None:
     with planted(FormulaProcessPool, "_session_gate", "lock = entry.lock", "lock = threading.Lock()"):
         with pytest.raises(OrderFailure, match=r"lost names|partial loss"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="healthy"),
+                lambda run: run_pool_order(run, mode="healthy"),
                 100,
                 respect_env=False,
             )
@@ -474,7 +487,7 @@ def test_planted_expect_namespace_false() -> None:
     ):
         with pytest.raises(OrderFailure, match="session_reset"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="faults", fault_pct=5),
+                lambda run: run_pool_order(run, mode="faults", fault_pct=5),
                 200,
                 respect_env=False,
             )
@@ -489,7 +502,7 @@ def test_planted_finalize_drops_stale_session() -> None:
     ):
         with pytest.raises(OrderFailure, match="session_reset"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="faults", fault_pct=5),
+                lambda run: run_pool_order(run, mode="faults", fault_pct=5),
                 300,
                 respect_env=False,
             )
@@ -504,7 +517,7 @@ def test_planted_recycle_ignores_sessions() -> None:
     ):
         with pytest.raises(OrderFailure, match="without reset_session"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="healthy"),
+                lambda run: run_pool_order(run, mode="healthy"),
                 30,
                 respect_env=False,
             )
@@ -519,7 +532,7 @@ def test_planted_release_missing_notify_all() -> None:
     ):
         with pytest.raises(OrderFailure, match=r"WORKER_POOL_BUSY|QUEUE_TIMEOUT"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="healthy"),
+                lambda run: run_pool_order(run, mode="healthy"),
                 50,
                 respect_env=False,
             )
@@ -541,7 +554,7 @@ def test_planted_recycle_drops_lease_before_kill() -> None:
     ):
         with pytest.raises(OrderFailure, match=r"WORKER_POOL_BUSY|QUEUE_TIMEOUT"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="recycling"),
+                lambda run: run_pool_order(run, mode="recycling"),
                 50,
                 respect_env=False,
             )
@@ -556,7 +569,7 @@ def test_planted_new_session_refused_while_recycling() -> None:
     ):
         with pytest.raises(OrderFailure, match="answered SERVICE_SHUTDOWN"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="recycling"),
+                lambda run: run_pool_order(run, mode="recycling"),
                 200,
                 respect_env=False,
             )
@@ -571,7 +584,7 @@ def test_planted_reset_of_unknown_session_errors() -> None:
     ):
         with pytest.raises(OrderFailure, match="answered INVALID_REQUEST"):
             run_orders(
-                lambda run: _run_pool_order_scenario(run, mode="healthy"),
+                lambda run: run_pool_order(run, mode="healthy"),
                 20,
                 respect_env=False,
             )

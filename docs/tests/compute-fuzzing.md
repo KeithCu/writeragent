@@ -105,7 +105,7 @@ Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
 WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
 ```
 
-Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table):
+Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
 
 ```bash
 WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs
@@ -174,3 +174,31 @@ Each thread cycles through a shuffled deck of ten connection behaviors hitting a
 10. `poll_hangup`: creates an empty rough session, starts a `/v1/session/results` long-poll, and closes while waiting.
 
 With `--rough`, `run_mix` warms the lazy `_RequestThreads` pool up to `listener_thread_count(workers) + results_poll_permits(workers)` (56 for 3 workers; abandoned `poll_hangup` long-polls stay in `cond.wait()` until `results_poll_sec` expires and `_RequestThreads` retains idle daemon threads until shutdown), waits 35 s after the rough threads exit (past the 10 s header and 30 s body limits) before taking the idle `/proc/<pid>` snapshot, then fires 8 concurrent `/v1/execute` probes via `http.post_json` and asserts all 8 return HTTP 200 with matching `id` within 10 s. Uncaught rough-client exceptions are recorded as `client_error` (`workbook=None`) instead of silently stopping the thread. `check_record` adds `check_rough_complete` (well-formed replies, no 4xx, matching `id` in order, ~5 MB body on `ok` `slow_large_read` replies, 501 allowed without `id` for disabled `/v1/vision`), `check_rough_incomplete` (closed or well-formed error reply—a read timeout is a failure, not a closed connection—never a wrong `id`, zero connect errors on `silent_burst`, HTTP 200 setup sync on `poll_hangup`), and `check_rough_probe`. In-process tests for all ten actions (with short timeouts via `monkeypatch`, a follow-up `/v1/execute`, and a `server._conns` drain check) and the `bad_content_length` timeout tests live in [`tests/compute_service/test_compute_raw_client.py`](../../tests/compute_service/test_compute_raw_client.py); the offline checker tests and the 10 s `@pytest.mark.slow` / `@pytest.mark.integration` rough mix live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+
+## Overnight Multi-Process Fuzzing
+
+`make compute-fuzz` runs [`scripts/fuzz_compute_service.py`](../../scripts/fuzz_compute_service.py) across `spawn` worker processes (`MINUTES=480` by default, `JOBS` defaulting to cores minus one). It reuses the scenarios from `test_event_pairs.py`, `test_pass_orders.py`, and `test_pool_orders.py` through `run_orders`:
+
+1. Sweeps every non-excluded event pair at every landing step `k` (about 8 core-minutes, so short runs such as `MINUTES=2 JOBS=2` never reach the random rounds and print `0` for the other five scenarios).
+2. Repeats rounds of `pass orders`, `pool orders`, and chains of 10, 20, and 50 events with fresh seeds until time runs out or you press Ctrl+C. One in ten runs enables `Scheduler` `line_files`.
+
+```bash
+make compute-fuzz                # 8 hours, cores - 1 processes
+make compute-fuzz MINUTES=15     # shorter run (same as nightly CI)
+make compute-fuzz MINUTES=2 JOBS=2
+```
+
+When a run finds a failure, it keeps going and exits `1` at the end. A worker that dies or gets stuck also makes the run exit `1`, and is listed under `worker errors` (with what it was running when available). Failures are grouped by scenario, exception class, and message with hex digests, numbers, and repeated list items or bracketed lists stripped. Each distinct failure is written once, as soon as it is found, to `build/compute-fuzz/<scenario>-<seed>.json` (or `event-pairs-<A>-<B>-<step>.json`) with its seed, configuration, request/reply log, trailing trace, and replay command, then shrunk for up to 60 seconds (fewer events, then fewer threads) and updated on disk if a smaller reproducer matches the same failure key. The report prints at most 10 kinds of failure and notes how many more files are in the output folder.
+
+To handle a failure printed in the report:
+
+1. Replay the saved file to confirm it still fails:
+   ```bash
+   make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json
+   ```
+2. Inspect `events`, `trace`, and `overrides` in the JSON file to see the minimal event count, thread count, and interleaving.
+3. Fix the bug, add a regression test (or planted-fault test), and confirm the replay command passes (exit code `0`).
+
+The nightly workflow ([`.github/workflows/nightly-uno.yml`](../../.github/workflows/nightly-uno.yml)) runs a separate `compute-fuzz` job (`make compute-fuzz MINUTES=15`, no LibreOffice), writes the report to the job summary, and uploads `build/compute-fuzz/` on failure.
+
+Deep Hypothesis runs for `tests/compute_service/test_parsers_verification.py` and `test_pass_orders.py::test_pass_orders_hypothesis` are included in `make vhs`.
