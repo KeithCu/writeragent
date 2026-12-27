@@ -286,17 +286,6 @@ def _look(portion) -> tuple:
 
 
 _GEORGIA = ("Georgia", 16.0, 0xFF0000)
-_BOLD = {"CharWeight": FontWeight.BOLD}
-# Each HTML with the runs it styles itself; every other run has the cell's look.
-_LOOK_CASES: tuple = (
-    ("<b>bold</b> rest", {"bold": _BOLD}),
-    ("a<br>b", {}),
-    ("<a href='http://x.y/'>link</a>", {}),
-    ("see <a href='http://x.y/'>link</a>", {}),
-    ("<span style='font-size:20pt'>big</span> x", {"big": {"CharHeight": 20.0}}),
-    ("<strong>strong</strong> <em>em</em>", {"strong": _BOLD, "em": {"CharPosture": "ITALIC"}}),
-    ("<p style='font-size:12pt'>p12</p>", {"p12": {"CharHeight": 12.0}}),
-)
 
 
 def _assert_look(cell, html: str, styled: dict) -> None:
@@ -320,8 +309,19 @@ def _assert_look(cell, html: str, styled: dict) -> None:
 @native_test
 @with_native_doc("calc")
 def test_insert_cell_html_keeps_the_cell_look_uno(ctx, doc):
+    bold = {"CharWeight": FontWeight.BOLD}
+    # Each HTML with the runs it styles itself; every other run has the cell's look.
+    cases = (
+        ("<b>bold</b> rest", {"bold": bold}),
+        ("a<br>b", {}),
+        ("<a href='http://x.y/'>link</a>", {}),
+        ("see <a href='http://x.y/'>link</a>", {}),
+        ("<span style='font-size:20pt'>big</span> x", {"big": {"CharHeight": 20.0}}),
+        ("<strong>strong</strong> <em>em</em>", {"strong": bold, "em": {"CharPosture": "ITALIC"}}),
+        ("<p style='font-size:12pt'>p12</p>", {"p12": {"CharHeight": 12.0}}),
+    )
     sheet = doc.getSheets().getByIndex(0)
-    for row, (html, styled) in enumerate(_LOOK_CASES):
+    for row, (html, styled) in enumerate(cases):
         cell = sheet.getCellByPosition(0, row)
         for prop, value in zip(("CharFontName", "CharHeight", "CharColor"), _GEORGIA):
             cell.setPropertyValue(prop, value)
