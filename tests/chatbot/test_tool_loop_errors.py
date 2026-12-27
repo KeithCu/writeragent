@@ -354,6 +354,47 @@ def test_stt_fallback_error_result_ends_drain(test_instance):
     assert any("[Transcription error:" in text and "x" in text for text in test_instance.responses)
 
 
+def test_stt_fallback_error_persists_assistant_row_and_sets_error_outcome(test_instance):
+    """STT fallback error stores the banner as an assistant row and records outcome 'error'."""
+    import dataclasses
+
+    session = ChatSession(system_prompt="Sys")
+    session.db = MagicMock()
+    session.add_user_message("[Voice message]")
+    session.db.reset_mock()
+    test_instance.session = session
+    live = begin_send_turn(test_instance)
+    live.active_query_text = ""
+    live.queue = MagicMock()
+    live.batcher = None
+    live.active_client = MagicMock()
+    live.active_max_tokens = 128
+    live.active_tools = []
+    assert live.fold_chunk(test_instance, "[Model does not support audio. Falling back to STT...]")
+    test_instance.spawn_llm_worker = MagicMock()
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=0, pending_tools=[], max_rounds=8),
+    )
+
+    recovered = test_instance._handle_stream_error(SttFallbackResult("", RuntimeError("boom")))
+
+    expected = "[Model does not support audio. Falling back to STT...]\n[Transcription error: boom]"
+    assert recovered is StreamErrorOutcome.END
+    test_instance.spawn_llm_worker.assert_not_called()
+    assistant_rows = [m for m in session.messages if m.get("role") == "assistant"]
+    assert len(assistant_rows) == 1
+    assert assistant_rows[0]["content"] == expected
+    assert "_open_transcript" not in assistant_rows[0]
+    assert any(
+        m.get("role") == "assistant" and m.get("content") == expected
+        for m in messages_for_llm(session)
+    )
+    session.db.add_message.assert_called_once_with("assistant", expected)
+    assert live.outcome == "error"
+    assert send_outcome_is_error(test_instance) is True
+
+
 def test_stt_fallback_start_refused_ends_drain(test_instance):
     test_instance.audio_wav_path = "/fake/path/audio.wav"
     live = current_turn(test_instance)
@@ -1292,12 +1333,13 @@ def test_first_send_cold_model_worker_vision_image_handling(test_instance, visio
 
 
 def _make_audio_fallback_host(text_model="chat-model", endpoint="https://example"):
-    from plugin.chatbot.tool_loop_actions import TurnController
-
+    session = ChatSession(system_prompt="Sys")
+    session.db = MagicMock()
     host = MagicMock()
     host.audio_wav_path = "/fake/a.wav"
-    turn = TurnController(host.session)
-    turn.same_messages = MagicMock(return_value=True)
+    host.session = session
+    host._orphan_send_outcome = None
+    turn = begin_send_turn(host)
     turn.batcher = None
     turn.queue = MagicMock()
     turn.text_model = text_model
@@ -1306,8 +1348,10 @@ def _make_audio_fallback_host(text_model="chat-model", endpoint="https://example
     turn.active_client = MagicMock()
     turn.active_max_tokens = 100
     turn.active_tools = []
-    host._turn = turn
     assign_send_outcome(host, "ready")
+    host._append_response.side_effect = (
+        lambda text, is_thinking=False, role="assistant": turn.fold_chunk(host, text, role)
+    )
     return host
 
 
@@ -1342,12 +1386,7 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
 
     host = _make_audio_fallback_host(text_model=turn_model, endpoint=turn_ep)
     audio_msg = {"role": "user", "content": [{"type": "text", "text": "typed query"}, {"type": "input_audio"}]}
-    host.session.messages = [audio_msg]
-    host.session.db = MagicMock()
-    host.session.db.get_messages.return_value = [
-        {"role": "system", "content": "hello"},
-        {"role": "user", "content": "[Voice message]"},
-    ]
+    host.session.messages.append(audio_msg)
     host._voice.start_stt_worker.return_value = True
 
     with _audio_fallback_patches(cfg_model=cfg_model, cfg_endpoint=cfg_ep) as mock_set_support:
@@ -1359,10 +1398,12 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
 
     finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
     assert finished is StreamErrorOutcome.SPAWNED
-    assert len(host.session.messages) == 1
-    assert host.session.messages[0]["content"] == "typed query\nspoken words"
+    user_rows = [m for m in host.session.messages if m.get("role") == "user"]
+    assert len(user_rows) == 1
+    assert user_rows[0]["content"] == "typed query\nspoken words"
+    assert "input_audio" not in str(host.session.messages)
     host.session.db.update_last_user_content.assert_called_once_with("typed query\nspoken words")
-    host.session.add_user_message.assert_not_called()
+    host.session.db.add_message.assert_not_called()
     host._tool_calling.spawn_llm_worker.assert_called_once()
 
 

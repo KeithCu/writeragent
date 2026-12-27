@@ -90,6 +90,7 @@ from plugin.chatbot.tool_loop_actions import (
 )
 
 from plugin.chatbot.tool_loop_state import (
+    SendOutcome,
     ToolLoopState,
     ToolLoopEvent,
     EventKind,
@@ -302,11 +303,6 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     Runs in a later drain slice via ``_handle_stream_error``. ``PanelVoiceController``
     already cleaned up the temp WAV and ``_stt_inflight`` before enqueueing *result*.
     """
-    if result.error is not None:
-        log.warning("STT fallback after native-audio error failed", exc_info=result.error)
-        host._append_response("\n" + _("[Transcription error: {0}]").format(str(result.error)) + "\n")
-        return StreamErrorOutcome.END
-
     turn = running_turn(host)
     if turn is None:
         return StreamErrorOutcome.END
@@ -314,13 +310,19 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     assert turn_session is not None
 
     transcript = result.transcript
-    if not (transcript or "").strip():
-        # Empty STT must not spawn a blank chat POST. The drain keeps running
-        # only when on_error returns SPAWNED (a replacement worker was spawned).
-        # Empty speech spawns nothing and posts no STREAM_DONE, so returning
-        # SPAWNED would leave the sidebar on Stop; END finishes this turn
-        # without showing a second API error.
-        banner_text = _("[No speech detected.]")
+    if result.error is not None or not (transcript or "").strip():
+        if result.error is not None:
+            log.warning("STT fallback after native-audio error failed", exc_info=result.error)
+            banner_text = _("[Transcription error: {0}]").format(str(result.error))
+            outcome: SendOutcome | None = "error"
+        else:
+            # Empty STT must not spawn a blank chat POST. The drain keeps running
+            # only when on_error returns SPAWNED (a replacement worker was spawned).
+            # Empty speech spawns nothing and posts no STREAM_DONE, so returning
+            # SPAWNED would leave the sidebar on Stop; END finishes this turn
+            # without showing a second API error.
+            banner_text = _("[No speech detected.]")
+            outcome = None
         partial = turn.take_open_text(host)
         host._append_response("\n" + banner_text + "\n")
         # The user row is already stored and needs an assistant reply; combine
@@ -328,7 +330,7 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         # keep the fallback notice too.
         stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
         persist_assistant_on_turn(host, content=stored)
-        assign_send_outcome(host, None)
+        assign_send_outcome(host, outcome)
         return StreamErrorOutcome.END
 
     # Start half checked both; neither is cleared on a live turn.
@@ -336,8 +338,15 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     assert retry_q is not None and turn.active_client is not None
 
     combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
-    if turn_session.messages and turn_session.messages[-1].get("role") == "user":
-        turn_session.messages[-1]["content"] = combined
+    # try_native_audio_stt_fallback already appended an open assistant status row,
+    # so the turn's user row is no longer messages[-1].
+    target = (
+        next((m for m in reversed(turn_session.messages) if m.get("role") == "user"), None)
+        if turn.stored_user_row()
+        else None
+    )
+    if target is not None:
+        target["content"] = combined
         if turn_session.db:
             turn_session.db.update_last_user_content(combined)
     else:
