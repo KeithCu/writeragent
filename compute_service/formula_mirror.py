@@ -186,12 +186,23 @@ def _pass_cancelled(session: _Session, pass_obj: _Pass) -> bool:
     return session.stopped or pass_obj.cancelled or session.current is not pass_obj
 
 
-def _rekey_pass(pass_obj: _Pass, move_map: dict[CellPos, CellPos]) -> None:
-    pass_obj.order = tuple(move_map.get(pos, pos) for pos in pass_obj.order)
-    pass_obj.done = {move_map.get(pos, pos) for pos in pass_obj.done}
-    pass_obj.changed = {move_map.get(pos, pos): seq for pos, seq in pass_obj.changed.items()}
-    if pass_obj.running_cell is not None:
-        pass_obj.running_cell = move_map.get(pass_obj.running_cell, pass_obj.running_cell)
+def _rekey_pass(pass_obj: _Pass, move_map: dict[CellPos, CellPos], staged: dict[CellPos, MirrorCell]) -> None:
+    if move_map:
+        pass_obj.order = tuple(move_map.get(pos, pos) for pos in pass_obj.order)
+        pass_obj.done = {move_map.get(pos, pos) for pos in pass_obj.done}
+        if pass_obj.running_cell is not None:
+            pass_obj.running_cell = move_map.get(pass_obj.running_cell, pass_obj.running_cell)
+    move_dsts = set(move_map.values())
+    # A deleted cell's marker must not pass to the cell that takes its place: readers would wait
+    # cell_wait_sec for a result no reply will carry. A staged cell with no result_digest is new,
+    # so an entry at its position belongs to a deleted cell.
+    changed: dict[CellPos, int] = {}
+    for pos, seq in pass_obj.changed.items():
+        new_pos = move_map.get(pos, pos)
+        cell = staged.get(new_pos)
+        if (pos in move_map or pos not in move_dsts) and cell is not None and cell.result_digest is not None:
+            changed[new_pos] = seq
+    pass_obj.changed = changed
 
 
 def _is_forward_read_settle(pos: CellPos, old: MirrorCell, new: MirrorCell, ref_pass: _Pass | None) -> bool:
@@ -501,11 +512,11 @@ class GeometricSessionManager:
                 if req.reset or init_changed:
                     session.pending_reset = True
 
+                if session.current is not None:
+                    _rekey_pass(session.current, move_map, staged)
+                if session.last_pass is not None:
+                    _rekey_pass(session.last_pass, move_map, staged)
                 if move_map:
-                    if session.current is not None:
-                        _rekey_pass(session.current, move_map)
-                    if session.last_pass is not None:
-                        _rekey_pass(session.last_pass, move_map)
                     # Entries are copied because a poll reply may still be serializing the old dicts.
                     rekeyed: deque[tuple[CellResult, bytes, int]] = deque()
                     for entry, raw, nbytes in session.results:
