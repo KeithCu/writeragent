@@ -1105,3 +1105,80 @@ def test_stream_done_deduplicates_tool_call_ids() -> None:
     colliding_ids = [tc["id"] for tc in msg_colliding.tool_calls]
     assert len(set(colliding_ids)) == 2
     assert [tc["id"] for tc in tr_colliding.state.pending_tools] == colliding_ids
+
+
+def test_stream_done_length_marks_only_cut_last_tool_call() -> None:
+    tool_calls = [
+        {"id": "c1", "function": {"name": "apply_content", "arguments": '{"content": "ok"}'}},
+        {"id": "c2", "function": {"name": "apply_content", "arguments": '{"target": "full_document", "content": "Clause 1'}},
+    ]
+    tr = next_state(
+        create_base_state(),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None, "finish_reason": "length"},
+        ),
+    )
+    assert tr.state.pending_tools[0].get("cut_off") is not True
+    assert tr.state.pending_tools[1].get("cut_off") is True
+    msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
+    assert msg.tool_calls is not None
+    assert all("cut_off" not in tc for tc in msg.tool_calls)
+
+    # First call spawns normally; second spawns with cut_off=True.
+    tr1 = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
+    spawn1 = next(e for e in tr1.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn1.call_id == "c1"
+    assert spawn1.cut_off is False
+
+    tr_done1 = next_state(tr1.state, create_event(EventKind.TOOL_RESULT, call_id="c1", func_name="apply_content", result='{"status": "ok"}'))
+    tr2 = next_state(tr_done1.state, create_event(EventKind.NEXT_TOOL))
+    spawn2 = next(e for e in tr2.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn2.call_id == "c2"
+    assert spawn2.cut_off is True
+
+
+def test_stream_done_length_empty_arguments_is_cut_off() -> None:
+    tool_calls = [{"id": "c1", "function": {"name": "apply_content", "arguments": ""}}]
+    tr = next_state(
+        create_base_state(),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None, "finish_reason": "length"},
+        ),
+    )
+    assert tr.state.pending_tools[0].get("cut_off") is True
+    tr_next = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
+    spawn = next(e for e in tr_next.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn.cut_off is True
+
+
+def test_stream_done_length_complete_arguments_still_run() -> None:
+    for args in ('{"content": "done"}', {"content": "done"}):
+        tool_calls = [{"id": "c1", "function": {"name": "apply_content", "arguments": args}}]
+        tr = next_state(
+            create_base_state(),
+            create_event(
+                EventKind.STREAM_DONE,
+                response={"tool_calls": tool_calls, "content": None, "finish_reason": "length"},
+            ),
+        )
+        assert tr.state.pending_tools[0].get("cut_off") is not True
+        tr_next = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
+        spawn = next(e for e in tr_next.effects if isinstance(e, SpawnToolWorkerEffect))
+        assert spawn.cut_off is False
+
+
+def test_stream_done_tool_calls_broken_json_still_runs() -> None:
+    tool_calls = [{"id": "c1", "function": {"name": "apply_content", "arguments": '{"content": "ok",}'}}]
+    tr = next_state(
+        create_base_state(),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None, "finish_reason": "tool_calls"},
+        ),
+    )
+    assert tr.state.pending_tools[0].get("cut_off") is not True
+    tr_next = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
+    spawn = next(e for e in tr_next.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn.cut_off is False

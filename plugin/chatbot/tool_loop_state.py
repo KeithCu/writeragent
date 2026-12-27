@@ -6,7 +6,8 @@
 """Pure state machine and effect definitions for the tool-calling loop.
 
 ``next_state`` contains only pure state transitions and effect descriptions:
-no UNO calls, no I/O, no UI formatting, and no JSON parsing. ``as_dict`` and
+no UNO calls, no I/O, no UI formatting, and only a strict JSON check for
+cut-off tool arguments. ``as_dict`` and
 ``format_running_tool_line`` are helpers for callers (the latter lives here to
 avoid a cycle between ``tool_loop_actions`` and ``memory``). Other UI
 formatting and side effects are performed by the action interpreter in
@@ -197,6 +198,7 @@ class SpawnToolWorkerEffect:
     func_args: Dict[str, Any]
     is_async: bool
     stream_thinking: bool = False
+    cut_off: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -472,6 +474,12 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                     else {"parsed_args": parsed, "concurrent_ok": ok}
                     for tc, parsed, ok in zip(tool_calls, raw_parsed, raw_concurrent)
                 ]
+                if finish_reason == "length" and parsed_tools:
+                    # Only the last call can be cut mid-arguments by the output token limit.
+                    last_func = object_dict_or_empty(parsed_tools[-1].get("function"))
+                    raw_args = last_func.get("arguments")
+                    if type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict:
+                        parsed_tools[-1]["cut_off"] = True
                 new_pending_tools = list(state.pending_tools) + parsed_tools
                 effects.append(TriggerNextToolEffect())
                 return FsmTransition(dataclasses.replace(state, pending_tools=new_pending_tools), effects)
@@ -549,6 +557,7 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                             func_args=func_args,
                             is_async=is_async,
                             stream_thinking=is_async and index == 0,
+                            cut_off=tc_dict.get("cut_off") is True,
                         )
                     )
 

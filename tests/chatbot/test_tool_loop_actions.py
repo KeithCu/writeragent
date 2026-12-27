@@ -1,3 +1,4 @@
+import json
 import queue
 import threading
 from unittest.mock import MagicMock, Mock, patch
@@ -401,6 +402,35 @@ def test_spawn_tool_worker_effect_runs_sync_tool_and_enqueues_result():
     # Every tool call gets a status callback that posts STATUS on the captured turn.
     kwargs["status_callback"]("working")
     assert host._active_q.get(timeout=2) == (StreamQueueKind.STATUS, "working")
+
+
+def test_spawn_tool_worker_cut_off_skips_tool_and_queues_error():
+    host = FakeHost()
+    interpreter = ToolLoopEffectInterpreter(host)
+
+    result = interpreter.execute(
+        SpawnToolWorkerEffect(
+            call_id="call_cut",
+            func_name="apply_content",
+            func_args_str='{"target": "full_document", "content": "Clause 1',
+            func_args={"target": "full_document", "content": "Clause 1"},
+            is_async=False,
+            cut_off=True,
+        )
+    )
+
+    assert result is False
+    host._active_execute_tool_fn.assert_not_called()
+    item = host._active_q.get(timeout=2)
+    assert item[0] == StreamQueueKind.TOOL_DONE
+    assert item[1] == "call_cut"
+    assert item[2] == "apply_content"
+    assert item[3] == '{"target": "full_document", "content": "Clause 1'
+    payload = json.loads(item[4])
+    assert payload["status"] == "error"
+    assert payload["code"] == "TOOL_CALL_CUT_OFF"
+    assert "output token limit" in payload["message"]
+    assert host._active_q.empty()
 
 
 def _install_fake_main_registry():
