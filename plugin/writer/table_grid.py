@@ -16,6 +16,7 @@ the protection guard (``table_protection.py``) share these.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -637,11 +638,16 @@ def rewrite_formula_for_band_delete(
     return _FORMULA_REF_RE.sub(_replace, formula), broken
 
 
-class BandDeleteFormulaState(NamedTuple):
-    """Formulas that referred to the edited table, captured around an untracked band delete."""
+@dataclass
+class BandDeleteFormulaState:
+    """Formulas that referred to the edited table, captured around an untracked band delete.
+
+    ``deleted`` is set once the band is gone, so Undo recalculates fields only after a real delete.
+    """
 
     native_broken: list[tuple[Any, str]]
     word_fields: list[tuple[Any, str, bool]]
+    deleted: bool = False
 
 
 def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
@@ -683,6 +689,7 @@ def _recalculate_after_band_change(doc: Any) -> None:
 def restore_table_formulas(
     doc: Any,
     native_originals: list[tuple[str, str, str]],
+    state: BandDeleteFormulaState,
 ) -> None:
     """Write pre-delete native formulas back after Undo has restored the deleted band.
 
@@ -697,7 +704,8 @@ def restore_table_formulas(
     ``sw/source/core/unocore/unotbl.cxx``) and also reads that layout, so
     ``flush_writer_layout`` builds the frames first (Undo holds ``StartAllAction``,
     so ``doc.refresh()`` never lays out restored rows). Afterward,
-    ``_recalculate_after_band_change`` refreshes totals when ``FieldAutoUpdate`` is on.
+    ``_recalculate_after_band_change`` refreshes totals when ``state.deleted`` is
+    set and ``FieldAutoUpdate`` is on, so a refused delete never recalculates fields.
     """
     tables = text_tables(doc)
     with record_changes(doc, False):
@@ -711,7 +719,8 @@ def restore_table_formulas(
                 continue
             if uno_read(lambda: cell.getType().value, None) == "FORMULA" and str(cell.getFormula()) != formula:
                 cell.setFormula(formula)
-        _recalculate_after_band_change(doc)
+        if state.deleted:
+            _recalculate_after_band_change(doc)
 
 
 def prepare_formulas_for_band_delete(
@@ -728,7 +737,7 @@ def prepare_formulas_for_band_delete(
     TableFormula field: only ``Content`` changes, on every field in the cell.
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
-    ``FieldAutoUpdate`` is on.
+    ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``.
     """
     band = set(band_names)
     native_rewrites: list[tuple[str, str, str]] = []
@@ -771,25 +780,27 @@ def prepare_formulas_for_band_delete(
         native_originals.append((table_name, cell_name, formula))
     if not found:
         return None
+    state = BandDeleteFormulaState(native_broken, word_fields)
     um = uno_read(lambda: doc.getUndoManager(), None)
     if um is not None and not is_undo_locked(um):
         add_undo_action(
             um,
             _("WriterAgent: Update table formulas"),
-            on_undo=partial(restore_table_formulas, doc, native_originals),
+            on_undo=partial(restore_table_formulas, doc, native_originals, state),
         )
     tables = text_tables(doc)
     for table_name, cell_name, new_text in native_rewrites:
         tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
     for field, new_text in word_rewrites:
         field.Content = new_text
-    return BandDeleteFormulaState(native_broken, word_fields)
+    return state
 
 
 def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
-    """Recalculate totals referring to the edited table now and on Redo of the delete."""
+    """Mark the band deleted, then recalculate totals referring to the edited table now and on Redo."""
     if state is None:
         return
+    state.deleted = True
     _recalculate_after_band_change(doc)
     um = uno_read(lambda: doc.getUndoManager(), None)
     if um is not None and not is_undo_locked(um):

@@ -3,13 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO tests for Writer table grid and parent-nesting helpers."""
-import os
-import tempfile
-import zipfile
-
-import uno
 from plugin.doc.text_helpers import normalize_linebreaks
-from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.tables import ManageTableStructure, TableInsert, TableMergeCells
@@ -71,55 +65,6 @@ def test_table_parent_reads_parent_text_uno(ctx, doc):
     in_header.initialize(1, 1)
     hdr_text.insertTextContent(hdr_text.createTextCursor(), in_header, False)
     assert _table_parent(in_header) == not_nested()
-
-
-def _load_word_tables_docx(ctx, tables: list[list[list[str]]]):
-    body = "<w:p>%s</w:p>" % word_run("Contract")
-    for rows in tables:
-        n_cols = len(rows[0])
-        body += "<w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % ('<w:gridCol w:w="2000"/>' * n_cols)
-        for row in rows:
-            body += "<w:tr>%s</w:tr>" % "".join(
-                '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
-                % (cell if cell.startswith("<") else word_run(cell))
-                for cell in row
-            )
-        body += "</w:tbl><w:p/>"
-    ct = "http://schemas.openxmlformats.org/package/2006/"
-    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-    fd, path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    try:
-        with zipfile.ZipFile(path, "w") as zf:
-            zf.writestr(
-                "[Content_Types].xml",
-                '<?xml version="1.0"?><Types xmlns="%scontent-types">'
-                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                '<Default Extension="xml" ContentType="application/xml"/>'
-                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-                "</Types>" % ct,
-            )
-            zf.writestr(
-                "_rels/.rels",
-                '<?xml version="1.0"?><Relationships xmlns="%srelationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-                "</Relationships>" % ct,
-            )
-            zf.writestr(
-                "word/document.xml",
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>%s</w:body></w:document>'
-                % body,
-            )
-        return desktop.loadComponentFromURL(
-            uno.systemPathToFileUrl(path),
-            "_blank",
-            0,
-            (create_property_value("Hidden", True),),
-        )
-    finally:
-        if os.path.exists(path):
-            os.unlink(path)
 
 
 @native_test
@@ -254,7 +199,7 @@ def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
         ["b", "USD 300.50"],
         ["Total", word_field('=SUM(B2:B3) \\# "$#,##0.00"', "$1,500.50")],
     ]
-    wdoc = _load_word_tables_docx(ctx, [table1, table2])
+    wdoc = load_word_docx(ctx, table1, table2)
     try:
         wdoc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
         tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
@@ -282,3 +227,62 @@ def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
         assert run_on_vcl_main(ctx, _redo_and_read) == "$1,500.50"
     finally:
         TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
+    """Refusing a row delete leaves unrelated Word totals intact and keeps pending Redo."""
+    five_row = [
+        ["Item", "Cost"],
+        ["a", "10"],
+        ["b", "20"],
+        ["c", "30"],
+        ["Total", word_field("=SUM(B2:B4)", "60")],
+    ]
+    other = [
+        ["Item", "Cost"],
+        ["a", "USD 1,200.00"],
+        ["b", "USD 300.50"],
+        ["Total", word_field('=SUM(B2:B3) \\# "$#,##0.00"', "$1,500.50")],
+    ]
+    cases = (
+        ("only_row", [["10", word_field("=A1*2", "20")]], 0, None, False, False),
+        ("out_of_range", five_row, 9, None, True, False),
+        ("band_left_in_place", five_row, 2, "TABLE_BAND_NOT_DELETED", False, True),
+    )
+    for label, edited, idx, expected_code, setup_redo, protect_merge in cases:
+        wdoc = load_word_docx(ctx, edited, other)
+        try:
+            tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+            t1 = wdoc.getTextTables().getByIndex(0)
+            t2 = wdoc.getTextTables().getByIndex(1)
+            um = wdoc.getUndoManager()
+            rows_before = len(edited)
+            if setup_redo:
+                um.clear()
+                body = wdoc.getText()
+                body.insertString(body.getStart(), "undo me", False)
+                um.undo()
+                assert um.isRedoPossible(), label
+
+            def _run(table=t1, other_table=t2, row_idx=idx, do_merge=protect_merge) -> tuple[dict, int, str]:
+                if do_merge:
+                    table.getCellByName("A2").setPropertyValue("IsProtected", True)
+                    cur = table.createCursorByCellName("A2")
+                    cur.gotoCellByName("A3", True)
+                    assert cur.mergeRange()
+                out = ManageTableStructure().execute_safe(
+                    tool_ctx, action="delete", axis="row", name=table.getName(), index=row_idx
+                )
+                return out, table.getRows().getCount(), other_table.getCellByName("B4").getString()
+
+            res, rows_after, other_total = run_on_vcl_main(ctx, _run)
+            assert res["status"] == "error", (label, res)
+            if expected_code is not None:
+                assert res["code"] == expected_code, (label, res)
+            assert rows_after == rows_before, (label, rows_after, rows_before)
+            assert other_total == "$1,500.50", (label, other_total)
+            if setup_redo:
+                assert um.isRedoPossible(), (label, "pending Redo was dropped")
+        finally:
+            TestingFactory.close_doc(wdoc)

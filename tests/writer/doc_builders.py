@@ -858,25 +858,26 @@ def word_field(code: str, result: str, rpr: str = "") -> str:
     ) % (props, props, code, props, word_run(result, rpr), props)
 
 
-def write_word_grid_docx(path: str, rows: list[list[str]]) -> None:
-    """Write a one-table .docx whose cells are plain text or raw run/field XML.
+def write_word_grid_docx(path: str, tables: Sequence[list[list[str]]]) -> None:
+    """Write a .docx with one or more tables whose cells are plain text or raw run/field XML.
 
     A leading paragraph keeps LibreOffice from recalculating Word TableFormula
     fields on import, so a cached total such as ``$1,510.50`` is still visible
-    before the row delete.
+    before the row delete. Neighbouring tables are joined with ``<w:p/>`` so
+    they stay separate.
     """
-    n_cols = len(rows[0])
-    body = "<w:p>%s</w:p><w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % (
-        word_run("Contract"),
-        '<w:gridCol w:w="2000"/>' * n_cols,
-    )
-    for row in rows:
-        body += "<w:tr>%s</w:tr>" % "".join(
-            '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
-            % (cell if cell.startswith("<") else word_run(cell))
-            for cell in row
-        )
-    body += "</w:tbl>"
+    parts: list[str] = []
+    for rows in tables:
+        n_cols = len(rows[0])
+        tbl = "<w:tbl><w:tblPr/><w:tblGrid>%s</w:tblGrid>" % ('<w:gridCol w:w="2000"/>' * n_cols)
+        for row in rows:
+            tbl += "<w:tr>%s</w:tr>" % "".join(
+                '<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p>%s</w:p></w:tc>'
+                % (cell if cell.startswith("<") else word_run(cell))
+                for cell in row
+            )
+        parts.append(tbl + "</w:tbl>")
+    body = "<w:p>%s</w:p>%s" % (word_run("Contract"), "<w:p/>".join(parts))
     ct = "http://schemas.openxmlformats.org/package/2006/"
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr(
@@ -901,13 +902,13 @@ def write_word_grid_docx(path: str, rows: list[list[str]]) -> None:
         )
 
 
-def load_word_docx(ctx: Any, rows: list[list[str]]) -> Any:
-    """Write a temporary one-table Word .docx, load it hidden, and unlink the file."""
+def load_word_docx(ctx: Any, *tables: list[list[str]]) -> Any:
+    """Write a temporary Word .docx with *tables*, load it hidden, and unlink the file."""
     desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     fd, path = tempfile.mkstemp(suffix=".docx")
     os.close(fd)
     try:
-        write_word_grid_docx(path, rows)
+        write_word_grid_docx(path, tables)
         return desktop.loadComponentFromURL(
             uno.systemPathToFileUrl(path),
             "_blank",

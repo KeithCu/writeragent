@@ -68,7 +68,7 @@ from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_grid import TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
-from ..table_helpers import check_grid, edit_table_band, fill_table_cells, table_dims
+from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
     cell_hosted_table_names,
@@ -1029,10 +1029,11 @@ class ManageTableStructure(ToolWriterTableBase):
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
+                    check_table_band(band, "delete", idx, axis_arg)
                     formula_state = prepare_formulas_for_band_delete(
                         ctx.doc, table, name, axis_arg, band_names
                     )
-                    edit_table_band(band, action, idx, axis_arg)
+                    band.removeByIndex(idx, 1)
                     # removeByIndex ignores the outcome of SwDoc::DeleteRow/DeleteCol, and a
                     # protected cell merged from above is not in the band's names but may still block.
                     if band.getCount() == count:
