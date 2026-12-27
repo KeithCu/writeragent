@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs compute-fuzz test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs compute-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -268,6 +268,7 @@ help:
 	@echo "  make slowtests              Slow serialization once each: A/B fixtures, contracts/CrossHair, Hypothesis (vhs)"
 	@echo "  make vhs                    Hypothesis serialization fuzz with verbose output (Hypothesis step of slowtests)"
 	@echo "  make compute-fuzz           Multi-process compute-service concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
+	@echo "  make compute-mix            Real compute-service mixed workload with --rough (SECONDS=30, WORKBOOKS=4, SEED=7, OUT_DIR=build/compute-mix)"
 	@echo "  make verify                 Pytest formal-verification suite (-k verification)"
 	@echo "  make crosshair-check        CrossHair check on payload_codec.py (long; not in make test)"
 	@echo "  make crosshair-cover        CrossHair cover on payload_codec.py (long; not in make test)"
@@ -873,6 +874,15 @@ REPLAY ?=
 compute-fuzz:
 	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_compute_service.py \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
+
+SECONDS ?= 30
+WORKBOOKS ?= 4
+SEED ?= 7
+OUT_DIR ?= build/compute-mix
+
+compute-mix:
+	$(NICE) "$(PYTHON)" -m tests.harness.compute_mix \
+		--seconds "$(SECONDS)" --workbooks "$(WORKBOOKS)" --seed "$(SEED)" --rough --out "$(OUT_DIR)"
 
 test-visible: _check-lo-python
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
