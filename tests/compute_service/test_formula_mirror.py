@@ -889,6 +889,8 @@ def test_worker_infra_error_reported_without_restarting_pass(err_code: str, err_
         assert err_code in res[0]["error"] and err_msg in res[0]["error"]
         if cell_ran:
             assert res[1]["status"] == "ok" and res[1]["result"] == "tail-ok"
+            # An oversized result comes from a live worker that already applied reset_to_init; a second one would wipe the cell's names.
+            assert pool.exec_calls[1]["reset_to_init"] is (err_code != ec.RESULT_TOO_LARGE)
         else:
             # A cell no worker ran ends the pass: the tail gets the same error instead of running without it.
             assert res[1]["status"] == "error" and err_code in res[1]["error"]
@@ -1747,29 +1749,25 @@ def test_restarted_pass_keeps_unseen_dependency_wait() -> None:
         mirror.shutdown()
 
 
-@pytest.mark.parametrize("case", ["normal", "oversized_session_reset", "oversized_namespace_created"])
-def test_lost_kernel_mid_pass_reruns_pass_once(case: str) -> None:
+@pytest.mark.parametrize("oversized", ["", "A", "B"])
+def test_lost_kernel_mid_pass_reruns_pass_once(oversized: str) -> None:
     b_calls = 0
 
     def _exec(**kw: Any) -> dict[str, Any]:
         nonlocal b_calls
+        created = False
         if kw["code"] == "B":
             b_calls += 1
-            if b_calls == 1:
-                if case == "oversized_session_reset":
-                    return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "session_reset": True}
-                if case == "oversized_namespace_created":
-                    return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_created": True}
-                env = _ok_env(kw["code"])
-                env["session_reset"] = True
-                return env
-        return _ok_env(kw["code"])
+            created = b_calls == 1
+        if kw["code"] == oversized and b_calls <= 1:
+            return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_created": created}
+        return {**_ok_env(kw["code"]), "namespace_created": created}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
     mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
-    sid = f"lost-kernel-{case}"
+    sid = f"lost-kernel-{oversized}"
     try:
         _post_json(
             app,
@@ -1785,7 +1783,7 @@ def test_lost_kernel_mid_pass_reruns_pass_once(case: str) -> None:
             session_id=sid,
         )
         res, _ = _collect_until(app, sid, after=0, count=4, until_idle=True)
-        assert [r["result"] for r in res] == ["A", "A", "B", "C"]
+        assert [r["cell"] for r in res] == [[0, 0, 0], [0, 0, 0], [0, 1, 0], [0, 2, 0]]
         assert [c["code"] for c in pool.exec_calls] == ["A", "B", "A", "B", "C"]
     finally:
         mirror.shutdown()
@@ -1925,7 +1923,7 @@ def test_empty_first_cell_session_reset_on_second_does_not_rerun() -> None:
             return {"id": None, "status": "error", "result_json": body, "namespace_created": False}
         env = _ok_env(kw["code"])
         if kw["code"] == "A":
-            env["session_reset"] = True
+            env["namespace_created"] = True
         return env
 
     pool = _FakePool(exec_fn=_exec)
@@ -1958,7 +1956,7 @@ def test_host_kill_first_cell_session_reset_on_second_does_not_rerun() -> None:
     def _exec(**kw: Any) -> dict[str, Any]:
         if kw["code"] == "hang":
             return {"status": "error", "code": ec.EXECUTION_TIMEOUT, "error": "Execution exceeded maximum timeout of 3 seconds."}
-        return {**_ok_env(99), "session_reset": True}
+        return {**_ok_env(99), "namespace_created": True}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
@@ -2266,7 +2264,7 @@ def test_mid_pass_session_reset_rearms_reset_to_init(monkeypatch: pytest.MonkeyP
         if kw["code"] == "y = 2; y":
             cell1_calls += 1
             if cell1_calls == 1:
-                env["session_reset"] = True
+                env["namespace_created"] = True
         return env
 
     pool = _FakePool(exec_fn=_exec)
@@ -2310,7 +2308,7 @@ def test_reply_less_timeout_keeps_reset_to_init_armed(monkeypatch: pytest.Monkey
         if code == "c1":
             c1_calls += 1
             if c1_calls == 1:
-                return {**_ok_env("c1"), "session_reset": True}
+                return {**_ok_env("c1"), "namespace_created": True}
         if code == "c0":
             c0_calls += 1
             if c0_calls == 2:
