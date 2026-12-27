@@ -1,0 +1,393 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Tests for the real compute-service random mix harness, record checker, and replay."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from compute_service.formula_mirror import GeometricSessionManager
+from tests.harness.compute_mix import (
+    check_record,
+    encode_real_dep_data,
+    eval_real_cell,
+    format_failure,
+    make_real_cell_code,
+    make_shared_cell_code,
+    replay_record,
+    run_mix,
+)
+from tests.harness.compute_sim import ClientCell, plain_run, planted
+
+
+def _write_record(tmp_path: Path, lines: list[dict[str, Any]], name: str = "record.jsonl") -> Path:
+    path = tmp_path / name
+    with path.open("w", encoding="utf-8") as fh:
+        for idx, line in enumerate(lines):
+            rec = {"counter": idx, **line}
+            fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+    return path
+
+
+def _expected_two_cells(init_script: str | None = None) -> tuple[str, str, dict[tuple[int, int, int], str]]:
+    c0 = make_real_cell_code("v0", 1)
+    c1 = make_real_cell_code("v1", 2)
+    cells = {
+        (0, 0, 0): ClientCell(code=c0, deps=()),
+        (0, 1, 0): ClientCell(code=c1, deps=((0, 0, 0),)),
+    }
+    expected = plain_run(cells, init_script, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
+    return c0, c1, expected
+
+
+def _good_record_lines() -> list[dict[str, Any]]:
+    c0, c1, expected = _expected_two_cells(None)
+    v0_val = expected[(0, 0, 0)]
+    v1_val = expected[(0, 1, 0)]
+    return [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 10.0, "workbooks": 1, "workers": 2, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {"t": 0.1, "kind": "proc", "phase": "start", "pid": 100, "workers": 2, "fds": 20, "threads": 14},
+        # Initial snapshot of wb-0 with 2 cells.
+        {
+            "t": 0.2,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {
+                "partial": False,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": c1, "data": [[v0_val]], "waits_on": [[0, 0, 0]], "seen": 0},
+                ],
+                "init_script": None,
+                "run": False,
+                "reset": False,
+            },
+        },
+        {"t": 0.21, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        # Transient error during trouble before quiet point (allowed).
+        {"t": 0.3, "kind": "req", "req_id": "p1", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.31,
+            "kind": "reply",
+            "req_id": "p1",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "error", "error": "WORKER_CRASHED"}]},
+        },
+        # Quiet point: recovery run + lost poll reply + retry poll returning clean results.
+        {"t": 1.0, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
+        {
+            "t": 1.01,
+            "kind": "req",
+            "req_id": "s2",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": True, "ops": [], "init_script": None, "run": True, "reset": False},
+        },
+        {"t": 1.02, "kind": "reply", "req_id": "s2", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 2, "started": True, "missing": []}},
+        # Dropped poll reply (lost reply) followed by retry with same after=1.
+        {"t": 1.03, "kind": "req", "req_id": "p2", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 1}},
+        {
+            "t": 1.04,
+            "kind": "reply",
+            "req_id": "p2",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "dropped": True,
+            "reply": {"status": "ok", "pass_id": 2, "running": True, "results": [{"seq": 2, "pass_id": 2, "cell": [0, 0, 0], "status": "ok", "result": v0_val}]},
+        },
+        {"t": 1.05, "kind": "req", "req_id": "p3", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 1}},
+        {
+            "t": 1.06,
+            "kind": "reply",
+            "req_id": "p3",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {
+                "status": "ok",
+                "pass_id": 2,
+                "running": False,
+                "results": [
+                    {"seq": 2, "pass_id": 2, "cell": [0, 0, 0], "status": "ok", "result": v0_val},
+                    {"seq": 3, "pass_id": 2, "cell": [0, 1, 0], "status": "ok", "result": v1_val},
+                ],
+            },
+        },
+        {"t": 1.07, "kind": "quiet_end", "quiet_id": 1, "workbook": "wb-0", "quiet": True},
+        # Shared session: ok call sh_1 -> 503 call sh_2 -> ok call sh_3 seeing sh_1 -> kill -> ok call sh_4 seeing [].
+        {"t": 2.0, "kind": "req", "req_id": "sh1", "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": make_shared_cell_code("sh_1"), "timeout_ms": 5000}},
+        {"t": 2.01, "kind": "reply", "req_id": "sh1", "workbook": "shared-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "result": []}},
+        {"t": 2.1, "kind": "req", "req_id": "sh2", "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 1.0, "body": {"code": make_shared_cell_code("sh_2"), "timeout_ms": 1000}},
+        {"t": 2.2, "kind": "reply", "req_id": "sh2", "workbook": "shared-0", "route": "/v1/execute", "status": 503, "duration_sec": 0.1, "reply": {"status": "error", "code": "WORKER_POOL_BUSY"}},
+        {"t": 2.3, "kind": "req", "req_id": "sh3", "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": make_shared_cell_code("sh_3"), "timeout_ms": 5000}},
+        {"t": 2.31, "kind": "reply", "req_id": "sh3", "workbook": "shared-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "result": ["sh_1"]}},
+        {"t": 2.4, "kind": "trouble", "action": "kill", "workbook": None, "phase": "start"},
+        {"t": 2.9, "kind": "trouble", "action": "kill", "workbook": None, "phase": "done"},
+        {"t": 3.0, "kind": "req", "req_id": "sh4", "workbook": "shared-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": make_shared_cell_code("sh_4"), "timeout_ms": 5000}},
+        {"t": 3.01, "kind": "reply", "req_id": "sh4", "workbook": "shared-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "result": [], "session_reset": True}},
+        # Health and proc snapshots.
+        {"t": 4.0, "kind": "health", "probes_total": 40, "probes_failed": 0, "max_ms": 18.2, "p95_ms": 5.1, "failures": []},
+        {"t": 14.0, "kind": "proc", "phase": "idle", "pid": 100, "workers": 2, "fds": 23, "threads": 17},
+        {"t": 14.5, "kind": "proc", "phase": "stopped", "pid": 100, "workers": 0, "remaining_pids": []},
+    ]
+
+
+def test_check_record_good_record_passes(tmp_path: Path) -> None:
+    path = _write_record(tmp_path, _good_record_lines())
+    assert check_record(path) == []
+
+
+def test_check_record_breaks_check1_plain_run(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("req_id") == "p3" and line.get("kind") == "reply":
+            line["reply"]["results"][1]["result"] = "deadbeef00000000"
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert len(failures) == 1
+    assert failures[0].check == "check1_plain_run"
+    assert failures[0].workbook == "wb-0"
+    rendered = format_failure(failures[0], path)
+    assert "check1_plain_run" in rendered
+    assert "wb-0" in rendered
+    assert str(path) in rendered
+    assert len(failures[0].relevant_lines) <= 40
+
+
+def test_check_record_breaks_check2_missing_answer(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("req_id") == "p3" and line.get("kind") == "reply":
+            line["reply"]["results"] = [line["reply"]["results"][0]]
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert any(f.check == "check2_answers_and_seq" and "missing an answer" in f.message for f in failures)
+
+
+def test_check_record_breaks_check2_seq_regression(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("req_id") == "p3" and line.get("kind") == "reply":
+            line["reply"]["results"][1]["seq"] = 2
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert any(f.check == "check2_answers_and_seq" and "not strictly greater" in f.message for f in failures)
+
+
+def test_check_record_breaks_check2_quiet_too_slow(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("kind") == "quiet_end":
+            line["t"] = 25.0
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert any(f.check == "check2_answers_and_seq" and "20s" in f.message for f in failures)
+
+
+def test_check_record_breaks_check3_shared_lost_name(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("req_id") == "sh3" and line.get("kind") == "reply":
+            line["reply"]["result"] = []
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert len(failures) == 1
+    assert failures[0].check == "check3_shared_names"
+    assert failures[0].workbook == "shared-0"
+    assert "sh_1" in failures[0].message
+
+
+def test_check_record_breaks_check4_503_name_appeared(tmp_path: Path) -> None:
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("req_id") == "sh3" and line.get("kind") == "reply":
+            line["reply"]["result"] = ["sh_1", "sh_2"]
+    path = _write_record(tmp_path, lines)
+    failures = check_record(path)
+    assert len(failures) == 1
+    assert failures[0].check == "check4_503_never_ran"
+    assert "sh_2" in failures[0].message
+
+
+def test_check_record_breaks_check5_slow_reply_missing_reply_and_health(tmp_path: Path) -> None:
+    # 1. Slow reply past timeout_sec + 10s.
+    lines_slow = _good_record_lines()
+    for line in lines_slow:
+        if line.get("req_id") == "sh1" and line.get("kind") == "reply":
+            line["duration_sec"] = 16.5
+    f_slow = check_record(_write_record(tmp_path, lines_slow, "slow.jsonl"))
+    assert any(f.check == "check5_reply_timing" and "sh1" in f.message for f in f_slow)
+
+    # 2. Request with no reply.
+    lines_missing = [line for line in _good_record_lines() if not (line.get("req_id") == "sh4" and line.get("kind") == "reply")]
+    f_missing = check_record(_write_record(tmp_path, lines_missing, "missing.jsonl"))
+    assert any(f.check == "check5_reply_timing" and "never received a reply" in f.message for f in f_missing)
+
+    # 3. /health slower than 2 seconds.
+    lines_health = _good_record_lines()
+    for line in lines_health:
+        if line.get("kind") == "health":
+            line["max_ms"] = 2500.0
+    f_health = check_record(_write_record(tmp_path, lines_health, "health.jsonl"))
+    assert any(f.check == "check5_reply_timing" and "/health" in f.message for f in f_health)
+
+
+def test_check_record_breaks_check6_leftovers(tmp_path: Path) -> None:
+    # Excess workers, fds, threads at idle + worker left after stop.
+    lines = _good_record_lines()
+    for line in lines:
+        if line.get("kind") == "proc" and line.get("phase") == "idle":
+            line["workers"] = 3
+            line["fds"] = 26
+            line["threads"] = 20
+        elif line.get("kind") == "proc" and line.get("phase") == "stopped":
+            line["workers"] = 1
+            line["remaining_pids"] = [999]
+    failures = check_record(_write_record(tmp_path, lines))
+    c6 = [f for f in failures if f.check == "check6_nothing_left_over"]
+    assert len(c6) == 4
+
+
+def test_check_record_allows_stale_poll_after_move_and_unknown_session(tmp_path: Path) -> None:
+    c0 = make_real_cell_code("v0", 1)
+    expected = plain_run({(0, 1, 0): ClientCell(code=c0, deps=())}, None, eval_cell=eval_real_cell, encode_data=encode_real_dep_data)
+    good_val = expected[(0, 1, 0)]
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 1, "seconds": 5.0, "workbooks": 1, "workers": 2, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {
+            "t": 0.1,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": False, "cells": [[0, 0, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0}], "init_script": None, "run": False, "reset": False},
+        },
+        {"t": 0.11, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        # Poll sent BEFORE a move; move lands while poll is in flight -> stale poll reply is discarded.
+        {"t": 0.2, "kind": "req", "req_id": "p_stale", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.21,
+            "kind": "req",
+            "req_id": "s_move",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": True, "ops": [{"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]}], "init_script": None, "run": False, "reset": False},
+        },
+        {"t": 0.22, "kind": "reply", "req_id": "s_move", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 2, "started": True, "missing": []}},
+        {
+            "t": 0.23,
+            "kind": "reply",
+            "req_id": "p_stale",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.03,
+            "reply": {"status": "ok", "pass_id": 1, "running": True, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": "stale_old_pos"}]},
+        },
+        # unknown_session resets seq floor back to 0, then full resend restarts seq at 1 cleanly.
+        {"t": 0.3, "kind": "req", "req_id": "p_unk", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 1}},
+        {"t": 0.31, "kind": "reply", "req_id": "p_unk", "workbook": "wb-0", "route": "/v1/session/results", "status": 200, "duration_sec": 0.01, "reply": {"status": "unknown_session", "pass_id": None, "running": False, "results": []}},
+        {"t": 0.4, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
+        {
+            "t": 0.41,
+            "kind": "req",
+            "req_id": "s_refill",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {"partial": False, "cells": [[0, 1, 0]], "ops": [{"op": "set", "cell": [0, 1, 0], "code": c0, "waits_on": [], "seen": 0}], "init_script": None, "run": True, "reset": False},
+        },
+        {"t": 0.42, "kind": "reply", "req_id": "s_refill", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        {"t": 0.43, "kind": "req", "req_id": "p_ok", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.44,
+            "kind": "reply",
+            "req_id": "p_ok",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {"status": "ok", "pass_id": 1, "running": False, "results": [{"seq": 1, "pass_id": 1, "cell": [0, 1, 0], "status": "ok", "result": good_val}]},
+        },
+        {"t": 0.45, "kind": "quiet_end", "quiet_id": 1, "workbook": "wb-0", "quiet": True},
+    ]
+    assert check_record(_write_record(tmp_path, lines)) == []
+
+
+def test_replay_finds_planted_no_restart_on_lost_namespace(tmp_path: Path) -> None:
+    """Replay a record with mid-pass /v1/session/reset: clean normally, fails under planted fault."""
+    c0 = make_real_cell_code("v0", 1)
+    c1 = make_real_cell_code("v1", 2)
+    c2 = make_real_cell_code("v2", 3)
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 1.0, "workbooks": 1, "workers": 1, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {
+            "t": 0.0,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {
+                "partial": False,
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": c1, "waits_on": [], "seen": 0},
+                    {"op": "set", "cell": [0, 2, 0], "code": c2, "waits_on": [], "seen": 0},
+                ],
+                "init_script": None,
+                "run": False,
+                "reset": False,
+            },
+        },
+        {"t": 0.005, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.005, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        # External /v1/session/reset arrives mid-pass (after cell 0 finishes on typical 10-60ms FakeWorker latency).
+        {"t": 0.04, "kind": "req", "req_id": "rst1", "workbook": "wb-0", "route": "/v1/session/reset", "timeout_sec": 30.0, "body": {"id": "rst1"}},
+        {"t": 0.05, "kind": "reply", "req_id": "rst1", "workbook": "wb-0", "route": "/v1/session/reset", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok"}},
+    ]
+    path = _write_record(tmp_path, lines)
+
+    clean_seed, clean_err = replay_record(path, 0, max_orders=30)
+    assert clean_seed is None, f"Expected clean replay without planted fault, got seed={clean_seed}: {clean_err}"
+
+    with planted(
+        GeometricSessionManager,
+        "_run_pass",
+        'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "if False:",
+    ):
+        fail_seed, fail_err = replay_record(path, 0, max_orders=500)
+    assert fail_seed is not None, "Expected replay to catch planted lost-namespace fault"
+    assert fail_err is not None and "value mismatch" in fail_err
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+def test_real_service_mix_10s(tmp_path: Path) -> None:
+    summary = run_mix(seconds=10.0, workbooks=4, seed=7, out_dir=tmp_path)
+    assert summary.failures == [], "\n".join(format_failure(f, summary.record_path) for f in summary.failures)
+    assert summary.quiet_points_checked >= 1
+    assert summary.requests_per_route.get("/v1/session/sync", 0) > 0
+    assert summary.requests_per_route.get("/v1/session/results", 0) > 0
+    assert summary.requests_per_route.get("/v1/execute", 0) > 0

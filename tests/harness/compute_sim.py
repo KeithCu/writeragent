@@ -25,17 +25,32 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import inspect
+import json
 import os
 import sys
 import textwrap
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from compute_service import error_codes as ec
 from compute_service import formula_mirror, formula_pool, worker_base
-from compute_service.json_forward import dumps_response
+from compute_service.json_forward import (
+    CellOp,
+    CellPos,
+    CellsResultsReply,
+    CellsResultsRequest,
+    CellsSyncReply,
+    CellsSyncRequest,
+    DeleteCell,
+    MoveCell,
+    SetCell,
+    dumps_response,
+)
 from plugin.framework import child_runtime
-from plugin.framework.child_runtime import error_dict
+from plugin.framework.child_runtime import Deadline, error_dict
 from tests.harness.thread_scheduler import Scheduler, patched
+
+if TYPE_CHECKING:
+    from compute_service.formula_mirror import GeometricSessionManager
 
 COMPUTE_SEED_ENV = "WRITERAGENT_COMPUTE_SEED"
 COMPUTE_ORDERS_ENV = "WRITERAGENT_COMPUTE_ORDERS"
@@ -123,6 +138,8 @@ def eval_fake_cell(
 
 
 FaultPicker = Callable[["FakeWorker", dict[str, Any]], str | None]
+CellEval = Callable[[str, bytes | None, str | None, dict[str, str]], str]
+DataEncoder = Callable[[tuple[CellPos, ...], dict[CellPos, tuple[str, Any]]], bytes | None]
 
 
 class FakeWorker:
@@ -134,12 +151,14 @@ class FakeWorker:
         worker_id: int,
         *,
         fault_picker: FaultPicker | None = None,
+        eval_cell: CellEval = eval_fake_cell,
         worker_name: str = "Formula worker",
     ) -> None:
         self._scheduler = scheduler
         self.worker_id = worker_id
         self.worker_name = worker_name
         self._fault_picker = fault_picker
+        self._eval_cell = eval_cell
         self.child: _FakeChild | None = _FakeChild()
         self.tasks_executed: int = 0
         self.pending_exit: bool = False
@@ -149,6 +168,10 @@ class FakeWorker:
 
     def is_alive(self) -> bool:
         return self.child is not None and self.child.managed.is_alive()
+
+    @property
+    def is_busy(self) -> bool:
+        return self._in_execute
 
     def request_shutdown(self) -> None:
         self._shutting_down = True
@@ -245,7 +268,7 @@ class FakeWorker:
                         ns.names.clear()
                 names = ns.names
 
-            result_val = eval_fake_cell(code, data_bytes, init_script, names)
+            result_val = self._eval_cell(code, data_bytes, init_script, names)
             self.tasks_executed += 1
 
             session_reset = expect_namespace and created
@@ -389,3 +412,483 @@ def run_orders(
                 f"Replay: {_replay_command(seed, replay)}"
             )
             raise OrderFailure(msg) from exc
+
+
+@dataclass
+class ClientCell:
+    """Client-side record of one ``=PY()`` cell's code and upstream dependencies."""
+
+    code: str
+    deps: tuple[CellPos, ...]
+
+
+class SheetTransport(Protocol):
+    """Transport hook for :class:`SheetClient` (direct manager calls or HTTP)."""
+
+    def sync(self, req: CellsSyncRequest) -> CellsSyncReply | None: ...
+
+    def results(self, req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None: ...
+
+
+class DirectSheetTransport:
+    """In-process transport calling ``GeometricSessionManager`` directly."""
+
+    def __init__(self, manager: GeometricSessionManager, session_id: str, *, deadline_sec: float = 5.0) -> None:
+        self._manager = manager
+        self._session_id = session_id
+        self._deadline_sec = deadline_sec
+
+    def sync(self, req: CellsSyncRequest) -> CellsSyncReply | None:
+        return self._manager.sync(self._session_id, req, deadline=Deadline(self._deadline_sec))
+
+    def results(self, req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+        del drop_reply
+        reply, raw_list = self._manager.results(self._session_id, req, deadline=Deadline(self._deadline_sec))
+        decoded: list[Any] = []
+        for entry, raw_bytes in zip(reply["results"], raw_list):
+            item = dict(entry)
+            if item["status"] == "ok":
+                item["result"] = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else None
+            decoded.append(item)
+        out = dict(reply)
+        out["results"] = decoded
+        return cast("CellsResultsReply", out)
+
+
+def encode_dep_data(deps: tuple[CellPos, ...], values: dict[CellPos, tuple[str, Any]]) -> bytes | None:
+    """Encode upstream cell values as a JSON list for fake-worker runs."""
+    if not deps:
+        return None
+    items = [values[dep][1] if dep in values and values[dep][0] == "ok" else None for dep in deps]
+    return dumps_response(items)
+
+
+def plain_run(
+    cells: dict[CellPos, ClientCell],
+    init_script: str | None,
+    *,
+    eval_cell: CellEval = eval_fake_cell,
+    encode_data: DataEncoder = encode_dep_data,
+) -> dict[CellPos, str]:
+    """Evaluate *cells* sequentially from row 0 with an empty namespace table."""
+    names: dict[str, str] = {}
+    out: dict[CellPos, str] = {}
+    values: dict[CellPos, tuple[str, Any]] = {}
+    for pos in sorted(cells):
+        cell = cells[pos]
+        data_json = encode_data(cell.deps, values)
+        digest = eval_cell(cell.code, data_json, init_script, names)
+        out[pos] = digest
+        values[pos] = ("ok", digest)
+    return out
+
+
+class SheetClient:
+    """Workbook client driving ``/v1/session/sync`` and ``/v1/session/results`` through a :class:`SheetTransport`.
+
+    Enforces Calc's three client rules:
+    - Rule 1: Syncs go out one at a time under ``self.lock``; polling releases the lock across the call.
+    - Rule 2: Any ``move`` or full resend bumps ``poll_epoch`` so in-flight polls are discarded and retried.
+    - Rule 3: Before a full resend—and after ``unknown_session`` or ``out_of_order``—clear cached values
+      and reset ``after`` to 0.
+    """
+
+    def __init__(
+        self,
+        choose: Callable[[int, str], int],
+        now: Callable[[], float],
+        transport: SheetTransport,
+        lock: Any,
+        *,
+        record: Callable[[str], None] = lambda _msg: None,
+        faults_active: bool = False,
+        make_code: Callable[[str, int], str] = lambda var, ver: f"{var} = {ver}",
+        encode_data: DataEncoder = encode_dep_data,
+        eval_cell: CellEval = eval_fake_cell,
+        quiet_limit_sec: float = 4.0,
+        fault_quiet_limit_sec: float = 15.0,
+        max_cells: int | None = None,
+        allow_transport_retry: bool = False,
+        fast_quiet: bool = False,
+    ) -> None:
+        self._choose = choose
+        self._now = now
+        self._transport = transport
+        self.lock = lock
+        self._record = record
+        self.faults_active = faults_active
+        self._make_code = make_code
+        self._encode_data = encode_data
+        self._eval_cell = eval_cell
+        self._quiet_limit_sec = quiet_limit_sec
+        self._fault_quiet_limit_sec = fault_quiet_limit_sec
+        self._max_cells = max_cells
+        self._allow_transport_retry = allow_transport_retry
+        self._fast_quiet = fast_quiet
+
+        self.cells: dict[CellPos, ClientCell] = {}
+        self.values: dict[CellPos, tuple[str, Any]] = {}
+        self.init_script: str | None = None
+        self.after: int = 0
+        self.highest_seq: int = 0
+        self.poll_epoch: int = 0
+        self.sync_version: int = 0
+        self.editor_done: bool = False
+        self.last_edit_time: float = 0.0
+
+        self._needs_full_resend: bool = False
+        self._target_pass_id: int | None = None
+        self._pass_answered: set[CellPos] = set()
+        self._pass_pending: bool = False
+
+        self._next_var = 0
+        self._next_ver = 1
+        self._next_init = 1
+        self._next_req = 1
+
+    def _req_id(self, prefix: str) -> str:
+        rid = f"{prefix}-{self._next_req}"
+        self._next_req += 1
+        return rid
+
+    def _new_code(self, var_name: str | None = None) -> str:
+        if var_name is None:
+            var_name = f"v{self._next_var}"
+            self._next_var += 1
+        ver = self._next_ver
+        self._next_ver += 1
+        return self._make_code(var_name, ver)
+
+    def _pick_deps(self, pos: CellPos) -> tuple[CellPos, ...]:
+        above = [p for p in sorted(self.cells) if p < pos]
+        if not above:
+            return ()
+        picked: list[CellPos] = []
+        for cand in above:
+            if self._choose(3, "add_dep") != 0:
+                picked.append(cand)
+        return tuple(picked)
+
+    def _make_set_op(self, pos: CellPos) -> SetCell:
+        cell = self.cells[pos]
+        return SetCell(
+            cell=pos,
+            code=cell.code,
+            data_json=self._encode_data(cell.deps, self.values),
+            timeout_ms=None,
+            waits_on=cell.deps,
+            seen=self.after,
+        )
+
+    def _note_sync_pass(self, reply: CellsSyncReply) -> None:
+        if reply["started"] and reply["pass_id"] is not None:
+            self._target_pass_id = reply["pass_id"]
+            self._pass_answered.clear()
+            self._pass_pending = True
+        elif reply["pass_id"] is not None and self._target_pass_id is None:
+            self._target_pass_id = reply["pass_id"]
+
+    def _send_sync_locked(
+        self,
+        *,
+        partial: bool,
+        cells: tuple[CellPos, ...] | None,
+        ops: tuple[CellOp, ...],
+        run: bool = False,
+        reset: bool = False,
+        bumps_poll_epoch: bool = False,
+        label: str,
+    ) -> bool:
+        if self._allow_transport_retry and self._needs_full_resend and partial:
+            if not self._full_resend_locked(reason="retry"):
+                return False
+            if not run and not reset:
+                return True
+        if bumps_poll_epoch:
+            self.poll_epoch += 1
+        self.sync_version += 1
+        req = CellsSyncRequest(
+            req_id=self._req_id("s"),
+            partial=partial,
+            cells=cells,
+            ops=ops,
+            init_script=self.init_script,
+            run=run,
+            reset=reset,
+        )
+        reply = self._transport.sync(req)
+        if reply is None:
+            if not self._allow_transport_retry:
+                raise AssertionError(f"Sync ({label}) failed with no reply")
+            self._needs_full_resend = True
+            self._pass_pending = False
+            self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> transport_error")
+            return False
+        self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> {reply['status']} pass={reply['pass_id']} started={reply['started']}")
+        # No step produces out_of_order; highest_seq is kept for it because a full resend on a live
+        # session keeps next_seq (formula_mirror.py:536-540), while a new session restarts at 1 (formula_mirror.py:459).
+        if reply["status"] in ("unknown_session", "out_of_order"):
+            if reply["status"] == "unknown_session":
+                self.highest_seq = 0
+            return self._full_resend_locked(reason=reply["status"])
+        self._note_sync_pass(reply)
+        return True
+
+    def _full_resend_locked(self, *, reason: str) -> bool:
+        # Rule 2 & 3: forget all values, reset after=0, and invalidate in-flight polls.
+        self.values.clear()
+        self.after = 0
+        self.poll_epoch += 1
+        self.sync_version += 1
+        self._target_pass_id = None
+        self._pass_answered.clear()
+        positions = tuple(sorted(self.cells))
+        ops = tuple(self._make_set_op(pos) for pos in positions)
+        req = CellsSyncRequest(
+            req_id=self._req_id("full"),
+            partial=False,
+            cells=positions,
+            ops=ops,
+            init_script=self.init_script,
+            run=False,
+            reset=False,
+        )
+        reply = self._transport.sync(req)
+        if reply is None:
+            if not self._allow_transport_retry:
+                raise AssertionError(f"Full resend ({reason}) failed with no reply")
+            self._needs_full_resend = True
+            self._pass_pending = False
+            self._record(f"t={self._now():.3f} full_resend({reason}, n={len(positions)}) -> transport_error")
+            return False
+        self._record(f"t={self._now():.3f} full_resend({reason}, n={len(positions)}) -> {reply['status']} pass={reply['pass_id']}")
+        if reply["status"] != "ok":
+            if not self._allow_transport_retry:
+                raise AssertionError(f"Full resend failed with {reply!r}")
+            self._needs_full_resend = True
+            self._pass_pending = False
+            return False
+        self._needs_full_resend = False
+        self._note_sync_pass(reply)
+        return True
+
+    def start_initial_snapshot(self) -> None:
+        with self.lock:
+            for row in range(3):
+                pos = (0, row, 0)
+                deps = self._pick_deps(pos)
+                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+            self._full_resend_locked(reason="init")
+
+    def do_edit_step(self, *, allow_poll: bool) -> None:
+        # Weighted mix favoring edits, moves, deletes, run/reset/init, and (when single-threaded) polls.
+        choices = [
+            "edit_code",
+            "edit_code",
+            "edit_code",
+            "add_cell",
+            "delete_cell",
+            "insert_row",
+            "run",
+            "reset",
+            "init_script",
+        ]
+        if allow_poll:
+            choices.extend(["poll", "poll", "lost_poll"])
+        action = choices[self._choose(len(choices), "step_kind")]
+
+        if action in ("poll", "lost_poll"):
+            if self._fast_quiet and not self._pass_pending:
+                action = "edit_code"
+            elif action == "poll":
+                self.poll_once(drop_reply=False)
+                return
+            else:
+                self.poll_once(drop_reply=True)
+                self.poll_once(drop_reply=False)
+                return
+
+        with self.lock:
+            if action == "delete_cell" and len(self.cells) <= 1:
+                # Keep at least one cell so Check 1 stays non-vacuous.
+                action = "edit_code"
+            if action == "add_cell" and self._max_cells is not None and len(self.cells) >= self._max_cells:
+                action = "edit_code"
+            if action == "edit_code":
+                positions = sorted(self.cells)
+                pos = positions[self._choose(len(positions), "edit_pos")]
+                old = self.cells[pos]
+                self.cells[pos] = ClientCell(code=self._new_code(cell_var_name(old.code)), deps=old.deps)
+                self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"edit {pos}")
+            elif action == "add_cell":
+                used_rows = {pos[1] for pos in self.cells}
+                max_row = max(used_rows) if used_rows else 0
+                free_rows = [r for r in range(max_row + 3) if r not in used_rows]
+                row = free_rows[self._choose(len(free_rows), "add_row")]
+                pos = (0, row, 0)
+                deps = self._pick_deps(pos)
+                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+                self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"add {pos}")
+            elif action == "delete_cell":
+                positions = sorted(self.cells)
+                pos = positions[self._choose(len(positions), "del_pos")]
+                del self.cells[pos]
+                self.values.pop(pos, None)
+                self._pass_answered.discard(pos)
+                ops: list[CellOp] = [DeleteCell(cell=pos)]
+                for other_pos in sorted(self.cells):
+                    other = self.cells[other_pos]
+                    if pos in other.deps:
+                        new_deps = tuple(d for d in other.deps if d != pos)
+                        self.cells[other_pos] = ClientCell(code=other.code, deps=new_deps)
+                        ops.append(self._make_set_op(other_pos))
+                self._send_sync_locked(partial=True, cells=None, ops=tuple(ops), label=f"del {pos}")
+            elif action == "insert_row":
+                positions = sorted(self.cells)
+                max_row = max(pos[1] for pos in positions)
+                insert_at = self._choose(max_row + 1, "insert_row")
+                move_map: dict[CellPos, CellPos] = {
+                    pos: (pos[0], pos[1] + 1, pos[2]) for pos in positions if pos[1] >= insert_at
+                }
+                if not move_map:
+                    return
+                new_cells: dict[CellPos, ClientCell] = {}
+                for pos, cell in self.cells.items():
+                    dst = move_map.get(pos, pos)
+                    new_deps = tuple(sorted(move_map.get(d, d) for d in cell.deps))
+                    new_cells[dst] = ClientCell(code=cell.code, deps=new_deps)
+                self.cells = new_cells
+                self.values = {move_map.get(pos, pos): val for pos, val in self.values.items()}
+                self._pass_answered = {move_map.get(pos, pos) for pos in self._pass_answered}
+                ops_move: tuple[CellOp, ...] = tuple(MoveCell(src=src, dst=dst) for src, dst in sorted(move_map.items()))
+                self._send_sync_locked(partial=True, cells=None, ops=ops_move, bumps_poll_epoch=True, label=f"insert_row@{insert_at}")
+            elif action == "run":
+                self._send_sync_locked(partial=True, cells=None, ops=(), run=True, label="run")
+            elif action == "reset":
+                self._send_sync_locked(partial=True, cells=None, ops=(), reset=True, label="reset")
+            elif action == "init_script":
+                if self.init_script is not None and self._choose(3, "clear_init") == 0:
+                    self.init_script = None
+                else:
+                    self.init_script = f"INIT = {self._next_init}"
+                    self._next_init += 1
+                self._send_sync_locked(partial=True, cells=None, ops=(), label=f"init={self.init_script!r}")
+
+    def poll_once(self, *, drop_reply: bool) -> bool:
+        """Poll once without holding ``self.lock``, then apply the reply under ``self.lock``.
+
+        Returns True when edits have finished, no sync landed during this poll,
+        the reply was applied cleanly, the pass is quiet, and no dependent resends occurred.
+        """
+        with self.lock:
+            after = self.after
+            sent_epoch = self.poll_epoch
+            sent_sync_version = self.sync_version
+
+        req = CellsResultsRequest(req_id=self._req_id("r"), after=after)
+        reply = self._transport.results(req, drop_reply=drop_reply)
+
+        with self.lock:
+            if reply is None:
+                if not self._allow_transport_retry:
+                    raise AssertionError("Poll failed with no reply")
+                self._record(f"t={self._now():.3f} poll(after={after}) -> transport_error")
+                self._check_quiet_deadline_locked(running=True)
+                return False
+            if sent_epoch != self.poll_epoch:
+                # Rule 2: a move or full resend went out while this poll was in flight.
+                self._record(f"t={self._now():.3f} poll(after={after}) -> discarded (stale epoch)")
+                return False
+            if drop_reply:
+                self._record(f"t={self._now():.3f} poll(after={after}) -> lost reply (n={len(reply['results'])})")
+                return False
+
+            status = reply["status"]
+            items = reply["results"]
+            self._record(f"t={self._now():.3f} poll(after={after}) -> {status} running={reply['running']} n={len(items)}")
+
+            if status in ("unknown_session", "out_of_order"):
+                if status == "unknown_session":
+                    self.highest_seq = 0
+                self._full_resend_locked(reason=f"poll:{status}")
+                return False
+
+            changed_positions: set[CellPos] = set()
+            for entry in items:
+                seq = entry["seq"]
+                assert seq > self.highest_seq, f"seq did not strictly increase: got {seq} after {self.highest_seq}"
+                self.highest_seq = seq
+                self.after = seq
+
+                pos: CellPos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
+                cell_status = entry["status"]
+                if cell_status == "ok":
+                    new_val: tuple[str, Any] = ("ok", entry.get("result"))
+                else:
+                    new_val = (cell_status, entry.get("error"))
+                if self._target_pass_id is not None and entry["pass_id"] >= self._target_pass_id:
+                    self._pass_answered.add(pos)
+                if pos in self.cells and self.values.get(pos) != new_val:
+                    self.values[pos] = new_val
+                    changed_positions.add(pos)
+
+            resent = False
+            if changed_positions:
+                dep_ops: list[CellOp] = []
+                for pos in sorted(self.cells):
+                    if any(dep in changed_positions for dep in self.cells[pos].deps):
+                        dep_ops.append(self._make_set_op(pos))
+                if dep_ops:
+                    resent = True
+                    self._send_sync_locked(partial=True, cells=None, ops=tuple(dep_ops), label=f"resend_deps({len(dep_ops)})")
+
+            if self._fast_quiet:
+                all_answered = self._target_pass_id is not None and set(self.cells).issubset(self._pass_answered)
+                pass_done = (
+                    not resent
+                    and sent_sync_version == self.sync_version
+                    and (all_answered or (not reply["running"] and self._target_pass_id is None))
+                )
+                if pass_done:
+                    self._pass_pending = False
+                    if self.editor_done:
+                        return True
+            elif self.editor_done and not items and not resent and not reply["running"] and sent_sync_version == self.sync_version:
+                self._pass_pending = False
+                return True
+
+            if self.editor_done:
+                self._check_quiet_deadline_locked(running=reply["running"])
+            return False
+
+    def _check_quiet_deadline_locked(self, *, running: bool) -> None:
+        limit = self._fault_quiet_limit_sec if self.faults_active else self._quiet_limit_sec
+        elapsed = self._now() - self.last_edit_time
+        if elapsed > limit:
+            raise AssertionError(
+                f"Sheet not quiet within {limit:.1f}s after last edit (elapsed={elapsed:.3f}s, running={running}, after={self.after})"
+            )
+
+    def send_recovery_run(self) -> bool:
+        with self.lock:
+            self.faults_active = False
+            self.editor_done = True
+            ok = self._send_sync_locked(partial=True, cells=None, ops=(), run=True, label="recovery_run")
+            self.last_edit_time = self._now()
+            return ok
+
+    def resume_editing(self) -> None:
+        with self.lock:
+            self.editor_done = False
+
+    def check_every_cell_answered(self) -> None:
+        missing = [pos for pos in sorted(self.cells) if pos not in self.values]
+        assert not missing, f"Cells missing an answer: {missing}"
+
+    def check_matches_plain_run(self) -> None:
+        self.check_every_cell_answered()
+        expected = plain_run(self.cells, self.init_script, eval_cell=self._eval_cell, encode_data=self._encode_data)
+        for pos in sorted(self.cells):
+            status, got = self.values[pos]
+            assert status == "ok", f"Cell {pos} ended with status={status!r}, detail={got!r}"
+            assert got == expected[pos], f"Cell {pos} value mismatch: got {got!r}, expected {expected[pos]!r}"
