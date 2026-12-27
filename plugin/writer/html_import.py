@@ -32,6 +32,7 @@ coloring (``deletion_author_or_noop``) is in ``record_changes``.
 
 from __future__ import annotations
 
+import html as html_mod
 import itertools
 import logging
 import re
@@ -69,7 +70,7 @@ from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.uno_context import create_property_value, supports_service
-from . import field_restore, html_import_prep, html_import_styles, html_ruby, image_placeholders, record_changes, write_report
+from . import field_restore, html_import_prep, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes, write_report
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
     TD_PARA_STYLE,
@@ -300,6 +301,98 @@ def _graphic_objects(model: Any) -> list[Any]:
     return [graphics.getByIndex(i) for i in range(graphics.getCount())]
 
 
+_LINK_STYLE_HEX_RE = re.compile(r"_([0-9a-f]+)_")
+_INTERNET_LINK_STYLE = "Internet link"
+
+
+class _LinkStyleTarget(NamedTuple):
+    style: str
+    old_target: str
+
+
+def _unquote_attr(value_part: str) -> str:
+    value = value_part.split("=", 1)[1].strip()
+    if len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]:
+        value = value[1:-1]
+    return html_mod.unescape(value)
+
+
+def _mark_link_styles(html: str) -> tuple[str, dict[str, _LinkStyleTarget]]:
+    """Give each ``<a href>`` carrying a non-default ``text-<style>`` class a unique target.
+
+    StarWriter's HTML import applies ``Internet link`` to every hyperlink regardless of class.
+    Tagging each link with a marker target lets ``_restore_link_styles`` put back both the
+    original ``HyperLinkTarget`` and the link's own character styles right after import.
+    """
+    if "text-" not in html or "<a" not in html.lower():
+        return html, {}
+    nonce = uuid.uuid4().hex[:8]
+    marks: dict[str, _LinkStyleTarget] = {}
+
+    def _replace(m: re.Match[str]) -> str:
+        attrs = m.group(2)
+        if m.group(1) or re.search(r'(?:^|[\s"\'])/$', attrs):
+            return m.group(0)
+        has_href = False
+        style_name = ""
+        old_target = ""
+        target_spans: list[tuple[int, int]] = []
+        for attr in html_import_prep.TAG_ATTR_RE.finditer(attrs):
+            name = attr.group(1).lower()
+            value_part = attr.group(2)
+            if name == "href" and value_part is not None:
+                has_href = True
+            elif name == "class" and value_part is not None and not style_name:
+                for cls in _unquote_attr(value_part).split():
+                    if cls.startswith("text-") and len(cls) > 5:
+                        style_name = _LINK_STYLE_HEX_RE.sub(
+                            lambda h: chr(int(h[1], 16)), cls[5:]
+                        )
+                        break
+            elif name == "target":
+                if not target_spans and value_part is not None:
+                    old_target = _unquote_attr(value_part)
+                target_spans.append((attr.start(), attr.end()))
+        if not has_href or not style_name or style_name == _INTERNET_LINK_STYLE:
+            return m.group(0)
+        marker = f"WA-LINK-{nonce}-{len(marks)}"
+        marks[marker] = _LinkStyleTarget(style=style_name, old_target=old_target)
+        if target_spans:
+            parts: list[str] = []
+            pos = 0
+            for idx, (start, end) in enumerate(target_spans):
+                parts.append(attrs[pos:start])
+                if idx == 0:
+                    parts.append(f' target="{marker}"')
+                pos = end
+            parts.append(attrs[pos:])
+            new_attrs = "".join(parts)
+        else:
+            new_attrs = f'{attrs} target="{marker}"'
+        return f"<a{new_attrs}>"
+
+    return _LINK_TAG_RE.sub(_replace, html), marks
+
+
+def _restore_link_styles(model: Any, marks: Mapping[str, _LinkStyleTarget]) -> None:
+    """Restore the original target and character style on links marked by ``_mark_link_styles``.
+
+    Runs right after ``insertDocumentFromURL`` so later style passes see the link's own look
+    instead of copying ``Internet link``'s blue and underline as direct formatting. The marker
+    target is always removed, even when the named character style does not exist in *model*.
+    """
+    char_styles = model.getStyleFamilies().getByName("CharacterStyles")
+    with record_changes.record_changes(model, False):
+        for rng in hyperlink_fixup.linked_ranges(model):
+            mark = marks.get(rng.getPropertyValue("HyperLinkTarget"))
+            if mark is None:
+                continue
+            rng.setPropertyValue("HyperLinkTarget", mark.old_target)
+            if char_styles.hasByName(mark.style):
+                for prop in hyperlink_fixup.LINK_STYLE_PROPS:
+                    rng.setPropertyValue(prop, mark.style)
+
+
 def insert_html_fragment_at_cursor(
     cursor: Any,
     html_fragment: str,
@@ -315,11 +408,12 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     Pass the Writer document as *model* so its new heading styles keep LibreOffice's own look
-    (``_create_heading_styles``) and the linked pictures the import adds are stored
-    (``store_imported_pictures``); the return value holds the addresses of the picture files that
-    could not be loaded. The sidebar and Calc callers leave *model* out because they do not write
-    into the user's Writer document. The notebook importer passes it for the heading styles; its
-    HTML never contains an ``<img>``, so no picture is stored.
+    (``_create_heading_styles``), links with a non-default ``text-*`` class keep their own
+    character style (``_mark_link_styles`` / ``_restore_link_styles``), and the linked pictures
+    the import adds are stored (``store_imported_pictures``); the return value holds the addresses
+    of the picture files that could not be loaded. The sidebar and Calc callers leave *model* out
+    because they do not write into the user's Writer document. The notebook importer passes it for
+    the heading styles; its HTML never contains an ``<img>``, so no picture is stored.
     """
     # PyUNO hashes and compares a wrapper by the UNO object it wraps (PyUNO_hash and PyUNO_cmp in
     # pyuno/source/module/pyuno.cxx), so a second wrapper for the same picture is found in the set.
@@ -329,6 +423,9 @@ def insert_html_fragment_at_cursor(
             _split_nested_links(escape_prose_angle_brackets(html_fragment))
         )
     )
+    link_marks: dict[str, _LinkStyleTarget] = {}
+    if model is not None:
+        html_fragment, link_marks = _mark_link_styles(html_fragment)
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
     if model is not None:
         _create_heading_styles(model, prepared)
@@ -367,6 +464,8 @@ def insert_html_fragment_at_cursor(
         cursor.gotoRange(tail.getStart(), False)
     if model is None:
         return []
+    if link_marks:
+        _restore_link_styles(model, link_marks)
     added = [p for p in _graphic_objects(model) if p not in pictures_before]
     return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
 

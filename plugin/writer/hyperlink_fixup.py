@@ -839,7 +839,7 @@ def heading_renames(
     return renames, lost
 
 
-def _linked_ranges(doc: Any) -> list[Any]:
+def linked_ranges(doc: Any) -> list[Any]:
     """One range per hyperlink and paragraph, in every text of *doc* (cells, frames, notes, headers)."""
     search = doc.createSearchDescriptor()
     search.ValueSearch = False  # search for the presence of HyperLinkURL, not a value
@@ -906,7 +906,7 @@ def retarget_outline_links(
     edits: list[tuple[Any, Any, str, bool]] = []
     prev_para: Any = None
     # Every run is chosen before the first write: the writes add tracked changes that *spans* does not have.
-    for linked in _linked_ranges(doc):
+    for linked in linked_ranges(doc):
         text = linked.getText()
         # findAll returns one range per link, in document order, and the walk below covers the whole
         # paragraph. Walking a paragraph twice would retype its runs twice.

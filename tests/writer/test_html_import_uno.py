@@ -8107,3 +8107,34 @@ def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, 
     assert word.getString() == "Rep"
     assert word.getPropertyValue("CharUnderline") == 1
     assert word.getPropertyValue("CharUnderlineHasColor") is False
+
+
+@native_test
+@with_native_doc("writer")
+def test_link_keeps_its_own_character_style_uno(ctx: Any, doc: Any) -> None:
+    """A link with its own character style keeps it and clears the marker target on round trip."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Plain Link", style)
+    body = doc.getText()
+    body.setString("See foobar now.")
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(4, False)
+    link.goRight(6, True)
+    link.setPropertyValue("HyperLinkURL", "http://example.org/")
+    link.setPropertyValue("UnvisitedCharStyleName", "Plain Link")
+    link.setPropertyValue("VisitedCharStyleName", "Plain Link")
+
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    html = "".join(html) if isinstance(html, list) else html
+    args = {"target": "search", "old_content": html, "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(5, False)
+    link.goRight(3, True)
+    assert link.getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
+    assert link.getPropertyValue("CharUnderline") == 0
+    assert link.getPropertyValue("CharColor") == -1
+    assert link.getPropertyValue("HyperLinkTarget") == ""
