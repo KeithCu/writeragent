@@ -608,7 +608,7 @@ def run_lo_uno_files(
                     lo_python=lo_python,
                     base_env=base_env,
                     repo_root=repo_root,
-                    # Absolute: the runner matches paths by substring, so "./tests/..." would silently select nothing.
+                    # Absolute: the runner matches paths by substring, so "./tests/..." would match no suite and fail discovery.
                     runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
                     files=chunk,
                     target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",

@@ -1050,6 +1050,31 @@ def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
             return True
     return False
 
+
+def _unmatched_path_filter_error(
+    filters: Sequence[str], candidates: Sequence[str]
+) -> str | None:
+    """Return an error when any path filter matches no file in *candidates*.
+
+    A path that selects nothing fails the run; otherwise a typo beside a
+    matching path reads as a pass. Takes the full discovered set, because a
+    path may belong to another shard.
+    """
+    func_filters = _test_function_filters(filters)
+    path_filters = [f for f in filters if f not in func_filters]
+    unmatched = [
+        token
+        for token in path_filters
+        if not any(_module_matches_filters(path, [token]) for path in candidates)
+    ]
+    if not unmatched:
+        return None
+    return (
+        "No native test suites matched path filter(s) %r "
+        "(to run one test, use path/test_file.test_name)" % (unmatched,)
+    )
+
+
 # Only these modules run under ``--user-profile`` (and they are skipped otherwise).
 _USER_PROFILE_ONLY_UNO = frozenset(
     {
@@ -2387,15 +2412,16 @@ def run_all_tests(ctx: Any) -> str:
                 )
             ]
 
-            bare_err: str | None = None
+            filter_err: str | None = None
             if options.filters:
-                expanded, bare_err = _expand_bare_test_filters(
+                expanded, filter_err = _expand_bare_test_filters(
                     options.filters, test_candidates, repo_root
                 )
-                if bare_err:
-                    test_candidates = []
-                else:
+                if not filter_err:
                     options.filters = expanded
+                    filter_err = _unmatched_path_filter_error(expanded, test_candidates)
+                if filter_err:
+                    test_candidates = []
 
             if options.shard and test_candidates:
                 selected = set(
@@ -2409,31 +2435,16 @@ def run_all_tests(ctx: Any) -> str:
                     for path in test_candidates
                     if os.path.relpath(path, repo_root).replace(os.sep, "/") in selected
                 ]
-            unmatched_path_filters: list[str] = []
-            if options.filters and not bare_err:
-                func_filters = _test_function_filters(options.filters)
-                path_filters = [f for f in options.filters if f not in func_filters]
-                unmatched_path_filters = [
-                    token
-                    for token in path_filters
-                    if not any(_module_matches_filters(path, [token]) for path in test_candidates)
-                ]
-            if unmatched_path_filters:
-                test_candidates = []
-            else:
-                test_candidates = [
-                    path for path in test_candidates if _module_matches_filters(path, options.filters)
-                ]
+            test_candidates = [
+                path for path in test_candidates if _module_matches_filters(path, options.filters)
+            ]
 
             if not test_candidates:
-                if bare_err:
-                    reason = bare_err
-                elif unmatched_path_filters:
-                    reason = "No native test suites matched path filter(s) %r" % (unmatched_path_filters,)
-                elif options.filters:
-                    reason = "No native test suites matched filters %r" % (options.filters,)
-                else:
-                    reason = "No native test suites found under %s" % tests_root
+                reason = filter_err or (
+                    "No native test suites matched filters %r" % (options.filters,)
+                    if options.filters
+                    else "No native test suites found under %s" % tests_root
+                )
                 _progress("SUITE discovery miss: %s" % reason)
                 suites.append({"name": "discovery", "failed": 1, "log": [reason]})
                 total_failed += 1
