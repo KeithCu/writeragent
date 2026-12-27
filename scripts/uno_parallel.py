@@ -40,6 +40,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from plugin.testing_runner import (  # noqa: E402
     UNO_SHARD_COUNT,
+    UNO_TIERS,
     discover_uno_files,
     pack_uno_subset,
 )
@@ -651,7 +652,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     )
     parser.add_argument(
         "--tier",
-        choices=("all", "pr", "nightly"),
+        choices=UNO_TIERS,
         default="all",
         help="Suite tier passed to shard discovery and every worker.",
     )

@@ -2161,7 +2161,7 @@ def run_module_suite(
                         sys.stderr = old_err
                     _progress(f"TEST returned {qual}")
                     call_sec = time.monotonic() - call_start
-                    if options.tier == "pr" and os.environ.get("GITHUB_ACTIONS") and call_sec > _PR_TEST_WARN_SEC:
+                    if options.tier == "pr" and on_github_actions() and call_sec > _PR_TEST_WARN_SEC:
                         _progress(
                             f"::warning title=Slow PR test::{qual} took {call_sec:.0f} s. Speed it up or mark it"
                             " @native_test(nightly=True); see docs/tests/ci-test-tiers.md."

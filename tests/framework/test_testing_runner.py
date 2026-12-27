@@ -43,7 +43,11 @@ from plugin.testing_runner import (
 
 @pytest.fixture(autouse=True)
 def _keep_helpers_unwrapped(monkeypatch) -> None:
-    """The runner wraps these for its whole process; here that would reach later tests, which have no office."""
+    """The runner wraps these for its whole process; here that would reach later tests, which have no office.
+
+    Also clears WRITERAGENT_UNO_TIER so make test-bot WRITERAGENT_UNO_TIER=... does not leak into unit tests.
+    """
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
     monkeypatch.setattr("tests.harness.vcl_main._UNGUARDED_HELPERS", ())
     monkeypatch.setattr("tests.harness.vcl_main._SOLARMUTEX_CALLBACKS", ())
 

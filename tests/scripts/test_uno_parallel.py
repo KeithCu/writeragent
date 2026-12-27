@@ -62,7 +62,7 @@ def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
 
     rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1
-    assert rows[0]["args"] == [str(tmp_path / rel) for rel in files]
+    assert rows[0]["args"] == ["--tier", "all", *(str(tmp_path / rel) for rel in files)]
     worker_tmp = Path(rows[0]["tmpdir"])
     assert rows[0]["temp"] == rows[0]["tmpdir"]
     assert rows[0]["tmp"] == rows[0]["tmpdir"]
@@ -119,9 +119,11 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     assert set(killed_under) == set(tmpdirs)
     assert unrelated_dir.is_dir()
 
-    counts = sorted(len(row["args"]) for row in rows)
+    for row in rows:
+        assert row["args"][:2] == ["--tier", "all"]
+    counts = sorted(len(row["args"]) - 2 for row in rows)
     assert counts == [2, 2, 3]
-    seen_files = sorted(arg for row in rows for arg in row["args"])
+    seen_files = sorted(arg for row in rows for arg in row["args"][2:])
     assert seen_files == sorted(str(tmp_path / rel) for rel in files)
 
     out = capsys.readouterr().out
@@ -208,7 +210,9 @@ def test_main_all_packs_discovered_files_across_default_workers(
     assert up.main(["--lo-python", sys.executable, "--all"], repo_root=tmp_path) == 0
     rows = [json.loads(p.read_text(encoding="utf-8"))["args"] for p in sorted(sync_dir.glob("*.json"))]
     assert len(rows) == up.UNO_DEFAULT_WORKERS
-    seen = sorted(arg for args in rows for arg in args)
+    for args in rows:
+        assert args[:2] == ["--tier", "all"]
+    seen = sorted(arg for args in rows for arg in args[2:])
     assert seen == sorted(str(tmp_path / rel) for rel in files)
 
 
@@ -471,7 +475,7 @@ def test_report_worker_results_preserves_timing_and_names_failed_tests(
         import sys, time
         from pathlib import Path
         marker = Path({str(slow_ok_marker)!r})
-        if "fail" in sys.argv[1]:
+        if "fail" in sys.argv[-1]:
             print("SUITE start writer.bad_uno", flush=True)
             print("TEST call writer.bad_uno.test_boom", flush=True)
             print("TEST end writer.bad_uno.test_boom FAIL assertion error", flush=True)

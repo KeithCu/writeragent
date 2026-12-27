@@ -559,4 +559,4 @@ def test_main_treats_pytest_exit_5_as_success(
 
     rc = tst.main(["--", sys.executable, "-c", "raise SystemExit(5)"], repo_root=tmp_path)
     assert rc == 0
-    assert "all selected pytest tests were deselected (exit 5)" in capsys.readouterr().out
+    assert "no selected pytest tests ran (deselected by tier, or none collected)" in capsys.readouterr().out
