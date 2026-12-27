@@ -89,9 +89,11 @@ from .request_controls import (
 )
 from .stream_normalizer import (
     THINKING_DELTA_KEYS,
+    SurrogateJoiner,
     ThinkTagStreamSplitter,
     accumulate_streaming_thinking,
     extract_reasoning_replay_from_response,
+    has_surrogate_escape,
     iterate_sse,
     new_streaming_thinking_meta,
     normalize_delta,
@@ -766,6 +768,7 @@ class LlmClient:
                 # LiteLLM: streaming_handler.py ~L198 safety_checker(), issue #5158
                 last_contents: collections.deque[str] = collections.deque(maxlen=REPEATED_STREAMING_CHUNK_LIMIT)
                 think_tag_splitter = ThinkTagStreamSplitter()
+                surrogate_joiner = SurrogateJoiner()
                 requested_model = request_model_from_body(body)
                 used_model = None
                 native_anthropic = provider == "anthropic"
@@ -784,6 +787,8 @@ class LlmClient:
                         # truncated SSE line is skipped, not repaired into
                         # a finished chunk.
                         chunk = parse_strict_json(payload)
+                        if type(chunk) is dict and (has_surrogate_escape(payload) or surrogate_joiner.has_pending):
+                            chunk = surrogate_joiner.clean(chunk)
                     except NetworkError as decode_err:
                         if decode_err.code != "BAD_RESPONSE":
                             raise
