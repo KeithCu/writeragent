@@ -344,10 +344,13 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
             3,
             {"A1": "a", "B1": "b", "C1": "c", "A2": "1", "B2": "2", "C2": "3", "A3": "4", "B3": "5", "C3": "6"},
         )
-        currency, numeric = _add_unrelated_tables()
-        um.clear()
-
-        def _del_plain(ax=axis, cur=currency, num=numeric):
+        def _del_plain(ax=axis):
+            # Add the totals in the same callback as the delete and reads: clearing the previous
+            # pass marks fields dirty, and LibreOffice's DocumentTimerManager::DoIdleJobs
+            # (sw/source/core/doc/DocumentTimerManager.cxx) could otherwise turn the currency
+            # total into 0 before the delete.
+            cur, num = _add_unrelated_tables()
+            um.clear()
             assert cur.getCellByName("B4").getString() == "$1,500.50"
             out = ManageTableStructure().execute(tool_ctx, action="delete", axis=ax, name="Plain", index=1)
             return out, cur.getCellByName("B4").getString(), num.getCellByName("B4").getString(), list(um.getAllUndoActionTitles())
