@@ -261,7 +261,6 @@ class FakeWorker:
                 if fault_code is not None:
                     if fault_code not in _SUPPORTED_FAULTS:
                         raise ValueError(f"Unsupported fake fault code: {fault_code!r}")
-                    # Harsher than production on WORKER_SPAWN_FAILED: can drop a live child after run time.
                     if fault_code in (ec.WORKER_CRASHED, ec.EXECUTION_TIMEOUT) and self._history is not None:
                         self._history.append(
                             FakeCallRecord(
@@ -275,6 +274,7 @@ class FakeWorker:
                                 died=True,
                             )
                         )
+                    # Harsher than production on WORKER_SPAWN_FAILED: can drop a live child after run time.
                     self._drop_child()
                     return error_dict(fault_code, f"Simulated {fault_code} on worker #{self.worker_id}", req_id=req_id)
 

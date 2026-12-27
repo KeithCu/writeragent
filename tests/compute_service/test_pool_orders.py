@@ -526,6 +526,7 @@ def test_planted_release_missing_notify_all() -> None:
 
 
 def test_planted_recycle_drops_lease_before_kill() -> None:
+    # Waiters wake while the worker is still alive, skip its slot, and are not woken again after the kill.
     with planted(
         BaseProcessPool,
         "release_worker",
@@ -550,8 +551,8 @@ def test_planted_new_session_refused_while_recycling() -> None:
     with planted(
         FormulaProcessPool,
         "_pick_new_shared_worker",
-        "eligible = list(self.workers)",
-        "return None",
+        "if not self.workers:",
+        "if self._recycling:",
     ):
         with pytest.raises(OrderFailure, match="answered SERVICE_SHUTDOWN"):
             run_orders(
