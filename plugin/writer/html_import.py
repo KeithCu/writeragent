@@ -2232,19 +2232,13 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # Raising lets the caller's undo group roll back any text a replace already deleted.
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
-    inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
-    if inserted_nothing and html_to_plain_text(core):
-        cursor.gotoRange(tail.getStart(), False)
-        raise ToolExecutionError(
-            "LibreOffice's HTML import inserted nothing for this content, so it was not written. "
-            "It may use a tag the import drops with its text, such as <title>; write the text "
-            'plainly or with inline tags such as <b>, <i>, <u> or <span style="...">.',
-            code="HTML_IMPORT_FAILED",
-        )
-    if not inserted_nothing:
-        # An UNO range mark (e.g. KeepViewSelection) or bookmark in an emptied paragraph
-        # makes SwHTMLParser::Continue (sw/source/filter/html/swhtml.cxx:826-856) see
-        # HasCurrentParaBookmarks(true) and keep the trailing split node empty.
+    if text.compareRegionStarts(cursor.getStart(), tail.getStart()) != 0:
+        # A range mark collapsed into an emptied paragraph (e.g. the window selection
+        # KeepViewSelection holds) or a floating picture added by the import makes
+        # SwHTMLParser::Continue (sw/source/filter/html/swhtml.cxx:826-856) see
+        # HasCurrentParaBookmarks(true) or HasCurrentParaFlys() and keep the trailing
+        # split node empty. Delete that break with RecordChanges off because it belongs
+        # to the fresh insertion and a tracked delete of it would join paragraphs on Accept.
         leftover = text.createTextCursorByRange(tail.getStart())
         if leftover.isStartOfParagraph() and leftover.isEndOfParagraph():
             with record_changes.record_changes(model, False):
@@ -2254,7 +2248,15 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
                     model=model,
                     first_imported=cursor,
                 )
+    inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
+    if inserted_nothing and html_to_plain_text(core):
+        raise ToolExecutionError(
+            "LibreOffice's HTML import inserted nothing for this content, so it was not written. "
+            "It may use a tag the import drops with its text, such as <title>; write the text "
+            'plainly or with inline tags such as <b>, <i>, <u> or <span style="...">.',
+            code="HTML_IMPORT_FAILED",
+        )
     if trail:
         anchor = insert_start_anchor(text, cursor)
         text.insertString(cursor, trail, False)

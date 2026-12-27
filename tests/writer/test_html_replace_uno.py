@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +18,7 @@ from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.html_replace import (
     replace_full_document,
@@ -767,6 +768,40 @@ def test_inline_replace_selected_paragraph_no_blank_line_uno(ctx: Any, doc: Any)
                 assert any(t == "x" and url == "https://example.com/" for t, _w, _pos, url in runs), (
                     f"{label}: {runs}"
                 )
+
+            undo_mgr.undo()
+            assert [p.getString() for p in body_paragraphs(target)] == list(lines), f"{label} undo"
+
+    # Floating picture added with nothing selected also leaves no blank paragraph.
+    target = _reset_target(doc, "body", ("Before", target_text, "After"))
+    doc.getCurrentController().select(target.getStart())
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    pic_html = f'x<img src="data:image/png;base64,{b64}" align="right" width="32" height="32">'
+    res = tool.execute(tctx, target="search", old_content=target_text, content=pic_html)
+    assert res.get("status") == "ok", f"floating_pic: {res}"
+    after = body_paragraphs(target)
+    assert [p.getString() for p in after] == ["Before", "x", "After"], [p.getString() for p in after]
+    assert doc.getGraphicObjects().getCount() == 1
+    graphic = doc.getGraphicObjects().getByIndex(0)
+    anchor_cur = target.createTextCursorByRange(graphic.getAnchor().getStart())
+    anchor_cur.gotoStartOfParagraph(False)
+    anchor_cur.gotoEndOfParagraph(True)
+    assert anchor_cur.getString() == "x", anchor_cur.getString()
+
+    # Recorded rewrite of this author's own tracked insertion empties the paragraph; Accept keeps no blank line.
+    target = _reset_target(doc, "body", ("Before", "", "After"))
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        target.insertString(body_paragraphs(target)[1].getStart(), target_text, False)
+        _select_paragraph(doc, body_paragraphs(target)[1])
+        res = tool.execute(tctx, target="search", old_content=target_text, content="<b>x</b>")
+        assert res.get("status") == "ok", f"recording_own_insert: {res}"
+        assert [p.getString() for p in body_paragraphs(target)] == ["Before", "x", "After"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    accept_all_changes(doc, ctx)
+    assert [p.getString() for p in body_paragraphs(target)] == ["Before", "x", "After"]
 
     # Bold edit -> Undo (Writer selects the undone paragraph on default style) -> link edit keeps count and style.
     for loc_name, loc_kind, lines, para_idx in locations:
