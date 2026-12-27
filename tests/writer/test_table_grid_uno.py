@@ -322,8 +322,10 @@ def test_table_column_delete_updates_totals_on_main_thread_uno(ctx):
             res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
             assert res["status"] == "ok", res
             assert after_delete == expected_deleted, (idx, after_delete)
-            assert run_on_vcl_main(ctx, _undo_and_read) == "60"
-            assert run_on_vcl_main(ctx, _redo_and_read) == expected_deleted
+            after_undo = run_on_vcl_main(ctx, _undo_and_read)
+            assert after_undo == "60", (idx, after_undo)
+            after_redo = run_on_vcl_main(ctx, _redo_and_read)
+            assert after_redo == expected_deleted, (idx, after_redo)
         finally:
             TestingFactory.close_doc(wdoc)
 
@@ -350,6 +352,9 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
     cols.getCellByName("E2").setFormula("sum <B2:D2>")
     other_cols = insert_named_table(doc, "OtherCols", 1, 1)
     other_cols.getCellByName("A1").setFormula("sum <SrcCols.B2:D2>")
+    # Naming a newly inserted table leaves other tables' formulas out of date until fields
+    # are recalculated; a row delete would then not shrink them.
+    doc.getTextFields().refresh()
 
     um = doc.getUndoManager()
     for axis, name, src_tbl, src_before, src_after, other_tbl in (
@@ -373,5 +378,7 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
         res, after_src, after_other = run_on_vcl_main(ctx, _del)
         assert res["status"] == "ok", (axis, res)
         assert (after_src, after_other) == ("40", "40"), (axis, after_src, after_other)
-        assert run_on_vcl_main(ctx, _undo) == ("60", "60"), axis
-        assert run_on_vcl_main(ctx, _redo) == ("40", "40"), axis
+        after_undo = run_on_vcl_main(ctx, _undo)
+        assert after_undo == ("60", "60"), (axis, after_undo)
+        after_redo = run_on_vcl_main(ctx, _redo)
+        assert after_redo == ("40", "40"), (axis, after_redo)
