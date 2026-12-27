@@ -1599,6 +1599,40 @@ def _direct_char_names(para: Any) -> tuple[str, ...]:
     )
 
 
+_BOLD_WEIGHT_PROPS = ("CharWeight", "CharWeightAsian", "CharWeightComplex")
+
+
+def starts_with_char_formatting(cursor: Any) -> bool:
+    """True when *cursor* sits at offset 0 of a non-empty paragraph starting with bold or a character style.
+
+    Inserting block HTML directly at offset 0 makes ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-595``) copy direct character attributes at offset 0
+    into ``m_pTargetCharAttrs`` (stamped onto every imported paragraph by ``SetTextCollAttrs``,
+    ``:4835-4856``) and carry a starting character style (such as ``Strong Emphasis``) across
+    ``SplitContentNode`` / ``CutText`` (``sw/source/core/txtnode/ndtxt.cxx:642``) onto the first
+    imported paragraph. Uniform direct font/size (such as a monospace paragraph) is left alone
+    so callers that inherit those keep doing so. Checking both the collapsed cursor (which
+    sees run-level formatting even inside a content control or field) and the paragraph (which
+    catches direct bold promoted to the paragraph node) covers both cases.
+    """
+    if not (cursor.isCollapsed() and cursor.isStartOfParagraph() and not cursor.isEndOfParagraph()):
+        return False
+    char_style = cursor.getPropertyValue("CharStyleName")
+    if char_style and char_style != "Default Character Style":
+        return True
+    para = paragraph_at(cursor.getText(), cursor)
+    if para is None:
+        return False
+    for target in (cursor, para):
+        names = supported_para_names(target, _BOLD_WEIGHT_PROPS)
+        if names and any(
+            st.value == "DIRECT_VALUE" and float(val) > 100.0
+            for st, val in zip(target.getPropertyStates(names), target.getPropertyValues(names))
+        ):
+            return True
+    return False
+
+
 def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
 
