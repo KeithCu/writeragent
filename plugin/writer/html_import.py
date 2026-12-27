@@ -158,6 +158,13 @@ def ensure_html_linebreaks(content: str) -> str:
         content = strip_html_boilerplate(content)
     # A block tag or <br> means the content has its own paragraphs; wrapping it in <p> is invalid.
     if html_import_styles.LINEBREAK_MARKUP_RE.search(content):
+        # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx:821-906) drops an empty
+        # trailing split node onto the following paragraph, keeping that paragraph intact; when
+        # content finishes with a non-zero content index (loose text or <br>), it instead
+        # overwrites the following paragraph's style and attrs and joins it onto the last line.
+        # An empty <p></p> closes that trailing line so the parser takes the safe empty-node path.
+        if not html_import_styles.ENDS_WITH_CLOSED_BLOCK_RE.search(content):
+            content += "<p></p>"
         return _wrap_html_fragment(content)
 
     paras = html_import_styles.plain_paragraphs(content)

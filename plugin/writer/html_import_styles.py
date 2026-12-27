@@ -1107,6 +1107,11 @@ BLOCK_MARKUP_RE = re.compile(r"<(?:%s)\b" % _BLOCK_TAGS, re.IGNORECASE)
 _LIST_ITEM_RE = re.compile(r"<li\b", re.IGNORECASE)
 # Same tags plus closing forms and <br>: anything here already defines its own paragraphs.
 LINEBREAK_MARKUP_RE = re.compile(r"</?(?:%s|br)\b" % _BLOCK_TAGS, re.IGNORECASE)
+# A fragment ending with a block close tag or <hr> (past whitespace and comments) leaves no open trailing text node.
+ENDS_WITH_CLOSED_BLOCK_RE = re.compile(
+    r"(?:</(?:%s)\s*>|<hr\b[^>]*>)(?:\s|<!--[\s\S]*?-->)*$" % _BLOCK_TAGS,
+    re.IGNORECASE,
+)
 _COMPLETE_ENTITY_RE = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});")
 
 
