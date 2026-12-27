@@ -11,10 +11,14 @@ import struct
 import tempfile
 from typing import Any
 
+from com.sun.star.text import GraphicCrop
+
+from plugin.doc import visual_helpers
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import png_bytes, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
 from plugin.writer.images import image_mark
 from plugin.writer.images.image_tools import insert_image_at_locator
+from plugin.writer.images.images import ImageCropAndHighlight, ImageInsert
 
 
 def _read_bmp_pixel(bmp_path: str, x: int, y: int) -> tuple[int, int, int, int, int]:
@@ -80,3 +84,110 @@ def test_image_mark_bake_crop_and_highlight(ctx: Any, doc: Any) -> None:
                     os.unlink(p)
                 except OSError:
                     pass
+
+
+def _check_stretched_picture_mark_and_crop(ctx: Any, doc: Any, doc_type: str) -> None:
+    png = png_bytes(300, 200, (255, 255, 255))
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tf.write(png)
+        tmp_png = tf.name
+    try:
+        tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type=doc_type)
+        ins = ImageInsert().execute(tctx, path=tmp_png, width_mm=40, height_mm=60, target="body", style="Standard")
+        assert ins.get("status") == "ok", ins
+        name = ins["image_name"]
+        assert name
+        # Writer converts mm to twips on insert (e.g. 40x60 mm becomes 4001x6001 1/100 mm).
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        before = obj.getSize()
+        assert abs(before.Width - 4000) <= 2, before.Width
+        assert abs(before.Height - 6000) <= 2, before.Height
+
+        marked = ImageCropAndHighlight().execute(
+            tctx,
+            name=name,
+            highlights=[{"box": [10, 10, 50, 20]}],
+            units="px",
+        )
+        assert marked.get("status") == "ok", marked
+        assert marked["width_mm"] == before.Width / 100.0, marked
+        assert marked["height_mm"] == before.Height / 100.0, marked
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        size = obj.getSize()
+        assert size.Width == before.Width, size.Width
+        assert size.Height == before.Height, size.Height
+
+        cropped = ImageCropAndHighlight().execute(
+            tctx,
+            name=name,
+            crop_box=[0, 0, 300, 100],
+            units="px",
+        )
+        assert cropped.get("status") == "ok", cropped
+        assert cropped["width_mm"] == before.Width / 100.0, cropped
+        assert abs(cropped["height_mm"] - before.Height / 200.0) <= 0.02, cropped
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        size = obj.getSize()
+        assert size.Width == before.Width, size.Width
+        assert abs(size.Height - before.Height / 2) <= 2, size.Height
+    finally:
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer")
+def test_image_mark_stretched_picture_writer(ctx: Any, doc: Any) -> None:
+    _check_stretched_picture_mark_and_crop(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("impress")
+def test_image_mark_stretched_picture_impress(ctx: Any, doc: Any) -> None:
+    _check_stretched_picture_mark_and_crop(ctx, doc, "impress")
+
+
+@native_test
+@with_native_doc("writer")
+def test_image_mark_padded_picture_writer(ctx: Any, doc: Any) -> None:
+    png = png_bytes(300, 200, (255, 255, 255))
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tf.write(png)
+        tmp_png = tf.name
+    try:
+        tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+        ins = ImageInsert().execute(tctx, path=tmp_png, width_mm=60, height_mm=80, target="body", style="Standard")
+        assert ins.get("status") == "ok", ins
+        name = ins["image_name"]
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        actual = obj.getPropertyValue("ActualSize")
+        crop = GraphicCrop()
+        crop.Top = -int(actual.Height / 2)
+        crop.Bottom = -int(actual.Height / 2)
+        obj.setPropertyValue("GraphicCrop", crop)
+
+        marked = ImageCropAndHighlight().execute(
+            tctx,
+            name=name,
+            highlights=[{"box": [100, 60, 50, 20]}],
+            units="px",
+        )
+        assert marked.get("status") == "ok", marked
+        assert abs(marked["width_mm"] - 60.0) <= 0.05, marked
+        assert abs(marked["height_mm"] - 40.0) <= 0.05, marked
+        obj = visual_helpers.get_graphic_object_by_name(doc, name)
+        assert obj is not None
+        size = obj.getSize()
+        assert abs(size.Width - 6000) <= 5, size.Width
+        assert abs(size.Height - 4000) <= 5, size.Height
+    finally:
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass

@@ -125,6 +125,46 @@ def test_visible_region_without_crop_is_whole_picture():
     assert image_mark.visible_region(zero, None, _graphic(hmm=(0, 0))) == (0, 0, 2000, 1000)
 
 
+def test_shown_size_excludes_negative_crop_padding():
+    unmeasurable = _graphic(px=(300, 200), hmm=(0, 0))
+    actual = SimpleNamespace(Width=6000, Height=4000)
+    # Without negative crop values, frame size is returned unchanged without measuring.
+    pos_crop = SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0)
+    assert image_mark.shown_size((6000, 8000), pos_crop, None, unmeasurable) == (6000, 8000)
+    assert image_mark.shown_size((6000, 8000), None, None, unmeasurable) == (6000, 8000)
+    # Top/bottom padding of half height in a 60x80 mm frame shows the picture at 60x40 mm.
+    pad_tb = SimpleNamespace(Left=0, Top=-2000, Right=0, Bottom=-2000)
+    assert image_mark.shown_size((6000, 8000), pad_tb, actual, unmeasurable) == (6000.0, 4000.0)
+    # Left/right padding of half width in a 120x40 mm frame shows the picture at 60x40 mm.
+    pad_lr = SimpleNamespace(Left=-3000, Top=0, Right=-3000, Bottom=0)
+    assert image_mark.shown_size((12000, 4000), pad_lr, actual, unmeasurable) == (6000.0, 4000.0)
+    # Padding with no measurable size returns None so height falls back to region's aspect.
+    assert image_mark.shown_size((6000, 8000), pad_tb, None, unmeasurable) is None
+    # Degenerate crop (non-positive visible span) returns None.
+    degenerate = SimpleNamespace(Left=7000, Top=-1000, Right=0, Bottom=0)
+    assert image_mark.shown_size((6000, 8000), degenerate, actual, unmeasurable) is None
+
+
+def test_display_height_preserves_stretch():
+    # 300x200 px shown at 40x60 mm (stretch = 2.25).
+    visible = (0, 0, 300, 200)
+    # Full picture resized to half width (20 mm) -> half height (30 mm).
+    assert image_mark.display_height(2000, visible, (4000, 6000), visible) == 3000
+    # Crop half of height at same width -> half shown height (30 mm).
+    assert image_mark.display_height(4000, (0, 0, 300, 100), (4000, 6000), visible) == 3000
+    # Crop half of height and half width -> quarter shown height (15 mm).
+    assert image_mark.display_height(2000, (0, 0, 300, 100), (4000, 6000), visible) == 1500
+    # Crop half of width at same width -> double shown height (120 mm).
+    assert image_mark.display_height(4000, (0, 0, 150, 200), (4000, 6000), visible) == 12000
+    # Unstretched 300x200 px shown at 60x40 mm, half height cropped -> 20 mm.
+    assert image_mark.display_height(6000, (0, 0, 300, 100), (6000, 4000), visible) == 2000
+    # Already-cropped picture: 300x100 visible shown at 40x30 mm, cropped to 300x50 -> 15 mm.
+    assert image_mark.display_height(4000, (0, 0, 300, 50), (4000, 3000), (0, 0, 300, 100)) == 1500
+    # Unmeasurable existing crop (visible=None) or unmeasurable padding (shown=None) uses region's aspect.
+    assert image_mark.display_height(4000, (0, 0, 300, 100), (4000, 6000), None) == 1333
+    assert image_mark.display_height(6000, visible, None, visible) == 4000
+
+
 def test_stroke_px_prints_about_the_same_width():
     # 1600 px shown 160 mm wide = 10 px/mm -> 0.6 mm = 6 px; never thinner than 2 px.
     assert image_mark.stroke_px(1600, 160) == 6

@@ -103,6 +103,14 @@ def parse_marks(highlights: Any, units: str, width_px: int, height_px: int, regi
     return marks
 
 
+def _measured_size(actual_size: Any, graphic: Any) -> tuple[int, int] | None:
+    if actual_size is None or actual_size.Width <= 0 or actual_size.Height <= 0:
+        actual_size = graphic.getPropertyValue("Size100thMM")
+    if actual_size is None or actual_size.Width <= 0 or actual_size.Height <= 0:
+        return None
+    return int(actual_size.Width), int(actual_size.Height)
+
+
 def visible_region(crop: Any, actual_size: Any, graphic: Any) -> Box:
     """The part of the picture a ``GraphicCrop`` leaves visible, as a pixel box.
 
@@ -115,15 +123,53 @@ def visible_region(crop: Any, actual_size: Any, graphic: Any) -> Box:
     width_px, height_px = visual_helpers.pixel_size(graphic)
     if crop is None or not (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
         return 0, 0, width_px, height_px
-    if actual_size is None or actual_size.Width <= 0 or actual_size.Height <= 0:
-        actual_size = graphic.getPropertyValue("Size100thMM")
-    if actual_size.Width <= 0 or actual_size.Height <= 0:
+    measured = _measured_size(actual_size, graphic)
+    if measured is None:
         raise ValueError("This picture is cropped but its crop cannot be measured in pixels; pass crop_box.")
-    sx, sy = width_px / actual_size.Width, height_px / actual_size.Height
+    actual_w, actual_h = measured
+    sx, sy = width_px / actual_w, height_px / actual_h
     # Negative crop values pad the picture instead of cutting it; there is nothing to cut there.
     left, top = max(0, crop.Left) * sx, max(0, crop.Top) * sy
     right, bottom = max(0, crop.Right) * sx, max(0, crop.Bottom) * sy
     return to_pixel_box([left, top, width_px - left - right, height_px - top - bottom], "px", width_px, height_px)
+
+
+def shown_size(frame_size: tuple[int, int], crop: Any, actual_size: Any, graphic: Any) -> tuple[float, float] | None:
+    """Size (1/100 mm) at which the visible pixels are really shown, without negative-crop padding.
+
+    The bake drops the padding, so counting it as stretch would distort the picture.
+    """
+    if crop is None or not (crop.Left < 0 or crop.Top < 0 or crop.Right < 0 or crop.Bottom < 0):
+        return frame_size
+    measured = _measured_size(actual_size, graphic)
+    if measured is None:
+        return None
+    actual_w, actual_h = measured
+    fw, fh = frame_size
+    num_w = actual_w - max(0, crop.Left) - max(0, crop.Right)
+    den_w = actual_w - crop.Left - crop.Right
+    num_h = actual_h - max(0, crop.Top) - max(0, crop.Bottom)
+    den_h = actual_h - crop.Top - crop.Bottom
+    if num_w <= 0 or den_w <= 0 or num_h <= 0 or den_h <= 0:
+        return None
+    return fw * num_w / den_w, fh * num_h / den_h
+
+
+def display_height(width_100mm: int, region: Box, shown: tuple[float, float] | None, visible: Box | None) -> int:
+    """Display height (1/100 mm) for *region* at *width_100mm*, keeping the picture's stretch.
+
+    A picture may be stretched on purpose or by ``image_replace`` keeping the old frame, and
+    marking it must not resize it and move the text below. *shown* is the size at which
+    *visible*'s pixels are really displayed (without negative-crop padding). When both are known
+    and *shown* is positive, height scales by the ratio between the shown height and the height
+    *visible*'s pixels would give at the shown width. Otherwise height follows *region*'s pixels.
+    """
+    region_w, region_h = region[2], region[3]
+    if visible is not None and shown is not None and shown[0] > 0 and shown[1] > 0:
+        shown_w, shown_h = shown
+        vis_w, vis_h = visible[2], visible[3]
+        return max(1, int(round((width_100mm * region_h * shown_h * vis_w) / (region_w * shown_w * vis_h))))
+    return max(1, int(round(width_100mm * region_h / region_w)))
 
 
 def stroke_px(region_width_px: int, display_width_mm: float) -> int:
