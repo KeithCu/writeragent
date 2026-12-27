@@ -428,6 +428,7 @@ def _poll_readable(stream: Any, timeout: float) -> bool:
 
 
 def _set_target_script_name(state: EditorSessionState, name: str) -> None:
+    # script_name is part of target_key (editor_ipc.py), so reopening the same document reuses the session for the picked script.
     text = name.strip()
     if text:
         state.target["script_name"] = text
@@ -792,10 +793,8 @@ class PersistentEditor:
         requested = kind == "save_script" and msg.get("requested") is True and target_session is not None
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]] | None = None
 
-        list_sent = False
-
         def _picker_send(reply: dict[str, Any]) -> None:
-            nonlocal list_sent, queued
+            nonlocal queued
             if requested and target_session is not None and reply.get("status_ok_text"):
                 queued = self._take_pending(target_session)
                 if queued is not None:
@@ -803,7 +802,6 @@ class PersistentEditor:
             if target_session is not None and target_session.mode == "run_script":
                 selected = reply.get("selected_script_name")
                 if isinstance(selected, str):
-                    list_sent = True
                     _set_target_script_name(target_session, selected)
             self.send(reply, session=target_session)
 
@@ -817,9 +815,8 @@ class PersistentEditor:
                     session_doc_url=self.run_script_doc_url,
                     send=_picker_send,
                 )
-                # Keep target["script_name"] in step for the unsaved-changes label; skip if a
-                # closed-document scripts_list already updated it during DocumentDisposedError handling.
-                if kind == "select_script" and not list_sent and target_session is not None and target_session.mode == "run_script":
+                # Keep target["script_name"] in step for the unsaved-changes label.
+                if kind == "select_script" and target_session is not None and target_session.mode == "run_script":
                     _set_target_script_name(target_session, str(msg.get("name") or ""))
                 if queued is not None and target_session is not None:
                     self._load_after_save(target_session, queued)

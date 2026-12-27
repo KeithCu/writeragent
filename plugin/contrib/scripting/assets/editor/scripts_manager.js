@@ -33,6 +33,8 @@
   var runPendingAfterSave = false;
   // New in flight; key is the list key being created, and from/text are the script and text shown when Create was clicked.
   var pendingNew = null;
+  // Script shown when Save As was submitted, so a refused Save As returns to it.
+  var saveAsFrom = null;
 
   function uiApi() {
     return window.waEditorUi || null;
@@ -228,6 +230,13 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
+    if (saveAsFrom !== null && (msg.status_error_text || scriptIndex[currentSelectedName])) {
+      if (msg.status_error_text) {
+        currentSelectedName = saveAsFrom;
+        currentOrigin = originFromName(saveAsFrom);
+      }
+      saveAsFrom = null;
+    }
     // A read-only fallback stores the raw My Scripts name, but the [Doc] row
     // is still listed. Follow that My Scripts row or the next Save retries
     // the document and drops the edit.
@@ -369,6 +378,7 @@
 
     if (msg.type === "load") {
       pendingNew = null;
+      saveAsFrom = null;
       pendingUnsavedAction = null;
       runPendingAfterSave = false;
       if (window.waEditorUi && window.waEditorUi.applyUiFromLoad) {
@@ -434,6 +444,8 @@
     }
   };
 
+  // Script the editor text belongs to: "" while a delete is in flight so Run skips storing;
+  // a name missing from the list when that script can no longer be read so the host refuses.
   window.waShownScript = function() {
     return currentSelectedName;
   };
@@ -480,6 +492,15 @@
       select.value = lastVal;
       currentOrigin = scriptIndex[lastVal].origin;
       restored = true;
+    }
+    if (!restored && currentSelectedName) {
+      // Keep the shown script name when the new list omits it; adopting another
+      // row here would store this editor's text over that script on Run or Save.
+      select.value = "";
+      updateDeleteButtonVisibility();
+      updateToolbarState();
+      syncDropdownOnly = false;
+      return;
     }
     if (!restored) {
       if (selectedScriptName && scriptIndex[selectedScriptName]) {
@@ -691,6 +712,7 @@
       code = NEW_SCRIPT_TEMPLATE;
       pendingNew = { key: key, from: currentSelectedName, text: text };
     } else {
+      saveAsFrom = currentSelectedName;
       currentSelectedName = key;
       currentOrigin = origin;
       pendingSavedCode = code;

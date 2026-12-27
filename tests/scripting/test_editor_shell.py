@@ -1323,3 +1323,94 @@ def test_editor_shell_run_names_shown_script_after_new_and_delete() -> None:
     )
     del_runs = [m for m in delete_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
     assert del_runs == [{"type": "run", "code": "a0", "scriptName": ""}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
+    sections_both = [
+        {"id": "user", "title": "My Scripts", "scripts": {"mine": "MINE"}},
+        {"id": "document", "title": "This Document", "scripts": {"[Doc] a": "a0"}},
+    ]
+    sections_stale = [{"id": "user", "title": "My Scripts", "scripts": {"mine": "MINE"}}]
+    stale_msg = {
+        "type": "scripts_list",
+        "session_id": "s1",
+        "sections": sections_stale,
+        "selected_script_name": "mine",
+        "document_available": True,
+        "document_stale": True,
+        "status_error_text": "Document changed",
+    }
+
+    # Scenario A: stale list drops [Doc] a; Run and Save must keep naming [Doc] a across repeated stale lists.
+    stale_out = _run_shell_scenario(
+        f"""
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "[Doc] a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true}});
+        type("a1");
+        el("btn-save").click();
+        await deliver({json.dumps(stale_msg)});
+        el("btn-run").click();
+        await deliver({{type: "error", action: "run", message: "Document changed", session_id: "s1"}});
+        el("btn-save").click();
+        await deliver({json.dumps(stale_msg)});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    actions_a = [
+        (m["type"], m.get("name", m.get("scriptName")), m["code"])
+        for m in stale_out["sent"]
+        if isinstance(m, dict) and m.get("type") in ("save_script", "run")
+    ]
+    assert actions_a == [
+        ("save_script", "[Doc] a", "a1"),
+        ("run", "[Doc] a", "a1"),
+        ("save_script", "[Doc] a", "a1"),
+        ("run", "[Doc] a", "a1"),
+    ]
+    assert stale_out["selectValue"] == ""
+    assert stale_out["text"] == "a1"
+
+    # Scenario B: a refused Save As from a listed script returns to that script.
+    refused_ok_out = _run_shell_scenario(
+        f"""
+        backend.focus = () => {{}};
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "[Doc] a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true}});
+        type("a1");
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "bad";
+        el("btn-new-script-create").click();
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true, status_error_text: "Invalid name"}});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    runs_b = [m for m in refused_ok_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert runs_b == [{"type": "run", "code": "a1", "scriptName": "[Doc] a"}]
+    assert refused_ok_out["selectValue"] == "[Doc] a"
+
+    # Scenario C: after a stale list, a refused Save As still returns to [Doc] a.
+    refused_stale_out = _run_shell_scenario(
+        f"""
+        backend.focus = () => {{}};
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "[Doc] a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_both)}, selected_script_name: "[Doc] a", document_available: true}});
+        type("a1");
+        el("btn-save").click();
+        await deliver({json.dumps(stale_msg)});
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "bad";
+        el("btn-new-script-create").click();
+        await deliver({json.dumps(stale_msg)});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    runs_c = [m for m in refused_stale_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert runs_c == [{"type": "run", "code": "a1", "scriptName": "[Doc] a"}]
+    assert refused_stale_out["selectValue"] == ""

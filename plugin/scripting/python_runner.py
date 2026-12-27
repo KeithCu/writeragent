@@ -683,7 +683,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         # Per-document _monaco_run_in_flight blocks overlapping Run actions so two menu opens cannot insert concurrently.
         if action != "save" and doc_uid in _monaco_run_in_flight:
             return {"type": "error", "message": _("A script is already running.")}
-        # Save the edited code back to the script the window shows; fall back to config when omitted.
+        # The page always sends script_name in Run Script mode; only direct save frames without it reach the config fallback (tests today).
         if script_name is None:
             name_config_key = resolve_run_script_name_config_key(doc)
             last_name = str(get_config(name_config_key) or "").strip()
