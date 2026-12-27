@@ -8,7 +8,7 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 |---|---|---|
 | [Pass orders](../../tests/compute_service/test_pass_orders.py) | A sheet is edited while it recalculates, with other workbooks, resets, crashes and expiry around it | simulated |
 | [Pool orders](../../tests/compute_service/test_pool_orders.py) | Three or four clients share the worker pool while workers are replaced, fail, sit idle or shut down | simulated |
-| [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside each other one, at every step of it, and in chains of 10 to 50 | simulated |
+| [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
 | [Real mix](../../tests/harness/compute_mix.py) | Workbooks, one-shot calls, killed workers and broken connections against the real server | real |
 | [Parser tests](../../tests/compute_service/test_parsers_verification.py) | Random and damaged requests go through the service's own parsers | no threads |
 
@@ -54,11 +54,11 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 | One part with more seeds | `WRITERAGENT_COMPUTE_ORDERS=5000 python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py` |
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
 | One event pair at one step | `WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 python -m pytest …::test_event_pairs` |
-| Parsers, many cases | `make vhs` |
+| Parsers, many cases | `WRITERAGENT_VHS_EXTENSIVE=1 python -m pytest --timeout=0 tests/compute_service/test_parsers_verification.py` (`make vhs` includes it) |
 
 Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, about 8 minutes of one core, and then through the other parts with new seeds until the time is up. A failure doesn't stop it: each kind is saved once under `build/compute-fuzz/`, cut down to fewer events and threads, and listed at the end with the command that replays it.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15` and a few minutes of the real mix with broken connections.
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15` and a few minutes of the real mix with broken connections. Both reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number.
 
 ## What was run
 
@@ -81,6 +81,8 @@ What it found shows what it's good for:
 - **Names that vanish.** A session reset between two cells of a recalculation left the rest of the sheet without the names from above, and nothing noticed.
 - **Waiting for nothing.** After a row was deleted during a recalculation, cells below could wait 5 seconds for a result that would never come. The values were right, so only the check that the sheet goes quiet caught it. The client in the repository ran into it five times in 170,000 orders, the richer one within its first 800.
 
+Both are fixed (#5037, #5065).
+
 Everything else that failed was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
 
 ## What isn't covered
@@ -93,6 +95,8 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 
 ## Ideas for later
 
+### Open
+
 - `[eng S many]` Give the sheet client in the repository what made the richer one faster at finding things: 3 to 8 cells at the start, anything from few to many reads, whole rows deleted, sorted rows and several changes in one request.
 - `[eng S few]` Check that no wait for a cell runs into its limit while the client answers quickly. That catches needless waits directly.
 - `[eng S few]` In the real mix, compare the sheets without `run: true` after a stretch that only had resets. Now the recalculation repairs a sheet that went wrong before anyone looks.
@@ -104,7 +108,7 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 
 ## Extending it
 
-**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event. Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
+**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event and is not in one of the `NON_EVENT_*` sets (those cover fields and methods only; a new cell operation always needs an event). Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
 
 **A planted mistake.** Wrap a run in `planted(owner, "method", "old line", "broken line")` and expect an `OrderFailure` that matches the check it should trip. The old text must occur exactly once in the method. Pass `respect_env=False` to `run_orders`, so that `WRITERAGENT_COMPUTE_SEED` doesn't break the test.
 
@@ -124,7 +128,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 - Name every module whose locks or clock the code uses, for example `plugin.framework.child_runtime` for `Deadline`.
 - Create locks and services inside `patched`. A lock made before it is a real one, and a thread that waits on it never gives its turn back.
-- Only the usual names are replaced: `Lock`, `RLock`, `Condition`, `Event`, `Semaphore` and `get_ident`, and `monotonic`, `perf_counter`, `time` and `sleep`. Anything else raises `AttributeError`.
+- Only the usual names are replaced: `Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`, `run_in_background`, and `monotonic`, `perf_counter`, `time` and `sleep`. Anything else, such as `threading.Thread`, raises `AttributeError`.
 - `run()` returns when every thread has ended, so a service with a background loop needs a thread that shuts it down.
 
 ## The files
