@@ -1599,6 +1599,51 @@ def _direct_char_names(para: Any) -> tuple[str, ...]:
     )
 
 
+_BOLD_WEIGHT_PROPS = ("CharWeight", "CharWeightAsian", "CharWeightComplex")
+
+
+def starts_with_char_formatting(cursor: Any) -> bool:
+    """True when *cursor* sits at offset 0 of a non-empty paragraph starting with bold or a character style.
+
+    Inserting block HTML directly at offset 0 makes ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-595``) copy direct character attributes at offset 0
+    into ``m_pTargetCharAttrs`` (stamped onto every imported paragraph by ``SetTextCollAttrs``,
+    ``:4835-4856``) and carry a starting character style (such as ``Strong Emphasis``) across
+    ``SplitContentNode`` / ``CutText`` (``sw/source/core/txtnode/ndtxt.cxx:642``) onto the first
+    imported paragraph. Uniform direct font/size (such as a monospace paragraph) is left alone
+    so callers that inherit those keep doing so. Checking both the paragraph and its first
+    non-empty text portion catches direct bold promoted to the paragraph node as well as
+    run-only overrides.
+    """
+    if not (cursor.isCollapsed() and cursor.isStartOfParagraph() and not cursor.isEndOfParagraph()):
+        return False
+    para = paragraph_at(cursor.getText(), cursor)
+    if para is None:
+        return False
+    first_text = next(
+        (
+            portion
+            for portion in iter_elements(para.createEnumeration())
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString()
+        ),
+        None,
+    )
+    if first_text is not None:
+        char_style = first_text.getPropertyValue("CharStyleName")
+        if char_style and char_style != "Default Character Style":
+            return True
+    for target in (para, first_text):
+        if target is None:
+            continue
+        names = supported_para_names(target, _BOLD_WEIGHT_PROPS)
+        if names and any(
+            st.value == "DIRECT_VALUE" and float(val) > 100.0
+            for st, val in zip(target.getPropertyStates(names), target.getPropertyValues(names))
+        ):
+            return True
+    return False
+
+
 def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
 

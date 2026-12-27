@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     iter_elements,
     live_insert_range,
+    reset_direct_char_formatting,
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
@@ -31,6 +32,43 @@ from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, rec
 from .edit_locks import open_edge_paragraph
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
 from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
+
+
+def _insert_block_at_cursor(
+    model: Any,
+    ctx: Any,
+    cursor: Any,
+    content: str,
+    *,
+    apply_styles: bool = True,
+    exit_list: bool = False,
+) -> write_report.WriteReport:
+    """Import block *content* at *cursor*, isolating a paragraph that starts with styled text.
+
+    When *cursor* is collapsed at offset 0 of a non-empty paragraph starting with bold or a
+    character style, open a fresh empty paragraph before it and reset that paragraph's character formatting so ``SwHTMLParser::CallParser`` never stamps the lead-in's
+    bold, italic, or color onto the inserted blocks. The original paragraph (with its runs, links,
+    and bookmarks) is untouched, and the leftover empty paragraph is dropped afterward.
+    """
+    if html_import.starts_with_char_formatting(cursor):
+        text_obj = cursor.getText()
+        text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.gotoPreviousParagraph(False)
+        reset_direct_char_formatting(cursor)
+        leftover = text_obj.createTextCursorByRange(cursor.getStart())
+        report = html_import.insert_mixed_or_plain_html(
+            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+        )
+        if report.added_content:
+            html_import.drop_leftover_paragraph(
+                leftover,
+                merge_forward_after_table="<table" in content.lower(),
+                model=model,
+            )
+        return report
+    return html_import.insert_mixed_or_plain_html(
+        model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+    )
 
 
 def insert_html_at_cursor(
@@ -48,7 +86,7 @@ def insert_html_at_cursor(
         TablesKeptApart(model, unescaped_content),
         image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content,
     ):
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
         )
 
@@ -272,7 +310,7 @@ def _insert_at_caret(
     if not html_import_styles.content_is_block(content):
         return insert_inline_at_cursor(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=html_import.cursor_in_list(cursor)
         )
     snapped = not cursor.isEndOfParagraph()
@@ -369,7 +407,7 @@ def _insert_at_beginning(
         return html_block_replace.insert_into_empty_paragraph(
             model, ctx, cursor, content, apply_styles=True, recording=recording
         )
-    return html_import.insert_mixed_or_plain_html(
+    return _insert_block_at_cursor(
         model, ctx, cursor, content, apply_styles=True, exit_list=html_import.cursor_in_list(cursor)
     )
 

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
@@ -1403,3 +1404,152 @@ def test_beginning_before_leading_table_with_protected_section_after_uno(ctx: An
         assert res_rec_fld["status"] == "error" and res_rec_fld["code"] == "PROTECTED_SECTION", res_rec_fld
     finally:
         sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_before_bold_leadin_keeps_new_paragraph_plain_uno(ctx: Any, doc: Any) -> None:
+    """Blocks inserted before a bold lead-in stay plain (keeping explicit bold) without touching the lead-in."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    def _runs(para: Any) -> list[tuple[str, float, str]]:
+        return [
+            (
+                r.getString(),
+                float(r.getPropertyValue("CharWeight")),
+                str(r.getPropertyValue("CharStyleName") or ""),
+            )
+            for r in iter_elements(para.createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text"
+        ]
+
+    def _seed_direct_bold() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        cur.setPropertyToDefault("CharStyleName")
+        text.insertString(cur, "Term.", False)
+        cur.goLeft(5, True)
+        cur.setPropertyValue("CharWeight", BOLD)
+        cur.collapseToEnd()
+        cur.setPropertyValue("CharWeight", NORMAL)
+        text.insertString(cur, " means this", False)
+
+    def _seed_strong() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="full_document", content="<p><strong>Term.</strong> means this</p>"
+        )
+        assert res["status"] == "ok", res
+
+    def _assert_plain_new(para: Any, expected: str) -> None:
+        assert para.getString() == expected
+        assert float(para.getPropertyValue("CharWeight")) == NORMAL
+        assert _runs(para) == [(expected, NORMAL, "")]
+
+    # 1. Direct bold lead-in (promoted to paragraph node): multi-paragraph insert and mixed bold.
+    _seed_direct_bold()
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="beginning", content="<p>New one</p><p>New two</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 3
+    _assert_plain_new(paras[0], "New one")
+    _assert_plain_new(paras[1], "New two")
+    assert _runs(paras[2]) == [("Term.", BOLD, ""), (" means this", NORMAL, "")]
+
+    _seed_direct_bold()
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p><b>New</b> one</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2
+    assert _runs(paras[0]) == [("New", BOLD, ""), (" one", NORMAL, "")]
+    assert _runs(paras[1]) == [("Term.", BOLD, ""), (" means this", NORMAL, "")]
+
+    # 2. HTML <strong> lead-in (Strong Emphasis character style): beginning, search before, caret at start.
+    _seed_strong()
+    res = ApplyDocumentContent().execute(tool_ctx, target="beginning", content="<p>New one</p>")
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2
+    _assert_plain_new(paras[0], "New one")
+    assert _runs(paras[1]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+
+    _seed_strong()
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("lead_range")
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(5, True)
+    text.insertTextContent(bm_cur, bm, True)
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    _assert_plain_new(paras[0], "New one")
+    assert _runs(paras[1]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    assert doc.getBookmarks().getByName("lead_range").getAnchor().getString() == "Term."
+    doc.getBookmarks().getByName("lead_range").dispose()
+
+    _seed_strong()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    doc.getCurrentController().select(cur)
+    res = ApplyDocumentContent().execute(tool_ctx, target="selection", content="<p>New one</p>")
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    _assert_plain_new(paras[0], "New one")
+    assert _runs(paras[1]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+
+    # 3. Undo restores the exact original paragraph in one step.
+    _seed_direct_bold()
+    um = doc.getUndoManager()
+    undo_before = len(um.getAllUndoActionTitles())
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+    )
+    assert res["status"] == "ok", res
+    assert len(um.getAllUndoActionTitles()) == undo_before + 1
+    um.undo()
+    paras = body_paragraphs(text)
+    assert len(paras) == 1
+    assert _runs(paras[0]) == [("Term.", BOLD, ""), (" means this", NORMAL, "")]
+
+    # 4. Track Changes ON: inserted block is plain, Reject restores original, Accept keeps both.
+    _seed_strong()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+        )
+        assert res["status"] == "ok", res
+        paras = body_paragraphs(text)
+        _assert_plain_new(paras[0], "New one")
+        assert _runs(paras[1]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+        reject_all_changes(doc, ctx)
+        paras = body_paragraphs(text)
+        assert len(paras) == 1
+        assert _runs(paras[0]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    _seed_strong()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+        )
+        assert res["status"] == "ok", res
+        accept_all_changes(doc, ctx)
+        paras = body_paragraphs(text)
+        assert len(paras) == 2
+        _assert_plain_new(paras[0], "New one")
+        assert _runs(paras[1]) == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
