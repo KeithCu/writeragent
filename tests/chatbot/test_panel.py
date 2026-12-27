@@ -27,7 +27,13 @@ from plugin.chatbot.panel import (
     notify_stop_mouse_pressed,
     query_enter_triggers_primary_send,
 )
-from plugin.chatbot.tool_loop_actions import assign_send_outcome, send_outcome_terminal_display
+from plugin.chatbot.tool_loop_actions import (
+    STOP_LINE,
+    assign_send_outcome,
+    begin_send_turn,
+    finalize_sidebar_assistant_response,
+    send_outcome_terminal_display,
+)
 from plugin.chatbot.record_gesture import RecordGesture, hands_free_status_text
 from plugin.chatbot.send_state import ButtonAction, SendButtonState, SendEvent, SendEventKind, SendMode
 from plugin.framework.queue_executor import MainThread
@@ -3147,3 +3153,170 @@ def test_skip_legacy_assistant_stream_chunk_preserves_chat_model_text():
     from plugin.chatbot.panel import skip_legacy_assistant_stream_chunk
 
     assert skip_legacy_assistant_stream_chunk("[Using chat model.]") is False
+
+
+class TestStopDuringSetup:
+    """Stop pressed after storing the user row and before streaming starts."""
+
+    @staticmethod
+    def _make_panel_with_widget() -> tuple[SendButtonListener, list[str], _FakeStatusControl]:
+        from plugin.chatbot.chat_session import ChatSession
+
+        listener = _make_send_listener()
+        listener.session = ChatSession("system prompt")
+        listener.send_control = None
+        status = _FakeStatusControl()
+        listener.status_control = status
+        appended: list[str] = []
+
+        class _FakeRichWidget:
+            def append_chunk(self, text: str) -> None:
+                appended.append(text)
+
+            def stream_session(self, session: Any) -> None:
+                pass
+
+        listener.rich_text_widget = _FakeRichWidget()
+        listener.query_control = MagicMock()
+        listener.query_control.getModel.return_value = MagicMock()
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        return listener, appended, status
+
+    def test_stop_during_setup_writes_stop_row_and_clears_tool_loop(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        begin_send_turn(listener)
+
+        def _body_with_stop_during_setup() -> None:
+            listener.session.add_user_message("Hello")
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._tool_calling._start_tool_calling_async(
+                MagicMock(), MagicMock(), 100, MagicMock(), 3, query_text="Hello"
+            )
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener._run_turn_drain(
+                body=_body_with_stop_during_setup,
+                on_close=lambda: listener._close_turn_ui(speak=True),
+                stop_before_body=True,
+            )
+
+        stop_rows = [
+            msg
+            for msg in listener.session.messages
+            if msg.get("role") == "assistant" and msg.get("content") == STOP_LINE
+        ]
+        assert len(stop_rows) == 1
+        assert appended.count(STOP_LINE) == 1
+        assert status.getText() == "Stopped"
+        assert listener.sidebar_state.tool_loop is None
+
+    def test_stop_after_committed_answer_keeps_answer_and_ready_status(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        listener._send_cancellation = SendCancellation()
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+        listener.session.add_user_message("Hello")
+        listener.session.add_assistant_message("The full answer.")
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._close_turn_ui(speak=True)
+
+        assert [
+            (msg.get("role"), msg.get("content")) for msg in listener.session.messages
+        ] == [
+            ("system", "system prompt"),
+            ("user", "Hello"),
+            ("assistant", "The full answer."),
+        ]
+        assert appended == []
+        assert status.getText() == "Ready"
+
+    def test_stop_after_open_row_still_closes_stopped(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        listener._send_cancellation = SendCancellation()
+        begin_send_turn(listener)
+        listener.session.add_user_message("Hello")
+        listener._append_response("\n[Using image model (direct).]\n")
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._close_turn_ui(speak=True)
+
+        assert [
+            (msg.get("role"), msg.get("content")) for msg in listener.session.messages
+        ] == [
+            ("system", "system prompt"),
+            ("user", "Hello"),
+            ("assistant", "[Using image model (direct).]"),
+            ("assistant", STOP_LINE),
+        ]
+        assert appended.count(STOP_LINE) == 1
+        assert status.getText() == "Stopped"
+
+    def test_close_after_stream_stop_adds_no_second_stop_row(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        listener._send_cancellation = SendCancellation()
+        turn = begin_send_turn(listener)
+        listener.session.add_user_message("Hello")
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            turn.close_stopped(listener)
+            assign_send_outcome(listener, "stopped")
+            finalize_sidebar_assistant_response(listener, allow_rerender=False)
+            listener._close_turn_ui(speak=True)
+
+        stop_rows = [
+            msg
+            for msg in listener.session.messages
+            if msg.get("role") == "assistant" and msg.get("content") == STOP_LINE
+        ]
+        assert len(stop_rows) == 1
+        assert appended.count(STOP_LINE) == 1
+        assert status.getText() == "Stopped"
+        assert listener.sidebar_state.tool_loop is None
+
+    def test_stop_during_setup_returns_to_idle_when_history_write_fails(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        listener._send_cancellation = SendCancellation()
+        begin_send_turn(listener)
+        listener.session.add_user_message("Hello")
+        listener.session.db = MagicMock()
+        listener.session.db.add_message.side_effect = OSError("disk full")
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._close_turn_ui(speak=True)
+
+        assert not listener.sidebar_state.send.is_busy
+        assert appended.count(STOP_LINE) == 1
+        assert status.getText() == "Stopped"

@@ -383,6 +383,21 @@ class TurnController:
             for msg in self.messages[self.send_start_msg_count :]
         )
 
+    def awaiting_reply(self) -> bool:
+        """True when this turn's last non-open row since begin_send_turn is a user row.
+
+        Open transcript rows (such as set-up status lines painted by a handler)
+        are skipped so a Stop after them still closes the turn; a committed
+        assistant or tool row means a reply has already landed.
+        """
+        if not self.same_messages():
+            return False
+        for msg in reversed(self.messages[self.send_start_msg_count :]):
+            if msg.get(OPEN_TRANSCRIPT):
+                continue
+            return msg.get("role") == "user"
+        return False
+
     def abort(self) -> None:
         """Refuse later callbacks. Idempotent."""
         self.alive = False
@@ -866,7 +881,6 @@ def tool_message_content(content: Any) -> Any:
 
 class ToolLoopActionHost(Protocol):
     ctx: Any
-    session: ChatSession | None
     image_model_selector: Any
     audio_wav_path: str | None
     _send_cancellation: SendCancellation | None
@@ -877,6 +891,9 @@ class ToolLoopActionHost(Protocol):
     cached_doc_type: str | None
     cached_uno_services: frozenset[str] | None
 
+    # Read-only so a host whose session is never None satisfies the protocol.
+    @property
+    def session(self) -> ChatSession | None: ...
     @property
     def stop_requested(self) -> bool: ...
     def rerender_rich_text_session(self) -> bool: ...

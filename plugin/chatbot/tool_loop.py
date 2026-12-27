@@ -1096,16 +1096,16 @@ class ToolCallingMixin:
         async_tool_default = frozenset({"web_research", "image_generate"})
         async_tools = best_effort(_get_async_tools, "Failed to get async tools list, falling back to defaults", default=async_tool_default)
 
+        turn = running_turn(self._panel)
+        if turn is None:
+            return
+
         self._sm_state = ToolLoopState(
             round_num=0,
             pending_tools=[],
             max_rounds=max_tool_rounds,
             async_tools=async_tools,
         )
-
-        turn = running_turn(self._panel)
-        if turn is None:
-            return
         try:
             raw_q: StreamQueue = StreamQueue()
             batched = BatchingStreamQueue(raw_q, batch_interval=CHAT_STREAM_BATCH_INTERVAL)
