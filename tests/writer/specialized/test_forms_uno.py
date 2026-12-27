@@ -645,18 +645,21 @@ def test_calc_form_create_then_undo_uno(ctx, doc):
     )
     assert res["status"] == "ok", res
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 2
     assert page.Forms.getCount() == 1
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
     assert page.Forms.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
 
     um.redo()
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 2
     assert page.Forms.getCount() == 1
 
 
@@ -716,6 +719,7 @@ def test_calc_form_generate_unnamed_controls_then_undo_uno(ctx, doc):
     )
     res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
+    assert res["warnings"]
     assert _calc_a1(doc) == "A B "
 
     um = doc.getUndoManager()

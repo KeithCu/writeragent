@@ -362,6 +362,7 @@ def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
         "this form creation",
         "Could not create the form fields; the change was rolled back",
         None,
+        record_inserts=False,
     )
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
