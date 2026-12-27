@@ -27,6 +27,7 @@ from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_P
 
 from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.text_helpers import (
+    anchors_paragraph_objects,
     cell_paragraphs,
     imported_span,
     insert_start_anchor,
@@ -1402,7 +1403,18 @@ def replace_xtext_with_html(
             if count > 1 and last is not None and not supports_service(prev, "com.sun.star.text.TextTable"):
                 if not last.getString():
                     # A kept shape anchored here moves to the previous paragraph; imported pictures are inline.
-                    if not html_import.paragraph_has_non_text_portion(last, ignore_at_char_frames=bool(uncarried)):
+                    # When two empty paragraphs are the whole text, deleting the break between them
+                    # also deletes the frames anchored to them (IsSelectFrameAnchoredAtPara,
+                    # sw/source/core/undo/undobj.cxx), such as the frame StarWriter puts around
+                    # <table align='left'> or 'right' (sw/source/filter/html/htmltab.cxx).
+                    if (
+                        not html_import.paragraph_has_non_text_portion(last, ignore_at_char_frames=bool(uncarried))
+                        and not (
+                            count == 2
+                            and (anchors_paragraph_objects(prev) or anchors_paragraph_objects(last))
+                            and paragraph_cursor(text_obj, prev).isCollapsed()
+                        )
+                    ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
                         c = text_obj.createTextCursorByRange(prev)
