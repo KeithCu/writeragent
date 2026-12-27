@@ -7,7 +7,7 @@
 Arguments are converted once, on the first lines. After that the body uses plain operators, and a
 helper from plugin/scripting/vba.py only where Python would quietly give another answer. What cannot
 be translated for certain is refused, with the line and the word. The rules are in
-docs/calc/vba-functions-to-python-plan.md, sections 5 and 6.
+docs/calc/vba-functions-to-python.md, "Generated Python" and "Where VBA and Python differ quietly".
 """
 
 from __future__ import annotations

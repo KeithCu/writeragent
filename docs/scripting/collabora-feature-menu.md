@@ -235,9 +235,9 @@ A few helpers are short on purpose (`format_currency`, `symbolic_simplify`, `dif
 **WriterAgent → Convert Sheet to Python…** rewrites the formulas of a sheet or selection as `=PY()` cells, on a copy of the sheet at the end of the workbook or in place. The details are in [spreadsheet-to-python-import.md](../calc/spreadsheet-to-python-import.md).
 
 - **What it does:** `=ROUND(B2*C2;2)` becomes `=PY("calc.round_(data[0] * data[1], 2)";B2;C2)`. The ranges are arguments of `=PY()`, so Calc still recalculates in the right order.
-- **Readable output:** the code has no parentheses it does not need, and a long formula goes over several lines with each `IF` branch on its own.
+- **Readable output:** inputs get names from the headers and labels on the sheet (`price, qty = data`), an `IF` becomes an `if`/`elif`/`else` block, and there are no parentheses the code does not need.
 - **Safety net:** by default every converted cell is compared with Calc's own value, and a cell that differs gets its Calc formula back. It checks today's values only, ignores differences below 0.000000001 or in the last digits, and does not tell one error from another.
-- **`calc.*` helpers:** 381 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent can use them.
+- **`calc.*` helpers:** 381 functions with Calc's own rules (`calc.sumif`, `calc.xlookup`, `calc.pmt`, …). Any `=PY()` cell or script in WriterAgent or LibrePy can use them.
 
 ### Current Status (December 2026)
 
@@ -247,11 +247,11 @@ Measured on 188 public workbooks in LibreOffice 26.8: 58 test workbooks the conv
 | :--- | ---: | ---: | ---: | ---: |
 | 58 test workbooks | 12,749 | 9,747 | 9,650 | 99.0% |
 | Five real financial models among them | 3,693 | 3,625 | 3,625 | 100% |
-| 60 business workbooks (Enron) | 28,281 | 19,449 | 19,309 | 99.3% |
-| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,138 | 97.4% |
+| 60 business workbooks (Enron) | 28,281 | 19,547 | 19,407 | 99.3% |
+| 70 newer workbooks (GitHub) | 40,576 | 31,972 | 31,146 | 97.4% |
 
 - **What stays a Calc formula:** mostly array formulas, links to other files, `SUBTOTAL`, broken references and a workbook's own VBA functions. A formula without a function, such as `=A1*2`, stays too.
-- **Speed:** each converted cell is a call to Python, so a sheet with thousands of them recalculates slowly. A cell took 6 to 16 ms, measured before the compiled `=PY()` engine became the default.
+- **Speed:** each converted cell is a call to Python, so a sheet with thousands of them recalculates slowly. A cell takes about 4 ms.
 
 ---
 
@@ -300,7 +300,7 @@ Beyond Python execution, WriterAgent includes a local **Cross-File Search** engi
 
 <a id="11-vba-functions--python-not-implemented"></a>
 
-> **Status:** WriterAgent can read a workbook's VBA functions, translate the ones that qualify, and convert the cells that call them. The plan and the measurements behind the numbers below are in [vba-functions-to-python-plan.md](../calc/vba-functions-to-python-plan.md).
+> **Status:** WriterAgent can read a workbook's VBA functions, translate the ones that qualify, and convert the cells that call them. How it works, the measurements behind the numbers below and the ideas for later are in [vba-functions-to-python.md](../calc/vba-functions-to-python.md).
 
 Some Excel workbooks carry their own functions, written in VBA and called from cells like built-in ones. WriterAgent translates those functions into Python that `=PY()` can call. It is the companion to **Section 7**, which converts Calc's built-in formulas but not functions people wrote themselves.
 
@@ -355,16 +355,11 @@ Until a cell is converted, `=Commission(B2)` still depends on VBA:
 
 ### Measured coverage
 
-| Compared with | Result |
-|---|---|
-| Public functions that qualify | 363 of 621 translated (58%). |
-| Enron cells that call a VBA function | Functions behind 206,000 of 268,000 cells (77%). Functions that only take single values stand behind 107,000. |
-| Excel's saved answers in the Enron `.xls` files | 32,496 of 32,501 cells equal, in type and value; 19 functions. The other five read cells with a currency format. |
-| Enron cells that call `NormSDist` | 100 cells: 10 errors in both, and 90 numbers that differ from Excel's saved answer by less than 0.000001. With Excel's 7-digit `NORMSDIST` formula in place of the exact one, 87 of the 90 differ by less than 1E-9, and the other 3 by less than 1E-8. |
-| 61 public `.xlsm` files through the menu item's code | 75 of 75 changed cells equal Excel's answers, in 14 files. |
-| LibreOffice Basic on generated inputs | 322 functions: 273 equal on every input, 45 differ only in whether there is an error, and 4 differ in a value where LibreOffice Basic disagrees with Microsoft's documented behavior. |
-| Same Python in both `=PY()` engines and in plain Python | 1,520 of 1,520 calls equal. |
-| Speed | 1,200 cells take about 9 seconds to check and 9 to change, about 7 milliseconds per converted call. |
+- **How much converts:** 363 of the 621 public functions that only take values (58%), and the functions behind 206,000 of 268,000 cells that call one in the Enron files (77%).
+- **Right answers:** 53,572 of 53,579 Enron cells equal the answer Excel saved, and so do all 75 cells in 61 public `.xlsm` files converted through the menu item. Cells that call `NormSDist` agree to 0.000001, because Excel of that time used a formula good to 7 digits.
+- **Speed:** about 7 milliseconds per converted call. 1,200 cells take 9 seconds to check and 9 to change.
+
+[The full tables](../calc/vba-functions-to-python.md#results) also compare the translation with LibreOffice Basic.
 
 Known limits: a call such as `=F(5)` for a function that wants a range is an error in Excel and gives a value here; dates and logical values that come from an expression such as `A2+1` are noticed only when there is an answer to compare with.
 
@@ -382,11 +377,9 @@ A cell also stays as it is when VBA and Python would see its arguments different
 
 ### What remains unimplemented
 
-The current translator stops after the four worksheet functions. Still unbuilt:
-
-- **More of the language:** `ParamArray`, arrays in a `Variant`, two dimensions, the `Mid` statement, `IsMissing`, omitted arguments; then `Option Compare Text`, `On Error GoTo`, and `CVErr`; then `Format` with a fixed code. In the Enron files, that remaining language work would add about 6,000 cells to the 206,000.
+- **More of the language:** the `Mid` statement, `IsError`, `Hex`, named arguments, arrays in a plain variable, `On Error GoTo`, `CVErr`, and `Format`. This is what public functions need most. In the Enron files it would add about 6,000 cells to the 206,000.
 - **More worksheet functions:** the next names in public code are `Match`, `Min`, `Substitute`, `Transpose`, `Sum`, and `Average`, mostly on a whole range.
-- **Reading cells or sheets that were not passed in:** this unlocks the most remaining functions and is the hard one, because Calc would not know to recalculate when those cells change. Of the 62,000 Enron cells that stay VBA, 33,900 need it.
+- **Reading cells or sheets that were not passed in:** this unlocks the most cells and is the hard one, because Calc would not know to recalculate when those cells change. Of the 61,000 Enron cells that stay VBA, 33,300 need it.
 - **Collabora Online:** converted workbooks still need the initialization script to reach the Python Compute Service.
 - **Demand today:** in the 2000–2002 company files, 623 (3%) hold a VBA function and 260 (1.2%) call one from a cell. Files from Collabora customers would show how that looks now.
 - **A few answers only Excel can settle:** `Round(2.675, 2)`, some `IsNumeric` forms, and a cell number with decimals such as `r(2.5)`. Until then the translator refuses or gives an error.

@@ -30,7 +30,7 @@ Primary product focus: features the agent still cannot drive. Shipped domains (s
 
 **Calc** — [`calc/specialized-toolsets.md`](calc/specialized-toolsets.md)
 
-- Macros and VBA compatibility
+- Macros and VBA compatibility ([converting VBA functions called from cells to Python](calc/vba-functions-to-python.md) is shipped)
 - Scenarios
 - External data — DB links and web queries (`query_folder_sql` on sibling files is shipped)
 - Table slicers (LibreOffice has no slicer object; AutoFilter via `sheet_filter_*` is shipped)
