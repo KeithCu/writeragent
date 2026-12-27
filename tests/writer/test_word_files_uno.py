@@ -19,10 +19,13 @@ import tempfile
 import unittest
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+import uno
+
+from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from tests.writer.roundtrip import block_span_for, content_str, differences, snapshot, visible
@@ -56,9 +59,50 @@ def _one_of_each_kind(snap: dict[str, Any]) -> list[tuple[str, str]]:
     return list(picked.values())[:_PARAGRAPHS_PER_FILE]
 
 
+def _tool(ctx: Any, doc: Any, name: str, **args: Any) -> dict[str, Any]:
+    return TestingFactory.execute_tool(doc, ctx, name, args, doc_type="writer")
+
+
+@contextmanager
+def _opened_and_read(ctx: Any, path: Path) -> Iterator[tuple[Any, str, dict[str, Any]]]:
+    """Open a copy and yield it with its ``get_content`` HTML and a snapshot, past what LibreOffice settles by itself."""
+    with _opened(ctx, path) as doc:
+        # With Track Changes on, the old text of a write rightly stays beside the new.
+        doc.setPropertyValue("RecordChanges", False)
+        # A page number follows the layout, which the first write brings up to date.
+        for field in iter_elements(doc.getTextFields().createEnumeration()):
+            if field.supportsService("com.sun.star.text.TextField.PageNumber"):
+                field.setPropertyValue("NumberingType", uno.getConstantByName("com.sun.star.style.NumberingType.NUMBER_NONE"))
+        # Cross-references show what Word saved until the first write.
+        doc.getTextFields().refresh()
+        read = _tool(ctx, doc, "get_content")
+        assert read.get("status") == "ok", read
+        # Taken after the read, because reading a chart changes its size a little.
+        yield doc, content_str(read["content"]), snapshot(doc)
+
+
+def _without_theme_links(value: Any) -> Any:
+    """*value* without the links from colors to the document's theme; the colors themselves stay."""
+    if isinstance(value, dict):
+        out = {key: _without_theme_links(item) for key, item in value.items() if not str(key).endswith("ColorTheme")}
+        if "runs" in out:
+            # Words that differed only in such a link are one run now.
+            merged: list[Any] = []
+            for run in out["runs"]:
+                if merged and run[0] == "text" and run[:2] == merged[-1][:2]:
+                    merged[-1] = [*run[:2], merged[-1][2] + run[2]]
+                else:
+                    merged.append(run)
+            out["runs"] = merged
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_without_theme_links(item) for item in value if not (isinstance(item, tuple) and item[:1] == ("CharColorTheme",))]
+    return value
+
+
 def _outcome(before: dict[str, Any], doc: Any, wrote: dict[str, Any]) -> tuple[str, str]:
     after = snapshot(doc)
-    seen = differences(visible(before), visible(after))
+    seen = differences(_without_theme_links(visible(before)), _without_theme_links(visible(after)))
     if seen:
         return "VISIBLE", "; ".join(seen)[:600]
     if wrote.get("code") == "TOOL_EXECUTION_ERROR":
@@ -71,25 +115,18 @@ def _outcome(before: dict[str, Any], doc: Any, wrote: dict[str, Any]) -> tuple[s
 def _check_file(ctx: Any, path: Path) -> Iterator[tuple[str, str, str]]:
     """Yield ``(what was written, outcome, detail)`` for each write-back."""
 
-    def tool(doc: Any, name: str, **args: Any) -> dict[str, Any]:
-        return TestingFactory.execute_tool(doc, ctx, name, args, doc_type="writer")
-
-    with _opened(ctx, path) as doc:
-        before = snapshot(doc)
-        read = tool(doc, "get_content")
-        assert read.get("status") == "ok", read
-        yield "document", *_outcome(before, doc, tool(doc, "apply_content", target="full_document", content=read["content"]))
-    html = content_str(read["content"])
+    with _opened_and_read(ctx, path) as (doc, html, before):
+        yield "document", *_outcome(before, doc, _tool(ctx, doc, "apply_content", target="full_document", content=html))
     with ExitStack() as stack:
         doc = None
         for place, text in _one_of_each_kind(before):
+            if doc is None:
+                doc, html, before = stack.enter_context(_opened_and_read(ctx, path))
             span = block_span_for(html, text)
             if span is None:
                 yield f"{place} {text[:40]!r}", "not found in the read", ""
                 continue
-            if doc is None:
-                doc = stack.enter_context(_opened(ctx, path))
-            wrote = tool(doc, "apply_content", target="search", old_content=span[2], content=span[2])
+            wrote = _tool(ctx, doc, "apply_content", target="search", old_content=span[2], content=span[2])
             outcome, detail = _outcome(before, doc, wrote)
             yield f"{place} {text[:40]!r}", outcome, detail
             if outcome in ("VISIBLE", "hidden"):
