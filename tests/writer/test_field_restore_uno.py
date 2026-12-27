@@ -95,7 +95,7 @@ def _count_flattened_fields(doc: Any) -> dict[str, int]:
     return counts
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_block_write_keeps_user_field_and_cross_reference_uno(ctx: Any, doc: Any) -> None:
     """Recorded whole-paragraph and full_document HTML writes keep User and GetReference fields without trailing nbsp."""
@@ -283,7 +283,7 @@ def test_recorded_block_write_keeps_formatted_numeric_user_field_uno(ctx: Any, d
                 assert body_paragraphs(text)[1].getString() == "HOST fee $1,000.00 due."
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_inline_and_partial_writes_keep_user_field_and_cross_reference_uno(ctx: Any, doc: Any) -> None:
     """Recorded anchor-range, inline/plain selection, and partial block writes keep User and GetReference fields."""
@@ -722,7 +722,7 @@ def _shown_dates(doc: Any) -> list[str]:
     ]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_html_edit_inside_date_field_text_is_refused_uno(ctx: Any, doc: Any) -> None:
     """Editing a date field's shown text refuses, while an unedited span, a changed date attribute, and a new field still write."""

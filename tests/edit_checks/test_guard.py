@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import functools
 import random
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -283,6 +284,16 @@ def _extract_param_values(args: dict[str, Any], param_path: str, default: Any) -
     return _walk(args, 0)
 
 
+@functools.cache
+def _sampled_calls(
+    doc_type: str, action: Action[Any, Any], snap_fn: Callable[[], Any]
+) -> tuple[Call[Any, Any], ...]:
+    """Calls *action* makes over the sample seeds (cached: the tests below run ``check_guard`` nine times)."""
+    snap = sample_writer_snapshot_for(action.name) if doc_type == "writer" else snap_fn()
+    calls = (action.make(snap, random.Random(seed)) for seed in range(_ACTION_SAMPLE_SEEDS))
+    return tuple(call for call in calls if call is not None)
+
+
 def check_guard(
     registry: ToolRegistry,
     actions_by_app: Mapping[str, Sequence[Action[Any, Any]]],
@@ -316,22 +327,16 @@ def check_guard(
             continue
         reachable = reachable_by_app[doc_type]
         snap_fn = sample_snaps.get(doc_type)
-        snap = snap_fn() if snap_fn is not None else None
 
         for action in actions:
             if action.tool not in reachable:
                 findings.append(f"{doc_type}: Action {action.name!r} names unknown tool {action.tool!r}")
                 continue
-            if snap is None:
+            if snap_fn is None:
                 continue
-            saw_any_call = False
             tool_enums = enums_by_app_tool.get((doc_type, action.tool), {})
-            for seed in range(_ACTION_SAMPLE_SEEDS):
-                action_snap = sample_writer_snapshot_for(action.name) if doc_type == "writer" else snap
-                call: Call[Any, Any] | None = action.make(action_snap, random.Random(seed))
-                if call is None:
-                    continue
-                saw_any_call = True
+            calls = _sampled_calls(doc_type, action, snap_fn)
+            for call in calls:
                 if call.expect_refused:
                     # Expected-refusal actions are valid, but they do not credit tool or enum coverage.
                     continue
@@ -339,7 +344,7 @@ def check_guard(
                 for param_path, (_vals, default) in tool_enums.items():
                     for val in _extract_param_values(call.args, param_path, default):
                         covered_enums_by_app[doc_type].add((action.tool, param_path, val))
-            if not saw_any_call:
+            if not calls:
                 findings.append(f"{doc_type}: Action {action.name!r}.make() returned None on the sample snapshot")
 
     # 2. Check every mutating tool and its checked enum values per app.

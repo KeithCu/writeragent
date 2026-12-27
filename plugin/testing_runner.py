@@ -21,6 +21,7 @@
 
 import argparse
 import ctypes
+import gc
 import inspect
 import json
 import logging
@@ -84,8 +85,10 @@ class RunOptions:
 # that file: adding or deleting a test file never moves the others. A file the
 # JSON does not list gets the median recorded duration and joins the lightest
 # shard. The ``shard`` matrix of ``test-uno-shard`` in
-# ``.github/workflows/pr-ci.yml`` must list 1 .. UNO_SHARD_COUNT. Three workers
-# matches CI and fits memory under uno-probe's 4G MemoryMax per worker.
+# ``.github/workflows/pr-ci.yml`` must list 1 .. UNO_SHARD_COUNT. This is the
+# number of CI shards and the default local worker count (fitting memory under
+# uno-probe's 4G MemoryMax per worker); Ubuntu's workers per shard are set in
+# ``.github/workflows/pr-ci.yml``.
 UNO_SHARD_COUNT = 3
 _UNO_SHARD_DURATIONS_NAME = "uno_shard_durations.json"
 _uno_shard_durations_cache: dict[str, float] | None = None
@@ -290,13 +293,20 @@ def current_office() -> HarnessOffice:
     return _office
 
 
+_RUNNER_START_MONO = time.monotonic()
+
+
 def _progress(msg: str) -> None:
     """Print a line immediately so soffice aborts still name the last test.
 
     Always on: which test (``TEST call`` / ``TEST returned``), FAIL / SKIP /
-    end, and death attribution for the current test. Bootstrap, pid dumps,
+    end, and death attribution for the current test. ``SUITE `` and ``TEST ``
+    lines carry a ``t=<seconds>`` suffix since runner start so parallel worker
+    logs still record timing after buffered playback. Bootstrap, pid dumps,
     soak iters, and other non-test chatter go through ``_progress_verbose``.
     """
+    if msg.startswith(("SUITE ", "TEST ")):
+        msg = f"{msg} t={time.monotonic() - _RUNNER_START_MONO:.2f}"
     print(msg, file=sys.stderr, flush=True)
 
 
@@ -310,6 +320,10 @@ def _progress_verbose(msg: str) -> None:
 # seconds (override with WRITERAGENT_UNO_TEST_TIMEOUT). Silent — do not print
 # arm/disarm lines.
 _NATIVE_TEST_TIMEOUT_SEC = 30
+_NIGHTLY_TEST_TIMEOUT_SEC = 180
+# A PR-tier test slower than this gets a GitHub warning (docs/tests/ci-test-tiers.md). CI runners
+# vary by about 2x, so this is well above the 3 s the doc allows a test alone.
+_PR_TEST_WARN_SEC = 8
 # Hard-exit grace after stopping soffice: pure-Python hangs are not unblocked by killing it.
 _NATIVE_TEST_KILL_GRACE_SEC = 30
 _OFFICE_ABORT_RECYCLE = "office abort"
@@ -474,11 +488,15 @@ def _soffice_pids() -> str:
     if sys.platform == "win32":
         return _soffice_pids_win32()
 
+    # When this runner launched soffice (start_new_session=True), scope pgrep
+    # to that process group so sibling parallel workers do not flip pids_changed.
+    proc = _office.soffice_proc
+    group_args = ["-g", str(proc.pid)] if proc is not None else []
     pids: list[str] = []
     for name in ("soffice.bin", "soffice"):
         try:
             out = subprocess.check_output(
-                ["pgrep", "-x", name],
+                ["pgrep", *group_args, "-x", name],
                 timeout=2,
                 text=True,
                 stderr=subprocess.DEVNULL,
@@ -1050,19 +1068,11 @@ _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 # Directories or single ``test_*_uno.py`` files whose suites run only in the
 # nightly workflow (``--tier nightly``) and are skipped in PR CI (``--tier pr``).
 # List directories so newly added suites in them become nightly-only automatically;
-# list a single file here once every test in it has moved to nightly.
+# list a single file here once every test in it has moved to nightly. A single slow
+# test is marked where it is defined: ``@native_test(nightly=True)``.
 NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 
-# Individual slow UNO tests (> 30s in PR CI) moved to ``--tier nightly``.
-# Mapping of repo-relative suite path (``/`` separators) -> test function names.
-NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
-    "tests/writer/test_html_import_uno.py": frozenset(
-        {
-            "test_recorded_whole_paragraph_replace_matches_untracked_uno",
-            "test_recorded_whole_paragraph_shapes_and_roundtrip_uno",
-        }
-    ),
-}
+_NIGHTLY_MARK_RE = re.compile(r"\bnightly=True\b")
 
 
 def is_nightly_uno_file(rel_path: str) -> bool:
@@ -1074,7 +1084,7 @@ def _suite_rel_path(suite_name: str) -> str:
     return f"tests/{suite_name.replace('.', '/')}.py"
 
 
-def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
+def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
@@ -1082,19 +1092,18 @@ def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
         return tier == "nightly"
     if tier == "pr":
         return True
-    return rel_path in NIGHTLY_UNO_TESTS
+    return bool(_NIGHTLY_MARK_RE.search(Path(repo_root, rel_path).read_text(encoding="utf-8")))
 
 
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
     """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
 
     Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
-    so only a file listed in ``NIGHTLY_UNO_TESTS`` is split here.
+    so only a file with single nightly tests is split here.
     """
-    nightly_names = NIGHTLY_UNO_TESTS.get(rel_path)
-    if nightly_names is None:
+    if is_nightly_uno_file(rel_path):
         return list(test_funcs)
-    return [tf for tf in test_funcs if (tf.__name__ in nightly_names) == (tier == "nightly")]
+    return [tf for tf in test_funcs if getattr(tf, "_nightly", False) == (tier == "nightly")]
 
 
 # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
@@ -1102,6 +1111,69 @@ def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> l
 # scripts/test_incremental.py so neither test-bot nor full-suite discovery sweeps
 # up a sibling probe's temporary copy unless a CLI filter explicitly names it.
 PROBE_DIR_PREFIX = "_wa_probe_"
+
+
+def _select_shard_paths(rel_paths: list[str], shard: int) -> list[str]:
+    """Return the subset of *rel_paths* assigned to 1-based *shard*.
+
+    Packs the full discovered set first so ``--shard N --tier pr`` assigns
+    the same files regardless of later name filters.
+    """
+    if not shard or not rel_paths:
+        return rel_paths
+    shard_of = _uno_shards_for(rel_paths)
+    return [path for path in rel_paths if shard_of[path] == shard]
+
+
+def discover_uno_files(
+    repo_root: str | Path,
+    *,
+    use_user_profile: bool = False,
+    tier: str = "all",
+    filters: Sequence[str] = (),
+    shard: int = 0,
+) -> list[str]:
+    """Return sorted repo-relative POSIX paths for discovered ``test_*_uno.py`` suites.
+
+    Applies profile, demo, probe-dir, and *tier* filtering, and optionally
+    restricts to *shard* via ``_select_shard_paths`` (``run_all_tests`` applies
+    ``_select_shard_paths`` after ``_expand_bare_test_filters`` so bare names
+    from other shards still report accurately).
+    """
+    root_str = str(repo_root)
+    tests_root = os.path.join(root_str, "tests")
+    if not os.path.isdir(tests_root):
+        return []
+    has_scripts = os.path.isdir(os.path.join(root_str, "scripts"))
+    demo_enabled = os.environ.get("WRITERAGENT_DEMO") == "1"
+    rel_paths: list[str] = []
+    for walk_root, dirs, files in os.walk(tests_root):
+        if walk_root == tests_root:
+            if not has_scripts and "scripts" in dirs:
+                dirs.remove("scripts")
+            # Skip sibling uno-probe.sh throwaway copies unless explicitly targeted by filter.
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(PROBE_DIR_PREFIX)
+                or any(d in token.replace("\\", "/") for token in filters)
+            ]
+        for filename in files:
+            if not (filename.startswith("test_") and filename.endswith("_uno.py")):
+                continue
+            # Demo scenes drive the user's real profile, so they are user-profile-only too.
+            user_only = filename in _USER_PROFILE_ONLY_UNO or filename in _DEMO_ONLY_UNO
+            if user_only != use_user_profile:
+                continue
+            # Demo scenes only via make demo-video (WRITERAGENT_DEMO=1).
+            if filename in _DEMO_ONLY_UNO and not demo_enabled:
+                continue
+            full_path = os.path.join(walk_root, filename)
+            rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
+            if not _uno_file_in_tier(root_str, rel_path, tier):
+                continue
+            rel_paths.append(rel_path)
+    return sorted(_select_shard_paths(rel_paths, shard))
 
 
 def _parse_cli_args(argv: Sequence[str]) -> list[str]:
@@ -1656,10 +1728,17 @@ def _rebootstrap_ctx(ctx: Any) -> None:
     init_config(ctx)
     _ensure_writeragent_bind()
     if not _office.options.use_user_profile:
+        from unittest.mock import patch
+
         from plugin.app import bootstrap
+        from plugin.writer import review_view_attachment
         from tests.testing_utils import reinstall_office_hooks_for_tests
 
-        bootstrap(ctx=ctx)
+        # The extension installed in the office runs the review view hooks in-process. A second
+        # copy here would recount the review toolbar over the pipe after every document change,
+        # about a sixth of the time of a Writer test.
+        with patch.object(review_view_attachment, "install"):
+            bootstrap(ctx=ctx)
         # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
         # listeners, re-install every office-scoped hook against the new office context.
         reinstall_office_hooks_for_tests(ctx)
@@ -1790,15 +1869,21 @@ def _bootstrap_office() -> Any:
 
 
 
-def native_test(func: Any = None, *, timeout: int | None = None) -> Any:
+def native_test(func: Any = None, *, timeout: int | None = None, nightly: bool = False) -> Any:
     """Decorator to mark a function as a test in the native test runner.
+
+    ``nightly=True`` keeps a slow test out of PR CI and gives it a longer watchdog;
+    see "Which tier a test belongs in" in docs/tests/ci-test-tiers.md.
 
     Note: pytest-based runs will automatically skip/ignore these via a hook
     in conftest.py to keep the 'skipped' count meaningful.
     """
     def _mark(target: Any) -> Any:
         target._is_test = True
-        if timeout is not None:
+        target._nightly = nightly
+        if nightly and timeout is None:
+            target._timeout_sec = _NIGHTLY_TEST_TIMEOUT_SEC
+        elif timeout is not None:
             target._timeout_sec = timeout
         return target
 
@@ -1866,6 +1951,18 @@ def _print_office_log_tail(max_lines: int = 40) -> None:
     _progress("OFFICE LOG tail %s (%d of %d lines)" % (path, min(max_lines, len(lines)), len(lines)))
     for line in lines[-max_lines:]:
         _progress("OFFICE LOG | %s" % line)
+
+
+def _freeze_imported_objects() -> None:
+    """Take what the suite's imports created out of later GC passes.
+
+    Every document close runs full collections, and with all of WriterAgent imported one pass
+    walks several hundred thousand objects that live until exit. Unfreezing first lets
+    garbage from the previous suite go.
+    """
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
 
 
 def _call_with_ctx(fn: Any, ctx: Any) -> None:
@@ -2013,6 +2110,7 @@ def run_module_suite(
                     # GHA 33703959362: execute-done then 20min silence, no TEST end.
                     # call vs returned splits body hang from post-return bookkeeping.
                     _progress(f"TEST call {qual}")
+                    call_start = time.monotonic()
                     # In-process SalAbort text hits Python stderr; soffice PIPE drain
                     # catches the same marker from the child.
                     old_err = sys.stderr
@@ -2022,6 +2120,12 @@ def run_module_suite(
                     finally:
                         sys.stderr = old_err
                     _progress(f"TEST returned {qual}")
+                    call_sec = time.monotonic() - call_start
+                    if options.tier == "pr" and call_sec > _PR_TEST_WARN_SEC:
+                        _progress(
+                            f"::warning title=Slow PR test::{qual} took {call_sec:.0f} s. Speed it up or mark it"
+                            " @native_test(nightly=True); see docs/tests/ci-test-tiers.md."
+                        )
                     # Harness attribution (not a product fix): body + @with_native_doc
                     # teardown returned, but SalAbort already printed, soffice exited,
                     # or getServiceManager is disposed. Name *this* test as the killer.
@@ -2256,36 +2360,15 @@ def run_all_tests(ctx: Any) -> str:
 
         if os.path.isdir(tests_root):
             # Discover ``*_uno.py`` recursively under tests/ (collocated with the module).
-            # Gather all candidates
-            test_candidates = []
-            has_scripts = os.path.isdir(os.path.join(repo_root, "scripts"))
-
-            for root, dirs, files in os.walk(tests_root):
-                if root == tests_root:
-                    if not has_scripts and "scripts" in dirs:
-                        dirs.remove("scripts")
-                    # Skip sibling uno-probe.sh throwaway copies unless explicitly targeted by filter.
-                    dirs[:] = [
-                        d
-                        for d in dirs
-                        if not d.startswith(PROBE_DIR_PREFIX)
-                        or any(d in token.replace("\\", "/") for token in options.filters)
-                    ]
-                for filename in files:
-                    if not (filename.startswith("test_") and filename.endswith("_uno.py")):
-                        continue
-                    # Demo scenes drive the user's real profile, so they are user-profile-only too.
-                    user_only = filename in _USER_PROFILE_ONLY_UNO or filename in _DEMO_ONLY_UNO
-                    if user_only != options.use_user_profile:
-                        continue
-                    # Demo scenes only via make demo-video (WRITERAGENT_DEMO=1).
-                    if filename in _DEMO_ONLY_UNO and os.environ.get("WRITERAGENT_DEMO") != "1":
-                        continue
-                    full_path = os.path.join(root, filename)
-                    rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
-                    if not _uno_file_in_tier(rel_path, options.tier):
-                        continue
-                    test_candidates.append(full_path)
+            test_candidates = [
+                os.path.join(repo_root, rel_path.replace("/", os.sep))
+                for rel_path in discover_uno_files(
+                    repo_root,
+                    use_user_profile=options.use_user_profile,
+                    tier=options.tier,
+                    filters=options.filters,
+                )
+            ]
 
             bare_err: str | None = None
             if options.filters:
@@ -2298,15 +2381,16 @@ def run_all_tests(ctx: Any) -> str:
                     options.filters = expanded
 
             if options.shard and test_candidates:
-                # Pack the full discovered set first so ``--shard N --tier pr`` plus a name
-                # filter matches the CI assignment, then apply filters.
-                shard_of = _uno_shards_for(
-                    [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates]
+                selected = set(
+                    _select_shard_paths(
+                        [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates],
+                        options.shard,
+                    )
                 )
                 test_candidates = [
                     path
                     for path in test_candidates
-                    if shard_of[os.path.relpath(path, repo_root).replace(os.sep, "/")] == options.shard
+                    if os.path.relpath(path, repo_root).replace(os.sep, "/") in selected
                 ]
             test_candidates = [
                 path for path in test_candidates if _module_matches_filters(path, options.filters)
@@ -2376,6 +2460,7 @@ def run_all_tests(ctx: Any) -> str:
                         test_module = importlib.util.module_from_spec(spec)
                         sys.modules[sys_module_name] = test_module
                         spec.loader.exec_module(test_module)
+                        _freeze_imported_objects()
 
                         # Menu-only facade (e.g. calc ``test_calc_uno``): aggregates other UNO
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not

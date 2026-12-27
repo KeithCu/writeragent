@@ -11,6 +11,8 @@ os.environ.setdefault("WRITERAGENT_UNO_THREAD_GUARD", "0")
 # Disable OS keystore in pytest so existing tests keep plain-text JSON behavior.
 os.environ["WRITERAGENT_KEYSTORE"] = "0"
 import contextlib
+import gc
+import socketserver
 import types
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -19,8 +21,9 @@ import pytest
 
 from tests.harness.strip_bundle import asserts_stripped, requires_asserts  # noqa: F401
 
-
-
+# shutdown() waits out the serve_forever poll, so the stdlib's 0.5 s default costs every test
+# with an HTTP server half a second.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
 
 
 _GC_POLICY_INSTALL_MODULES = frozenset(
@@ -1095,6 +1098,31 @@ def pytest_runtest_logfinish(nodeid, location):
     on_runtest_logfinish(nodeid)
 
 
+def _rewrite_own_slice_of_tests(session: pytest.Session) -> None:
+    """Share out the assertion rewriting of a full xdist run on a fresh checkout.
+
+    Every worker imports every test file in the same order, so on a checkout with no cached
+    ``.pyc`` files (CI, a new worktree) each one would rewrite all 800 of them. Here each worker
+    first writes the ``.pyc`` files of its own slice, and then imports mostly finished ones.
+    A file another worker has not finished yet is rewritten by the import as usual.
+    """
+    if session.config.args != ["tests"] or sys.dont_write_bytecode:
+        return
+    from _pytest.assertion import rewrite
+
+    state = session.config.stash[rewrite.assertstate_key]
+    tests_dir = session.config.rootpath / "tests"
+    files = [path for path in tests_dir.rglob("test_*.py") if not path.name.endswith("_uno.py")]
+    files.sort(key=lambda path: (-path.stat().st_size, path))
+    worker = int(os.environ["PYTEST_XDIST_WORKER"].removeprefix("gw"))
+    for path in files[worker :: int(os.environ["PYTEST_XDIST_WORKER_COUNT"])]:
+        cache_dir = rewrite.get_cache_dir(path)
+        pyc = cache_dir / (path.stem + rewrite.PYC_TAIL)
+        if rewrite._read_pyc(path, pyc) is None and rewrite.try_makedirs(cache_dir):
+            source_stat, code = rewrite._rewrite_test(path, session.config)
+            rewrite._write_pyc(state, code, source_stat, pyc)
+
+
 def pytest_sessionstart(session):
     """Clean leftover ``MagicMock/`` dirs from accidental mock stringification.
 
@@ -1103,6 +1131,9 @@ def pytest_sessionstart(session):
     path races.
     """
     if _is_xdist_worker(session):
+        _rewrite_own_slice_of_tests(session)
+        # Collecting only adds objects, so GC passes over the growing pile find nothing.
+        gc.disable()
         return
     import shutil
     from tests.harness.pytest_progress import on_sessionstart
@@ -1117,6 +1148,12 @@ def pytest_collection_finish(session):
     from tests.harness.pytest_progress import on_collection_finish
 
     on_collection_finish(len(session.items))
+    # Take the ~27k collected tests out of every later GC pass. Each xdist worker holds all of
+    # them until exit. With them, one gc.collect() takes about half a second, and the plugin
+    # collects after every stream drain and document close.
+    gc.enable()
+    gc.collect()
+    gc.freeze()
 
 
 def pytest_runtest_logreport(report):

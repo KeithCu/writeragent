@@ -56,7 +56,7 @@ Start here by task.
 | Vision / OCR | Host runner + venv worker + `run_vision` | [`plugin/vision/`](../plugin/vision/), [`plugin/vision/venv/`](../plugin/vision/venv/), [`plugin/scripting/client.py`](../plugin/scripting/client.py), [`plugin/vision/vision_availability.py`](../plugin/vision/vision_availability.py) — [images/recognition.md](images/recognition.md) |
 | PPT-Master | Impress/Draw adapters and session | [`plugin/contrib/ppt_master/`](../plugin/contrib/ppt_master/) ([README](../plugin/contrib/ppt_master/README.md)), [`plugin/ppt_master/`](../plugin/ppt_master/), [`plugin/chatbot/ppt_master.py`](../plugin/chatbot/ppt_master.py) — [integration plan](archive/ppt-master-integration-plan.md#roadmap) |
 | Tests (unit pytest) | Headless pytest; no live soffice | `make pytest` — `-m "not slow and not integration" --ignore-glob='*_uno.py'` |
-| Tests (UNO runner) | Native UNO tests (`@native_test`, `ctx`) | [`plugin/testing_runner.py`](../plugin/testing_runner.py) (`make test-uno` incremental, `make test-uno-full` full suite, `FILTER="--shard N --tier pr"` for one of the three CI shards; Draw lifecycle soak: `make test-uno-soak`; mock-LLM sidebar: `make test-mock-sidebar`; `make test-run` includes pytest) — [framework/uno-test-lifecycle.md](framework/uno-test-lifecycle.md) |
+| Tests (UNO runner) | Native UNO tests (`@native_test`, `ctx`) | [`plugin/testing_runner.py`](../plugin/testing_runner.py) (`make test-uno` incremental, `make test-uno-full` full suite, `make test-uno-shard SHARD=N WORKERS=2 TIER=pr` for 2-worker Ubuntu CI shards, `FILTER="--shard N --tier pr"` on macOS/Windows; Draw lifecycle soak: `make test-uno-soak`; mock-LLM sidebar: `make test-mock-sidebar`; `make test-run` includes pytest) — [framework/uno-test-lifecycle.md](framework/uno-test-lifecycle.md) |
 | Eval / benchmarks | CLI eval harness and prompt optimization | [`scripts/benchmark.py`](../scripts/benchmark.py), [`scripts/prompt_optimization/`](../scripts/prompt_optimization/) |
 | Mock LLM (dev) | Fake OpenAI `/v1/chat/completions` for sidebar soak: HTML/scroll, research, Stop, empty replies, reasoning, delegate, parallel tools, HTTP fail/hang (`make mock-llm`, port 18766) | [`scripts/mock_llm_server.py`](../scripts/mock_llm_server.py) — [chat/rich-text-control-sidebar.md](chat/rich-text-control-sidebar.md#mock-llm-for-sidebar-soak) |
 | Extension packaging | OXT resources; register new components in manifest | [`extension/`](../extension/) (`Dialogs/`, `idl/`, `metadata/`), [`extension/META-INF/manifest.xml`](../extension/META-INF/manifest.xml) |
@@ -80,7 +80,7 @@ Start here by task.
 | Styles / LLM styling | [writer/llm-styles.md](writer/llm-styles.md) |
 | Writer list numbering (list-only) | [writer/list-numbering.md](writer/list-numbering.md) |
 | Writer chapter numbering (`chapter_number` on `writer_tree`) | [writer/chapter-numbering.md](writer/chapter-numbering.md) |
-| Writer API references | [writer/bookmarks-api-reference.md](writer/bookmarks-api-reference.md), [writer/footnotes-api-reference.md](writer/footnotes-api-reference.md), [writer/page-api-reference.md](writer/page-api-reference.md), [writer/tracking-api-reference.md](writer/tracking-api-reference.md), [writer/redline-timings.md](writer/redline-timings.md), [writer/real-document-corpus.md](writer/real-document-corpus.md) |
+| Writer API references | [writer/bookmarks-api-reference.md](writer/bookmarks-api-reference.md), [writer/footnotes-api-reference.md](writer/footnotes-api-reference.md), [writer/page-api-reference.md](writer/page-api-reference.md), [writer/tracking-api-reference.md](writer/tracking-api-reference.md), [writer/redline-timings.md](writer/redline-timings.md) |
 | Writer CJK ruby (read/write) | [writer/ruby.md](writer/ruby.md) — [`plugin/writer/html_ruby.py`](../plugin/writer/html_ruby.py) |
 | Reviewable agent edits (surgical redlines, toolbar) | [writer/reviewable-agent-edits.md](writer/reviewable-agent-edits.md) |
 | LO-DOM & Semantic Tree | [writer/lo-dom-semantic-tree.md](writer/lo-dom-semantic-tree.md) |
@@ -106,8 +106,9 @@ Start here by task.
 | PPT-Master (Impress/Draw) | [archive/ppt-master-integration-plan.md](archive/ppt-master-integration-plan.md) (architecture + [roadmap](archive/ppt-master-integration-plan.md#roadmap)) |
 | Math / HTML import design | [writer/math-tex.md](writer/math-tex.md) |
 | Grammar pipeline (cache, queue) | [writer/grammar-checker-plan.md](writer/grammar-checker-plan.md) |
-| Test Architecture | [archive/test_architecture_analysis.md](archive/test_architecture_analysis.md), [tests/edit-checks.md](tests/edit-checks.md), [tests/edit-check-speed.md](tests/edit-check-speed.md) |
+| Test Architecture | [archive/test_architecture_analysis.md](archive/test_architecture_analysis.md), [tests/document-fuzzing.md](tests/document-fuzzing.md), [tests/document-fuzzing-speed.md](tests/document-fuzzing-speed.md), [tests/word-files-round-trip.md](tests/word-files-round-trip.md), [tests/excel-files-round-trip.md](tests/excel-files-round-trip.md) |
 | Native UNO lifecycle / URP dispose breadcrumbs | [framework/uno-test-lifecycle.md](framework/uno-test-lifecycle.md) |
+| Which tests run in PR CI and which at night | [tests/ci-test-tiers.md](tests/ci-test-tiers.md) |
 | Type checking | [framework/type-checking.md](framework/type-checking.md) |
 | UNO Dialogs & Wizards | [framework/uno-dialogs.md](framework/uno-dialogs.md) |
 | UNO exception policy (disposed vs leaf catches) | [framework/exception-policy.md](framework/exception-policy.md) |

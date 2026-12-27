@@ -1,4 +1,5 @@
 from plugin.framework.queue_executor import main
+import io
 import os
 import json
 import tempfile
@@ -1485,7 +1486,7 @@ def test_catalog_truncated_json_is_not_a_model_list():
     response = MagicMock()
     response.status = 200
     response.reason = "OK"
-    response.read.return_value = raw
+    response.read.side_effect = io.BytesIO(raw).read
     response.getheader.return_value = None
     conn = MagicMock()
     conn.getresponse.return_value = response

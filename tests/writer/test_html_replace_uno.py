@@ -586,7 +586,7 @@ def _reset_target(doc: Any, location: str, lines: tuple[str, ...]) -> Any:
     return target
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_inline_replace_keeps_paragraph_layout_and_list_uno(ctx: Any, doc: Any) -> None:
     """Inline search and anchor replaces keep direct paragraph layout, list, and style, with one-step Undo."""

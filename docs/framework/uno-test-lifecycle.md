@@ -1129,15 +1129,37 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 ## CI shards
 
 PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
-(`test-uno-shard` in `.github/workflows/pr-ci.yml`), each with its own
-soffice, through `make test-uno-full FILTER="--shard N --tier pr"`. `--shard N`
+(`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
+each shard runs 2 isolated LibreOffice workers through
+`make test-uno-shard SHARD=N WORKERS=2 TIER=pr`
+(`scripts/uno_parallel.py --shard N --workers 2 --tier pr`) with the default
+30 s per-test watchdog. (Ubuntu uses 2 workers instead of 4 because 4 workers
+slowed the longest tests by about 1.3–2.5x, taking some 13–23 s tests past
+30 s, and aborted after `TEST returned` with `soffice_exit=134` in two
+consecutive runs of `draw.test_draw_tables_uno`; that abort is a likely match
+for the teardown race described in [Automatic GC and pre-close settle during
+Draw-family close](#automatic-gc-and-pre-close-settle-during-draw-family-close).) The parent process
+discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
+(`plugin/testing_runner.py`), packs only those files into 2 duration-balanced
+chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
+absolute file paths so `@native_test(nightly=True)` exclusions still apply inside
+the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
+`UserInstallation` profile (seeded from the installed WriterAgent extension),
+and random UNO pipe. `MPLCONFIGDIR`, `MPLBACKEND`, and
+`WRITERAGENT_ROUNDTRIP_FULL` are preserved. While waiting for all workers,
+`run_workers` prints completion lines immediately and emits a 30 s heartbeat
+showing the latest `SUITE`/`TEST` line per live worker; `report_worker_results`
+prints every worker's full grouped log (preserving `SUITE start`/`end` and
+`TEST call`/`end` timing lines on success) and lists extracted failure lines
+for any failed worker. macOS and Windows keep the serial
+`make test-uno-full FILTER="--shard N --tier pr"` command. `--shard N`
 keeps only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
 assigns to shard N. The assignment packs every file listed in
 `plugin/uno_shard_durations.json` (suite seconds) by longest-processing-time,
 so it depends only on that file: adding or deleting a test file never moves
 the others. A file the JSON does not list is still discovered; it takes the
 median recorded duration and joins the lightest shard. The check names stay
-`UNO Shard N/3 (<os>)`.
+`UNO Shard N/3 (<os>)`, and `UNO_SHARD_COUNT` stays 3.
 
 `--tier {all,pr,nightly}` partitions slow UNO tests without changing local
 runs (default `all` runs every discovered test):
@@ -1145,23 +1167,25 @@ runs (default `all` runs every discovered test):
 - `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
   lists directories or single files whose tests run only under `--tier nightly`
   and are skipped in `--tier pr`.
-- `NIGHTLY_UNO_TESTS` (`plugin/testing_runner.py`) lists individual slow
-  `@native_test` functions (>30 s in PR CI) moved to `--tier nightly` while
-  keeping faster tests in the same file on PR CI. Move a file to
-  `NIGHTLY_UNO_PATHS` once all of its tests belong in nightly.
-- `.github/workflows/nightly-uno.yml` runs `make test-uno-full FILTER="--tier nightly"`
-  on a daily schedule and `workflow_dispatch` only (never `pull_request`).
-  `plugin/uno_shard_durations.json` records PR-tier weights only so excluded
-  nightly suites do not distort the three PR shards.
+- `@native_test(nightly=True)` moves one slow test to `--tier nightly` while the
+  faster tests in the same file stay on PR CI. Which tests belong there:
+  [ci-test-tiers.md](../tests/ci-test-tiers.md).
+- `.github/workflows/nightly-uno.yml` runs `make test-uno-nightly` (the nightly tier on
+  `UNO_SHARD_COUNT` parallel workers) on a daily schedule and `workflow_dispatch` only
+  (never `pull_request`). `plugin/uno_shard_durations.json` records PR-tier weights only
+  so excluded nightly suites do not distort the three PR shards.
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
-cancels out of the balance. Take them from the runner's `SUITE start` /
-`SUITE end` timestamps. A runner's speed swings by up to about 2x between jobs
-that run the same files (one shard took 193 s of suite time in one run and
-331 s in the next), so average several runs, divide each job's times by that
-job's speed relative to the other jobs, and do not chase differences of 10% or
-less.
+cancels out of the balance. Each `SUITE ` and `TEST ` line printed by the
+runner ends with ` t=<seconds>` (monotonic seconds since runner start), so
+suite durations are the difference between consecutive `SUITE start` values
+within the same worker even after buffered playback; the last suite in a worker
+uses its own `SUITE end` value. A runner's speed swings by up to about 2x
+between jobs that run the same files (one shard took 193 s of suite time in one
+run and 331 s in the next), so average several runs, divide each job's times by
+that job's speed relative to the other jobs, and do not chase differences of
+10% or less.
 
 Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/3` in
 the job name; `test_pr_ci_shard_matrix_runs_every_shard` fails until the
@@ -1171,8 +1195,10 @@ discovered file lands in exactly one non-empty shard,
 still pack closely, and `test_new_suite_file_does_not_move_recorded_files`
 checks that assignments stay put.
 
-Each shard keeps the runner's crash handling, so an soffice death skips
-the rest of that shard only.
+Each worker (Ubuntu) or serial shard (macOS and Windows) keeps the runner's
+crash handling: an soffice death inside a suite skips the rest of that suite,
+and the runner starts a new soffice before the next one. The remaining files of
+that worker or shard are skipped only if that restart fails.
 
 There is no aggregate `UNO Tests` job. The UNO checks are the three
 `UNO Shard N/3 (<os>)` jobs, alongside `Test & Typecheck (<os>)`. A failed,

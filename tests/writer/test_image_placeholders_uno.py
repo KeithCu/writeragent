@@ -197,7 +197,7 @@ def _assert_single_frame_text(doc: Any, expected_para_text: str) -> str:
     return str(names[0])
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_selection_and_range_writes_keep_at_para_frame_uno(ctx: Any, doc: Any) -> None:
     """Recorded selection, partial-span, and range rewrites preserve uncarried AT_PARAGRAPH frames on Accept and Reject."""

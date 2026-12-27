@@ -296,12 +296,12 @@ def _check(ctx: Any, case: CorpusDoc) -> None:
         _check_recorded_edit(ctx, case, path)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 def test_corpus_contract_uno(ctx):
     _check(ctx, CONTRACT)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 def test_corpus_row_changes_uno(ctx):
     _check(ctx, ROW_CHANGES)
 
@@ -311,7 +311,7 @@ def test_corpus_notes_uno(ctx):
     _check(ctx, NOTES)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 def test_corpus_letter_uno(ctx):
     _check(ctx, LETTER)
 
@@ -321,7 +321,7 @@ def test_corpus_sections_uno(ctx):
     _check(ctx, SECTIONS)
 
 
-@native_test(timeout=180)
+@native_test(nightly=True)
 def test_corpus_redlined_odf_uno(ctx):
     _check(ctx, REDLINED_ODF)
 

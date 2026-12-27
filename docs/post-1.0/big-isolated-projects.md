@@ -1,6 +1,6 @@
 # Big isolated projects: candidates
 
-Research notes from 2026-12-21, on `master` at `28960ee`. Candidate 1 was picked the same day and gets its own plan; the others are not scheduled.
+Research notes from 2026-12-21, on `master` at `28960ee`. Candidates 1, 2 and 4 have been built since.
 
 **Question.** The Calc formula to Python converter fixes and the `TEXT()` port ([#4745](https://github.com/KeithCu/writeragent/pull/4745)) worked well as long, mostly unattended series. What else in this repo has the same shape?
 
@@ -16,9 +16,9 @@ That shape is:
 | # | Candidate | What gives the right answer | Measured today | Size (estimate) |
 |---|-----------|-----------------------------|----------------|-----------------|
 | 1 | [Faster `=PY()` engine](#1-faster-py-engine) | CPython | 99% the same results; loops run tens to hundreds of times slower than CPython | 8 to 12 PRs |
-| 2 | [VBA functions to Python](#2-vba-functions-to-python) | the answer Excel saved, then LibreOffice Basic | 36% of 780 distinct public functions take values and return one | 4 to 7 PRs |
+| 2 | [VBA functions to Python](#2-vba-functions-to-python) | the answer Excel saved, then LibreOffice Basic | built, December 2026; 36% of 780 distinct public functions take values and return one | 4 to 7 PRs |
 | 3 | [Typed numbers and dates](#3-typed-numbers-and-dates) | live Calc | `VALUE()` agrees on 79% (en-US) and 55% (de-DE) of 288 inputs | 3 to 5 PRs |
-| 4 | [Real Word files in Writer](#4-real-word-files-in-writer) | the document before the edit | a strict check flags 15 of 27 files; how many a reader would notice is not known | 10 or more PRs |
+| 4 | [Real Word files in Writer](#4-real-word-files-in-writer) | the document before the edit | done, December 2026 | 13 PRs |
 
 All sizes are guesses from the size of the code, not from a plan.
 
@@ -59,6 +59,8 @@ All sizes are guesses from the size of the code, not from a plan.
 
 ## 2. VBA functions to Python
 
+**Built, December 2026.** The converter is [`plugin/calc/vba_import`](../../plugin/calc/vba_import/), and [vba-functions-to-python.md](../calc/vba-functions-to-python.md) says how it works and how well it does. The rest of this section is the proposal as it was written.
+
 **What it is.** Translate the user-defined functions in a workbook's VBA project (`Function TaxBand(income As Double) …`, called from cells as `=TAXBAND(A1)`) into Python that `=PY()` can call. Only functions that compute a value from their arguments; macros that drive sheets, forms or files stay out.
 
 **Why it is isolated.** Nothing in the tree does this today ([ROADMAP.md](../ROADMAP.md) lists "Macros and VBA compatibility" as a gap), so it is a new package beside [`spreadsheet_import/`](../../plugin/calc/spreadsheet_import/), which would call it for cells that use such a function.
@@ -75,7 +77,7 @@ All sizes are guesses from the size of the code, not from a plan.
   | Three collections (AllenMattson/VBA, Vitosh/VBA_personal, bluetata/concise-excel-vba) | 780 | 280 (36%) |
   | x-vba/xlib (a library of cell functions) | 390 | 261 (67%) |
 
-  An earlier word search over the same files gave 56% and 84%; those were upper bounds, because they counted duplicates and did not follow calls. The parser figures replace them, and match the count in the VBA-to-Python plan.
+  An earlier word search over the same files gave 56% and 84%; those were upper bounds, because they counted duplicates and did not follow calls. The parser figures replace them, and match the count in [vba-functions-to-python.md](../calc/vba-functions-to-python.md#the-files).
 
 **Not measured here.** How often LibreOffice Basic itself differs from Excel (the VBA plan found about 40 of 199 small cases, so the answer Excel saved in the workbook comes first). No public VBA was run in this pass.
 
@@ -110,7 +112,9 @@ The last column is the one that matters most, because nothing shows that it went
 
 ## 4. Real Word files in Writer
 
-**What it is.** Run the read-then-write check in [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) over many public `.docx` files saved by Word, and fix what changes. The present corpus is generated, not saved by Word ([real-document-corpus.md](../writer/real-document-corpus.md)).
+**Done, December 2026.** How the check works, the files it ran on and what could come next are in [word-files-round-trip.md](../tests/word-files-round-trip.md). The rest of this section is the proposal as it was written.
+
+**What it is.** Run the read-then-write check in [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) over many public `.docx` files saved by Word, and fix what changes. The present corpus is generated, not saved by Word ([word-files-round-trip.md](../tests/word-files-round-trip.md)).
 
 **Why it is less isolated.** The fixes land in Writer edit code that other work changes constantly: `surgical_replace.py` had 25 commits and `format_preserving_replace.py` had 23 between December 7 and 21.
 
@@ -343,7 +347,7 @@ print(dict(counts))
 
 ### D. VBA
 
-The share counts distinct functions with a parser: a `Function … End Function` that only takes values and returns one, following calls so a function is blocked when a function it calls is blocked. A function is blocked when it touches Excel itself (a range, sheet, workbook, the application, files, dialogs or external objects). An earlier, rougher pass used a word search for those names; it over-counted, and the VBA-to-Python plan has the parser method in full.
+The share counts distinct functions with a parser: a `Function … End Function` that only takes values and returns one, following calls so a function is blocked when a function it calls is blocked. A function is blocked when it touches Excel itself (a range, sheet, workbook, the application, files, dialogs or external objects). An earlier, rougher pass used a word search for those names; it over-counted, and the counts are in [vba-functions-to-python.md](../calc/vba-functions-to-python.md#the-files).
 
 To run VBA in headless LibreOffice, open a hidden Calc document with `MacroExecutionMode=4`, then (`doc` is that document):
 
@@ -369,12 +373,9 @@ assert cell.Value == 12800.0
 
 ### E. Word files
 
-[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the check over a folder of `.docx` files and tells visible changes from hidden ones ([how to run it](../writer/real-document-corpus.md#real-files-saved-by-word)). The first measurement used an earlier script that did not tell them apart.
+[`tests/writer/test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) runs the check over a folder of `.docx` files and tells visible changes from hidden ones ([how to run it](../tests/word-files-round-trip.md#run-it-on-your-own-files)). The first measurement used an earlier script that did not tell them apart.
 
 ## Open
 
-- `[idea L few]` Compile `=PY()` scripts with sandbox checks instead of walking the syntax tree, with the current engine as the fallback; loops run 12 to 124 times faster in a rough prototype. (§ 1. Faster `=PY()` engine)
-- `[idea L few]` Translate the VBA functions a workbook calls from cells into Python, checked against LibreOffice Basic; count such workbooks first. (§ 2. VBA functions to Python)
 - `[idea M few]` Port `ImpSvNumberInputScan` so `VALUE`, `DATEVALUE` and text-to-number conversion read typed text in the office's locale. (§ 3. Typed numbers and dates)
-- `[fidelity L many]` Fix the visible damage the read-then-write check finds in Word-saved `.docx` files. (§ 4. Real Word files in Writer)
 - `[fidelity S many]` Index text inside tracked insertions, hyperlinks and fields, and headers, footers, notes and comments, of `.docx` files for folder search. (§ Looked at and ruled out)

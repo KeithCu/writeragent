@@ -2117,7 +2117,7 @@ def test_theme_color_cleared_for_word_and_heading_style_docx_uno(ctx):
             TestingFactory.close_doc(doc)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_full_document_over_1000_nodes_keeps_color_uno(ctx, doc):
     """Batching CharColor and CharColorTheme avoids GetCursorAttr's 1000-node black reset."""

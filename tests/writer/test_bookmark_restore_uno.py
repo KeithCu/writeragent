@@ -194,7 +194,7 @@ def _add_bookmark_ref(doc: Any, target_text: Any, pos: Any, name: str) -> None:
     target_text.insertTextContent(pos, field, False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
     """Recorded block, full-document, header, partial-block, and selection replaces keep GetReference on Accept All.
@@ -489,7 +489,7 @@ def _bookmark_ends_at_its_paragraph(text: Any, anchor: Any) -> None:
     assert text.compareRegionEnds(anchor.getEnd(), para_end) == 0, anchor.getString()
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, doc: Any) -> None:
     """Range bookmarks wholly inside or partly overlapping a recorded replace survive Accept All.
@@ -613,7 +613,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
                     assert got_bm == exp_bm, (mode, resolve.__name__, got_bm)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
     """A later-paragraph range bookmark moves onto the matching new paragraph, and a second recorded write over that pending text puts it back."""
@@ -798,7 +798,7 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
                 assert mark.getPropertyValue("BookmarkCondition") == "1"
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ctx: Any, doc: Any) -> None:
     """A recorded search follow-up over the agent's own pending paragraphs keeps a later-paragraph bookmark."""
@@ -903,7 +903,7 @@ def test_recorded_search_followup_over_own_insertion_keeps_later_bookmark_uno(ct
         assert doc.getBookmarks().hasByName("_Ref200") is True
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_recorded_write_honours_bookmark_markers_uno(ctx: Any, doc: Any) -> None:
     """Recorded HTML writes place struck range bookmarks on the write's marker pair."""

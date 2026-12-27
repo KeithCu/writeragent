@@ -11,6 +11,7 @@ SalAbort risk in ``docs/framework/uno-test-lifecycle.md``).
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +52,10 @@ ALLOWED_BARE_CLOSE: set[str] = {
 }
 
 
+# Parsing every file costs seconds, so skip files whose text cannot hold a finding.
+_INDENTED_UNO_IMPORT_RE = re.compile(r"^.*[ \t;:](?:from\s+com\.sun\.star|import\s.*\buno(?:helper)?\b)", re.MULTILINE)
+
+
 def _find_function_level_uno_imports(base: Path, pattern: str = "*.py") -> tuple[set[str], set[str]]:
     css_found: set[str] = set()
     mod_found: set[str] = set()
@@ -58,8 +63,10 @@ def _find_function_level_uno_imports(base: Path, pattern: str = "*.py") -> tuple
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith(("plugin/contrib/", "plugin/lib/")):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        _visit(tree, rel, [], css_found, mod_found)
+        source = path.read_text(encoding="utf-8")
+        if not _INDENTED_UNO_IMPORT_RE.search(source):
+            continue
+        _visit(ast.parse(source, filename=rel), rel, [], css_found, mod_found)
     return css_found, mod_found
 
 
@@ -98,6 +105,9 @@ def test_uno_tests_css_imports_at_module_top() -> None:
     assert css_found == set()
 
 
+_CLOSE_TRUE_RE = re.compile(r"\bclose\s*\(\s*True\b")
+
+
 def _find_bare_close(
     node: ast.AST,
     rel: str,
@@ -128,6 +138,8 @@ def test_uno_tests_no_bare_close() -> None:
     bare: list[str] = []
     for path in sorted((ROOT / "tests").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        _find_bare_close(tree, rel, [], bare)
+        source = path.read_text(encoding="utf-8")
+        if not _CLOSE_TRUE_RE.search(source):
+            continue
+        _find_bare_close(ast.parse(source, filename=rel), rel, [], bare)
     assert bare == []

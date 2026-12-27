@@ -532,7 +532,7 @@ def test_full_document_leading_tables_off_keeps_page_desc_and_undoes_uno(ctx, do
         save({flag: prev})
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 @roundtrip
 def test_full_document_leading_tables_record_accept_reject_and_rewrite_uno(ctx, doc):
@@ -626,7 +626,7 @@ def test_full_document_leading_table_rolls_back_on_import_failure_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
     import os
@@ -2323,7 +2323,7 @@ def _visible_paras(doc):
     return paras
 
 
-@native_test
+@native_test(nightly=True)
 def test_selection_as_character_object_inserts_after_it_uno(ctx):
     import os
     from plugin.framework.uno_context import execute_dispatch
@@ -5415,7 +5415,7 @@ def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
     assert body_paragraphs(text)[0].getPropertyValue("BreakType") == PAGE_BEFORE
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     """Untracked writes restore direct breaks on paragraph 2+ or roll back cleanly inside the undo group."""
@@ -6112,7 +6112,7 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     assert graphic.getPropertyValue("AnchorType") == AT_PARAGRAPH
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
     """Block search and anchor writes expand over edge line breaks without doubling or leaking them.
@@ -6218,7 +6218,7 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
     ]
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_multi_paragraph_old_content_with_line_break_uno(ctx, doc):
     """Multi-paragraph old_content matches across manual line breaks in any paragraph position."""
@@ -7606,7 +7606,7 @@ def _read_line(tctx, needle: str) -> str:
     return next(line.strip() for line in content.splitlines() if needle in line)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_rewrite_keeps_whole_paragraph_underline_and_letter_spacing_uno(ctx, doc):
     """Underline and kerning set on a whole paragraph are read and survive a rewrite of that paragraph."""
@@ -7853,7 +7853,7 @@ def _paragraph_styles(doc):
     return [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in body_paragraphs(doc.getText())]
 
 
-@native_test
+@native_test(nightly=True)
 def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx):
     """A contents list and a table before the insert point leave no cursor one step left of it."""
     cases = [

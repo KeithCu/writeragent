@@ -309,7 +309,7 @@ def test_converted_cells_can_be_copied_down(ctx, doc):
         assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_lookup_of_an_empty_cell(ctx, doc):
     # An empty cell in a numeric range of 100 or more cells arrives as NaN, so a lookup that found one

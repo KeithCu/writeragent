@@ -987,7 +987,7 @@ def _insert_header_logo(doc, target_text, img_path, anchor_type, *, name="LogoPi
 
 # Twelve documents x two header get/set round trips, each opening a hidden scratch Writer
 # for the XHTML export; ~8 s on Linux CI, 15-33 s on Windows runners.
-@native_test(timeout=90)
+@native_test(nightly=True)
 def test_header_logo_roundtrip_matrix_uno(ctx):
     img_path = _write_temp_png_file()
     try:
@@ -1049,7 +1049,7 @@ def test_header_logo_roundtrip_matrix_uno(ctx):
         os.unlink(img_path)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
     from unittest.mock import patch
@@ -1513,7 +1513,7 @@ def _insert_at_para_logo(ctx, doc, header, at_end: bool, name: str = "LogoPic") 
             os.unlink(img_path)
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer")
 def test_header_recorded_round_trips_keep_one_logo_uno(ctx, doc):
 
@@ -1674,7 +1674,7 @@ def test_header_table_omits_nested_struck_table_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(nightly=True)
 def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
 
     def _seed(rdoc, case):
@@ -1795,7 +1795,7 @@ def test_header_recorded_heading_does_not_leak_uno(ctx):
             TestingFactory.close_doc(rdoc)
 
 
-@native_test
+@native_test(nightly=True)
 def test_header_field_round_trip_keeps_spacing_uno(ctx):
     for html, expected, field_count in (
         ('<p>Page <span title="page-number"/> of ten</p>', "Page 1 of ten", 1),
@@ -3147,7 +3147,7 @@ def test_header_table_rewrite_keeps_borders_width_and_columns_uno(ctx, doc):
         assert _sep_positions(_header_tables(doc)[0]) == wide_seps
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, doc):
     """Explicit HTML look requests apply per property group while keeping the rest of the old table look."""
@@ -3448,7 +3448,7 @@ def test_header_table_rewrite_honors_requested_html_look_and_alignment_uno(ctx, 
         assert int(new_t9b.getCellByName(cname).getPropertyValue("BackColor")) == -1
 
 
-@native_test
+@native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, doc):
     """Cell paragraph styles and alignment survive adding or removing paragraphs in a header table."""

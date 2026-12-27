@@ -8,7 +8,7 @@ For every ``.docx`` in the folder, the whole document and then one paragraph of 
 read with ``get_content`` and written back unchanged with ``apply_content``. A printed line per
 write says ``same``, ``hidden`` (only properties no reader can see changed), ``refused`` with the
 tool's code, ``FAILED`` with an error the tool did not plan for, or ``VISIBLE`` with what changed.
-The test fails on those last two. The files stay out of the repository: see docs/writer/real-document-corpus.md.
+The test fails on those last two. The files stay out of the repository: see docs/tests/word-files-round-trip.md.
 """
 
 from __future__ import annotations

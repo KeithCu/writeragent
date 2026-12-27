@@ -48,7 +48,7 @@ def _shown(sheet, col: int, row: int) -> str:
     return f"Err:{code}" if code else cell.getString()
 
 
-@native_test(timeout=60)
+@native_test(nightly=True)
 @with_native_doc("calc")
 def test_live_array_formula_block_and_recalc(ctx, doc):
     """Real {=PY} array blocks return every element on 26.8+ (top-left before), stay stable on recalc, and support Calc formulas."""
