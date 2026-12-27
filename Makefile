@@ -244,7 +244,7 @@ help:
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
-	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
+	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full suite on config/helper)"
 	@echo "  make test-uno FILTER=…      Same; explicit FILTER=path or test_* name skips incremental selection"
 	@echo "  make test-uno-full          Full UNO suite via testing_runner (serial live soffice)"
 	@echo "  make test-uno-shard         Run one CI shard across parallel isolated workers (SHARD=N WORKERS=W TIER=pr)"

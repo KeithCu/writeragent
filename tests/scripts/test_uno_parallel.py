@@ -239,11 +239,11 @@ def test_main_all_with_workers_packs_discovered_tier_files(
     monkeypatch.setattr(lo_kill, "office_pids_under", lambda _path: [])
 
     assert (
-        up.main(["--lo-python", sys.executable, "--all", "--workers", "3", "--tier", "nightly"], repo_root=tmp_path)
+        up.main(["--lo-python", sys.executable, "--all", "--workers", "2", "--tier", "nightly"], repo_root=tmp_path)
         == 0
     )
     rows = [json.loads(p.read_text(encoding="utf-8"))["args"] for p in sorted(sync_dir.glob("*.json"))]
-    assert len(rows) == 3
+    assert len(rows) == 2
     seen: list[str] = []
     for args in rows:
         assert args[:2] == ["--tier", "nightly"]

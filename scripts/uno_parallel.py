@@ -10,12 +10,12 @@ Shares ``UNO_SHARD_COUNT`` (for ``--shard``) and duration-balanced packing
 discover files via ``discover_uno_files`` and pack them across ``--workers``
 (or ``UNO_DEFAULT_WORKERS``); CI shard runs (``--shard N --workers W --tier T``)
 discover shard ``N`` via ``discover_uno_files``, pack those files across ``W``
-workers, and forward ``--tier T`` so individual test exclusions still apply. Each worker gets its own temporary directory
-(``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, and random UNO
-pipe name; parallel workers write output to log files under a separate
-``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean runs
-delete the log directory; failed or interrupted runs intentionally leave it on
-disk for the user to inspect.
+workers, and forward ``--tier T`` so individual test exclusions still apply.
+Each worker gets its own temporary directory (``TMPDIR``/``TEMP``/``TMP``),
+throwaway LibreOffice profile, and random UNO pipe name; parallel workers
+write output to log files under a separate ``writeragent-<label>-logs-*``
+directory outside ``worker_tmp``. Clean runs delete the log directory; failed
+or interrupted runs intentionally leave it on disk for the user to inspect.
 """
 
 from __future__ import annotations
@@ -575,7 +575,7 @@ def run_lo_uno_files(
     *,
     lo_python: str,
     repo_root: Path = REPO_ROOT,
-    all_shards: bool = False,
+    run_all: bool = False,
     shard: int = 0,
     workers: int = 0,
     tier: str = "all",
@@ -584,7 +584,7 @@ def run_lo_uno_files(
     if workers < 0:
         raise ValueError("workers must be >= 0")
     items = list(files)
-    if not all_shards and not shard and not items:
+    if not run_all and not shard and not items:
         return 0
 
     tier_args = ["--tier", tier] if tier != "all" else []
@@ -592,26 +592,13 @@ def run_lo_uno_files(
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []
     try:
-        if all_shards:
-            all_files = discover_uno_files(repo_root, tier=tier)
-            if not all_files:
-                print(
-                    f"error: no UNO test files discovered (tier={tier})",
-                    file=sys.stderr,
-                    flush=True,
-                )
+        if run_all or shard:
+            items = discover_uno_files(repo_root, tier=tier, shard=shard)
+            if not items:
+                scope = f" for shard {shard}/{UNO_SHARD_COUNT}" if shard else ""
+                print(f"error: no UNO test files discovered{scope} (tier={tier})", file=sys.stderr, flush=True)
                 return 1
-            chunks = pack_uno_subset(all_files, workers or UNO_DEFAULT_WORKERS)
-        elif shard:
-            shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
-            if not shard_files:
-                print(
-                    f"error: no UNO test files discovered for shard {shard}/{UNO_SHARD_COUNT} (tier={tier})",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                return 1
-            chunks = pack_uno_subset(shard_files, workers or UNO_DEFAULT_WORKERS)
+            chunks = pack_uno_subset(items, workers or UNO_DEFAULT_WORKERS)
         else:
             chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
         for idx, chunk in enumerate(chunks, start=1):
@@ -685,7 +672,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             [],
             lo_python=lo_python,
             repo_root=repo_root,
-            all_shards=True,
+            run_all=True,
             workers=args.workers,
             tier=args.tier,
         )
