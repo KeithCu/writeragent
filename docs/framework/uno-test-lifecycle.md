@@ -1142,13 +1142,13 @@ median recorded duration and joins the lightest shard. The check names stay
 `--tier {all,pr,nightly}` partitions slow UNO tests without changing local
 runs (default `all` runs every discovered test):
 
-- `NIGHTLY_UNO_DIRS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
-  excludes whole directories by path from `--tier pr` and runs them under
-  `--tier nightly`.
+- `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
+  lists directories or single files whose tests run only under `--tier nightly`
+  and are skipped in `--tier pr`.
 - `NIGHTLY_UNO_TESTS` (`plugin/testing_runner.py`) lists individual slow
   `@native_test` functions (>30 s in PR CI) moved to `--tier nightly` while
-  keeping faster tests in the same file on PR CI. If every `@native_test` in a
-  file is listed, `--tier pr` skips that file entirely.
+  keeping faster tests in the same file on PR CI. Move a file to
+  `NIGHTLY_UNO_PATHS` once all of its tests belong in nightly.
 - `.github/workflows/nightly-uno.yml` runs `make test-uno-full FILTER="--tier nightly"`
   on a daily schedule and `workflow_dispatch` only (never `pull_request`).
   `plugin/uno_shard_durations.json` records PR-tier weights only so excluded

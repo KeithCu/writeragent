@@ -602,15 +602,6 @@ def test_parse_cli_default_is_headless_suite(monkeypatch) -> None:
     assert rest == ["test_charts_uno"]
 
 
-def test_parse_cli_tier_keeps_filters() -> None:
-    rest = tr._parse_cli_args(["--tier", "pr", "test_html_import_uno"])
-    assert tr.current_office().options.tier == "pr"
-    assert rest == ["test_html_import_uno"]
-    rest = tr._parse_cli_args(["--tier", "nightly"])
-    assert tr.current_office().options.tier == "nightly"
-    assert rest == []
-
-
 def test_user_profile_soffice_argv_skips_nodefault_and_restore() -> None:
     argv = tr._user_profile_soffice_argv(Path("/usr/bin/soffice"), "socket,host=127.0.0.1,port=9;urp;")
     assert "--norestore" in argv

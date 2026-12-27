@@ -14,7 +14,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   nightly-uno:
@@ -62,16 +62,13 @@ jobs:
         run: |
           make build
           make register-built-oxt
+          # grep -q + pipefail: unopkg dies of SIGPIPE (exit 141) after the first match.
           unopkg list > "$RUNNER_TEMP/unopkg-list.txt"
           grep "org.extension.writeragent" "$RUNNER_TEMP/unopkg-list.txt"
 
       - name: Run nightly UNO tests
         timeout-minutes: 60
         run: |
-          export MPLCONFIGDIR="${RUNNER_TEMP}/matplotlib"
-          export MPLBACKEND=Agg
-          mkdir -p "$MPLCONFIGDIR"
-          .venv/bin/python -c "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot"
           export WRITERAGENT_CI_DEBUG_DIR="$RUNNER_TEMP/pytest-ci-debug"
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"

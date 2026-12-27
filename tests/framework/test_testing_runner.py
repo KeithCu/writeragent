@@ -817,7 +817,7 @@ def test_uno_shard_durations_excludes_nightly_dirs() -> None:
 
 
 def test_nightly_uno_tests_exist_on_disk() -> None:
-    """Every individual test listed in NIGHTLY_UNO_TESTS must exist as a @native_test."""
+    """Every individual test listed in NIGHTLY_UNO_TESTS must exist as a module-level def."""
     import ast
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -825,16 +825,22 @@ def test_nightly_uno_tests_exist_on_disk() -> None:
         path = repo_root / rel_path
         assert path.is_file(), f"Missing file in NIGHTLY_UNO_TESTS: {rel_path}"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        present = set(tr._native_test_names_from_ast(tree))
+        present = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         missing = names - present
-        assert not missing, f"Missing @native_test(s) in {rel_path}: {sorted(missing)}"
+        assert not missing, f"Missing test function(s) in {rel_path}: {sorted(missing)}"
 
 
 def test_parse_cli_args_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tr.current_office().options, "tier", "pr")
     assert tr._parse_cli_args(["test_cells_uno"]) == ["test_cells_uno"]
     assert tr.current_office().options.tier == "all"
-    assert tr._parse_cli_args(["--shard", "2", "--tier", "pr"]) == []
+    assert tr._parse_cli_args(["--shard", "2", "--tier", "pr", "test_html_import_uno"]) == [
+        "test_html_import_uno"
+    ]
     assert tr.current_office().options.shard == 2
     assert tr.current_office().options.tier == "pr"
     assert tr._parse_cli_args(["--tier", "nightly"]) == []
@@ -858,7 +864,9 @@ def test_run_all_tests_tier_partition_is_complementary(
         ),
         "tests/writer/test_partial_uno.py": (
             "from plugin.testing_runner import native_test\n"
-            "@native_test\n"
+            "def _wrapped_test(fn):\n"
+            "    return native_test(fn)\n"
+            "@_wrapped_test\n"
             "def test_fast_part_uno(ctx=None):\n"
             "    pass\n"
             "@native_test\n"
@@ -885,11 +893,13 @@ def test_run_all_tests_tier_partition_is_complementary(
 
     monkeypatch.setattr(
         tr,
+        "NIGHTLY_UNO_PATHS",
+        frozenset({"tests/edit_checks", "tests/writer/test_all_moved_uno.py"}),
+    )
+    monkeypatch.setattr(
+        tr,
         "NIGHTLY_UNO_TESTS",
-        {
-            "tests/writer/test_partial_uno.py": frozenset({"test_slow_part_uno"}),
-            "tests/writer/test_all_moved_uno.py": frozenset({"test_only_slow_uno"}),
-        },
+        {"tests/writer/test_partial_uno.py": frozenset({"test_slow_part_uno"})},
     )
     opts = tr.current_office().options
     monkeypatch.setattr(opts, "use_user_profile", False)

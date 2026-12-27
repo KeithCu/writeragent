@@ -20,7 +20,6 @@
 # docs/framework/uno-test-lifecycle.md
 
 import argparse
-import ast
 import ctypes
 import inspect
 import json
@@ -1048,10 +1047,11 @@ _USER_PROFILE_ONLY_UNO = frozenset(
 # Demo UNO modules skip without WRITERAGENT_DEMO=1—that skip must not count as failure.
 _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 
-# Directories whose ``test_*_uno.py`` suites run only in the nightly workflow
-# (``--tier nightly``) and are skipped in PR CI (``--tier pr``). Listed by
-# directory so newly added suites here become nightly-only automatically.
-NIGHTLY_UNO_DIRS = frozenset({"tests/edit_checks"})
+# Directories or single ``test_*_uno.py`` files whose suites run only in the
+# nightly workflow (``--tier nightly``) and are skipped in PR CI (``--tier pr``).
+# List directories so newly added suites in them become nightly-only automatically;
+# list a single file here once every test in it has moved to nightly.
+NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 
 # Individual slow UNO tests (> 30s in PR CI) moved to ``--tier nightly``.
 # Mapping of repo-relative suite path (``/`` separators) -> test function names.
@@ -1068,49 +1068,23 @@ NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
 def is_nightly_uno_file(rel_path: str) -> bool:
     """True if every suite test in *rel_path* belongs to the nightly tier."""
     norm = rel_path.replace("\\", "/")
-    return any(norm.startswith(prefix + "/") for prefix in NIGHTLY_UNO_DIRS)
+    return any(norm == p or norm.startswith(p + "/") for p in NIGHTLY_UNO_PATHS)
 
 
 def _suite_rel_path(suite_name: str) -> str:
     return f"tests/{suite_name.replace('.', '/')}.py"
 
 
-def _native_test_names_from_ast(tree: ast.Module) -> list[str]:
-    names: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            target = dec.func if isinstance(dec, ast.Call) else dec
-            if (isinstance(target, ast.Name) and target.id == "native_test") or (
-                isinstance(target, ast.Attribute) and target.attr == "native_test"
-            ):
-                names.append(node.name)
-                break
-    return names
-
-
-def _uno_file_in_tier(full_path: str, rel_path: str, tier: str) -> bool:
+def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
     norm = rel_path.replace("\\", "/")
     if is_nightly_uno_file(norm):
         return tier == "nightly"
-    nightly_names = NIGHTLY_UNO_TESTS.get(norm)
-    if not nightly_names:
-        return tier == "pr"
-    if tier == "nightly":
+    if tier == "pr":
         return True
-    # For --tier pr, exclude the file only when every @native_test in it moved to nightly.
-    try:
-        tree = ast.parse(Path(full_path).read_text(encoding="utf-8"), filename=full_path)
-    except (OSError, SyntaxError):
-        return True
-    native_names = _native_test_names_from_ast(tree)
-    if not native_names:
-        return True
-    return any(name not in nightly_names for name in native_names)
+    return norm in NIGHTLY_UNO_TESTS
 
 
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
@@ -2314,7 +2288,7 @@ def run_all_tests(ctx: Any) -> str:
                         continue
                     full_path = os.path.join(root, filename)
                     rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
-                    if not _uno_file_in_tier(full_path, rel_path, options.tier):
+                    if not _uno_file_in_tier(rel_path, options.tier):
                         continue
                     test_candidates.append(full_path)
 
@@ -2329,7 +2303,7 @@ def run_all_tests(ctx: Any) -> str:
                     options.filters = expanded
 
             if options.shard and test_candidates:
-                # Pack the full discovered set first so ``--shard N`` plus a name
+                # Pack the full discovered set first so ``--shard N --tier pr`` plus a name
                 # filter matches the CI assignment, then apply filters.
                 shard_of = _uno_shards_for(
                     [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates]
