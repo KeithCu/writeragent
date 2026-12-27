@@ -13,8 +13,11 @@ there without taking SolarMutex and race the main thread:
   closing the document cancels that one: soffice aborts, or fails later on a corrupted heap. The
   busier the machine, the more often.
 - comments: see ``run_on_vcl_main``.
-- ``XUndoManager.clearRedo``: ``impl_clearRedo`` (framework/source/fwe/helper/undomanagerhelper.cxx)
-  frees the undone tables and paragraphs while the main thread's idle jobs walk the same document.
+- ``XUndoManager.clearRedo`` and ``XUndoManager.leaveUndoContext``: ``impl_clearRedo`` and
+  ``impl_leaveUndoContext`` (framework/source/fwe/helper/undomanagerhelper.cxx) run after
+  ``impl_processRequest`` releases SolarMutex. Clearing Redo (directly, or in
+  ``SfxUndoManager::ImplLeaveListAction``, svl/source/undo/undo.cxx:1057, when closing a non-empty
+  group) frees the undone actions while the main thread's idle jobs walk the same document.
 
 In the extension these calls already run on the main thread.
 """
@@ -42,10 +45,19 @@ _inside = threading.local()
 # Not plugin.draw.bridge._replace_annotations: an undo replays it while soffice holds SolarMutex
 # for the undo call, so the main thread would never get to the callback.
 _UNGUARDED_HELPERS = (
+    ("plugin.doc.compound_undo", "WriterCompoundUndo.close"),
     ("plugin.doc.compound_undo", "WriterCompoundUndo.rollback_if_top"),
     ("plugin.draw.tables", "_ensure_table_dims"),
     ("plugin.draw.tables", "edit_table_band"),
     ("plugin.draw.comments", "_run_page_comment_mutation"),
+)
+
+# LibreOffice invokes XUndoAction callbacks from UndoManagerHelper_Impl::impl_doUndoRedo
+# (framework/source/fwe/helper/undomanagerhelper.cxx:624) while holding SolarMutex, so
+# posting an AsyncCallback to the VCL main thread from inside them would deadlock.
+_SOLARMUTEX_CALLBACKS = (
+    ("plugin.doc.compound_undo", "_UndoAction.undo"),
+    ("plugin.doc.compound_undo", "_UndoAction.redo"),
 )
 
 
@@ -96,16 +108,36 @@ def run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
     return cb.result
 
 
-def run_unguarded_helpers_on_vcl_main() -> None:
-    """Send the plugin helpers around the unguarded methods through :func:`run_on_vcl_main` for the whole run."""
-    for module_name, qualname in _UNGUARDED_HELPERS:
+def _wrap_targets(targets: tuple[tuple[str, str], ...], wrap: Callable[[Callable[..., Any]], Callable[..., Any]]) -> None:
+    for module_name, qualname in targets:
         *classes, name = qualname.split(".")
         owner = functools.reduce(getattr, classes, importlib.import_module(module_name))
-        helper = getattr(owner, name)
-        if hasattr(helper, "__wrapped__"):
+        target = getattr(owner, name)
+        if hasattr(target, "__wrapped__"):
             continue  # already done for the office before a recycle
+        setattr(owner, name, functools.wraps(target)(wrap(target)))
 
-        def _on_main(*args: Any, _helper: Callable[..., Any] = helper, **kwargs: Any) -> Any:
-            return run_on_vcl_main(get_ctx(), lambda: _helper(*args, **kwargs))
 
-        setattr(owner, name, functools.wraps(helper)(_on_main))
+def _run_on_main_wrapper(helper: Callable[..., Any]) -> Callable[..., Any]:
+    def _on_main(*args: Any, **kwargs: Any) -> Any:
+        return run_on_vcl_main(get_ctx(), lambda: helper(*args, **kwargs))
+
+    return _on_main
+
+
+def _solarmutex_callback_wrapper(fn: Callable[..., Any]) -> Callable[..., Any]:
+    def _direct(*args: Any, **kwargs: Any) -> Any:
+        prev = getattr(_inside, "active", False)
+        _inside.active = True
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _inside.active = prev
+
+    return _direct
+
+
+def run_unguarded_helpers_on_vcl_main() -> None:
+    """Send the plugin helpers around the unguarded methods through :func:`run_on_vcl_main` for the whole run."""
+    _wrap_targets(_UNGUARDED_HELPERS, _run_on_main_wrapper)
+    _wrap_targets(_SOLARMUTEX_CALLBACKS, _solarmutex_callback_wrapper)

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import WriterCompoundUndo, _UndoAction
 from plugin.draw import comments, tables
 from plugin.testing_runner import native_test
 from tests.harness.vcl_main import run_on_vcl_main, run_unguarded_helpers_on_vcl_main
@@ -30,7 +30,10 @@ def test_runner_sends_unguarded_helpers_through_main_once_uno(ctx):
             tables._ensure_table_dims,
             tables.edit_table_band,
             comments._run_page_comment_mutation,
+            WriterCompoundUndo.close,
             WriterCompoundUndo.rollback_if_top,
+            _UndoAction.undo,
+            _UndoAction.redo,
         )
 
     helpers = current()
