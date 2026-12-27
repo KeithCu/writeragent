@@ -1136,7 +1136,7 @@ each shard runs 4 isolated LibreOffice workers through
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
 (`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
-repo-relative file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
+absolute file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
 `UserInstallation` profile (seeded from the installed WriterAgent extension),
 and random UNO pipe. `MPLCONFIGDIR`, `MPLBACKEND`, and
@@ -1190,9 +1190,10 @@ discovered file lands in exactly one non-empty shard,
 still pack closely, and `test_new_suite_file_does_not_move_recorded_files`
 checks that assignments stay put.
 
-Each shard keeps the runner's crash handling, so an soffice death skips
-the rest of that worker's files only (on Ubuntu) or the rest of that shard
-(on macOS and Windows).
+Each worker (Ubuntu) or serial shard (macOS and Windows) keeps the runner's
+crash handling: an soffice death inside a suite skips the rest of that suite,
+and the runner starts a new soffice before the next one. The remaining files of
+that worker or shard are skipped only if that restart fails.
 
 There is no aggregate `UNO Tests` job. The UNO checks are the three
 `UNO Shard N/3 (<os>)` jobs, alongside `Test & Typecheck (<os>)`. A failed,

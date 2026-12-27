@@ -56,12 +56,13 @@ def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
     monkeypatch.setattr(lo_kill, "office_pids_under", lambda path: (killed_under.append(Path(path)), [])[1])
 
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(up.UNO_PARALLEL_THRESHOLD)]
+    files[0] = f"./{files[0]}"
     rc = up.run_lo_uno_files(files, lo_python=sys.executable, repo_root=tmp_path)
     assert rc == 0
 
     rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1
-    assert rows[0]["args"] == files
+    assert rows[0]["args"] == [str(tmp_path / rel) for rel in files]
     worker_tmp = Path(rows[0]["tmpdir"])
     assert rows[0]["temp"] == rows[0]["tmpdir"]
     assert rows[0]["tmp"] == rows[0]["tmpdir"]
@@ -121,7 +122,7 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     counts = sorted(len(row["args"]) for row in rows)
     assert counts == [2, 2, 3]
     seen_files = sorted(arg for row in rows for arg in row["args"])
-    assert seen_files == sorted(files)
+    assert seen_files == sorted(str(tmp_path / rel) for rel in files)
 
     out = capsys.readouterr().out
     assert "worker 1/3" in out
@@ -392,7 +393,7 @@ def test_main_shard_workers_partitions_pr_tier_and_isolates_env(
             all_seen_files.extend(row["args"][2:])
 
     assert len(all_seen_files) == len(set(all_seen_files))
-    assert sorted(all_seen_files) == sorted(pr_files)
+    assert sorted(all_seen_files) == sorted(str(tmp_path / rel) for rel in pr_files)
 
 
 def test_report_worker_results_preserves_timing_and_names_failed_tests(
@@ -452,12 +453,26 @@ def test_run_workers_emits_heartbeat_with_latest_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(up, "_HEARTBEAT_INTERVAL_SEC", 0.05)
+    seen = tmp_path / "progress_seen"
+    orig_last_progress_line = up._last_progress_line
+
+    def _note_progress(path: Path) -> str:
+        line = orig_last_progress_line(path)
+        if path.name == "worker-1.log" and line.startswith("TEST call"):
+            seen.touch()
+        return line
+
+    monkeypatch.setattr(up, "_last_progress_line", _note_progress)
     script = textwrap.dedent(
-        """\
-        import sys, time
+        f"""\
+        import time
+        from pathlib import Path
+        seen = Path({str(seen)!r})
         print("SUITE start writer.slow_uno", flush=True)
         print("TEST call writer.slow_uno.test_long", flush=True)
-        time.sleep(0.25)
+        deadline = time.monotonic() + 10.0
+        while not seen.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         print("TEST end writer.slow_uno.test_long OK", flush=True)
         """
     )
