@@ -41,6 +41,12 @@ from plugin.testing_runner import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _keep_helpers_unwrapped(monkeypatch) -> None:
+    """The runner wraps these for its whole process; here that would reach later tests, which have no office."""
+    monkeypatch.setattr("tests.harness.vcl_main._UNGUARDED_HELPERS", ())
+
+
 def test_test_function_filters_skips_module_path_tokens() -> None:
     assert _test_function_filters(["test_cells_uno", "tests/calc/foo.py"]) == []
     assert _test_function_filters(["test_read_range_format_info_performance"]) == [
