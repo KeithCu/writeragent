@@ -310,6 +310,8 @@ def planted(owner: Any, method: str, old: str, new: str) -> Generator[None, None
 
     Verifies *old* appears exactly once so upstream refactors fail loudly with a
     message naming the fault rather than silently running an unpatched method.
+    Compiles the replacement at module level, so methods using zero-argument
+    ``super()`` or ``__class__`` are not supported.
     """
     raw_orig = owner.__dict__[method]
     func = raw_orig.__func__ if isinstance(raw_orig, (staticmethod, classmethod)) else raw_orig

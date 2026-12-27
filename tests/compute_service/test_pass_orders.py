@@ -3,7 +3,34 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Concurrency fuzz tests for ``GeometricSessionManager`` on ``FormulaProcessPool``."""
+"""Concurrency fuzz tests for ``GeometricSessionManager`` on ``FormulaProcessPool``.
+
+Client rules (enforced by :class:`_CalcClient` to match Calc):
+- Rule 1: Syncs go out one at a time; with a separate poll thread, hold one scheduler
+  lock while sending a sync or handling a reply.
+- Rule 2: When a ``move`` or a full resend goes out, discard the reply to any poll
+  sent before it (tracked via ``poll_epoch``) and poll again with the same ``after``.
+- Rule 3: Before a full resend—and after ``unknown_session`` or ``out_of_order``—
+  forget all cached values and reset ``after`` to 0.
+
+Checks:
+- Check 1: Once edits stop and polling is quiet, every cell matches a sequential
+  plain run from top to bottom starting from an empty namespace table.
+- Check 2: Every cell has an answer, and applied ``seq`` values strictly increase.
+- Check 3: After ``shutdown()`` of the manager and pool, no leases, session gates,
+  recycling marks, sessions, or live workers remain, and all threads have ended.
+- Check 4: Without faults, the sheet becomes quiet within 4 virtual seconds after
+  the last edit (catching missing wake-ups hidden behind the 5 s cell wait).
+
+Deliberate scenario limits (valid service behaviour left out on purpose):
+- ``waits_on`` only names cells above (``dep < pos``): when a later cell changes,
+  the service settles an earlier cell's data without starting a new pass on purpose.
+- Crashed cells keep their error until the next pass: ``own_faults`` runs Check 2
+  first, then disables faults, sends ``run=True``, and runs Check 1 on that pass.
+- At most one external reset or one external crash per run, never both: the service
+  restarts a pass once on a lost namespace, not twice.
+- No direct ``/v1/execute`` on the main workbook session while a pass is running.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +39,7 @@ from dataclasses import dataclass
 import json
 from typing import Any, Literal
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, note, settings, strategies as st
 import pytest
 
 from compute_service import error_codes as ec
@@ -34,6 +61,7 @@ from tests.harness.compute_sim import (
     FakeWorker,
     OrderFailure,
     OrderRun,
+    cell_var_name,
     eval_fake_cell,
     planted,
     run_orders,
@@ -48,6 +76,8 @@ _MAIN_SESSION = "wb-main"
 _OTHER_SESSION = "wb-other"
 _STEP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.200)
 _QUIET_LIMIT_SEC = 4.0
+# The plan sets no limit while faults are on; 15 s is a loose backstop that reports an
+# endless poll loop with Check 4's message before the scheduler's 60 s virtual limit does.
 _FAULT_QUIET_LIMIT_SEC = 15.0
 _DEFAULT_ORDERS = 200
 
@@ -71,7 +101,8 @@ class _FaultSwitch:
     def pick(self, _worker: FakeWorker, payload: dict[str, Any]) -> str | None:
         sid = payload.get("session_id")
         if self.mode == "other_crash" and sid == _OTHER_SESSION and self.other_crashes_left > 0:
-            if self.editor_done() or self.scheduler.choose(8, "other_crash_now") == 0:
+            # Mostly wait until edits end: a later edit starts a new pass and hides a lost namespace.
+            if self.editor_done() or self.scheduler.choose(32, "other_crash_now") == 0:
                 self.other_crashes_left -= 1
                 return ec.WORKER_CRASHED if self.scheduler.choose(2, "fault_kind") == 0 else ec.EXECUTION_TIMEOUT
         if self.mode == "own_faults" and self.own_faults_on and sid == _MAIN_SESSION:
@@ -190,6 +221,8 @@ class _CalcClient:
         )
         reply = self.manager.sync(_MAIN_SESSION, req, deadline=Deadline(5.0))
         self.run.record(f"t={self.sched.now:.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> {reply['status']} pass={reply['pass_id']} started={reply['started']}")
+        # No step produces out_of_order; highest_seq is kept for it because a full resend on a live
+        # session keeps next_seq (formula_mirror.py:536-540), while a new session restarts at 1 (formula_mirror.py:459).
         if reply["status"] in ("unknown_session", "out_of_order"):
             if reply["status"] == "unknown_session":
                 self.highest_seq = 0
@@ -250,12 +283,14 @@ class _CalcClient:
             return
 
         with self.lock:
+            if action == "delete_cell" and len(self.cells) <= 1:
+                # Keep at least one cell so Check 1 stays non-vacuous.
+                action = "edit_code"
             if action == "edit_code":
                 positions = sorted(self.cells)
                 pos = positions[self.sched.choose(len(positions), "edit_pos")]
                 old = self.cells[pos]
-                var_name = old.code.split("=", 1)[0].strip()
-                self.cells[pos] = _ClientCell(code=self._new_code(var_name), deps=old.deps)
+                self.cells[pos] = _ClientCell(code=self._new_code(cell_var_name(old.code)), deps=old.deps)
                 self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"edit {pos}")
             elif action == "add_cell":
                 used_rows = {pos[1] for pos in self.cells}
@@ -268,14 +303,6 @@ class _CalcClient:
                 self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"add {pos}")
             elif action == "delete_cell":
                 positions = sorted(self.cells)
-                if len(positions) <= 1:
-                    # Keep at least one cell so check 1 stays non-vacuous.
-                    pos = positions[0]
-                    old = self.cells[pos]
-                    var_name = old.code.split("=", 1)[0].strip()
-                    self.cells[pos] = _ClientCell(code=self._new_code(var_name), deps=old.deps)
-                    self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"edit {pos}")
-                    return
                 pos = positions[self.sched.choose(len(positions), "del_pos")]
                 del self.cells[pos]
                 self.values.pop(pos, None)
@@ -418,6 +445,7 @@ def _run_pass_order_scenario(
     mode: RunMode | None = None,
     workers: int | None = None,
     separate_poller: bool | None = None,
+    mirror_idle_sec: float | None = None,
 ) -> list[tuple[float, str, str]]:
     """Run one complete simulated sheet session and check all invariants."""
     with Scheduler(choose, max_steps=10_000, max_virtual_sec=60.0) as sched:
@@ -435,7 +463,10 @@ def _run_pass_order_scenario(
         run.record(f"config: mode={picked_mode} workers={picked_workers} separate_poller={use_poller}")
 
         with simulated_service(sched, lambda wid: FakeWorker(sched, wid, fault_picker=fault_switch.pick)) as created_workers:
-            settings_obj = ComputeSettings(workers=picked_workers, results_poll_sec=0.05, idle_worker_ttl_sec=0)
+            settings_kwargs: dict[str, Any] = {"workers": picked_workers, "results_poll_sec": 0.05, "idle_worker_ttl_sec": 0}
+            if mirror_idle_sec is not None:
+                settings_kwargs["mirror_idle_sec"] = mirror_idle_sec
+            settings_obj = ComputeSettings(**settings_kwargs)
             pool = FormulaProcessPool(settings=settings_obj)
             manager = GeometricSessionManager(lambda: pool, settings_obj)
             client_lock = sched.threading_facade().Lock()
@@ -534,11 +565,11 @@ def test_pass_orders_healthy() -> None:
 
 
 def test_pass_orders_other_workbook() -> None:
-    def scenario(run: OrderRun) -> None:
-        mode: RunMode = "other_crash" if run.seed % 2 == 0 else "other_wb"
-        _run_pass_order_scenario(random_chooser(run.seed), run, mode=mode)
+    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_wb"), _DEFAULT_ORDERS)
 
-    run_orders(scenario, _DEFAULT_ORDERS)
+
+def test_pass_orders_other_workbook_crash() -> None:
+    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_crash", workers=1), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_external_reset() -> None:
@@ -549,12 +580,24 @@ def test_pass_orders_own_faults() -> None:
     run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="own_faults"), _DEFAULT_ORDERS)
 
 
+def test_pass_orders_idle_eviction() -> None:
+    run_orders(
+        lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy", separate_poller=False, mirror_idle_sec=0.15),
+        30,
+    )
+
+
 def test_same_seed_gives_identical_trace() -> None:
-    for seed in (0, 7, 42):
-        t1 = _run_pass_order_scenario(random_chooser(seed), OrderRun(seed=seed), mode="healthy")
-        t2 = _run_pass_order_scenario(random_chooser(seed), OrderRun(seed=seed), mode="healthy")
+    cases: tuple[tuple[int, RunMode], ...] = ((0, "healthy"), (7, "own_faults"), (42, "other_crash"))
+    for seed, mode in cases:
+        r1 = OrderRun(seed=seed)
+        r2 = OrderRun(seed=seed)
+        t1 = _run_pass_order_scenario(random_chooser(seed), r1, mode=mode)
+        t2 = _run_pass_order_scenario(random_chooser(seed), r2, mode=mode)
         assert t1 == t2
+        assert r1.events == r2.events
         assert t1
+        assert r1.events
 
 
 def test_planted_missing_sync_notify_all() -> None:
@@ -564,7 +607,7 @@ def test_planted_missing_sync_notify_all() -> None:
         "        session.cond.notify_all()",
         "        pass",
     ):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="not quiet within"):
             run_orders(
                 lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy", separate_poller=True),
                 200,
@@ -579,7 +622,7 @@ def test_planted_need_reset_to_init_false() -> None:
         "need_reset_to_init = reset_namespace_per_pass and not did_reset",
         "need_reset_to_init = False",
     ):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
                 lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy"),
                 50,
@@ -594,7 +637,7 @@ def test_planted_missing_running_cell_restart_check() -> None:
         " or pos == session.current.running_cell",
         "",
     ):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
                 lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy"),
                 400,
@@ -609,7 +652,7 @@ def test_planted_no_restart_on_lost_namespace() -> None:
         'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
         "if False:",
     ):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
                 lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_crash", workers=1),
                 50,
@@ -617,8 +660,13 @@ def test_planted_no_restart_on_lost_namespace() -> None:
             )
 
 
+@pytest.mark.timeout(600)
 @given(st.data())
 @settings(max_examples=vhs_max_examples(30, 2000), deadline=None, database=None)
 def test_pass_orders_hypothesis(data: st.DataObject) -> None:
     run = OrderRun(seed=-1)
-    _run_pass_order_scenario(lambda n, _kind: data.draw(st.integers(0, n - 1)), run)
+    try:
+        _run_pass_order_scenario(lambda n, kind: data.draw(st.integers(0, n - 1), label=kind), run)
+    except Exception:
+        note("Requests and replies:\n" + "\n".join(run.events))
+        raise

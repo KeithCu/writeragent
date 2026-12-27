@@ -65,13 +65,13 @@ Planted-fault tests pass `respect_env=False` to `run_orders`, so setting `WRITER
 
 ### Running More Orders
 
-By default each scenario test runs 200 seeds. Set `WRITERAGENT_COMPUTE_ORDERS` to sweep more interleavings:
+By default each scenario test runs 200 seeds. Set `WRITERAGENT_COMPUTE_ORDERS` to sweep more interleavings, and pass `--timeout=0` so pytest's default 60 s per-test timeout (`pyproject.toml`) does not abort a long sweep mid-run:
 
 ```bash
-WRITERAGENT_COMPUTE_ORDERS=5000 .venv/bin/python -m pytest tests/compute_service/test_pass_orders.py
+WRITERAGENT_COMPUTE_ORDERS=5000 .venv/bin/python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py
 ```
 
-For the Hypothesis chooser test (`test_pass_orders_hypothesis`), `WRITERAGENT_VHS_EXTENSIVE=1` raises the example budget from 30 to 2000 via `vhs_max_examples(30, 2000)`.
+For the Hypothesis chooser test (`test_pass_orders_hypothesis`), `WRITERAGENT_VHS_EXTENSIVE=1` raises the example budget from 30 to 2000 via `vhs_max_examples(30, 2000)`; the test carries its own longer timeout (`@pytest.mark.timeout(600)`).
 
 ### Adding a Planted Fault
 
@@ -88,4 +88,4 @@ def test_planted_my_bug() -> None:
             run_orders(scenario, 200, respect_env=False)
 ```
 
-Keep the order budget tight enough that the test fails quickly when the fault is active while still passing reliably if the fault is ever accidentally removed.
+Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.
