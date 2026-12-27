@@ -1194,7 +1194,10 @@ class SendButtonListener(BaseActionListener):
                     and turn.awaiting_reply()
                     and not send_outcome_is_error(self)
                 ):
-                    turn.close_stopped(self)
+                    # A failed history write is logged here. If it escaped, no
+                    # completion event would run and Send would stay disabled.
+                    with suppress_disposed("_close_turn_ui: close stopped turn", logger=log):
+                        turn.close_stopped(self)
                     assign_send_outcome(self, "stopped")
                     finalize_sidebar_assistant_response(self, allow_rerender=False)
                 terminal = send_outcome_terminal_display(self)

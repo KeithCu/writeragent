@@ -3266,3 +3266,24 @@ class TestStopDuringSetup:
         assert appended.count(STOP_LINE) == 1
         assert status.getText() == "Stopped"
         assert listener.sidebar_state.tool_loop is None
+
+    def test_stop_during_setup_returns_to_idle_when_history_write_fails(self) -> None:
+        listener, appended, status = self._make_panel_with_widget()
+        listener._send_cancellation = SendCancellation()
+        begin_send_turn(listener)
+        listener.session.add_user_message("Hello")
+        listener.session.db = MagicMock()
+        listener.session.db.add_message.side_effect = OSError("disk full")
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", return_value=""),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._close_turn_ui(speak=True)
+
+        assert not listener.sidebar_state.send.is_busy
+        assert appended.count(STOP_LINE) == 1
+        assert status.getText() == "Stopped"
