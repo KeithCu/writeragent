@@ -105,7 +105,7 @@ Replay a single `(A, B, k)` run (or add `,seed` for `random_chooser(seed)`):
 WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 .venv/bin/python -m pytest tests/compute_service/test_event_pairs.py::test_event_pairs
 ```
 
-Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table):
+Run every non-excluded pair across all steps of A and print the full pair table (about 3 minutes on one core; pass `--timeout=0` and `-s` to see the table). `make compute-fuzz` runs the same sweep across multiple processes before starting its random rounds:
 
 ```bash
 WRITERAGENT_COMPUTE_PAIRS=all .venv/bin/python -m pytest --timeout=0 -s tests/compute_service/test_event_pairs.py::test_event_pairs
@@ -165,7 +165,7 @@ make compute-fuzz MINUTES=15     # shorter run (same as nightly CI)
 make compute-fuzz MINUTES=2 JOBS=2
 ```
 
-When a run finds a failure, it keeps going and exits `1` at the end. Failures are grouped by scenario, exception class, and message with numbers stripped. Each distinct failure is written once to `build/compute-fuzz/<scenario>-<seed>.json` (or `event-pairs-<A>-<B>-<step>.json`) with its seed, configuration, request/reply log, trailing trace, and replay command, then shrunk for up to 60 seconds (fewer events, then fewer threads) and updated on disk if a smaller reproducer matches the same failure key.
+When a run finds a failure, it keeps going and exits `1` at the end. Failures are grouped by scenario, exception class, and message with hex digests, numbers, and repeated list items stripped. Each distinct failure is written once to `build/compute-fuzz/<scenario>-<seed>.json` (or `event-pairs-<A>-<B>-<step>.json`) with its seed, configuration, request/reply log, trailing trace, and replay command, then shrunk for up to 60 seconds (fewer events, then fewer threads) and updated on disk if a smaller reproducer matches the same failure key. The report prints at most 10 kinds of failure and notes how many more files are in the output folder.
 
 To handle a failure printed in the report:
 

@@ -14,8 +14,8 @@ Runs in two phases across ``spawn`` worker processes:
    runs) until the time budget expires or Ctrl+C arrives.
 
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
-and message with numbers stripped) are saved once under ``build/compute-fuzz/``, then
-shrunk for at most 60 seconds (fewer events, then fewer threads).
+and normalized message) are saved once under ``build/compute-fuzz/``, then shrunk for
+at most 60 seconds (fewer events, then fewer threads).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 import importlib
 import json
+import logging
 import multiprocessing
 import os
 from pathlib import Path
@@ -35,9 +36,11 @@ import signal
 import subprocess
 import sys
 import time
+import typing
 from typing import TYPE_CHECKING, Any, ContextManager, cast
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from multiprocessing.context import SpawnProcess
     from multiprocessing.queues import Queue
     from multiprocessing.synchronize import Event as MpEvent
@@ -67,23 +70,9 @@ SCENARIOS: tuple[str, ...] = (
     SCENARIO_CHAINS_50,
 )
 
-# Pass-order scenario configurations mirroring tests/compute_service/test_pass_orders.py.
-PASS_MODES: tuple[dict[str, Any], ...] = (
-    {"mode": "healthy"},
-    {"mode": "other_wb"},
-    {"mode": "other_crash", "workers": 1},
-    {"mode": "external_reset"},
-    {"mode": "own_faults"},
-    {"mode": "healthy", "separate_poller": False, "mirror_idle_sec": 0.15},
-)
-
-POOL_MODES: tuple[test_pool_orders.RunMode, ...] = (
-    "healthy",
-    "recycling",
-    "faults",
-    "idle",
-    "shutdown",
-    "line_trace",
+# line_trace is omitted because the 1-in-10 draw already enables line tracing across all modes.
+POOL_MODES: tuple[test_pool_orders.RunMode, ...] = tuple(
+    m for m in typing.get_args(test_pool_orders.RunMode) if m != "line_trace"
 )
 
 _DEFAULT_OUT_DIR = Path("build/compute-fuzz")
@@ -92,12 +81,17 @@ _LINE_SHARE = 0.25
 _LINE_TRACE_ONE_IN = 10
 _MAX_SAVED_TRACE = 500
 _MAX_REPORT_MSG_LEN = 72
+_MAX_REPORT_KINDS = 10
 _ROUND_BATCH_SIZE = 10
 _CHAIN_50_BATCH_SIZE = 4
+_JOIN_GRACE_SEC = 5.0
+_HEX_DIGEST_RE = re.compile(r"\b(?:0x[0-9a-f]+|[0-9a-f]{16})\b")
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _WS_RE = re.compile(r"\s+")
+_REPEATED_ITEM_RE = re.compile(r"([^\s,\[\]]+)(?:, \1)+")
 
 FailureKey = tuple[str, str, str]
+FailureCount = tuple[dict[str, Any], int]
 
 
 @dataclass
@@ -114,10 +108,13 @@ class FailureRecord:
 
 
 def normalize_failure_message(message: str) -> str:
-    """Strip numbers and collapse whitespace so failures differing only in numbers match."""
+    """Strip hex digests, numbers, and repeated list items so one bug counts once."""
     first_line = message.splitlines()[0] if message else ""
-    stripped = _NUMBER_RE.sub("", first_line)
-    return _WS_RE.sub(" ", stripped).strip()
+    # Cell values are 16-char hex digests whose letters differ across seeds.
+    stripped = _HEX_DIGEST_RE.sub("", first_line)
+    stripped = _NUMBER_RE.sub("", stripped)
+    collapsed = _WS_RE.sub(" ", stripped).strip()
+    return _REPEATED_ITEM_RE.sub(r"\1", collapsed)
 
 
 def failure_key(scenario: str, check: str, message: str) -> FailureKey:
@@ -175,13 +172,15 @@ def _allocate_artifact_path(out_dir: Path, payload: dict[str, Any]) -> Path:
     return candidate
 
 
-def _replay_command_for(path: Path) -> str:
+def _display_path(path: Path) -> str:
     try:
-        rel = path.resolve().relative_to(REPO_ROOT.resolve())
-        target = rel.as_posix()
+        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
     except ValueError:
-        target = str(path)
-    return f"make compute-fuzz REPLAY={target}"
+        return str(path)
+
+
+def _replay_command_for(path: Path) -> str:
+    return f"make compute-fuzz REPLAY={_display_path(path)}"
 
 
 def _write_artifact(path: Path, payload: dict[str, Any]) -> None:
@@ -209,7 +208,7 @@ def _line_trace_kwargs(use_line_trace: bool, seed: int) -> dict[str, Any]:
     if not use_line_trace:
         return {}
     return {
-        "line_files": test_pool_orders._LINE_FILES,  # noqa: SLF001
+        "line_files": test_pool_orders.LINE_FILES,
         "line_share": _LINE_SHARE,
         "line_seed": seed,
     }
@@ -223,6 +222,17 @@ def _chain_length(scenario: str) -> int:
     if scenario == SCENARIO_CHAINS_50:
         return 50
     raise ValueError(f"Not a chain scenario: {scenario!r}")
+
+
+def _extract_run_logs(run_obj: OrderRun | None) -> tuple[list[str], list[list[Any]]]:
+    events = list(run_obj.events) if run_obj is not None else []
+    raw_trace = (
+        run_obj.scheduler.trace[-_MAX_SAVED_TRACE:]
+        if (run_obj is not None and run_obj.scheduler is not None)
+        else []
+    )
+    trace: list[list[Any]] = [[t, name, where] for t, name, where in raw_trace]
+    return events, trace
 
 
 def _run_one_order(
@@ -241,7 +251,7 @@ def _run_one_order(
     def _run_scenario(run: OrderRun) -> None:
         captured.append(run)
         if scenario == SCENARIO_PASS_ORDERS:
-            test_pass_orders._run_pass_order_scenario(  # noqa: SLF001
+            test_pass_orders.run_pass_order(
                 random_chooser(run.seed),
                 run,
                 mode=mode_config["mode"],
@@ -253,26 +263,23 @@ def _run_one_order(
             )
         elif scenario == SCENARIO_POOL_ORDERS:
             pool_mode = cast("test_pool_orders.RunMode", mode_config["mode"])
-            test_pool_orders._run_pool_order_scenario(  # noqa: SLF001
+            test_pool_orders.run_pool_order(
                 run,
                 mode=pool_mode,
                 workers_override=ovr.get("workers"),
                 clients_override=ovr.get("clients"),
                 calls_override=ovr.get("calls"),
-                **({} if pool_mode == "line_trace" else lt_kwargs),
+                **lt_kwargs,
             )
         else:
             length = int(ovr.get("length", _chain_length(scenario)))
-            test_event_pairs._run_event_chain(run, length, **lt_kwargs)  # noqa: SLF001
+            test_event_pairs.run_event_chain(run, length, **lt_kwargs)
 
     try:
         run_orders(_run_scenario, [seed], respect_env=False)
     except OrderFailure as exc:
         cause = exc.__cause__ if exc.__cause__ is not None else exc
-        run_obj = captured[-1] if captured else None
-        events = list(run_obj.events) if run_obj is not None else []
-        raw_trace = run_obj.scheduler.trace[-_MAX_SAVED_TRACE:] if (run_obj is not None and run_obj.scheduler is not None) else []
-        trace = [[t, name, where] for t, name, where in raw_trace]
+        events, trace = _extract_run_logs(captured[-1] if captured else None)
         return {
             "scenario": scenario,
             "mode_config": mode_config,
@@ -287,42 +294,29 @@ def _run_one_order(
     return None
 
 
-def _parse_pair_failure_sections(text: str) -> tuple[list[str], list[str]]:
-    events: list[str] = []
-    trace: list[str] = []
-    target: list[str] | None = None
-    for line in text.splitlines():
-        if line.startswith("Requests and replies ("):
-            target = events
-            continue
-        if line.startswith("Last ") and "trace steps:" in line:
-            target = trace
-            continue
-        if line.startswith("Replay:"):
-            target = None
-            continue
-        if target is not None and line.startswith("  "):
-            target.append(line[2:])
-    return events, trace
+def _group_failure(by_key: dict[FailureKey, FailureCount], payload: dict[str, Any]) -> None:
+    key = failure_key(str(payload["scenario"]), str(payload["check"]), str(payload["message"]))
+    existing = by_key.get(key)
+    if existing is not None:
+        by_key[key] = (existing[0], existing[1] + 1)
+    else:
+        by_key[key] = (payload, 1)
 
 
 def _run_event_pair_sweep(
     event_a: str,
     event_b: str,
-    stop_event: MpEvent,
-    deadline: float,
-) -> tuple[int, dict[str, Any] | None]:
+    should_stop: Callable[[], bool],
+) -> tuple[int, list[FailureCount]]:
     """Sweep one non-excluded ``(event_a, event_b)`` pair across all steps of ``event_a``."""
-    steps_run = 0
-    step = 0
-    while not stop_event.is_set() and time.monotonic() < deadline:
-        steps_run += 1
-        try:
-            outcome = test_event_pairs.run_event_pair(event_a, event_b, step)
-        except test_event_pairs.PairFailure as exc:
-            cause = exc.__cause__ if exc.__cause__ is not None else exc
-            events, trace = _parse_pair_failure_sections(str(exc))
-            return steps_run, {
+    by_key: dict[FailureKey, FailureCount] = {}
+
+    def _on_failure(step: int, exc: test_event_pairs.PairFailure) -> None:
+        cause = exc.__cause__ if exc.__cause__ is not None else exc
+        events, trace = _extract_run_logs(exc.order_run)
+        _group_failure(
+            by_key,
+            {
                 "scenario": SCENARIO_EVENT_PAIRS,
                 "event_a": event_a,
                 "event_b": event_b,
@@ -334,16 +328,22 @@ def _run_event_pair_sweep(
                 "message": str(cause),
                 "events": events,
                 "trace": trace,
-            }
-        step += 1
-        if outcome.b_after_a:
-            return steps_run, None
-    return steps_run, None
+            },
+        )
+
+    row = test_event_pairs.sweep_event_pair(
+        event_a,
+        event_b,
+        stop_on_failure=False,
+        stop_check=should_stop,
+        on_failure=_on_failure,
+    )
+    return row.steps_tried, list(by_key.values())
 
 
 def _shrink_failure(
     payload: dict[str, Any],
-    stop_event: MpEvent,
+    should_stop: Callable[[], bool],
     deadline: float,
     max_sec: float,
 ) -> dict[str, Any]:
@@ -362,7 +362,7 @@ def _shrink_failure(
 
     def _try(candidate: dict[str, Any]) -> bool:
         nonlocal best_ovr, best_payload
-        if stop_event.is_set() or time.monotonic() >= shrink_end:
+        if should_stop() or time.monotonic() >= shrink_end:
             return False
         res = _run_one_order(
             scenario,
@@ -382,23 +382,23 @@ def _shrink_failure(
 
     if scenario == SCENARIO_PASS_ORDERS:
         for steps in range(0, 12):
-            if stop_event.is_set() or time.monotonic() >= shrink_end:
+            if should_stop() or time.monotonic() >= shrink_end:
                 break
             if _try({**best_ovr, "steps": steps}):
                 break
-        if "separate_poller" not in mode_config or mode_config["separate_poller"] is not False:
+        if mode_config.get("separate_poller") is not False:
             _try({**best_ovr, "separate_poller": False})
         if mode_config.get("workers") != 1:
             _try({**best_ovr, "workers": 1})
     elif scenario == SCENARIO_POOL_ORDERS:
         default_calls = 6 if mode_config["mode"] == "recycling" else 4
         for calls in range(1, default_calls):
-            if stop_event.is_set() or time.monotonic() >= shrink_end:
+            if should_stop() or time.monotonic() >= shrink_end:
                 break
             if _try({**best_ovr, "calls": calls}):
                 break
         for clients in range(1, 4):
-            if stop_event.is_set() or time.monotonic() >= shrink_end:
+            if should_stop() or time.monotonic() >= shrink_end:
                 break
             if _try({**best_ovr, "clients": clients}):
                 break
@@ -406,12 +406,17 @@ def _shrink_failure(
     else:
         max_len = _chain_length(scenario)
         for length in range(1, max_len):
-            if stop_event.is_set() or time.monotonic() >= shrink_end:
+            if should_stop() or time.monotonic() >= shrink_end:
                 break
             if _try({**best_ovr, "length": length}):
                 break
 
     return best_payload
+
+
+def _parent_alive() -> bool:
+    parent = multiprocessing.parent_process()
+    return parent is None or parent.is_alive()
 
 
 def _worker_main(
@@ -422,8 +427,14 @@ def _worker_main(
     planted_spec: dict[str, str] | None,
 ) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Keep expected service warnings (e.g. during shutdown tests) off stderr during healthy runs.
+    logging.disable(logging.CRITICAL)
+
+    def _should_stop() -> bool:
+        return stop_event.is_set() or time.monotonic() >= deadline or not _parent_alive()
+
     with _planted_context(planted_spec):
-        while not stop_event.is_set() and time.monotonic() < deadline:
+        while not _should_stop():
             try:
                 task = task_queue.get(timeout=0.1)
             except queue.Empty:
@@ -433,23 +444,23 @@ def _worker_main(
             kind = task[0]
             if kind == "pair":
                 _unused, event_a, event_b = task
-                steps_run, failure = _run_event_pair_sweep(event_a, event_b, stop_event, deadline)
-                result_queue.put(("batch_done", {SCENARIO_EVENT_PAIRS: steps_run}, [failure] if failure else []))
+                steps_run, failures = _run_event_pair_sweep(event_a, event_b, _should_stop)
+                result_queue.put(("batch_done", {SCENARIO_EVENT_PAIRS: steps_run}, failures))
             elif kind == "batch":
                 _unused, items = task
                 counts: dict[str, int] = {}
-                failures: list[dict[str, Any]] = []
+                by_key: dict[FailureKey, FailureCount] = {}
                 for scenario, mode_config, seed, use_line_trace in items:
-                    if stop_event.is_set() or time.monotonic() >= deadline:
+                    if _should_stop():
                         break
                     counts[scenario] = counts.get(scenario, 0) + 1
                     failure = _run_one_order(scenario, mode_config, seed, use_line_trace=use_line_trace)
                     if failure is not None:
-                        failures.append(failure)
-                result_queue.put(("batch_done", counts, failures))
+                        _group_failure(by_key, failure)
+                result_queue.put(("batch_done", counts, list(by_key.values())))
             elif kind == "shrink":
                 _unused, path_str, payload, max_sec = task
-                shrunk = _shrink_failure(payload, stop_event, deadline, max_sec)
+                shrunk = _shrink_failure(payload, _should_stop, deadline, max_sec)
                 result_queue.put(("shrink_done", path_str, shrunk))
 
 
@@ -462,8 +473,13 @@ def _build_pair_tasks() -> list[tuple[str, str, str]]:
     ]
 
 
-def _make_round_tasks(rng: random.Random, seed_box: list[int], round_idx: int) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]:
+def _make_round_tasks(
+    rng: random.Random,
+    seed_box: list[int],
+    round_idx: int,
+) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]:
     """Build one round of pass orders, pool orders, and chains of 10, 20, and 50."""
+
     def _next_seed() -> int:
         seed = seed_box[0]
         seed_box[0] += 1
@@ -472,7 +488,7 @@ def _make_round_tasks(rng: random.Random, seed_box: list[int], round_idx: int) -
     def _pick_lt() -> bool:
         return rng.randrange(_LINE_TRACE_ONE_IN) == 0
 
-    pass_mode = PASS_MODES[round_idx % len(PASS_MODES)]
+    pass_mode = test_pass_orders.PASS_MODES[round_idx % len(test_pass_orders.PASS_MODES)]
     pool_mode = POOL_MODES[round_idx % len(POOL_MODES)]
     pass_items = [(SCENARIO_PASS_ORDERS, dict(pass_mode), _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
     pool_items = [(SCENARIO_POOL_ORDERS, {"mode": pool_mode}, _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
@@ -501,6 +517,9 @@ def format_report(
     commit: str,
     orders: dict[str, int],
     failures: dict[FailureKey, FailureRecord],
+    *,
+    out_dir: Path = _DEFAULT_OUT_DIR,
+    worker_errors: list[str] | None = None,
 ) -> str:
     """Format the one-screen fuzzing summary report."""
     header = f"Compute service fuzz, {format_duration(elapsed_sec)}, {jobs} processes, commit {commit}"
@@ -516,10 +535,20 @@ def format_report(
     noun = "kind" if n_kinds == 1 else "kinds"
     lines.append("")
     lines.append(f"{n_kinds} {noun} of failure")
-    for rec in failures.values():
+    records = list(failures.values())
+    for rec in records[:_MAX_REPORT_KINDS]:
         times = "1 time" if rec.count == 1 else f"{rec.count} times"
         lines.append(f"  {rec.scenario}: {_short_msg(rec.message)}, {times}")
         lines.append(f"    {rec.replay}")
+    if n_kinds > _MAX_REPORT_KINDS:
+        lines.append(f"  and {n_kinds - _MAX_REPORT_KINDS} more in {_display_path(out_dir)}")
+
+    if worker_errors:
+        lines.append("")
+        noun_w = "worker error" if len(worker_errors) == 1 else "worker errors"
+        lines.append(f"{len(worker_errors)} {noun_w}")
+        for err in worker_errors:
+            lines.append(f"  {err}")
     return "\n".join(lines)
 
 
@@ -557,22 +586,15 @@ def run_fuzz(
     deadline = started + max(0.0, minutes * 60.0)
     orders: dict[str, int] = {name: 0 for name in SCENARIOS}
     failures: dict[FailureKey, FailureRecord] = {}
+    worker_errors: list[str] = []
+    reported_workers: set[str] = set()
     meta_by_path: dict[str, tuple[str, str, dict[str, str] | None]] = {}
 
     ctx = multiprocessing.get_context("spawn")
     task_queue: Queue[Any] = ctx.Queue()
     result_queue: Queue[Any] = ctx.Queue()
     stop_event: MpEvent = ctx.Event()
-
     workers: list[SpawnProcess] = []
-    for idx in range(jobs):
-        proc = ctx.Process(
-            target=_worker_main,
-            args=(task_queue, result_queue, stop_event, deadline, planted_spec),
-            name=f"compute-fuzz-{idx}",
-        )
-        proc.start()
-        workers.append(proc)
 
     pair_tasks = _build_pair_tasks()
     pair_cursor = 0
@@ -581,6 +603,7 @@ def run_fuzz(
     seed_box = [random.SystemRandom().randrange(0, 2**30)]
     rng = random.Random(seed_box[0])
     inflight = 0
+    terminated_any = False
 
     def _next_task() -> Any | None:
         nonlocal pair_cursor, round_tasks, round_idx
@@ -593,16 +616,29 @@ def run_fuzz(
             round_idx += 1
         return round_tasks.pop(0)
 
-    def _fill_queue() -> None:
+    def _check_dead_workers() -> int:
         nonlocal inflight
-        while inflight < jobs and not stop_event.is_set() and time.monotonic() < deadline:
+        alive = 0
+        for proc in workers:
+            if proc.is_alive():
+                alive += 1
+                continue
+            if proc.name not in reported_workers:
+                reported_workers.add(proc.name)
+                inflight = max(0, inflight - 1)
+                worker_errors.append(f"worker {proc.name} exited early with code {proc.exitcode}")
+        return alive
+
+    def _fill_queue(alive_workers: int) -> None:
+        nonlocal inflight
+        while inflight < alive_workers and not stop_event.is_set() and time.monotonic() < deadline:
             task = _next_task()
             if task is None:
                 return
             task_queue.put(task)
             inflight += 1
 
-    def _record_failure(payload: dict[str, Any]) -> None:
+    def _record_failure(payload: dict[str, Any], count: int) -> None:
         nonlocal inflight
         scenario = str(payload["scenario"])
         check = str(payload["check"])
@@ -610,7 +646,7 @@ def run_fuzz(
         key = failure_key(scenario, check, message)
         existing = failures.get(key)
         if existing is not None:
-            existing.count += 1
+            existing.count += count
             return
         path, full_payload, replay = _save_new_failure(out_dir, payload, commit=commit, planted_spec=planted_spec)
         failures[key] = FailureRecord(
@@ -620,7 +656,7 @@ def run_fuzz(
             message=message,
             path=path,
             replay=replay,
-            count=1,
+            count=count,
         )
         if scenario != SCENARIO_EVENT_PAIRS and shrink_sec > 0.0 and not stop_event.is_set() and time.monotonic() < deadline:
             meta_by_path[str(path)] = (commit, replay, planted_spec)
@@ -635,8 +671,8 @@ def run_fuzz(
             _unused, counts, batch_failures = msg
             for scenario_name, delta in counts.items():
                 orders[scenario_name] = orders.get(scenario_name, 0) + int(delta)
-            for payload in batch_failures:
-                _record_failure(payload)
+            for payload, count in batch_failures:
+                _record_failure(payload, int(count))
         elif kind == "shrink_done":
             _unused, path_str, shrunk = msg
             meta = meta_by_path.pop(path_str, None)
@@ -660,38 +696,73 @@ def run_fuzz(
             _handle_result(msg)
 
     try:
-        _fill_queue()
+        for idx in range(jobs):
+            proc = ctx.Process(
+                target=_worker_main,
+                args=(task_queue, result_queue, stop_event, deadline, planted_spec),
+                name=f"compute-fuzz-{idx}",
+            )
+            proc.start()
+            workers.append(proc)
+
+        _fill_queue(len(workers))
         while not stop_event.is_set() and time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
             try:
                 msg = result_queue.get(timeout=min(0.2, max(0.01, remaining)))
             except queue.Empty:
-                if all(not p.is_alive() for p in workers):
+                if _check_dead_workers() == 0:
                     break
                 continue
             _handle_result(msg)
-            _fill_queue()
+            alive = _check_dead_workers()
+            if alive == 0:
+                break
+            _fill_queue(alive)
     except KeyboardInterrupt:
         stop_event.set()
     finally:
         stop_event.set()
-        for _idx in workers:
-            task_queue.put(None)
-        join_deadline = time.monotonic() + 5.0
-        for proc in workers:
-            proc.join(timeout=max(0.0, join_deadline - time.monotonic()))
+        # Keep draining result_queue while workers wind down so a full pipe cannot deadlock exit.
+        join_deadline = time.monotonic() + _JOIN_GRACE_SEC
+        while any(proc.is_alive() for proc in workers) and time.monotonic() < join_deadline:
+            try:
+                msg = result_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            _handle_result(msg)
         for proc in workers:
             if proc.is_alive():
+                terminated_any = True
+                if proc.name not in reported_workers:
+                    reported_workers.add(proc.name)
+                    worker_errors.append(f"worker {proc.name} did not exit before join deadline (terminated)")
                 proc.terminate()
         for proc in workers:
             proc.join(timeout=2.0)
-        _drain_results()
+            if proc.exitcode not in (0, None) and proc.name not in reported_workers:
+                reported_workers.add(proc.name)
+                worker_errors.append(f"worker {proc.name} exited with code {proc.exitcode}")
+        # Never read from result_queue after terminate() or a signal kill, which can leave a half message.
+        killed_by_signal = any(proc.exitcode is not None and proc.exitcode < 0 for proc in workers)
+        if not terminated_any and not killed_by_signal:
+            _drain_results()
+        task_queue.cancel_join_thread()
         task_queue.close()
+        result_queue.cancel_join_thread()
         result_queue.close()
 
     elapsed = time.monotonic() - started
-    report = format_report(elapsed, jobs, commit, orders, failures)
-    exit_code = 1 if failures else 0
+    report = format_report(
+        elapsed,
+        jobs,
+        commit,
+        orders,
+        failures,
+        out_dir=out_dir,
+        worker_errors=worker_errors,
+    )
+    exit_code = 1 if (failures or worker_errors) else 0
     return exit_code, report
 
 

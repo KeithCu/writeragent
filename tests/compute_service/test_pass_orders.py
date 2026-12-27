@@ -67,6 +67,18 @@ _OTHER_SESSION = "wb-other"
 _STEP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.200)
 _DEFAULT_ORDERS = 200
 
+PASS_MODE_CONFIGS: dict[str, dict[str, Any]] = {
+    "healthy": {"mode": "healthy"},
+    "other_wb": {"mode": "other_wb"},
+    # One worker: on two, the pool gives the other workbook its own worker (_pick_new_shared_worker),
+    # so its crash never costs the main workbook its namespace and no pass restarts.
+    "other_crash": {"mode": "other_crash", "workers": 1},
+    "external_reset": {"mode": "external_reset"},
+    "own_faults": {"mode": "own_faults"},
+    "idle_eviction": {"mode": "healthy", "separate_poller": False, "mirror_idle_sec": 0.15},
+}
+PASS_MODES: tuple[dict[str, Any], ...] = tuple(PASS_MODE_CONFIGS.values())
+
 
 @dataclass
 class _FaultSwitch:
@@ -92,7 +104,7 @@ class _FaultSwitch:
         return None
 
 
-def _run_pass_order_scenario(
+def run_pass_order(
     choose: Callable[[int, str], int],
     run: OrderRun,
     *,
@@ -106,12 +118,14 @@ def _run_pass_order_scenario(
     line_seed: int = 0,
 ) -> list[tuple[float, str, str]]:
     """Run one complete simulated sheet session and check all invariants."""
-    sched_kwargs: dict[str, Any] = {"max_steps": 10_000, "max_virtual_sec": 60.0}
-    if line_files:
-        sched_kwargs["line_files"] = line_files
-        sched_kwargs["line_share"] = line_share
-        sched_kwargs["line_seed"] = line_seed
-    with Scheduler(choose, **sched_kwargs) as sched:
+    with Scheduler(
+        choose,
+        max_steps=10_000,
+        max_virtual_sec=60.0,
+        line_files=line_files,
+        line_share=line_share,
+        line_seed=line_seed,
+    ) as sched:
         run.scheduler = sched
         picked_mode: RunMode = mode if mode is not None else ("healthy", "other_wb", "other_crash", "external_reset", "own_faults")[sched.choose(5, "mode")]
         picked_workers = workers if workers is not None else (1 + sched.choose(2, "workers"))
@@ -226,30 +240,28 @@ def _run_pass_order_scenario(
 
 
 def test_pass_orders_healthy() -> None:
-    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["healthy"]), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_other_workbook() -> None:
-    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_wb"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["other_wb"]), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_other_workbook_crash() -> None:
-    # One worker: on two, the pool gives the other workbook its own worker (_pick_new_shared_worker),
-    # so its crash never costs the main workbook its namespace and no pass restarts.
-    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_crash", workers=1), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["other_crash"]), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_external_reset() -> None:
-    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="external_reset"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["external_reset"]), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_own_faults() -> None:
-    run_orders(lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="own_faults"), _DEFAULT_ORDERS)
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["own_faults"]), _DEFAULT_ORDERS)
 
 
 def test_pass_orders_idle_eviction() -> None:
     run_orders(
-        lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy", separate_poller=False, mirror_idle_sec=0.15),
+        lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["idle_eviction"]),
         30,
     )
 
@@ -259,8 +271,8 @@ def test_same_seed_gives_identical_trace() -> None:
     for seed, mode in cases:
         r1 = OrderRun(seed=seed)
         r2 = OrderRun(seed=seed)
-        t1 = _run_pass_order_scenario(random_chooser(seed), r1, mode=mode)
-        t2 = _run_pass_order_scenario(random_chooser(seed), r2, mode=mode)
+        t1 = run_pass_order(random_chooser(seed), r1, mode=mode)
+        t2 = run_pass_order(random_chooser(seed), r2, mode=mode)
         assert t1 == t2
         assert r1.events == r2.events
         assert t1
@@ -276,7 +288,7 @@ def test_planted_missing_sync_notify_all() -> None:
     ):
         with pytest.raises(OrderFailure, match="not quiet within"):
             run_orders(
-                lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy", separate_poller=True),
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="healthy", separate_poller=True),
                 200,
                 respect_env=False,
             )
@@ -291,7 +303,7 @@ def test_planted_need_reset_to_init_false() -> None:
     ):
         with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
-                lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy"),
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="healthy"),
                 50,
                 respect_env=False,
             )
@@ -306,7 +318,7 @@ def test_planted_missing_running_cell_restart_check() -> None:
     ):
         with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
-                lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="healthy"),
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="healthy"),
                 400,
                 respect_env=False,
             )
@@ -321,7 +333,7 @@ def test_planted_no_restart_on_lost_namespace() -> None:
     ):
         with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
-                lambda run: _run_pass_order_scenario(random_chooser(run.seed), run, mode="other_crash", workers=1),
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="other_crash", workers=1),
                 50,
                 respect_env=False,
             )
@@ -333,7 +345,7 @@ def test_planted_no_restart_on_lost_namespace() -> None:
 def test_pass_orders_hypothesis(data: st.DataObject) -> None:
     run = OrderRun(seed=-1)
     try:
-        _run_pass_order_scenario(lambda n, kind: data.draw(st.integers(0, n - 1), label=kind), run)
+        run_pass_order(lambda n, kind: data.draw(st.integers(0, n - 1), label=kind), run)
     except Exception:
         note("Requests and replies:\n" + "\n".join(run.events))
         raise
