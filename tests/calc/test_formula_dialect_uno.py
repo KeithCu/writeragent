@@ -326,7 +326,7 @@ def test_excel_py_formula_string_roundtrip_uno(ctx, doc):
     assert formula.upper().startswith("=PY(") or "PYTHONFUNCTION.PY(" in formula.upper(), formula
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 @with_native_doc("calc")
 def test_excel_py_long_code_is_split_then_translated_uno(ctx, doc):

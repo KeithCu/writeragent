@@ -603,7 +603,7 @@ def test_sort_range_coerces_nested_then_by_strings_uno(ctx, doc):
     assert [sheet.getCellByPosition(0, r).getString() for r in range(4)] == ["Name", "C", "B", "A"]
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 @with_native_doc("calc")
 def test_py_code_over_one_literal_is_split_on_write(ctx, doc):

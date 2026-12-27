@@ -1070,7 +1070,13 @@ _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 # List directories so newly added suites in them become nightly-only automatically;
 # list a single file here once every test in it has moved to nightly. A single slow
 # test is marked where it is defined: ``@native_test(nightly=True)``.
-NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
+NIGHTLY_UNO_PATHS = frozenset(
+    {
+        "tests/calc/python/test_formula_edit_uno.py",
+        "tests/calc/test_spreadsheet_import_corpus_uno.py",
+        "tests/edit_checks",
+    }
+)
 
 _NIGHTLY_MARK_RE = re.compile(r"\bnightly\s*=")
 

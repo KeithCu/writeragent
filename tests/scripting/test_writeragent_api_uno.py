@@ -137,7 +137,7 @@ def test_writer_comments_pythonic_uno(ctx, doc):
         api.call_host_tool = orig
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 @with_native_doc("draw", reuse=False)
 def test_image_get_array_draw_page_uno(ctx, doc):

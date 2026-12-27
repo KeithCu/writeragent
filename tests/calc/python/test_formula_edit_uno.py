@@ -21,7 +21,7 @@ from tests.harness.uno_profile_config import repo_venv_in_profile
 from tests.testing_utils import TestingFactory
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 @with_native_doc("calc")
 def test_long_multiline_py_runs_and_reloads_in_xlsx_document(ctx, doc):

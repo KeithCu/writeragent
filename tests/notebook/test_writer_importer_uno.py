@@ -206,7 +206,7 @@ def test_debug_menu_import_html_img_and_markdown_link(ctx, doc):
     )
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 @with_native_doc("writer", hidden=not current_office().options.show_window)
 def test_debug_menu_import_and_run_small_numpy_notebook(ctx, doc):

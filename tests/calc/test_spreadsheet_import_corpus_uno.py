@@ -19,7 +19,7 @@ from tests.testing_utils import TestingFactory
 _CORPUS_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "spreadsheet_import_corpus"
 
 
-@native_test
+@native_test(nightly=True)
 @repo_venv_in_profile()
 def test_corpus_income_statement_verify(ctx):
     import uno
