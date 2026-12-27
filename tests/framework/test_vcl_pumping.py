@@ -142,6 +142,29 @@ def test_pump_vcl_events():
     assert pump_vcl_events(failing_toolkit) is False
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_pump_vcl_events_clears_send_scope(raises: bool):
+    from plugin.framework.send_cancellation import agent_session, get_current_send_cancellation
+    from plugin.framework.vcl_pumping import pump_vcl_events
+
+    seen: list[object] = []
+
+    class FakeToolkit:
+        def processEventsToIdle(self) -> None:
+            seen.append(get_current_send_cancellation())
+            if raises:
+                raise RuntimeError("VCL error")
+
+    with agent_session() as scope:
+        assert get_current_send_cancellation() is scope
+        result = pump_vcl_events(FakeToolkit())
+        assert result is (not raises)
+        assert seen == [None]
+        assert get_current_send_cancellation() is scope
+
+    assert get_current_send_cancellation() is None
+
+
 def test_process_events_to_idle_calls_toolkit():
     from plugin.framework.vcl_pumping import process_events_to_idle
 

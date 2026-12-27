@@ -323,8 +323,9 @@ def test_start_stt_worker_runs_off_main_and_cleans_up_before_on_done(tmp_path):
     assert panel.audio_wav_path is None
 
 
-def test_start_stt_worker_runs_on_done_under_send_scope(tmp_path):
-    from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation
+@pytest.mark.parametrize("failed", [False, True])
+def test_start_stt_worker_runs_on_done_under_send_scope(tmp_path, failed: bool):
+    from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, send_scope
 
     wav = tmp_path / "scoped.wav"
     wav.write_bytes(b"RIFF")
@@ -334,6 +335,7 @@ def test_start_stt_worker_runs_on_done_under_send_scope(tmp_path):
     panel._stt_inflight = False
     panel._append_response = MagicMock()
     scope = SendCancellation()
+    outer = SendCancellation()
     panel._send_cancellation = scope
 
     posted: list[Any] = []
@@ -344,16 +346,21 @@ def test_start_stt_worker_runs_on_done_under_send_scope(tmp_path):
     def on_done(_cancel_scope: Any, _transcript: str, _err: Exception | None) -> None:
         seen_scope.append(get_current_send_cancellation())
 
+    transcribe_kwargs: dict[str, Any] = (
+        {"side_effect": RuntimeError("stt broke")} if failed else {"return_value": "words"}
+    )
     ctrl = PanelVoiceController(panel)
     with (
         patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
         patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
-        patch("plugin.audio.stt_service.transcribe", return_value="words"),
+        patch("plugin.audio.stt_service.transcribe", **transcribe_kwargs),
         patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
     ):
         assert ctrl.start_stt_worker(str(wav), "whisper-1", on_done) is True
         workers[0]()
-        posted[0]()
+        with send_scope(outer):
+            posted[0]()
+            assert get_current_send_cancellation() is outer
 
     assert seen_scope == [scope]
     assert get_current_send_cancellation() is None

@@ -13,13 +13,16 @@ and a caller-supplied ``choose(n, kind)`` picks who runs next.
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
+import contextvars
 import os
+import queue as _queue
 import random
 import sys
 import threading as _threading
 import types
-from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
 from typing import Any
 
 from plugin.framework.errors import WorkerPoolError
@@ -28,6 +31,7 @@ _BASE_EPOCH = 1_700_000_000.0
 _EARLY_JUMP_MAX_SEC = 1.0
 _EARLY_JUMP_SCALE = 1000
 _SELF_FILE = os.path.realpath(__file__)
+_THREADING_PASSTHROUGH_NAMES = ("current_thread", "main_thread", "Thread", "_DummyThread", "local")
 
 
 def _never() -> bool:
@@ -262,7 +266,7 @@ class _Condition(_ContextAcquirable):
 
 
 class _Event:
-    __slots__ = ("_sched", "_flag")
+    # No __slots__: approval code stores extra answer attributes on Event instances.
 
     def __init__(self, sched: Scheduler) -> None:
         self._sched = sched
@@ -280,6 +284,53 @@ class _Event:
     def wait(self, timeout: float | None = None) -> bool:
         deadline = None if timeout is None else self._sched.now + max(0.0, float(timeout))
         return self._sched.block(lambda: self._flag, deadline, "Event.wait")
+
+
+class _Queue:
+    """Scheduler-backed FIFO queue built on :class:`_Condition`."""
+
+    __slots__ = ("_sched", "_items", "_cond")
+
+    def __init__(self, sched: Scheduler) -> None:
+        self._sched = sched
+        self._items: deque[Any] = deque()
+        self._cond = _Condition(sched, _Lock(sched))
+
+    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        del block, timeout
+        with self._cond:
+            self._items.append(item)
+            self._cond.notify()
+
+    def get(self, block: bool = True, timeout: float | None = None) -> Any:
+        with self._cond:
+            if not block:
+                if not self._items:
+                    raise _queue.Empty
+            elif timeout is None:
+                while not self._items:
+                    self._cond.wait()
+            elif timeout < 0:
+                raise ValueError("'timeout' must be a non-negative number")
+            else:
+                endtime = self._sched.now + float(timeout)
+                while not self._items:
+                    remaining = endtime - self._sched.now
+                    if remaining <= 0.0:
+                        raise _queue.Empty
+                    self._cond.wait(remaining)
+            return self._items.popleft()
+
+    def get_nowait(self) -> Any:
+        return self.get(block=False)
+
+    def empty(self) -> bool:
+        with self._cond:
+            return not self._items
+
+    def qsize(self) -> int:
+        with self._cond:
+            return len(self._items)
 
 
 class _Semaphore(_ContextAcquirable):
@@ -342,6 +393,24 @@ class Scheduler:
         self._steps = 0
         self._choose_req: tuple[int, str] | None = None
         self._choose_ans = 0
+
+        sched = self
+
+        class _BoundEvent(_Event):
+            def __init__(self) -> None:
+                super().__init__(sched)
+
+        _BoundEvent.__name__ = "Event"
+        _BoundEvent.__qualname__ = "Event"
+        self._event_cls: type[_Event] = _BoundEvent
+
+        class _BoundQueue(_Queue):
+            def __init__(self) -> None:
+                super().__init__(sched)
+
+        _BoundQueue.__name__ = "Queue"
+        _BoundQueue.__qualname__ = "Queue"
+        self._queue_cls: type[_Queue] = _BoundQueue
 
     def __enter__(self) -> Scheduler:
         return self
@@ -543,15 +612,26 @@ class Scheduler:
         if stuck:
             raise SchedulerError("Controlled threads did not unwind during close: " + ", ".join(stuck))
 
-    def threading_facade(self) -> types.SimpleNamespace:
+    def threading_facade(self, *, passthrough: bool = False) -> types.SimpleNamespace:
         """Return a drop-in ``threading`` namespace backed by this scheduler."""
+        attrs: dict[str, Any] = {
+            "Lock": lambda: _Lock(self),
+            "RLock": lambda: _RLock(self),
+            "Condition": lambda lock=None: _Condition(self, lock),
+            "Event": self._event_cls,
+            "Semaphore": lambda value=1: _Semaphore(self, value),
+            "get_ident": self._owner_id,
+        }
+        if passthrough:
+            for name in _THREADING_PASSTHROUGH_NAMES:
+                attrs[name] = getattr(_threading, name)
+        return types.SimpleNamespace(**attrs)
+
+    def queue_facade(self) -> types.SimpleNamespace:
+        """Return a drop-in ``queue`` namespace backed by this scheduler."""
         return types.SimpleNamespace(
-            Lock=lambda: _Lock(self),
-            RLock=lambda: _RLock(self),
-            Condition=lambda lock=None: _Condition(self, lock),
-            Event=lambda: _Event(self),
-            Semaphore=lambda value=1: _Semaphore(self, value),
-            get_ident=self._owner_id,
+            Queue=self._queue_cls,
+            Empty=_queue.Empty,
         )
 
     def time_facade(self) -> types.SimpleNamespace:
@@ -574,13 +654,16 @@ class Scheduler:
     ) -> ThreadHandle:
         """Same signature and handle as :func:`plugin.framework.worker_pool.run_in_background`.
 
-        Unlike the real pool, which only logs uncaught failures, a failure with
-        no *error_callback* (or raised by *error_callback* itself) propagates
-        out of :meth:`run`; a failure handled by *error_callback* is not raised.
+        Runs *func* (and *error_callback*) inside a copy of the caller's
+        ``contextvars`` context, matching the real pool. Unlike the real pool,
+        which only logs uncaught failures, a failure with no *error_callback*
+        (or raised by *error_callback* itself) propagates out of :meth:`run`;
+        a failure handled by *error_callback* is not raised.
         """
         # Every job gets its own controlled thread, so there is no pool slot to keep free.
         del dedicated
         task_name = name or getattr(func, "__name__", "anon")
+        caller_ctx = contextvars.copy_context()
 
         def _runner() -> None:
             if error_callback is None:
@@ -591,17 +674,25 @@ class Scheduler:
             except Exception as exc:
                 error_callback(WorkerPoolError(f"Task '{task_name}' failed", code="WORKER_TASK_FAILED", details={"task_name": task_name, "original_error": str(exc), "error_type": type(exc).__name__}))
 
-        return self.spawn(_runner, name=task_name)
+        return self.spawn(lambda: caller_ctx.run(_runner), name=task_name)
 
 
 @contextmanager
-def patched(scheduler: Scheduler, modules: Iterable[Any]) -> Generator[None, None, None]:
-    """Swap ``threading``, ``time``, and ``run_in_background`` where present on *modules*."""
-    replacements = (
-        ("threading", scheduler.threading_facade()),
+def patched(
+    scheduler: Scheduler,
+    modules: Iterable[Any],
+    *,
+    passthrough_threading: bool = False,
+    patch_queue: bool = False,
+) -> Generator[None, None, None]:
+    """Swap ``threading``, ``time``, ``run_in_background``, and optionally ``queue`` where present on *modules*."""
+    replacements: list[tuple[str, Any]] = [
+        ("threading", scheduler.threading_facade(passthrough=passthrough_threading)),
         ("time", scheduler.time_facade()),
         ("run_in_background", scheduler.run_in_background),
-    )
+    ]
+    if patch_queue:
+        replacements.append(("queue", scheduler.queue_facade()))
     saved: list[tuple[Any, str, Any]] = []
     try:
         for mod in modules:
