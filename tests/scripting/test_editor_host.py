@@ -3297,3 +3297,39 @@ def test_stop_run_calls_the_deferred_stop_until_delivered():
 
     pe._dispatch_incoming({"type": "stop_run", "session_id": "sid"})
     stop_mock.assert_called_once()
+
+
+@pytest.mark.parametrize("stored_name", ["a", ""])
+def test_deferred_run_sends_script_stored_only_when_stored_name_set(stored_name: str) -> None:
+    """A Run with stored_name sends one script_stored frame before its reply."""
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[tuple[dict[str, Any], Any]] = []
+    pe.send = lambda payload, session=None: sent.append((dict(payload), session))  # type: ignore[method-assign]
+
+    def _on_save(_code, _plain, _binding, _action):
+        return launch_mod.DeferredEditorResult(
+            lambda deliver: deliver({"type": "saved", "ok": True, "status_ok_text": "done"}),
+            stored_name=stored_name,
+        )
+
+    state = launch_mod.EditorSessionState(
+        session_id="sid",
+        mode="run_script",
+        target={"resource": "run_script"},
+        on_save=_on_save,
+    )
+    pe.register_session(state)
+    pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "x = 2", "action": "run"})
+
+    if stored_name:
+        assert sent == [
+            ({"type": "script_stored", "name": "a", "code": "x = 2"}, state),
+            ({"type": "saved", "ok": True, "status_ok_text": "done", "action": "run"}, state),
+        ]
+    else:
+        assert sent == [
+            ({"type": "saved", "ok": True, "status_ok_text": "done", "action": "run"}, state),
+        ]

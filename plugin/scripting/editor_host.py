@@ -367,15 +367,24 @@ class DeferredEditorResult:
     ``start(deliver)`` runs the venv wait off the UI-thread save path so the dialog stays
     responsive. ``deliver`` is called once with the same dict a synchronous ``on_save`` would have
     returned. ``stop`` cancels the run and is wired to the editor's Stop button for as long as the
-    result is pending.
+    result is pending. ``stored_name`` is the script whose stored text now matches what is being
+    run; empty when the Run stored nothing.
     """
 
     _start: _EditorStart
     stop: Callable[[], None] | None
+    stored_name: str
 
-    def __init__(self, start: _EditorStart, *, stop: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        start: _EditorStart,
+        *,
+        stop: Callable[[], None] | None = None,
+        stored_name: str = "",
+    ) -> None:
         self._start = start
         self.stop = stop
+        self.stored_name = stored_name
 
     def start(self, deliver: _EditorDeliver) -> None:
         self._start(deliver)
@@ -889,6 +898,19 @@ class PersistentEditor:
                             _send_save(payload)
                         except Exception:
                             log.exception("Editor run result could not be sent")
+
+                    if result.stored_name:
+                        # Update only this script before the run starts: the user may switch
+                        # scripts while a long run is in flight, and a failed run still stored its text.
+                        # A full scripts_list would also write the remembered script and answer a pending
+                        # Save or Delete. Log failures so result.start still runs and clears the run flag.
+                        try:
+                            self.send(
+                                {"type": "script_stored", "name": result.stored_name, "code": code},
+                                session=captured,
+                            )
+                        except Exception:
+                            log.exception("Editor could not send script_stored after Run save")
 
                     try:
                         result.start(deliver)

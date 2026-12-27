@@ -400,6 +400,11 @@
       }
     } else if (msg.type === "scripts_list") {
       applyScriptsList(msg);
+    } else if (msg.type === "script_stored") {
+      var row = scriptIndex[msg.name] || scriptIndex[documentScriptListKey(msg.name)];
+      if (row) {
+        row.code = msg.code;
+      }
     } else if (msg.type === "unsaved_choice") {
       onUnsavedChoice(msg);
     } else if (msg.type === "error") {
