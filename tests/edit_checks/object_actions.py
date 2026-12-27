@@ -49,16 +49,6 @@ _TOL = 3
 # The apps whose tools take a page argument.
 _SLIDES = ("impress", "draw")
 
-# Kinds of edit that have no action here, with reasons.
-LEFT_OUT: dict[str, str] = {
-    "image_generate": "needs an external image model",
-    "image_extract_structure": "needs an external vision model",
-    "form_generate from a description": "needs a model to write the form",
-    "image_insert header_first/footer_first": "needs different-first-page header setup, which page actions cover",
-    "frame_insert/embedded_insert target full_document": "replaces the whole body, which apply_content actions cover",
-}
-
-
 # com.sun.star.text.TextContentAnchorType, in the order of the tools' anchor_type numbers.
 _ANCHORS = ("AT_PARAGRAPH", "AS_CHARACTER", "AT_PAGE", "AT_FRAME", "AT_CHARACTER")
 # The last part of each form control's service name. A text field keeps the old
@@ -72,6 +62,8 @@ _MODELS = {
     "listbox": "ListBox",
     "button": "CommandButton",
 }
+# The object kind of each shape_type that is not a custom shape preset.
+_KINDS = {"text": "textbox", "line": "line", "connector": "connector", "polygon": "polygon"}
 
 
 def _rgb(color: str) -> int:
@@ -158,7 +150,11 @@ def _place(host: _Host, obj: Obj) -> tuple[float, float]:
 
 
 def _asked(host: _Host, args: dict[str, Any], obj: Obj) -> bool:
-    """True when the new object *obj* has the text, place, size and anchor that *args* asked for."""
+    """True when the new object *obj* has the shape type, text, place, size and anchor that *args* asked for."""
+    if "shape_type" in args:
+        shape_type = args["shape_type"]
+        if obj["kind"] != _KINDS.get(shape_type, "preset") or (obj["kind"] == "preset" and obj["Type"] != shape_type):
+            return False
     if "text" in args and obj.get("text", "").replace("\r", "") != args["text"]:
         return False
     if "points" in args:
@@ -249,11 +245,7 @@ def _make_create(host: _Host, kind: str) -> ObjAction:
     def make(_view: ObjSnap, rng: random.Random) -> ObjCall:
         args = host.args(**_create_args(kind, rng))
 
-        def check(new: list[Obj]) -> bool:
-            right = new[0]["Type"] == args["shape_type"] if kind == "preset" else new[0]["kind"] == kind
-            return right and _asked(host, args, new[0])
-
-        return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, check))
+        return Call(args=args, allowed=Allow(new=1), landed=_added(host, 1, lambda new: _asked(host, args, new[0])))
 
     return _action(f"shape_create_{kind}", "shape_upsert", "shapes", make)
 
@@ -770,8 +762,10 @@ def _make_fill_fields(host: _Host, what: str) -> ObjAction:
 
         def landed(_before: ObjSnap, after: ObjSnap) -> bool:
             got = [host.of(after, k) for k, _o in picked]
-            texts = [o["text"] if kind == "textbox" else o["control"]["text"] for o in got]
-            return texts == values
+            if kind == "textbox":
+                return [o["text"] for o in got] == values
+            kept = all(_same_except(old["control"], new["control"], "text") for (_k, old), new in zip(picked, got))
+            return kept and [o["control"]["text"] for o in got] == values
 
         return Call(args=host.args(fields=fields), allowed=Allow(fields=frozenset(allowed)), landed=landed)
 
@@ -795,6 +789,11 @@ def _chart_table(rng: random.Random) -> tuple[list[str], list[list[Any]]]:
 
 # The diagram service each chart_type gives; bar and column differ only in direction.
 _DIAGRAMS = {"bar": "BarDiagram", "column": "BarDiagram", "line": "LineDiagram", "pie": "PieDiagram", "area": "AreaDiagram"}
+
+
+# What Sales.A1:C4 holds (calc.py:build_basic_document); no object edit changes cells.
+_SALES_HEADERS = ["Item", "Qty", "Price"]
+_SALES_ROWS: list[list[Any]] = [["Apples", 3, 1.5], ["Pears", 5, 2], ["Plums", 2, 3]]
 
 
 def _chart_holds(chart: Obj, headers: list[str], rows: list[list[Any]]) -> bool:
@@ -821,7 +820,7 @@ def _chart_create(host: _Host) -> ObjAction:
             if chart["titles"]["main"] != args["title"]:
                 return False
             if host.app == "calc":
-                return len(chart["row_descriptions"]) == 3 and len(chart["col_descriptions"]) == 1
+                return _chart_holds(chart, _SALES_HEADERS[:2], [row[:2] for row in _SALES_ROWS])
             return _chart_holds(chart, args["headers"], args["rows"])
 
         allowed = Allow(new=1, base=host.body(replaced=1, added=1))
@@ -851,7 +850,10 @@ def _chart_edit(host: _Host, name: str, spec: Callable[[random.Random, Obj], Cha
             chart = after["_objects"][page][key]["chart"]
             return check(obj["chart"], chart) and _same_except(obj["chart"], chart, *named)
 
-        return Call(args=args, allowed=Allow(fields=frozenset({(key, "chart"), (key, "ranges")})), landed=landed)
+        fields = {(key, "chart")}
+        if "data" in named:
+            fields.add((key, "ranges"))
+        return Call(args=args, allowed=Allow(fields=frozenset(fields)), landed=landed)
 
     return _action(f"chart_{name}", "chart_upsert", "charts", make)
 
@@ -862,7 +864,7 @@ def _chart_data(app: str) -> Callable[[random.Random, Obj], ChartSpec]:
 
     def spec(rng: random.Random, _chart: Obj) -> ChartSpec:
         if app == "calc":
-            return {"data_range": "Sales.A1:C4"}, named, lambda _old, new: len(new["col_descriptions"]) == 2
+            return {"data_range": "Sales.A1:C4"}, named, lambda _old, new: _chart_holds(new, _SALES_HEADERS, _SALES_ROWS)
         headers, rows = _chart_table(rng)
         return {"headers": headers, "rows": rows}, named, lambda _old, new: _chart_holds(new, headers, rows)
 
@@ -942,6 +944,8 @@ def _png(width: int, height: int) -> str:
     return str(path)
 
 
+# header_first and footer_first are left out because they need a different-first-page
+# header, which the page actions cover.
 def _make_image_insert(host: _Host, where: str) -> ObjAction:
     def make(view: ObjSnap, rng: random.Random) -> ObjCall:
         w, h = rng.choice(((4, 4), (60, 30), (400, 50)))
@@ -1098,6 +1102,8 @@ def _make_image_delete(host: _Host) -> ObjAction:
 # --- Frames, embedded objects, formulas (Writer and Impress) ----------------
 
 
+# The full_document target of frame_insert and embedded_insert is left out because it
+# replaces the whole body, which the apply_content actions cover.
 def _make_frame_insert(host: _Host, where: str) -> ObjAction:
     anchors = {"paragraph": 0, "inline": 1, "page": 2, "in_frame": 3, "character": 4}
 

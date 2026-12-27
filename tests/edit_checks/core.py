@@ -223,6 +223,27 @@ def edit_rng(seed: int, action_name: str, earlier: int = 0) -> random.Random:
     return random.Random(f"{seed}:{action_name}:{earlier}")
 
 
+def _code_problem(call: Call[Any, Any], result: dict[str, Any]) -> str | None:
+    """What is wrong with the error code of a refused *result*, or None."""
+    code = result.get("code")
+    msg = result.get("message") or result.get("error")
+    if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
+        return f"unexpected error code {code!r}: {msg}"
+    if call.expect_code and code != call.expect_code:
+        return f"expected error code {call.expect_code!r}, got {code!r}: {msg}"
+    return None
+
+
+def _landed_failure(action_name: str, call: Call[SnapT, Any], before: SnapT, after: SnapT) -> Failure | None:
+    """The failure of the edit's own ``landed`` check, or None when it holds."""
+    try:
+        did_land = bool(call.landed(before, after))
+    except Exception as exc:
+        tb = traceback.format_exc().rstrip()
+        return Failure("landed", action_name, f"landed predicate raised {type(exc).__name__}: {exc}\n{tb}")
+    return None if did_land else Failure("landed", action_name, f"edit did not land for args={call.args!r}")
+
+
 def check_edits(
     ctx: Any,
     doc: Any,
@@ -304,13 +325,8 @@ def check_edits(
 
         partial_refusal = result.get("status") == "error" and call.partial
         if result.get("status") == "error" and not partial_refusal:
-            problems: list[str] = []
-            code = result.get("code")
-            msg = result.get("message") or result.get("error")
-            if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
-                problems.append(f"unexpected error code {code!r}: {msg}")
-            elif call.expect_code and code != call.expect_code:
-                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
+            code_problem = _code_problem(call, result)
+            problems = [code_problem] if code_problem else []
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -320,8 +336,9 @@ def check_edits(
             if problems:
                 failures.append(Failure("refused", action.name, "\n".join(problems)))
             if not call.expect_refused:
+                msg = result.get("message") or result.get("error")
                 failures.append(
-                    Failure("landed", action.name, f"unexpected refusal (code={code!r}): {msg}")
+                    Failure("landed", action.name, f"unexpected refusal (code={result.get('code')!r}): {msg}")
                 )
             current = after
             titles_before = titles_after
@@ -350,8 +367,10 @@ def check_edits(
                 if state_diffs:
                     failures.append(Failure("undo", action.name, "\n".join(state_diffs[:20])))
                     undo_broken = True
-            if result.get("status") != "ok" or not call.landed(before, after):
-                failures.append(Failure("landed", action.name, f"edit did not land for args={call.args!r}: {result}"))
+            if result.get("status") != "ok":
+                failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
+            elif landed_failure := _landed_failure(action.name, call, before, after):
+                failures.append(landed_failure)
             history.append(after)
             last_edit_action = action.name
             current = after
@@ -359,22 +378,13 @@ def check_edits(
             continue
 
         if partial_refusal:
-            code = result.get("code")
-            if not call.expect_refused or not code or code == "TOOL_EXECUTION_ERROR":
-                failures.append(Failure("refused", action.name, f"unexpected refusal (code={code!r}): {result}"))
+            code_problem = _code_problem(call, result)
+            if code_problem or not call.expect_refused:
+                failures.append(Failure("refused", action.name, code_problem or f"unexpected refusal: {result}"))
         if result.get("status") != "ok" and not partial_refusal:
             failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
-        else:
-            try:
-                did_land = bool(call.landed(before, after))
-            except Exception as exc:
-                tb = traceback.format_exc().rstrip()
-                failures.append(
-                    Failure("landed", action.name, f"landed predicate raised {type(exc).__name__}: {exc}\n{tb}")
-                )
-            else:
-                if not did_land:
-                    failures.append(Failure("landed", action.name, f"edit did not land for args={call.args!r}"))
+        elif landed_failure := _landed_failure(action.name, call, before, after):
+            failures.append(landed_failure)
 
         neighbour_diffs = app.differences(before, after, call.allowed)
         if neighbour_diffs:
