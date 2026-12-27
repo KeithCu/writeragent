@@ -14,8 +14,10 @@ import os
 import tempfile
 from typing import Any
 
+import uno
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
+from com.sun.star.drawing import Hatch
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
@@ -798,3 +800,51 @@ def test_writer_replaced_gradient_undo_uno(ctx, doc):
 @with_native_doc("impress", reuse=False)
 def test_impress_replaced_gradient_undo_uno(ctx, doc):
     _check_gradient_undo(ctx, doc, "impress")
+
+
+def _check_pattern_fill_undo(ctx: Any, doc: Any, doc_type: str) -> None:
+    """Undo brings back the hatch or picture of a fill that an edit replaced."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        picture = uno.systemPathToFileUrl(_picture(directory, "fill.png", 40, 20))
+        for style, prop, value in (
+            ("HATCH", "FillHatch", Hatch(uno.Enum("com.sun.star.drawing.HatchStyle", "SINGLE"), 0xFF0000, 200, 450)),
+            ("BITMAP", "FillBitmapURL", picture),
+        ):
+            _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": style, "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 4000, "height": 3000})
+            page = DrawBridge(doc).get_pages().getByIndex(0)
+            shape = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == style)
+            shape.setPropertyValue(prop, value)
+            shape.setPropertyValue("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", style))
+
+            def state() -> tuple[Any, ...]:
+                found = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == style)
+                hatch = found.getPropertyValue("FillHatch")
+                bitmap = found.getPropertyValue("FillBitmap")
+                size = None if bitmap is None else (bitmap.getSize().Width, bitmap.getSize().Height)
+                return (found.getPropertyValue("FillStyle").value, hatch.Color, hatch.Distance, hatch.Angle, size)
+
+            before = state()
+            assert before[0] == style
+            for change in ({"fill_color": "#00FF00"}, {"fill_style": "none"}, {"gradient": ["#FF0000", "#0000FF"]}):
+                um.clear()
+                _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": style, **change})
+                after = state()
+                assert len(undo_titles(doc) or ()) == 1, (style, change)
+                um.undo()
+                assert state() == before, (style, change, state(), before)
+                um.redo()
+                assert state() == after, (style, change, state(), after)
+                um.undo()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_replaced_pattern_fill_undo_uno(ctx, doc):
+    _check_pattern_fill_undo(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_replaced_pattern_fill_undo_uno(ctx, doc):
+    _check_pattern_fill_undo(ctx, doc, "draw")

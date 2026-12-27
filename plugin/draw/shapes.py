@@ -78,6 +78,7 @@ from .tree import (
     shape_is_as_character,
 )
 
+from .shape_clone import fill_style_kind
 from .undo_helpers import (
     capture_shape_ref,
     resolve_live_page,
@@ -1478,10 +1479,12 @@ class UpsertShape(_AnyDocumentShapeTool):
             return _execute_upsert_shape(ctx, **kwargs)
 
 
+# The property holding each fill style's own data. LibreOffice clears it when FillStyle changes
+# (CleanupFillProperties, svx/source/sdr/properties/properties.cxx), so Undo writes it back
+# after FillStyle.
+_FILL_DATA_PROPS = {"gradient": "FillGradient", "hatch": "FillHatch", "bitmap": "FillBitmap"}
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    # LibreOffice drops the gradient's colors when the style stops being a gradient, so Undo
-    # writes FillGradient back after FillStyle.
-    ("fill_style", ("FillStyle", "FillGradient")),
+    ("fill_style", ("FillStyle",)),
     ("gradient", ("FillGradient", "FillStyle")),
     ("transparency", ("FillTransparence",)),
     ("line_color", ("LineColor", "LineComplexColor", "LineStyle")),
@@ -1520,11 +1523,14 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
         add("Name")
     if kwargs.get("fill_color") not in (None, ""):
         # fill_color="none" writes FillStyle on line shapes too.
-        # A solid or empty fill drops the gradient (see _EDIT_KWARG_PROPS).
-        add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle", "FillGradient")
+        add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle")
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
             add(*names)
+    if "FillStyle" in props:
+        fill_data = _FILL_DATA_PROPS.get(fill_style_kind(_read_undo_prop(shape, "FillStyle")))
+        if fill_data is not None:
+            add(fill_data)
     if kwargs.get("corner_radius") is not None:
         add("CustomShapeGeometry" if custom_shape_geometry(shape).get("Type") in ("rectangle", "round-rectangle") else "CornerRadius")
     if "flip_h" in kwargs or "flip_v" in kwargs:
