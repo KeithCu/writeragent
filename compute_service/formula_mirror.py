@@ -886,9 +886,10 @@ class GeometricSessionManager:
                     self._end_pass_with_error_unlocked(session, pass_obj, _format_infra_error(envelope, default="Execution failed."))
                     return
                 pass_obj.running_cell = None
-                if envelope.get("session_reset") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
-                    # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0
-                    # and re-arm reset_to_init so the rerun does not see names the resetting cell left in the new namespace.
+                if (envelope.get("session_reset") or envelope.get("namespace_created")) and pass_obj.ran_cell and not pass_obj.kernel_restarted:
+                    # The worker built a fresh namespace after an earlier cell of this pass ran (from a lost worker or
+                    # an explicit reset); re-run the pass once from cell 0 and re-arm reset_to_init so the rerun does
+                    # not see names the resetting cell left in the new namespace.
                     pass_obj.kernel_restarted = True
                     pass_obj.ran_cell = False
                     pass_obj.next_index = 0
