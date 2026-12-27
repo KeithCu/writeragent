@@ -23,11 +23,13 @@ def _reset_office_test_state(monkeypatch, tmp_path: Path):
     office = tr.current_office()
     prev_filters = list(office.options.filters)
     prev_exact = list(office.options.exact_function_names)
+    prev_tier = office.options.tier
     prev_dead = office.urp_bridge_dead
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(office, "throwaway_profile_dirs", [])
     office.options.filters = []
     office.options.exact_function_names = []
+    office.options.tier = "all"
     office.urp_bridge_dead = False
     office.reset_lifecycle_breadcrumb()
     try:
@@ -35,6 +37,7 @@ def _reset_office_test_state(monkeypatch, tmp_path: Path):
     finally:
         office.options.filters = prev_filters
         office.options.exact_function_names = prev_exact
+        office.options.tier = prev_tier
         office.urp_bridge_dead = prev_dead
         office.reset_death_signals(clear_proc=True)
         office.reset_lifecycle_breadcrumb()
@@ -595,7 +598,17 @@ def test_parse_cli_default_is_headless_suite(monkeypatch) -> None:
     rest = tr._parse_cli_args(["--visible", "test_charts_uno"])
     assert tr.current_office().options.use_user_profile is False
     assert tr.current_office().options.show_window is True
+    assert tr.current_office().options.tier == "all"
     assert rest == ["test_charts_uno"]
+
+
+def test_parse_cli_tier_keeps_filters() -> None:
+    rest = tr._parse_cli_args(["--tier", "pr", "test_html_import_uno"])
+    assert tr.current_office().options.tier == "pr"
+    assert rest == ["test_html_import_uno"]
+    rest = tr._parse_cli_args(["--tier", "nightly"])
+    assert tr.current_office().options.tier == "nightly"
+    assert rest == []
 
 
 def test_user_profile_soffice_argv_skips_nodefault_and_restore() -> None:

@@ -1128,16 +1128,31 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 ## CI shards
 
-PR CI runs the full UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
+PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`), each with its own
-soffice, through `make test-uno-full FILTER="--shard N"`. `--shard N` keeps
-only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
+soffice, through `make test-uno-full FILTER="--shard N --tier pr"`. `--shard N`
+keeps only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
 assigns to shard N. The assignment packs every file listed in
 `plugin/uno_shard_durations.json` (suite seconds) by longest-processing-time,
 so it depends only on that file: adding or deleting a test file never moves
 the others. A file the JSON does not list is still discovered; it takes the
 median recorded duration and joins the lightest shard. The check names stay
 `UNO Shard N/3 (<os>)`.
+
+`--tier {all,pr,nightly}` partitions slow UNO tests without changing local
+runs (default `all` runs every discovered test):
+
+- `NIGHTLY_UNO_DIRS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
+  excludes whole directories by path from `--tier pr` and runs them under
+  `--tier nightly`.
+- `NIGHTLY_UNO_TESTS` (`plugin/testing_runner.py`) lists individual slow
+  `@native_test` functions (>30 s in PR CI) moved to `--tier nightly` while
+  keeping faster tests in the same file on PR CI. If every `@native_test` in a
+  file is listed, `--tier pr` skips that file entirely.
+- `.github/workflows/nightly-uno.yml` runs `make test-uno-full FILTER="--tier nightly"`
+  on a daily schedule and `workflow_dispatch` only (never `pull_request`).
+  `plugin/uno_shard_durations.json` records PR-tier weights only so excluded
+  nightly suites do not distort the three PR shards.
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
