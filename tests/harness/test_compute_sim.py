@@ -1,0 +1,247 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Unit tests for the compute-service simulation harness."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from compute_service import error_codes as ec
+from compute_service import formula_mirror, formula_pool, worker_base
+from compute_service.config import ComputeSettings
+from compute_service.formula_pool import FormulaProcessPool
+from plugin.framework import child_runtime
+from plugin.framework.child_runtime import Deadline
+from tests.harness.compute_sim import (
+    COMPUTE_ORDERS_ENV,
+    COMPUTE_SEED_ENV,
+    FakeWorker,
+    OrderFailure,
+    OrderRun,
+    eval_fake_cell,
+    planted,
+    resolve_seeds,
+    run_orders,
+    simulated_service,
+)
+from tests.harness.thread_scheduler import Scheduler, random_chooser
+
+
+def _decode_result(reply: dict[str, Any]) -> Any:
+    return json.loads(reply["result_json"].decode("utf-8"))["result"]
+
+
+def test_fake_worker_namespace_reset_init_and_kill() -> None:
+    with Scheduler(random_chooser(1), max_steps=200, max_virtual_sec=60.0) as sched:
+        results: list[dict[str, Any]] = []
+
+        def driver() -> None:
+            w = FakeWorker(sched, 1)
+            assert w.is_alive()
+            r1 = w.execute({"code": "a = 1", "session_id": "s1"}, timeout_sec=5.0)
+            r2 = w.execute({"code": "b = 2", "session_id": "s1", "expect_namespace": True}, timeout_sec=5.0)
+            # reset_to_init clears names without reporting namespace_created.
+            r3 = w.execute({"code": "b = 2", "session_id": "s1", "reset_to_init": True, "expect_namespace": True}, timeout_sec=5.0)
+            # Changed init_script starts a new table and reports namespace_created + session_reset.
+            r4 = w.execute({"code": "b = 2", "session_id": "s1", "init_script": "X = 1", "expect_namespace": True}, timeout_sec=5.0)
+            # action: reset_session drops the session table.
+            reset_res = w.execute({"action": "reset_session", "session_id": "s1"}, timeout_sec=5.0)
+            assert reset_res["status"] == "ok"
+            r5 = w.execute({"code": "b = 2", "session_id": "s1", "expect_namespace": True}, timeout_sec=5.0)
+            # Killing drops the child; next execute creates a fresh empty child.
+            old_child = w.child
+            assert old_child is not None
+            w.kill()
+            assert not w.is_alive()
+            assert not old_child.managed.is_alive()
+            r6 = w.execute({"code": "b = 2", "session_id": "s1", "expect_namespace": True}, timeout_sec=5.0)
+            assert w.child is not None and w.child is not old_child
+            results.extend([r1, r2, r3, r4, r5, r6])
+
+        sched.spawn(driver, "driver")
+        sched.run()
+
+    r1, r2, r3, r4, r5, r6 = results
+    assert r1["namespace_created"] is True and r1["session_reset"] is False
+    assert r2["namespace_created"] is False and r2["session_reset"] is False
+    assert r3["namespace_created"] is False and r3["session_reset"] is False
+    # b=2 with "a" in table (r2) differs from b=2 with empty table (r3).
+    assert _decode_result(r2) != _decode_result(r3)
+    assert r4["namespace_created"] is True and r4["session_reset"] is True
+    assert _decode_result(r4) != _decode_result(r3)
+    assert r5["namespace_created"] is True and r5["session_reset"] is True
+    assert _decode_result(r5) == _decode_result(r3)
+    assert r6["namespace_created"] is True and r6["session_reset"] is True
+    assert _decode_result(r6) == _decode_result(r3)
+
+    # Matches eval_fake_cell directly.
+    table: dict[str, str] = {}
+    assert eval_fake_cell("a = 1", None, None, table) == _decode_result(r1)
+    assert eval_fake_cell("b = 2", None, None, table) == _decode_result(r2)
+
+
+def test_fake_worker_fault_kills_child_and_omits_result_json() -> None:
+    with Scheduler(random_chooser(2), max_steps=100, max_virtual_sec=60.0) as sched:
+        replies: list[dict[str, Any]] = []
+
+        def driver() -> None:
+            codes = iter([ec.WORKER_CRASHED, ec.EXECUTION_TIMEOUT])
+            w = FakeWorker(sched, 1, fault_picker=lambda _w, _p: next(codes, None))
+            r1 = w.execute({"code": "a = 1", "session_id": "s1"}, timeout_sec=5.0)
+            assert not w.is_alive()
+            r2 = w.execute({"code": "a = 1", "session_id": "s1"}, timeout_sec=5.0)
+            assert not w.is_alive()
+            r3 = w.execute({"code": "a = 1", "session_id": "s1"}, timeout_sec=5.0)
+            assert w.is_alive()
+            replies.extend([r1, r2, r3])
+
+        sched.spawn(driver, "driver")
+        sched.run()
+
+    assert replies[0]["code"] == ec.WORKER_CRASHED and "result_json" not in replies[0]
+    assert replies[1]["code"] == ec.EXECUTION_TIMEOUT and "result_json" not in replies[1]
+    assert replies[2]["status"] == "ok" and "result_json" in replies[2]
+
+
+def test_fake_worker_asserts_single_thread_and_kill_safety() -> None:
+    # Concurrent execute raises AssertionError.
+    with pytest.raises(AssertionError, match="Concurrent execute"):
+        with Scheduler(random_chooser(0), max_steps=100, max_virtual_sec=60.0) as sched:
+            w = FakeWorker(sched, 1)
+            sched.spawn(lambda: w.execute({"code": "a = 1"}, 5.0), "t1")
+            sched.spawn(lambda: w.execute({"code": "b = 2"}, 5.0), "t2")
+            sched.run()
+
+    # Killing while another thread is inside execute without shutdown raises AssertionError.
+    with pytest.raises(AssertionError, match="killed while another thread is inside"):
+        with Scheduler(random_chooser(0), max_steps=100, max_virtual_sec=60.0) as sched:
+            w = FakeWorker(sched, 1)
+
+            def killer() -> None:
+                sched.sleep(0.005)
+                w.kill()
+
+            sched.spawn(lambda: w.execute({"code": "a = 1"}, 5.0), "exec")
+            sched.spawn(killer, "killer")
+            sched.run()
+
+    # Killing during shutdown while execute is in flight is allowed.
+    with Scheduler(random_chooser(0), max_steps=100, max_virtual_sec=60.0) as sched:
+        w = FakeWorker(sched, 1)
+        out: list[dict[str, Any]] = []
+
+        def stop() -> None:
+            sched.sleep(0.005)
+            w.request_shutdown()
+            w.kill()
+
+        sched.spawn(lambda: out.append(w.execute({"code": "a = 1"}, 5.0)), "exec")
+        sched.spawn(stop, "stop")
+        sched.run()
+        assert out[0]["code"] == ec.SERVICE_SHUTDOWN
+
+
+def test_simulated_service_patches_and_restores_all_modules() -> None:
+    orig_mirror_time = formula_mirror.time
+    orig_pool_time = formula_pool.time
+    orig_base_worker = worker_base.BaseProcessWorker
+    orig_child_time = child_runtime.time
+
+    with Scheduler(random_chooser(3), max_steps=200, max_virtual_sec=60.0) as sched:
+        with simulated_service(sched) as created:
+            assert formula_mirror.time is not orig_mirror_time
+            assert formula_pool.time is not orig_pool_time
+            assert child_runtime.time is not orig_child_time
+            assert worker_base.BaseProcessWorker is not orig_base_worker
+
+            pool = FormulaProcessPool(settings=ComputeSettings(workers=1, idle_worker_ttl_sec=0))
+            assert len(created) == 1
+
+            out: list[dict[str, Any]] = []
+
+            def driver() -> None:
+                out.append(pool.execute("a = 1", session_id="wb", deadline=Deadline(5.0)))
+                pool.shutdown()
+
+            sched.spawn(driver, "driver")
+            sched.run()
+            assert out[0]["status"] == "ok"
+
+    assert formula_mirror.time is orig_mirror_time
+    assert formula_pool.time is orig_pool_time
+    assert worker_base.BaseProcessWorker is orig_base_worker
+    assert child_runtime.time is orig_child_time
+
+
+def test_planted_replaces_restores_and_checks_exact_match() -> None:
+    class _Target:
+        def compute(self, x: int) -> int:
+            base = x + 1
+            return base
+
+    obj = _Target()
+    assert obj.compute(3) == 4
+
+    with planted(_Target, "compute", "base = x + 1", "base = x + 10"):
+        assert obj.compute(3) == 13
+
+    assert obj.compute(3) == 4
+
+    # Missing snippet fails with a message naming owner, method, and fault.
+    with pytest.raises(AssertionError, match=r"_Target\.compute.*nonexistent_snippet"):
+        with planted(_Target, "compute", "nonexistent_snippet", "pass"):
+            pass
+
+    # Duplicate snippet fails with a message naming the fault.
+    with pytest.raises(AssertionError, match=r"_Target\.compute.*base.*found 2 times"):
+        with planted(_Target, "compute", "base", "other"):
+            pass
+
+
+def test_run_orders_diagnostics_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(COMPUTE_SEED_ENV, raising=False)
+    monkeypatch.delenv(COMPUTE_ORDERS_ENV, raising=False)
+    assert resolve_seeds(4) == [0, 1, 2, 3]
+
+    monkeypatch.setenv(COMPUTE_ORDERS_ENV, "6")
+    assert resolve_seeds(4) == [0, 1, 2, 3, 4, 5]
+
+    monkeypatch.setenv(COMPUTE_SEED_ENV, "17")
+    assert resolve_seeds(4) == [17]
+    assert resolve_seeds(4, respect_env=False) == [0, 1, 2, 3]
+
+    monkeypatch.delenv(COMPUTE_SEED_ENV, raising=False)
+    monkeypatch.delenv(COMPUTE_ORDERS_ENV, raising=False)
+
+    seen_seeds: list[int] = []
+
+    def scenario(run: OrderRun) -> None:
+        seen_seeds.append(run.seed)
+        with Scheduler(random_chooser(run.seed), max_steps=100, max_virtual_sec=60.0) as sched:
+            run.scheduler = sched
+            run.record(f"sync(seed={run.seed}) -> ok")
+
+            def worker() -> None:
+                sched.sleep(0.01)
+                if run.seed == 2:
+                    raise AssertionError("checksum mismatch on (0, 1, 0)")
+
+            sched.spawn(worker, "worker")
+            sched.run()
+
+    with pytest.raises(OrderFailure) as exc_info:
+        run_orders(scenario, range(10), replay="pytest tests/harness/test_compute_sim.py::test_x")
+
+    assert seen_seeds == [0, 1, 2]
+    msg = str(exc_info.value)
+    assert "seed=2" in msg
+    assert "checksum mismatch on (0, 1, 0)" in msg
+    assert "sync(seed=2) -> ok" in msg
+    assert "worker @ time.sleep" in msg
+    assert f"{COMPUTE_SEED_ENV}=2 pytest tests/harness/test_compute_sim.py::test_x" in msg

@@ -43,3 +43,49 @@ See [`tests/harness/test_thread_scheduler.py`](../../tests/harness/test_thread_s
 - The facades expose only the documented names (`Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`; `monotonic`, `perf_counter`, `time`, `sleep`). Code calling unlisted attributes such as `threading.Thread`, `threading.current_thread`, `threading.local`, `Condition.wait_for`, or `time.time_ns` raises `AttributeError` under `patched`.
 - `run()` returns only after every controlled thread exits, so a service with an endless background reaper needs a spawned driver thread that shuts it down. Blocking calls belong in spawned threads; from the controller thread, an already-ready call returns `True`, a timed call advances the virtual clock and returns `False`, and an untimed wait raises `Deadlock`.
 - A failure in a `run_in_background` job with no `error_callback` (or raised by `error_callback`) propagates out of `run()` rather than only being logged, so fuzz tests fail fast on unexpected crashes.
+
+## Compute Service Simulation & Pass-Order Fuzzing
+
+[`tests/harness/compute_sim.py`](../../tests/harness/compute_sim.py) layers a simulated compute service on top of `Scheduler`:
+
+- `simulated_service(scheduler, worker_factory)` wraps `patched(...)` over `compute_service.formula_mirror`, `compute_service.formula_pool`, `compute_service.worker_base`, and `plugin.framework.child_runtime` (virtualizing `Deadline`'s clock) and swaps `worker_base.BaseProcessWorker` for `FakeWorker`.
+- `FakeWorker` implements the pool-facing worker contract in memory: per-child session tables, `reset_session`, `reset_to_init`, `init_script` changes, scheduler-driven 10–60 ms execution latency, optional fault injection (`WORKER_CRASHED` / `EXECUTION_TIMEOUT` with no `result_json`), and single-thread / kill-safety assertions.
+- `run_orders(scenario, seeds)` drives a scenario across many seeds and stops at the first failure with the seed, failed check, request/reply log, last 40 trace steps, and a copy-pasteable replay command.
+- [`tests/compute_service/test_pass_orders.py`](../../tests/compute_service/test_pass_orders.py) exercises `GeometricSessionManager` on `FormulaProcessPool` across random edit, move, delete, poll, lost-reply, multi-workbook, external-reset, own-fault, and idle-eviction interleavings, plus a shrinking Hypothesis test (`test_pass_orders_hypothesis`).
+
+### Replaying a Failing Seed
+
+When `run_orders` fails, it prints the exact replay command. You can also set `WRITERAGENT_COMPUTE_SEED` directly to run only one seed:
+
+```bash
+WRITERAGENT_COMPUTE_SEED=17 .venv/bin/python -m pytest tests/compute_service/test_pass_orders.py::test_pass_orders_healthy
+```
+
+Planted-fault tests pass `respect_env=False` to `run_orders`, so setting `WRITERAGENT_COMPUTE_SEED` while running the whole file does not cause planted-fault assertions to fail on a seed that does not trigger the fault.
+
+### Running More Orders
+
+By default each scenario test runs 200 seeds (30 for `test_pass_orders_idle_eviction`). Set `WRITERAGENT_COMPUTE_ORDERS` to sweep more interleavings, and pass `--timeout=0` so pytest's default 60 s per-test timeout (`pyproject.toml`) does not abort a long sweep mid-run:
+
+```bash
+WRITERAGENT_COMPUTE_ORDERS=5000 .venv/bin/python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py
+```
+
+For the Hypothesis chooser test (`test_pass_orders_hypothesis`), `WRITERAGENT_VHS_EXTENSIVE=1` raises the example budget from 30 to 2000 via `vhs_max_examples(30, 2000)`; the test carries its own longer timeout (`@pytest.mark.timeout(600)`).
+
+### Adding a Planted Fault
+
+Use `planted(owner, method, old, new)` from `tests/harness/compute_sim.py` to prove the fuzz suite catches a specific concurrency regression. `planted` fetches the method source with `inspect.getsource`, verifies `old` occurs **exactly once** (raising an error naming the fault if refactoring drifted the method), compiles the patched source in the target module's own namespace with `from __future__ import annotations`, and restores the original method on exit:
+
+```python
+import pytest
+from compute_service.formula_mirror import GeometricSessionManager
+from tests.harness.compute_sim import OrderFailure, planted, run_orders
+
+def test_planted_my_bug() -> None:
+    with planted(GeometricSessionManager, "sync", "old_line", "broken_line"):
+        with pytest.raises(OrderFailure, match="value mismatch"):
+            run_orders(scenario, 200, respect_env=False)
+```
+
+`match` names the check the fault must fail, because `run_orders` reports any exception as an `OrderFailure`. Keep the order budget large enough that several seeds catch the fault and small enough to stay fast.
