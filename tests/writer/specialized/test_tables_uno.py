@@ -5458,6 +5458,7 @@ def _fill_tax_total_table(tbl) -> None:
 
 
 def _assert_undo_redo_rounds(um, check_undo, check_redo, rounds: int) -> None:
+    """Read right after each call, with no idle wait: Undo and Redo recalculate totals themselves (_recalculate_after_band_change)."""
     for _idx in range(rounds):
         um.undo()
         check_undo()

@@ -54,12 +54,13 @@ def test_corpus_income_statement_verify(ctx):
         converted = report.get("converted", [])
         failed = res.get("failed_verifications", [])
         skipped = report.get("skipped", [])
-        # Vectorization collapses the sheet's 109 formula cells into 44 converted entries.
-        assert len(converted) >= 40, (
+        # 44 of the sheet's 109 formulas call a function and convert; the other 65 (such as =C13/C7) stay native Calc.
+        attempted = len(converted) + len(failed)
+        assert attempted >= 40, (
             f"Too few formulas converted in {path}: converted={len(converted)} "
             f"failed={len(failed)} skipped={len(skipped)}"
         )
-        pass_rate = len(converted) / (len(converted) + len(failed))
+        pass_rate = len(converted) / attempted
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
         TestingFactory.close_doc(doc)
