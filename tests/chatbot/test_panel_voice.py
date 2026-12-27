@@ -155,15 +155,9 @@ def test_on_capture_stopped_when_panel_gone_deletes_wav(tmp_path):
     assert not wav.exists()
 
 
-def test_async_stt_stop_in_flight_restores_ask_and_skips_send(tmp_path):
-    import threading
-    from plugin.framework.send_cancellation import SendCancellation
-
-    wav = tmp_path / "take.wav"
-    wav.write_bytes(b"RIFF")
-
+def _make_async_stt_panel(wav_path: str) -> tuple[DummyPanel, SendCancellation, list[Any]]:
     panel = DummyPanel()
-    panel.audio_wav_path = str(wav)
+    panel.audio_wav_path = wav_path
     panel._stt_inflight = False
     panel._stt_defer_close = False
     panel._stt_pending_close = None
@@ -175,10 +169,19 @@ def test_async_stt_stop_in_flight_restores_ask_and_skips_send(tmp_path):
     panel.sync_has_text_from_query = MagicMock()
     scope = SendCancellation()
     panel._send_cancellation = scope
-
-    posted: list[Any] = []
     panel.queue_executor.is_marshal_ready = lambda: True
+    posted: list[Any] = []
     panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    return panel, scope, posted
+
+
+def test_async_stt_stop_in_flight_restores_ask_and_skips_send(tmp_path):
+    import threading
+
+    wav = tmp_path / "take.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel, scope, posted = _make_async_stt_panel(str(wav))
 
     started = threading.Event()
     release = threading.Event()
@@ -595,26 +598,6 @@ def test_start_stt_worker_finish_does_not_defer_parked_close_onto_other_drain(tm
         assert events == ["a-close", "b-done"]
     finally:
         _clear_event_drain()
-
-
-def _make_async_stt_panel(wav_path: str) -> tuple[DummyPanel, SendCancellation, list[Any]]:
-    panel = DummyPanel()
-    panel.audio_wav_path = wav_path
-    panel._stt_inflight = False
-    panel._stt_defer_close = False
-    panel._stt_pending_close = None
-    panel._orphan_send_outcome = None
-    panel._turn = None
-    panel.query_control = None
-    panel._append_response = MagicMock()
-    panel._restore_query_text = MagicMock()
-    panel.sync_has_text_from_query = MagicMock()
-    scope = SendCancellation()
-    panel._send_cancellation = scope
-    panel.queue_executor.is_marshal_ready = lambda: True
-    posted: list[Any] = []
-    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
-    return panel, scope, posted
 
 
 def test_async_stt_finish_does_not_defer_close_onto_other_drain(tmp_path):

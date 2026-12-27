@@ -571,10 +571,9 @@ class PanelVoiceController:
         ``send_scope(cancel_scope)`` because it is still a callback of this
         send. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
-        still applies. ``_finish`` calls ``clear_drain_capture()`` before
-        ``on_done`` so any ``defer_until_drain_done`` in ``on_done`` or the
-        parked turn close attaches only to a drain started during this
-        callback, never to another document's open drain.
+        still applies. ``_finish`` clears the drain capture slot first (see
+        the comment there). After ``on_done``, ``_finish`` runs any turn close
+        that a drain parked while STT was in flight.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
@@ -582,9 +581,12 @@ class PanelVoiceController:
         cancel_scope, _call = prepared
 
         def _finish(transcript: str, err: Exception | None) -> None:
-            # Drop any other document's open drain from the capture slot so
-            # defer_until_drain_done below (and in on_done) attaches only to a
-            # drain started during this callback.
+            # Forget the drain in the capture slot so defer_until_drain_done
+            # below (and in on_done) attaches only to a drain started during
+            # this callback. With another document streaming, the parked turn
+            # close would otherwise wait on that stream, and this sidebar would
+            # stay on "Stopping…" and refuse Send and Record until the other
+            # document finishes.
             clear_drain_capture()
             self._cleanup_stt(wav_path)
             try:
