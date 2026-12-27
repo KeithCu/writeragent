@@ -33,7 +33,7 @@ import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo, next_agent_edit_undo_title
-from plugin.doc.text_helpers import TrackedDeletions, iter_elements, iter_portions
+from plugin.doc.text_helpers import TrackedDeletions, iter_elements, iter_portions, set_para_props
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
@@ -785,8 +785,8 @@ def _snapshot_tab_stops(para: Any) -> tuple[Any, ...]:
 
     The live sequence cannot be written back: a Python tuple of those structs
     is refused with IllegalArgumentException, and the objects themselves do not
-    round-trip through ``uno.Any``. ``styles._set_style_property`` builds new
-    structs and passes ``[]com.sun.star.style.TabStop`` via ``uno.invoke``.
+    round-trip through ``uno.Any``. ``set_para_props`` wraps the fresh structs
+    as ``[]com.sun.star.style.TabStop`` via ``uno.invoke``.
     """
     tabs: list[Any] = uno_read(lambda: list(para.getPropertyValue("ParaTabStops") or ()), [])
     if not tabs:
@@ -801,10 +801,6 @@ def _snapshot_tab_stops(para: Any) -> tuple[Any, ...]:
         stop.DecimalChar = src.DecimalChar
         built.append(stop)
     return tuple(built)
-
-
-def _apply_tab_stops(cursor: Any, stops: tuple[Any, ...]) -> None:
-    uno.invoke(cursor, "setPropertyValue", cast("Any", ("ParaTabStops", uno_any("[]com.sun.star.style.TabStop", stops))))
 
 
 def _select_paragraph(cursor: Any) -> Any:
@@ -847,7 +843,7 @@ def _insert_toc_paragraph(
     para.setPropertyValue("ParaStyleName", style_name)
     # After the style, so a direct tab override is not reset by Contents N.
     if tab_stops:
-        _apply_tab_stops(para, tab_stops)
+        set_para_props(para, {"ParaTabStops": tab_stops})
     # Style and tab writes can drop the selection. Re-select, then set the URL
     # and the sibling's Char* on that same cursor. A later cursor does not
     # undo the Internet-link colour and underline that HyperLinkURL paints.

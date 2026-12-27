@@ -33,16 +33,14 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, add_undo_action, undo_titles
-from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive
+from plugin.doc.text_helpers import CLEARABLE_PARA_PROPERTIES, keep_style_alive, set_para_props
 from plugin.doc.visual_helpers import clear_complex_color, color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
-    ToolExecutionError,
     is_disposal,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
-    resolve_exception_message,
     similar_names,
     suggest_call,
 )
@@ -54,6 +52,7 @@ from .page import (
     copy_page_style,
     flag_page_style_undo_cleared,
     get_page_style_properties,
+    page_style_error,
     page_style_write_cleared_undo,
     snapshot_page_header_footer_content,
 )
@@ -65,7 +64,6 @@ from .style_values import (
     convert_value,
     normalize_property_updates,
     schema_prop_value,
-    typed_property_value,
 )
 
 
@@ -235,18 +233,15 @@ _FAMILY_PROPS = {
 
 
 def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
-    """setPropertyValue that also handles sequence-of-struct properties.
+    """setPropertyValue that delegates typed sequence properties to ``set_para_props``.
 
     PyUNO passes a Python tuple of structs as a generic sequence, which Writer refuses
     with a bare IllegalArgumentException for ``ParaTabStops`` and ``ParaStyleConditions``
     (``SwXStyle::SetPropertyValue<FN_UNO_PARA_STYLE_CONDITIONS>`` at
     ``sw/source/core/unocore/unostyle.cxx:1876`` requires ``Sequence<NamedValue>``).
-    Both need a typed sequence via ``uno.invoke`` with ``uno.Any`` (a plain ``uno.Any``
-    argument is rejected outside ``uno.invoke``).
     """
-    typed = typed_property_value(prop_name, value)
-    if typed is not value:
-        uno.invoke(style, "setPropertyValue", cast("Any", (prop_name, typed)))
+    if prop_name in ("ParaTabStops", "ParaStyleConditions") and isinstance(value, tuple):
+        set_para_props(style, {prop_name: value})
         return
     style.setPropertyValue(prop_name, value)
 
@@ -955,12 +950,7 @@ class StyleClone(ToolWriterStyleBase):
             if family != "PageStyles" or is_disposal(e):
                 raise
             log.exception("style_clone: failed to clone page style '%s' to '%s'", style_name, new_name)
-            err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
-            err = self._tool_error(
-                f"Error cloning page style '{style_name}' to '{new_name}': {resolve_exception_message(e)}",
-                code=err_code,
-            )
-            return flag_page_style_undo_cleared(err, doc, undo_before)
+            return page_style_error(e, f"Error cloning page style '{style_name}' to '{new_name}'", doc, undo_before)
 
         result = {
             "status": "ok",

@@ -962,10 +962,14 @@ def test_style_clone_page_style_warns_when_undo_cleared():
     assert res_fail["warning"] == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
 
     um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
-    with patch("plugin.writer.styles.copy_page_style", side_effect=ToolExecutionError("locked", code="UNDO_UNAVAILABLE")):
+    with patch(
+        "plugin.writer.styles.copy_page_style",
+        side_effect=ToolExecutionError("locked", code="UNDO_UNAVAILABLE", details={"k": "v"}),
+    ):
         res_code = StyleClone().execute(ctx, style="Standard", new_style="CopyCode", family="PageStyles")
     assert res_code["status"] == "error"
     assert res_code["code"] == "UNDO_UNAVAILABLE"
+    assert res_code["details"] == {"k": "v"}
     assert res_code["warning"] == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
 
     um.getAllUndoActionTitles.side_effect = [("Typing",), ()]
