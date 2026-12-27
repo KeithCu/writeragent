@@ -517,12 +517,13 @@ def is_empty(cell: Any) -> bool:
     return value is None or value == ""
 
 
-def join(*parts: Any) -> str:
+def join(*parts: Any) -> CalcText:
     """Calc's & over all the parts: each is written as py_str writes it, so an empty cell adds nothing.
 
     A computed part may arrive as a function, so the leftmost error is the result.
+    py_str raises for an error part, so the result is always text (CalcText).
     """
-    return "".join(py_str(lazy_value(part)) for part in parts)
+    return CalcText("".join(py_str(lazy_value(part)) for part in parts))
 
 
 def isblank(val: Any) -> bool:
@@ -776,7 +777,7 @@ def mid(text: Any, start: Any, n: Any) -> str | float:
 
 
 def logical(val: Any) -> bool:
-    """Truth value of an AND/OR/XOR result that another part of a formula uses.
+    """Truth value of an AND/OR/XOR or comparison result that another part of a formula uses.
 
     Those helpers return an error value (a token or NaN) instead of a bool. Python would
     treat a token as true and branch on it, so the error is raised here as CalcErrorValue:

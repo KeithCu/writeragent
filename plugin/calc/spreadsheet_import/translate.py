@@ -423,8 +423,8 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
         left = _emit_number_operand(node.left, state)
         right = _emit_number_operand(node.right, state)
     else:
-        left = _blank_cell(node.left, state) if blank_sides[0] else _emit_expr(node.left, state)
-        right = _blank_cell(node.right, state) if blank_sides[1] else _emit_expr(node.right, state)
+        left = _blank_cell(node.left, state) if blank_sides[0] else _emit_compared(node.left, state)
+        right = _blank_cell(node.right, state) if blank_sides[1] else _emit_compared(node.right, state)
     if op == "^":
         if _may_be_range(node.left) or _may_be_range(node.right):
             # IEEE pow turns a #VALUE! cell into 1 for x^0 and 1^x.
@@ -457,6 +457,27 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
 
 # calc.compare under the name of each sign.
 _COMPARE_HELPERS = {"=": "eq", "<>": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
+
+
+def _emit_compared(node: Any, state: _CodegenState) -> str:
+    """One side of a comparison. A function that returns one of its branches is emitted inside "=",
+    so a quoted "#N/A" branch is marked as text (see _needs_literal_text)."""
+    if isinstance(node, FunctionNode) and str(node.tvalue).upper().replace("_XLFN.", "") in _BRANCH_ARGS:
+        state.func_stack.append("=")
+        try:
+            return _emit_expr(node, state)
+        finally:
+            state.func_stack.pop()
+    return _emit_expr(node, state)
+
+
+def _is_computed_comparison(node: Any) -> bool:
+    """A comparison with a computed side, such as VLOOKUP(...)="x", whose result can be an error."""
+    return (
+        isinstance(node, OperatorNode)
+        and node.tvalue in _COMPARISON_OPS
+        and any(isinstance(side, (FunctionNode, OperatorNode)) for side in (node.left, node.right))
+    )
 
 
 def _join_operands(node: Any) -> list[Any]:
@@ -698,8 +719,8 @@ _CRITERION_POSITIONS = {
     "COUNTIFS": slice(1, None, 2), "SUMIFS": slice(2, None, 2), "AVERAGEIFS": slice(2, None, 2),
     "MAXIFS": slice(2, None, 2), "MINIFS": slice(2, None, 2),
 }
-# Functions (and &) that pass a one-value result on without forcing array evaluation of their arguments.
-_INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT", "&"})
+# Functions (and &, =) that pass a one-value result on without forcing array evaluation of their arguments.
+_INTERSECTION_CONTEXT = _ONE_VALUE_FUNCTIONS | frozenset({"IF", "IFERROR", "IFNA", "NOT", "&", "="})
 
 
 def _source_box(arg: Any, state: _CodegenState) -> tuple[str, int, int, int, int] | None:
@@ -862,10 +883,13 @@ def _emit_function(node: FunctionNode, state: _CodegenState) -> str:
         state.func_stack.pop()
     if name in _CONDITION_ARGS:
         # A cell as a condition is read with Calc's rules: the text FALSE is false, not a
-        # non-empty Python string.
+        # non-empty Python string. A calc.* comparison can return an error token, which
+        # Python would treat as true.
         for i in range(len(arg_nodes))[_CONDITION_ARGS[name]]:
             if _ref_kind(arg_nodes[i]) == "cell":
                 args[i] = f"calc.as_bool({args[i]})"
+            elif _is_computed_comparison(arg_nodes[i]) and args[i].startswith("calc."):
+                args[i] = f"calc.logical({args[i]})"
     if name in _BRANCH_ARGS and _needs_literal_text(state):
         # A branch's quoted "#N/A" is text, so SUM(IF(A1>0;"#N/A";0)) is #VALUE! and LEN(IF(A1>0;"#N/A";"ok")) is 4.
         for i in range(len(arg_nodes))[_BRANCH_ARGS[name]]:
@@ -999,13 +1023,14 @@ def _sum_arg_kind(node: Any) -> str:
 _CONDITION_ARGS = {"IF": slice(0, 1), "NOT": slice(0, 1), "IFS": slice(0, None, 2)}
 
 
-_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "SWITCH", "&"}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
+_LITERAL_TEXT_CONTEXT = frozenset({"SUM", "PRODUCT", "VDB", "TYPE", "SWITCH", "&", "="}) | _RAISED_ERROR_TESTS | frozenset(_TEXT_ARGS)
 
 
 def _needs_literal_text(state: _CodegenState) -> bool:
     """True when a branch's quoted error-spelled text ("#N/A", "err:502") would be misread as an
-    error by an enclosing SUM/PRODUCT/VDB/TYPE, error test, text function, or & operator.
-    ISNA(IF(...;"#N/A";...)) and LEN(IF(...;"#N/A";"ok")) both see text, not an error."""
+    error by an enclosing SUM/PRODUCT/VDB/TYPE, error test, text function, & operator, or comparison.
+    ISNA(IF(...;"#N/A";...)), LEN(IF(...;"#N/A";"ok")), and IF(...;"#N/A";"ok")=... all see text,
+    not an error."""
     for outer in reversed(state.func_stack):
         if outer in _LITERAL_TEXT_CONTEXT:
             return True

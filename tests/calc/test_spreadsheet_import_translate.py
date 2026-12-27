@@ -2547,6 +2547,45 @@ def test_comparison_with_text_uses_calc_rules(formula, values, text_cells, expec
     assert exec_result(res, values) == expected
 
 
+@pytest.mark.parametrize(
+    ("formula", "values", "text_cells", "expected"),
+    [
+        pytest.param('=IF(TRUE();"#N/A";"ok")=IF(TRUE();"#N/A";"ok")', [], set(), True, id="quoted_if_branches"),
+        pytest.param('=IF(IF(A1>0;"#N/A";"ok")=B1;1;0)', [1.0, "ok"], {"B1"}, 0, id="quoted_if_branch_vs_cell"),
+        pytest.param('=(A1&"/A")=B1', ["#N", "#N/A"], {"A1", "B1"}, True, id="joined_text_vs_cell"),
+        pytest.param("=A1=B1", ["#N/A", "#N/A"], {"A1", "B1"}, True, id="two_error_spelled_cells"),
+        pytest.param("=IF(A1=B1;1;0)", ["#N/A", "x"], {"A1", "B1"}, 0, id="error_spelled_cell_in_if"),
+    ],
+)
+def test_comparison_reads_error_spelled_text_as_text(formula, values, text_cells, expected):
+    res = translate_formula(formula, "Z1", text_cells=text_cells)
+    assert res.ok
+    # Cells arrive as one-cell CalcRange values, matching how =PY() receives them from Calc.
+    cells = [CalcRange([[v]]) for v in values]
+    assert exec_result(res, cells) == expected
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        pytest.param('=IF(VLOOKUP("q";A1:B2;2;0)=C1;1;0)', id="if"),
+        pytest.param('=NOT(VLOOKUP("q";A1:B2;2;0)=C1)', id="not"),
+        pytest.param('=IFS(LEFT(VLOOKUP("q";A1:B2;2;0);1)=C1;1;TRUE();0)', id="ifs"),
+    ],
+)
+def test_error_in_a_compared_side_is_the_result_of_the_condition(formula):
+    res = translate_formula(formula, "Z1", text_cells={"C1"})
+    assert res.ok
+    with pytest.raises(CalcErrorValue, match="#N/A"):
+        exec_result(res, [CalcRange([["a", "x"], ["b", "y"]]), CalcRange([["x"]])])
+
+
+def test_comparison_intersects_branch_range_on_formula_row():
+    res = translate_formula("=IF(C2>0;ABS(A1:A3);0)=5", "B2")
+    assert res.ok
+    assert res.data_ranges == ["C2", "A2"]
+
+
 def test_comparison_of_two_number_cells_stays_plain():
     res = translate_formula('=IF(A1<B1;"less";"no")', "Z1")
     assert res.ok
