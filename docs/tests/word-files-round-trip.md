@@ -12,10 +12,10 @@ An assistant that reads a Word file and sends the same words back should leave t
 
 ## How it works
 
-1. LibreOffice opens a copy of the file, and [`roundtrip.snapshot`](../../tests/writer/roundtrip.py) records the whole document: every paragraph with its style, list label, spacing and runs of formatted text, tables with their cells and borders, pictures, shapes, frames, charts, headers, footers, notes, comments, fields, bookmarks, sections and page styles.
-2. `get_content` reads the document as HTML.
+1. LibreOffice opens a copy of the file, and `get_content` reads the document as HTML. `test_word_files_uno.py` first turns Track Changes off and brings fields and layout up to date, so cross-references and page numbers match before the read and after each write.
+2. [`roundtrip.snapshot`](../../tests/writer/roundtrip.py) records the whole document: every paragraph with its style, list label, spacing and runs of formatted text, tables with their cells and borders, pictures, shapes, frames, charts, headers, footers, notes, comments, fields, bookmarks, sections and page styles. Because `test_word_files_uno.py` takes its snapshot after `get_content`, it does not check changes made by the read itself (such as a chart changing size slightly).
 3. `apply_content` writes that same HTML back: the whole document first, then up to eight paragraphs one at a time. They are the first of each kind, by place (body or table cell), style, list, alignment, mix of formatting, and tabs.
-4. A second snapshot is compared with the first. `visible` keeps only what a reader can see, so a changed style name or a font for a script the text doesn't use is reported apart from a lost bold.
+4. A second snapshot is compared with the first. `visible` keeps only what a reader can see, so a changed style name or a font for a script the text doesn't use is reported apart from a lost bold. `test_word_files_uno.py` leaves out links from colors to the document's theme.
 
 ### The APIs it exercises
 
@@ -45,12 +45,13 @@ The real files are everyday documents saved by Microsoft Word, from seven public
 
 What is in them: numbered or bulleted lists (148 files), tables (134), links (113), headers (107), several sections (83), fields such as page numbers (69), pictures (51), content controls (30), a contents list (25), comments (15), text boxes (11), footnotes (8), tracked changes (4) and formulas (3). A typical file has 128 paragraphs, and the longest has 13,000.
 
-On December 22, 2026, 125 files picked at random from nearly the same set ran three times while the problems found were being fixed. More than half of them showed a change at first, and 9 after the last fixes. Things it found that small made-up documents had missed:
+On December 27, 2026, in LibreOffice 26.8.3, all of them ran but the two longest, whose 13,000 paragraphs take too long to write back at once. 22 of 225 files (10%) showed a change a reader could see, nearly always in one spot: the size of a single blank, a link that turned blue and underlined, a double underline that became single. Those 22 and 20 of the others were run again after the test's handling of page numbers was changed, and each gave the same answer. On December 22, 125 files picked at random from nearly the same set ran while the problems found were being fixed; more than half showed a change at first, and 9 (7%) after the last fixes, with a test that still counted lost theme links and out-of-date fields as changes. Things the runs found that small made-up documents had missed:
 
 - a paragraph in a table cell that came back with other spacing
 - words that took the size of their style instead of their own
 - lost small caps, tabs and blank paragraphs
-- an edit that landed on an earlier paragraph with almost the same words
+- an edit that landed on another paragraph with almost the same words
+- words that came back struck out, because a compare tool had left its "deleted" style under them
 
 Writing the whole document back is refused for most real files, on purpose, because they have formatted tables that a rewrite could damage. The paragraph writes are the ones that say the most.
 
@@ -68,7 +69,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 
-The test fails on `VISIBLE` and `FAILED`. Only copies are opened. Keep the files out of the repository unless their license allows it.
+The test fails on `VISIBLE` and `FAILED`. A field that shows the time, or a count of characters, can change by itself between the two snapshots, so a `VISIBLE` line about only such a field is a false alarm. Only copies are opened. Keep the files out of the repository unless their license allows it.
 
 **Adding to the other suites.** A new small document is a `Case` in `test_roundtrip_uno.py`. A new built document is a builder in [`corpus_fixture.py`](../../tests/writer/corpus_fixture.py) and a test that calls `_check`. `@roundtrip` on any Writer test adds a whole-document round trip of the document it ends with.
 
@@ -88,6 +89,10 @@ Other pairs of tools that read something and write it back. None is as complex a
 
 ### Open
 
+- `[fidelity S many]` A single blank changes size on a Word file round trip.
+- `[fidelity S many]` A link turns blue and underlined on a Word file round trip.
+- `[fidelity S many]` A double underline becomes single on a Word file round trip.
+- `[eng S few]` `get_content` changes the size of a chart a little; find out where, and check reads on the real files.
 - `[eng M many]` Round trips for formulas alone (TeX to a Writer formula and back) over a public set of TeX formulas.
 - `[eng S many]` In the Word files test, also write back each header, footer and table cell with their own tools.
 - `[eng M many]` The same test for slide text and speaker notes over a folder of real PowerPoint files.

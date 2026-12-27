@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 from unittest.mock import patch
@@ -22,9 +23,23 @@ from plugin.framework.config import save
 from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
-from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
+from plugin.testing_runner import native_test, setup, teardown
+from plugin.tests.testing_utils import with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 from tests.testing_utils import TestingFactory
+
+_cleanup = contextlib.ExitStack()
+
+
+@setup
+def use_repo_venv():
+    """The converted cells need NumPy, which soffice's own Python lacks in CI."""
+    _cleanup.enter_context(repo_venv_in_profile())
+
+
+@teardown
+def restore_venv():
+    _cleanup.close()
 
 
 def _run_conversion(doc, _ctx, **kwargs):
@@ -75,14 +90,10 @@ def test_convert_spreadsheet_to_python_basic(ctx, doc):
     assert is_py_formula_text(b6_formula)
     assert "calc.trimrange(data, 2, 2)" in b6_formula
     assert "A1:A4" in b6_formula
-    if target_sheet.getCellByPosition(1, 2).getValue() != 43891.0:
-        skip_if_py_worker_unavailable(doc, sheet)
-        assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
+    assert target_sheet.getCellByPosition(1, 2).getValue() == 43891.0
     assert target_sheet.getCellByPosition(1, 3).getValue() == 10.0
     assert target_sheet.getCellByPosition(1, 4).getString() == "00001010"
-    if target_sheet.getCellByPosition(1, 5).getValue() != 2.0:
-        skip_if_py_worker_unavailable(doc, sheet)
-        assert target_sheet.getCellByPosition(1, 5).getValue() == 2.0
+    assert target_sheet.getCellByPosition(1, 5).getValue() == 2.0
 
 
 @native_test
@@ -110,9 +121,7 @@ def test_convert_vectorized_columns_verify(ctx, doc):
         vectorize=True,
         verify=True,
     )
-    if res["failed_verifications"]:
-        skip_if_py_worker_unavailable(doc, sheet)
-        assert res["failed_verifications"] == [], f"Verification mismatches: {res['failed_verifications']}"
+    assert res["failed_verifications"] == [], f"Verification mismatches: {res['failed_verifications']}"
 
     target_sheet = doc.getSheets().getByName("PythonImport")
     c1_formula = target_sheet.getCellByPosition(2, 0).getFormula()
@@ -146,7 +155,6 @@ def test_convert_api_grammar_financial_names(ctx, doc):
     assert "calc.pduration(" in f0, f"Expected calc.pduration in A1, got {f0}"
     assert "calc.rri(" in f1, f"Expected calc.rri in A2, got {f1}"
     assert "calc.effect(" in f2, f"Expected calc.effect in A3, got {f2}"
-    skip_if_py_worker_unavailable(doc, target_sheet)
     assert abs(target_sheet.getCellByPosition(0, 0).getValue() - 3.859866162622648) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 1).getValue() - 0.011985024140399592) < 1e-9
     assert abs(target_sheet.getCellByPosition(0, 2).getValue() - 0.103812890625) < 1e-9
@@ -197,8 +205,6 @@ def test_formulas_keep_their_number_format(ctx, doc):
     assert {"B1", "C1", "C2"} <= set(report["converted"]), report
     doc.calculateAll()
     target = doc.getSheets().getByName("PythonImport")
-    if target.getCellRangeByName("B1").getValue() != 1234.5:
-        skip_if_py_worker_unavailable(doc, sheet)
     assert [target.getCellRangeByName(address).getString() for address in cells] == shown
 
 
@@ -256,7 +262,6 @@ def test_new_sheet_keeps_formats_names_and_pivot_tables(ctx, doc):
 
     _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
     target = doc.getSheets().getByName("PythonImport")
-    skip_if_py_worker_unavailable(doc, sheet, col=30)
     for address in ("D1", "D2", "D3"):
         assert "PY(" in target.getCellRangeByName(address).getFormula(), address
     for address in formulas:
@@ -303,7 +308,6 @@ def test_converted_cells_can_be_copied_down(ctx, doc):
         each.copyRange(each.getCellRangeByName("D2").getCellAddress(), each.getCellRangeByName("D1:G1").getRangeAddress())
         each.copyRange(each.getCellRangeByName("H1").getCellAddress(), each.getCellRangeByName("G1").getRangeAddress())
     doc.calculateAll()
-    skip_if_py_worker_unavailable(doc, sheet, col=30)
     for address in ("D2", "E2", "F2", "G2", "H1"):
         assert "PY(" in target.getCellRangeByName(address).getFormula(), address
         assert target.getCellRangeByName(address).getValue() == sheet.getCellRangeByName(address).getValue(), address
@@ -347,7 +351,6 @@ def test_lookup_of_an_empty_cell(ctx, doc):
     _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=False)
     target = doc.getSheets().getByName("PythonImport")
     doc.calculateAll()
-    skip_if_py_worker_unavailable(doc, sheet, col=30)
     wrong = []
     for row, formula in enumerate(formulas):
         expected, actual = (each.getCellByPosition(3, row) for each in (sheet, target))
@@ -393,8 +396,6 @@ def test_paired_statistics_skip_text_and_empty_cells(ctx, doc):
     assert [round(row[0], 9) for row in sheet.getCellRangeByName("C1:C2").getDataArray()] == [3.28, 4.1]
 
     result = _run_conversion(doc, ctx, output_mode="new_sheet", vectorize=False, verify=True)
-    if result["failed_verifications"]:
-        skip_if_py_worker_unavailable(doc, sheet)
     assert not result["failed_verifications"], result["failed_verifications"]
     assert "sample=True" in doc.getSheets().getByName("PythonImport").getCellRangeByName("C2").getFormula()
 
@@ -413,9 +414,7 @@ def test_convert_input_names_isolated_mode(ctx, doc):
         doc.calculateAll()
 
         res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
-        if res["failed_verifications"]:
-            skip_if_py_worker_unavailable(doc, sheet)
-            assert res["failed_verifications"] == [], res["failed_verifications"]
+        assert res["failed_verifications"] == [], res["failed_verifications"]
 
         target = doc.getSheets().getByName("PythonImport")
         for row in range(2, 5):
@@ -452,9 +451,7 @@ def test_top_level_if_is_a_block_with_calcs_values(ctx, doc):
         doc.calculateAll()
 
         res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
-        if res["failed_verifications"]:
-            skip_if_py_worker_unavailable(doc, sheet)
-            assert res["failed_verifications"] == [], res["failed_verifications"]
+        assert res["failed_verifications"] == [], res["failed_verifications"]
 
         assert len(res["report"]["converted"]) == 12, res["report"]
         target = doc.getSheets().getByName("PythonImport")
@@ -528,9 +525,7 @@ def test_tab_indented_if_block_survives_ods_and_xlsx_reload(ctx, doc):
         doc.calculateAll()
 
         res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
-        if res["failed_verifications"]:
-            skip_if_py_worker_unavailable(doc, sheet)
-            assert res["failed_verifications"] == [], res["failed_verifications"]
+        assert res["failed_verifications"] == [], res["failed_verifications"]
 
         target = doc.getSheets().getByName("PythonImport")
         parsed_f2 = PyFormula.parse(target.getCellRangeByName("F2").getFormula())
@@ -581,9 +576,7 @@ def test_long_formula_converts_inline_and_verifies(ctx, doc):
     expected = sheet.getCellRangeByName("D2").getValue()
 
     res = _run_conversion(doc, ctx, scope="sheet", output_mode="new_sheet", vectorize=False, verify=True)
-    if res["failed_verifications"]:
-        skip_if_py_worker_unavailable(doc, sheet, col=25)
-        assert res["failed_verifications"] == [], res["failed_verifications"]
+    assert res["failed_verifications"] == [], res["failed_verifications"]
 
     assert "D2" in res["report"]["converted"], res["report"]
     target = doc.getSheets().getByName("PythonImport")

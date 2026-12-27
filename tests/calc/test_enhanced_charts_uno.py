@@ -8,8 +8,6 @@
 #
 """Tests for enhanced chart tools in Calc, Writer, and Impress."""
 
-import unittest
-
 from plugin.testing_runner import current_office, native_test
 from tests.testing_utils import TestingFactory, with_native_doc
 
@@ -104,7 +102,9 @@ def test_calc_chart_colors(ctx, doc):
     assert edit_res.get("status") == "ok", f"Edit with colors failed: {edit_res}"
 
 
-@unittest.skipIf(not current_office().options.show_window, "Draw/Impress chart create_chart hangs in headless testing_runner (processEventsToIdle in charts.py)")
+_SLIDE_DATA = {"headers": ["Month", "Sales"], "rows": [["Jan", 100], ["Feb", 150]]}
+
+
 @native_test
 @with_native_doc("impress", hidden=not current_office().options.show_window)
 def test_draw_chart_polymorphic(ctx, doc):
@@ -112,7 +112,8 @@ def test_draw_chart_polymorphic(ctx, doc):
     res = _execute(doc, ctx, "chart_upsert", {
         "chart_type": "line",
         "title": "Slide Chart",
-        "is_3d": True
+        "is_3d": True,
+        **_SLIDE_DATA,
     }, domain="draw")
     assert res.get("status") == "ok", f"Draw create failed: {res}"
     name = res.get("name")
@@ -231,7 +232,6 @@ def test_calc_multisheet_charts(ctx, doc):
     assert "Chart_1" not in remaining_names
 
 
-@unittest.skipIf(not current_office().options.show_window, "Draw/Impress chart create_chart hangs in headless testing_runner (processEventsToIdle in charts.py)")
 @native_test
 @with_native_doc("impress", hidden=not current_office().options.show_window)
 def test_impress_grouped_and_multipage_chart(ctx, doc):
@@ -239,6 +239,7 @@ def test_impress_grouped_and_multipage_chart(ctx, doc):
     res0 = _execute(doc, ctx, "chart_upsert", {
         "chart_type": "column",
         "title": "Slide 1 Chart",
+        **_SLIDE_DATA,
     }, domain="draw")
     assert res0.get("status") == "ok", f"Create 0 failed: {res0}"
     assert res0.get("name") == "Chart_0"
@@ -273,11 +274,12 @@ def test_impress_grouped_and_multipage_chart(ctx, doc):
     res_s0 = _execute(doc, ctx, "chart_upsert", {
         "chart_type": "bar",
         "title": "Page 0 Bar",
+        **_SLIDE_DATA,
     }, domain="draw")
     assert res_s0.get("status") == "ok"
     assert res_s0.get("name") == "Chart_0"
 
-    # 5. Insert slide 1 and set current page, then create chart on slide 1 (also Chart_0)
+    # 5. Insert slide 1 and set current page, then create chart on slide 1
     doc.getDrawPages().insertNewByIndex(1)
     page1 = doc.getDrawPages().getByIndex(1)
     controller = doc.getCurrentController()
@@ -287,9 +289,12 @@ def test_impress_grouped_and_multipage_chart(ctx, doc):
     res_s1 = _execute(doc, ctx, "chart_upsert", {
         "chart_type": "pie",
         "title": "Page 1 Pie",
+        **_SLIDE_DATA,
     }, domain="draw")
     assert res_s1.get("status") == "ok"
-    assert res_s1.get("name") == "Chart_0"
+    # A new chart gets a name no other slide uses; a copied slide or a rename by hand can still repeat one.
+    assert res_s1.get("name") == "Chart_1"
+    next(page1.getByIndex(i) for i in range(page1.getCount()) if page1.getByIndex(i).Name == "Chart_1").Name = "Chart_0"
 
     # 6. List charts: should show Chart_0 on both page 0 and page 1
     list_res = _execute(doc, ctx, "chart_list", {}, domain="draw")

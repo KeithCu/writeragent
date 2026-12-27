@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -15,10 +14,16 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 
-from plugin.calc.python.image_egress import _cell_address_key, _shape_anchor_matches_cell
+from plugin.calc.python.image_egress import _cell_address_key, _insert_image_result_on_sheet_impl, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_doc
-from tests.draw.draw_tool_helpers import settled_shapes
+from tests.draw.draw_tool_helpers import settle_urp, settled_shapes
+
+
+def _place_plot(*args: Any, **kwargs: Any) -> None:
+    """Insert a plot, then wait until its URP shape proxies are released: see ``settled_shape``."""
+    _insert_image_result_on_sheet_impl(*args, **kwargs)
+    settle_urp()
 
 
 @native_test
@@ -71,11 +76,7 @@ def _autocalc_off(doc: Any) -> Iterator[None]:
 @with_native_doc("calc")
 def test_reanchored_plot_slots_chain_reuse_and_sweep_uno(ctx, doc):
     """Live Calc re-anchors slots beyond the formula cell; the owner tag still finds them."""
-    from plugin.calc.python.image_egress import (
-        _anchored_plot_slots,
-        _insert_image_result_on_sheet_impl,
-        _read_plot_tag,
-    )
+    from plugin.calc.python.image_egress import _anchored_plot_slots, _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -90,7 +91,7 @@ def test_reanchored_plot_slots_chain_reuse_and_sweep_uno(ctx, doc):
 
     def run(count: int) -> list:
         for i in range(count):
-            _insert_image_result_on_sheet_impl(payloads[i], doc=doc, image_index=i, image_count=count)
+            _place_plot(payloads[i], doc=doc, image_index=i, image_count=count)
         return [shape for shape, _idx in sorted(_anchored_plot_slots(sheet, cell), key=lambda s: s[1])]
 
     try:
@@ -116,7 +117,7 @@ def test_reanchored_plot_slots_chain_reuse_and_sweep_uno(ctx, doc):
 @with_native_doc("calc")
 def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
     """Inserting rows/columns above or left of the formula reuses the existing plot slots."""
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, _read_plot_tag
+    from plugin.calc.python.image_egress import _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -132,7 +133,7 @@ def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
         b3 = sheet.getCellByPosition(1, 2)
         controller.select(b3)
         for i in range(2):
-            _insert_image_result_on_sheet_impl(payloads[i], doc=doc, image_index=i, image_count=2)
+            _place_plot(payloads[i], doc=doc, image_index=i, image_count=2)
         assert draw_page.getCount() == 2
         orig_shapes = [draw_page.getByIndex(0), draw_page.getByIndex(1)]
         orig_positions = [(s.getPosition().X, s.getPosition().Y) for s in orig_shapes]
@@ -146,7 +147,7 @@ def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
         c4 = sheet.getCellByPosition(2, 3)
         controller.select(c4)
         for i in range(2):
-            _insert_image_result_on_sheet_impl(payloads[i], doc=doc, image_index=i, image_count=2)
+            _place_plot(payloads[i], doc=doc, image_index=i, image_count=2)
 
         assert draw_page.getCount() == 2
         assert draw_page.getByIndex(0) == orig_shapes[0]
@@ -168,7 +169,7 @@ def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
 def test_dragged_plot_is_refreshed_in_place_uno(ctx, doc):
     """A plot dragged to another cell is refreshed in place at its new position."""
     import hashlib
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, _read_plot_tag
+    from plugin.calc.python.image_egress import _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -181,14 +182,14 @@ def test_dragged_plot_is_refreshed_in_place_uno(ctx, doc):
     p2 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(30, 15)}
 
     try:
-        _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=0, image_count=1)
+        _place_plot(p1, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 1
         shape = draw_page.getByIndex(0)
         shape.setPosition(Point(30000, 20000))
         dragged_pos = (shape.getPosition().X, shape.getPosition().Y)
 
         controller.select(b3)
-        _insert_image_result_on_sheet_impl(p2, doc=doc, image_index=0, image_count=1)
+        _place_plot(p2, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 1
         assert draw_page.getByIndex(0) == shape
         assert (shape.getPosition().X, shape.getPosition().Y) == dragged_pos
@@ -205,11 +206,7 @@ def test_dragged_plot_is_refreshed_in_place_uno(ctx, doc):
 @with_native_doc("calc")
 def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
     """A copy-pasted plot gets a non-slot name from Calc and survives recalc."""
-    from plugin.calc.python.image_egress import (
-        _insert_image_result_on_sheet_impl,
-        _plot_slot_index,
-        _read_plot_tag,
-    )
+    from plugin.calc.python.image_egress import _plot_slot_index, _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -222,7 +219,7 @@ def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
     p2 = {"__wa_payload__": "image", "format": "png", "data": png_bytes(24, 12)}
 
     try:
-        _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=0, image_count=1)
+        _place_plot(p1, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 1
         orig = draw_page.getByIndex(0)
         orig_sha = _read_plot_tag(orig).sha
@@ -235,7 +232,7 @@ def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
         assert draw_page.getCount() == 2
 
         controller.select(b3)
-        _insert_image_result_on_sheet_impl(p2, doc=doc, image_index=0, image_count=1)
+        _place_plot(p2, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 2
 
         shapes = [draw_page.getByIndex(i) for i in range(2)]
@@ -251,7 +248,6 @@ def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
 @with_native_doc("calc")
 def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
     """=PY() plot placement adds no undo entry and is removed when its formula is undone."""
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
     sheet = doc.getSheets().getByIndex(0)
@@ -269,7 +265,7 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
 
     def place(count: int) -> None:
         for i in range(count):
-            _insert_image_result_on_sheet_impl(payloads[i], code=code, doc=doc, image_index=i, image_count=count)
+            _place_plot(payloads[i], code=code, doc=doc, image_index=i, image_count=count)
 
     b3 = sheet.getCellByPosition(1, 2)
     d1 = sheet.getCellByPosition(3, 0)
@@ -339,7 +335,6 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
 @with_native_doc("calc")
 def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
     """Undoing both a =PY formula and its sheet keeps Sheet1's plot; single undo still cleans up."""
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
     sheets = doc.getSheets()
@@ -361,7 +356,7 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
             # Place a plot on Sheet1.A1 (tool-style, no formula).
             a1 = sheet1.getCellByPosition(0, 0)
             controller.select(a1)
-            _insert_image_result_on_sheet_impl(payload, doc=doc, image_index=0, image_count=1)
+            _place_plot(payload, doc=doc, image_index=0, image_count=1)
             assert dp1.getCount() == 1
             um.clear()
 
@@ -372,7 +367,7 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
             dp2 = sheet2.getDrawPage()
             controller.setActiveSheet(sheet2)
             sheet2.getCellByPosition(0, 0).setFormula(formula)
-            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+            _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
             assert dp2.getCount() == 1
 
             # Ordinary single undo still passes the DrawPage identity check and removes Sheet2's plot.
@@ -383,7 +378,7 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
             # Redo and re-place on Sheet2, then undo the formula and delete Sheet2 before pumping:
             # Sheet2's proxy shifts to Sheet1, and the DrawPage identity guard preserves Sheet1's plot.
             um.redo()
-            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+            _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
             assert dp2.getCount() == 1
 
             um.undo()
@@ -403,7 +398,6 @@ def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
     """Tool plots without a formula record one 'WriterAgent: Insert plot' undo step per plot."""
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
     from plugin.doc.compound_undo import _UNDO_ACTION_REGISTRIES
     from plugin.framework.i18n import _
     from plugin.framework.uno_context import get_runtime_uid
@@ -432,8 +426,8 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
             shape.getPropertyValue("Graphic").SizePixel.Width,
         )
 
-    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
-    _insert_image_result_on_sheet_impl(p1, doc=doc, image_index=1, image_count=2)
+    _place_plot(p0, doc=doc, image_index=0, image_count=2)
+    _place_plot(p1, doc=doc, image_index=1, image_count=2)
 
     assert list(um.getAllUndoActionTitles()) == [_("WriterAgent: Insert plot")] * 2
     assert draw_page.getCount() == 2
@@ -443,7 +437,7 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
 
     um.undo()
     assert draw_page.getCount() == 1
-    assert draw_page.getByIndex(0).getPropertyValue("Name").startswith("WriterAgentPlot ")
+    assert settled_shapes(draw_page)[0].getPropertyValue("Name").startswith("WriterAgentPlot ")
 
     um.undo()
     assert draw_page.getCount() == 0
@@ -451,19 +445,20 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
     um.redo()
     um.redo()
     assert draw_page.getCount() == 2
-    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    assert [shape_facts(s) for s in settled_shapes(draw_page)] == orig
 
     # Shrinking to 1 slot sweeps WriterAgentPlot_2; undoing restores both slots unchanged.
-    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=1)
+    _place_plot(p0, doc=doc, image_index=0, image_count=1)
     assert draw_page.getCount() == 1
     um.undo()
     assert draw_page.getCount() == 2
-    assert [shape_facts(draw_page.getByIndex(i)) for i in range(2)] == orig
+    restored = settled_shapes(draw_page)
+    assert [shape_facts(s) for s in restored] == orig
 
     # Dragging a tool plot and refreshing it updates its Name anchor without adding an undo entry.
-    draw_page.getByIndex(0).setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
+    restored[0].setPropertyValue("Anchor", sheet.getCellByPosition(4, 4))
     titles_before = list(um.getAllUndoActionTitles())
-    _insert_image_result_on_sheet_impl(p0, doc=doc, image_index=0, image_count=2)
+    _place_plot(p0, doc=doc, image_index=0, image_count=2)
     assert list(um.getAllUndoActionTitles()) == titles_before
     assert draw_page.getCount() == 2
     assert draw_page.getByIndex(0).getPropertyValue("Name").endswith("@4,4")
@@ -532,7 +527,7 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
 def test_new_plot_stands_beside_its_cell_uno(ctx, doc):
     """A new slot 0 stands just inside the cell's far edge in both LTR and RTL, anchored to the formula cell."""
     from plugin.calc.calc_utils import get_cell_geometry
-    from plugin.calc.python.image_egress import _PLOT_EDGE_INSET, _anchored_plot_slots, _insert_image_result_on_sheet_impl
+    from plugin.calc.python.image_egress import _PLOT_EDGE_INSET, _anchored_plot_slots
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -548,7 +543,7 @@ def test_new_plot_stands_beside_its_cell_uno(ctx, doc):
             sheet.setPropertyValue("TableLayout", 1 if rtl else 0)
             b3 = sheet.getCellByPosition(1, 2)
             controller.select(b3)
-            _insert_image_result_on_sheet_impl(payload, doc=doc, image_index=0, image_count=1)
+            _place_plot(payload, doc=doc, image_index=0, image_count=1)
             slots = _anchored_plot_slots(sheet, b3)
             assert len(slots) == 1
             shape = slots[0][0]
@@ -577,7 +572,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
     """A beside-cell plot follows Cut/Paste of its formula and survives LTR XLSX reload."""
     import os
     import tempfile
-    from plugin.calc.python.image_egress import _anchored_plot_slots, _insert_image_result_on_sheet_impl
+    from plugin.calc.python.image_egress import _anchored_plot_slots
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -595,7 +590,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
 
     try:
         b3.setFormula(formula)
-        _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+        _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 1
 
         controller.select(b3)
@@ -603,7 +598,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
         controller.select(f9)
         dispatcher.executeDispatch(frame, ".uno:Paste", "", 0, ())
 
-        _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1)
+        _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
         assert draw_page.getCount() == 1
         assert len(_anchored_plot_slots(sheet, f9)) == 1
 
@@ -644,7 +639,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
 def test_clear_image_results_on_sheet_removes_slots_without_undo_uno(ctx, doc):
     """Clearing a cell's plots removes both slots and leaves the undo stack and a user shape."""
     from plugin.calc.python.formula_locator_cache import FormulaOrigin
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, clear_image_results_on_sheet
+    from plugin.calc.python.image_egress import clear_image_results_on_sheet
     from plugin.doc.compound_undo import UndoLock
 
     sheet = doc.getSheets().getByIndex(0)
@@ -661,7 +656,7 @@ def test_clear_image_results_on_sheet_removes_slots_without_undo_uno(ctx, doc):
             draw_page.remove(draw_page.getByIndex(0))
         b3.setFormula(f'=PY("{code}")')
         for idx, payload in enumerate(payloads):
-            _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=idx, image_count=2)
+            _place_plot(payload, code=code, doc=doc, image_index=idx, image_count=2)
         user = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
         user.setSize(Size(3000, 2000))
         with UndoLock(doc):
@@ -686,7 +681,6 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
     """Three plot slots (LTR and RTL) reuse existing shapes across XLSX reloads without duplicating."""
     import os
     import tempfile
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -707,7 +701,7 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
 
     def _insert_three(target_doc):
         for idx, p in enumerate(payloads):
-            _insert_image_result_on_sheet_impl(p, code=code, doc=target_doc, image_index=idx, image_count=3)
+            _place_plot(p, code=code, doc=target_doc, image_index=idx, image_count=3)
 
     try:
         for rtl in (False, True):
@@ -752,7 +746,7 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
     """Side-by-side =PY() cells on an RTL sheet keep their own plots after XLSX reload and recalc."""
     import os
     import tempfile
-    from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, _read_plot_tag
+    from plugin.calc.python.image_egress import _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
@@ -777,9 +771,9 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
 
     def _insert_both(target_doc):
         for idx, p in enumerate(payloads_b):
-            _insert_image_result_on_sheet_impl(p, code=code_b, doc=target_doc, image_index=idx, image_count=2)
+            _place_plot(p, code=code_b, doc=target_doc, image_index=idx, image_count=2)
         for idx, p in enumerate(payloads_c):
-            _insert_image_result_on_sheet_impl(p, code=code_c, doc=target_doc, image_index=idx, image_count=2)
+            _place_plot(p, code=code_c, doc=target_doc, image_index=idx, image_count=2)
 
     try:
         sheet.setPropertyValue("TableLayout", 1)
@@ -887,7 +881,7 @@ def test_py_undecodable_plot_is_error_text_uno(ctx, doc):
             # Drop the proxy before the refresh walks the page, or its release can
             # detach the shape the slot scan is about to fetch.
             kept = None
-            time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+            settle_urp()
 
             refreshed = run(bad)
             assert isinstance(refreshed, str) and refreshed.startswith("Error:")
@@ -938,7 +932,7 @@ def test_py_empty_plot_removed_on_failed_refresh_uno(ctx, doc):
         # Drop the proxy before the refresh walks the page, or its release can
         # detach the shape the slot scan is about to fetch.
         empty = None
-        time.sleep(0.05)  # settled_shapes waits out this URP release (tests/draw/draw_tool_helpers.py)
+        settle_urp()
 
         with patch("plugin.calc.python.function.run_code_in_user_venv", return_value=bad):
             cell_text = execute_python_addin(ctx, code, doc=doc)

@@ -10,6 +10,7 @@
 
 import uno
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -272,13 +273,7 @@ def test_paste_formatting_does_not_reach_the_next_paste_uno(ctx, doc):
 
 
 def _cell_portions(cell) -> list:
-    portions = []
-    paragraphs = cell.getText().createEnumeration()
-    while enum_has_more(paragraphs):
-        runs = paragraphs.nextElement().createEnumeration()
-        while enum_has_more(runs):
-            portions.append(runs.nextElement())
-    return portions
+    return [portion for para in iter_elements(cell.getText().createEnumeration()) for portion in iter_elements(para.createEnumeration())]
 
 
 def _look(portion) -> tuple:

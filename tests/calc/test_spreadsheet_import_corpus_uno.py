@@ -8,17 +8,18 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-import unittest
 from pathlib import Path
 
 from plugin.framework.uno_context import get_desktop
 from plugin.testing_runner import native_test
-from tests.testing_utils import TestingFactory, skip_if_py_worker_unavailable
+from tests.harness.uno_profile_config import repo_venv_in_profile
+from tests.testing_utils import TestingFactory
 
 _CORPUS_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "spreadsheet_import_corpus"
 
 
-@native_test
+@native_test(nightly=True)
+@repo_venv_in_profile()
 def test_corpus_income_statement_verify(ctx):
     import uno
 
@@ -52,18 +53,21 @@ def test_corpus_income_statement_verify(ctx):
         report = res.get("report", {})
         converted = report.get("converted", [])
         failed = res.get("failed_verifications", [])
-        total_attempted = len(converted) + len(failed)
-        if not total_attempted:
-            raise unittest.SkipTest(f"No formulas converted in {path} (skipped={len(report.get('skipped', []))})")
-        pass_rate = len(converted) / total_attempted
-        if pass_rate < 0.90:
-            skip_if_py_worker_unavailable(doc, sheet, col=25)
+        skipped = report.get("skipped", [])
+        # 44 of the sheet's 109 formulas call a function and convert; the other 65 (such as =C13/C7) stay native Calc.
+        attempted = len(converted) + len(failed)
+        assert attempted >= 40, (
+            f"Too few formulas converted in {path}: converted={len(converted)} "
+            f"failed={len(failed)} skipped={len(skipped)}"
+        )
+        pass_rate = len(converted) / attempted
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
         TestingFactory.close_doc(doc)
 
 
-@native_test
+@native_test(nightly=True)
+@repo_venv_in_profile()
 def test_corpus_all_sheets_named_matches_shared_and_roundtrips_ods(ctx):
     import uno
 
@@ -110,8 +114,6 @@ def test_corpus_all_sheets_named_matches_shared_and_roundtrips_ods(ctx):
                     iso_conv = res_isolated["report"]["converted"]
                     shared_fail = res_shared["failed_verifications"]
                     iso_fail = res_isolated["failed_verifications"]
-                    if not iso_conv and iso_fail:
-                        skip_if_py_worker_unavailable(doc, sheet, col=25)
                     assert iso_conv == shared_conv, f"{path.name} / {sheet_name}: converted mismatch"
                     assert iso_fail == shared_fail, f"{path.name} / {sheet_name}: failed_verifications mismatch"
 

@@ -15,12 +15,12 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.doc.text_helpers import normalize_linebreaks
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
     logo_32_path,
     native_writer_tool_context,
+    open_print_preview,
     pinned_writer_tool_context,
     png_bytes,
     with_native_doc,
@@ -29,6 +29,7 @@ from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.style_apply import ApplyStyle
+from tests.draw.draw_tool_helpers import settle_urp, settled_text
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -1158,13 +1159,10 @@ def test_selection_object_and_cell_block_refuse_uno(ctx, doc):
 @native_test
 def test_selection_in_print_preview_refuses_uno(ctx):
     from plugin.framework.errors import best_effort
-    from plugin.framework.uno_context import execute_dispatch, get_desktop
 
-    desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    doc = open_print_preview(ctx)
     try:
         doc.getText().setString("Hello preview")
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
             target="selection",
@@ -7991,15 +7989,11 @@ def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx)
 
 
 def _shape_runs(xtext):
-    runs = []
-    penum = xtext.createEnumeration()
-    while enum_has_more(penum):
-        para = penum.nextElement()
-        renum = para.createEnumeration()
-        while enum_has_more(renum):
-            port = renum.nextElement()
-            runs.append((port.getString(), float(port.getPropertyValue("CharWeight"))))
-    return runs
+    return [
+        (port.getString(), float(port.getPropertyValue("CharWeight")))
+        for _para, portions in settled_text(xtext)
+        for port in portions
+    ]
 
 
 def _add_writer_rect_shape(doc, name, *, is_text_box=False):
@@ -8040,6 +8034,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert any(txt == "bold" and w == float(BOLD) for txt, w in before_runs), before_runs
         um.clear()
 
+        settle_urp()
         res = tool.execute(tctx, target="search", old_content="bold", content="new")
         assert res.get("status") == "ok", res
         assert res.get("replaced_count") == 1, res
@@ -8051,6 +8046,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert xtext.getString() == "Keep bold end"
         assert _shape_runs(xtext) == before_runs
 
+        settle_urp()
         um.redo()
         assert xtext.getString() == "Keep new end"
 
@@ -8069,6 +8065,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         before_dup_runs = _shape_runs(xtext)
         um.clear()
 
+        settle_urp()
         res_all = tool.execute(tctx, target="search", old_content="dup", content="longer", all_matches=True)
         assert res_all.get("status") == "ok", res_all
         assert res_all.get("replaced_count") == 3, res_all
@@ -8080,6 +8077,7 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert xtext.getString() == "Dup dup dup"
         assert _shape_runs(xtext) == before_dup_runs
 
+        settle_urp()
         um.redo()
         assert xtext.getString() == "longer longer longer"
 

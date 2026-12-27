@@ -302,8 +302,14 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
     para_names: tuple[str, ...] | None = None
     char_names: tuple[str, ...] | None = None
     paras: list[tuple[Any, ...]] = []
+    # UNO tests run this over a bridge that releases dropped proxies on another thread.
+    # ~SvxUnoTextRangeBase (editeng/source/uno/unotext.cxx) then edits the text's range
+    # list without the SolarMutex while the next createEnumeration walks it (unotext2.cxx).
+    # Hold every paragraph and portion so this walk releases none before it ends.
+    held: list[Any] = []
     while enum_has_more(penum):
         para = penum.nextElement()
+        held.append(para)
         if para_names is None:
             para_names = _writable_prop_names(para, ("Para", "Numbering"), _PARA_EXCLUDED, extra=("WritingMode",))
         p_direct: tuple[tuple[str, Any], ...] = ()
@@ -329,6 +335,7 @@ def snapshot_edit_text(target: Any) -> tuple[Any, ...]:
         if renum is not None:
             while enum_has_more(renum):
                 port = renum.nextElement()
+                held.append(port)
                 if char_names is None:
                     char_names = _writable_prop_names(port, ("Char",), _CHAR_EXCLUDED)
                 ptype = uno_read(lambda: port.getPropertyValue("TextPortionType"), "Text")

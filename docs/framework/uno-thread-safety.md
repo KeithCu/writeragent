@@ -303,7 +303,7 @@ Editeng proxy bookkeeping inside LibreOffice is unlocked across remote URP bridg
 
 When a remote client (such as `make test-uno` or the eval harness connecting over a URP pipe) rapidly opens and discards paragraph and portion enumerations across draw shapes, asynchronous proxy destructors interleave with constructor registrations on the remote bridge thread pool. This races in `removeRange` / `release()`, corrupting the heap and crashing soffice with `SIGABRT` (`free(): invalid pointer`). In contrast, the sidebar and MCP run in-process where proxy destruction is synchronous on the calling thread.
 
-**Rule**: Do not enumerate shape paragraphs or portions in a loop from a remote client; read shape text with `getString()`. Shapes never carry redline Delete portions (`editeng/source/uno/unotext.cxx`, `WID_PORTIONTYPE`), and `getString()` joins paragraphs with `\n` identically without allocating editeng proxies.
+**Rule**: From a remote client, read shape text with `getString()` and do not hand-write loops over shape paragraphs or portions. A UNO test that checks paragraphs, runs or their properties reads them through `settled_text` ([uno-test-lifecycle.md](uno-test-lifecycle.md#look-a-shape-up-once-and-keep-the-proxy)). Shapes never carry redline Delete portions (`editeng/source/uno/unotext.cxx`, `WID_PORTIONTYPE`), and `getString()` joins paragraphs with `\n` identically without allocating editeng proxies.
 
 ---
 

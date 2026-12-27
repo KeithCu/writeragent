@@ -12,7 +12,7 @@ from typing import Any
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc, writer_services_tool_context
+from plugin.tests.testing_utils import TestingFactory, open_print_preview, with_native_doc, writer_services_tool_context
 from plugin.writer.images.image_tools import graphic_from_bytes
 from plugin.doc.compound_undo import undo_titles
 from plugin.writer.structural import GetPageObjects, CloneHeadingBlock
@@ -459,12 +459,8 @@ def test_clone_heading_block_hides_multi_para_tracked_deletion_uno(ctx, doc):
 
 @native_test
 def test_get_page_objects_print_preview_returns_tool_error_uno(ctx):
-    from plugin.framework.uno_context import execute_dispatch, get_desktop
-
-    desktop = get_desktop(ctx)
-    doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    doc = open_print_preview(ctx)
     try:
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
         tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
         tool = GetPageObjects()
         for kwargs in ({"page": 0}, {"paragraph": 0}, {}):

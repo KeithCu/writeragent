@@ -11,7 +11,6 @@
 import os
 import re
 import tempfile
-import unittest
 import zipfile
 
 import uno
@@ -98,7 +97,6 @@ def test_charts_creation_and_listing(ctx, doc):
     assert len(res_list_after_delete.get("charts", [])) == 0, "Chart not deleted"
 
 
-@unittest.skipIf(not current_office().options.show_window, "Writer/Calc array test requires visible window for event execution")
 @native_test
 @with_native_doc("calc")
 def test_charts_validation_and_writer_arrays(ctx, doc):
@@ -159,23 +157,12 @@ def test_charts_validation_and_writer_arrays(ctx, doc):
         chart_name = res_ok.get("name")
         assert chart_name is not None
 
-        # Query OLE2Shape in Writer document and verify XChartDataArray
+        # Query the embedded chart in the Writer document and verify XChartDataArray
         objects = writer_doc.getEmbeddedObjects()
         assert objects.hasByName(chart_name), f"Chart '{chart_name}' not found in embedded objects"
-
-        # Verify underlying ChartData structure
         draw_page = writer_doc.getDrawPage()
-        assert draw_page.getCount() >= 1, "No chart shape created in Writer draw page"
-
-        chart_shape = None
-        for i in range(draw_page.getCount()):
-            shape = draw_page.getByIndex(i)
-            if shape.supportsService("com.sun.star.drawing.OLE2Shape") and shape.CLSID == "12d37028-0b55-463d-863a-211463e2c59f":
-                chart_shape = shape
-                break
-
-        assert chart_shape is not None, "OLE2 chart shape not found"
-        chart_doc = chart_shape.getEmbeddedObject()
+        assert draw_page.getCount() == 1, "Expected one chart in the Writer draw page"
+        chart_doc = objects.getByName(chart_name).getEmbeddedObject()
         chart_data = chart_doc.getData()
 
         row_desc = chart_data.getRowDescriptions()
@@ -213,17 +200,11 @@ def test_charts_validation_and_writer_arrays(ctx, doc):
         )
         assert res_edit.get("status") == "ok", f"Writer chart_upsert edit failed: {res_edit}"
 
-        # Delete by name, assert hasByName is false and draw-page OLE shape is gone
+        # Delete by name, assert hasByName is false and the draw page is empty
         res_del = get_tools().execute("chart_delete", writer_ctx, name=chart_name)
         assert res_del.get("status") == "ok", f"Writer chart_delete failed: {res_del}"
         assert not objects.hasByName(chart_name)
-        found_deleted_shape = False
-        for i in range(draw_page.getCount()):
-            shape = draw_page.getByIndex(i)
-            if shape.supportsService("com.sun.star.drawing.OLE2Shape") and (getattr(shape, "Name", None) == chart_name or shape == chart_shape):
-                found_deleted_shape = True
-                break
-        assert not found_deleted_shape, "Draw-page OLE shape still present after delete"
+        assert draw_page.getCount() == 0, "Chart still in the draw page after delete"
 
     finally:
         TestingFactory.close_doc(writer_doc)
