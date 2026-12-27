@@ -6,7 +6,7 @@
 """Event-pair step-sweep and weighted-chain fuzz tests for the compute service.
 
 Every pair ``(A, B)`` starts from a quiet 3-cell dependency chain on one worker
-(``worker_max_tasks=4``, ``idle_worker_ttl_sec=0.5``, ``mirror_idle_sec=0.5``,
+(``worker_max_tasks=4``, ``idle_worker_ttl_sec=6.0``, ``mirror_idle_sec=0.5``,
 ``results_poll_sec=0.05``), starts ``A`` on the client thread, and lands ``B``
 on its own thread (placed first in the scheduler list) after ``k`` scheduler
 steps.
@@ -33,6 +33,7 @@ from compute_service.config import ComputeSettings
 from compute_service.formula_mirror import GeometricSessionManager
 from compute_service.formula_pool import FormulaProcessPool
 from compute_service.json_forward import CellOp, CellsSyncRequest
+from tests.compute_service.test_pool_orders import LINE_FILES
 from tests.harness.compute_events import (
     COMMON_EVENT_NAMES,
     EVENTS,
@@ -70,7 +71,9 @@ _FULL_CI_PAIRS: tuple[tuple[str, str], ...] = (
 _PAIR_SETTINGS = ComputeSettings(
     workers=1,
     worker_max_tasks=4,
-    idle_worker_ttl_sec=0.5,
+    # Keep above cell_wait_sec (5.0) like the real defaults (3600 vs 5) so a waiting pass
+    # never loses its worker silently without an event.
+    idle_worker_ttl_sec=6.0,
     mirror_idle_sec=0.5,
     results_poll_sec=0.05,
 )
@@ -538,6 +541,27 @@ def test_event_chains_20() -> None:
 
 def test_event_chains_50() -> None:
     run_orders(lambda run: run_event_chain(run, 50), 20)
+
+
+@pytest.mark.parametrize(
+    ("seed", "length", "line_trace"),
+    [
+        (12518301, 10, True),
+        (788018372, 10, False),
+        (787999557, 20, False),
+        (788033705, 4, False),
+    ],
+)
+def test_event_chain_regression_seeds(seed: int, length: int, line_trace: bool) -> None:
+    """Seeds from nightly compute-fuzz runs covering idle eviction and post-expiry full resend."""
+
+    def scenario(run: OrderRun) -> None:
+        if line_trace:
+            run_event_chain(run, length, line_files=LINE_FILES, line_share=0.25, line_seed=seed)
+        else:
+            run_event_chain(run, length)
+
+    run_orders(scenario, [seed], respect_env=False)
 
 
 @pytest.mark.parametrize("name", ["other_crash", "reset_session", "worker_recycle"])
