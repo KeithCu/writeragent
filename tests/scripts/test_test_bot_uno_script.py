@@ -120,6 +120,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     monkeypatch.delenv("SKIP_UNO", raising=False)
     monkeypatch.delenv("UNO_PROBE_TIMEOUT", raising=False)
     monkeypatch.delenv("WRITERAGENT_UNO_TEST_TIMEOUT", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
     monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
     monkeypatch.setattr(
         tbu,
@@ -137,6 +138,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
                 handle.write(json.dumps({{
                     "args": sys.argv[1:],
                     "per_test_timeout": os.environ.get("WRITERAGENT_UNO_TEST_TIMEOUT"),
+                    "tier": os.environ.get("WRITERAGENT_UNO_TIER"),
                 }}) + "\\n")
             raise SystemExit(int(os.environ["FAKE_PROBE_RC"]))
             """
@@ -167,8 +169,10 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     assert len(rows) == 3
     assert rows[0]["args"][:2] == ["--timeout", "900"]
     assert rows[0]["per_test_timeout"] == "240"
+    assert rows[0]["tier"] == "pr"
     assert "--timeout" not in rows[2]["args"]
     assert rows[2]["per_test_timeout"] == "300"
+    assert rows[2]["tier"] == "pr"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
@@ -178,6 +182,7 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     monkeypatch.delenv("SKIP_UNO", raising=False)
     monkeypatch.delenv("UNO_PROBE_TIMEOUT", raising=False)
     monkeypatch.delenv("WRITERAGENT_UNO_TEST_TIMEOUT", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
     monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(8)]
     monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: list(files))
@@ -248,3 +253,82 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
         assert log_path.is_file()
     finally:
         shutil.rmtree(log_path.parent, ignore_errors=True)
+
+
+def test_main_tier_defaults_to_pr_and_skips_nightly_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("SKIP_UNO", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
+    monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
+
+    nightly_rel = "tests/edit_checks/test_slow_uno.py"
+    pr_rel = "tests/writer/test_fast_uno.py"
+    mixed_rel = "tests/writer/test_mixed_uno.py"
+    _touch(tmp_path, nightly_rel, "def test_a(ctx): pass\n")
+    _touch(tmp_path, pr_rel, "def test_b(ctx): pass\n")
+    _touch(tmp_path, mixed_rel, "@native_test(nightly=True)\ndef test_c(ctx): pass\n")
+    monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: [nightly_rel, pr_rel, mixed_rel])
+
+    # Default (pr) omits NIGHTLY_UNO_PATHS in --print-files and skips cleanly when only nightly changed.
+    assert tbu.main(["--print-files"], repo_root=tmp_path) == 0
+    assert capsys.readouterr().out.splitlines() == [pr_rel, mixed_rel]
+
+    assert tbu.main(["--print-files", "--tier", "all"], repo_root=tmp_path) == 0
+    assert capsys.readouterr().out.splitlines() == [nightly_rel, pr_rel, mixed_rel]
+
+    assert tbu.main(["--print-files", "--tier", "nightly"], repo_root=tmp_path) == 0
+    assert capsys.readouterr().out.splitlines() == [nightly_rel, mixed_rel]
+
+    # Env override works and CLI --tier takes precedence over env.
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "all")
+    assert tbu.main(["--print-files"], repo_root=tmp_path) == 0
+    assert capsys.readouterr().out.splitlines() == [nightly_rel, pr_rel, mixed_rel]
+
+    assert tbu.main(["--print-files", "--tier", "pr"], repo_root=tmp_path) == 0
+    assert capsys.readouterr().out.splitlines() == [pr_rel, mixed_rel]
+
+    # Only nightly file with default tier=pr prints skip notice and exits 0 without invoking probe.
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
+    monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: [nightly_rel])
+    monkeypatch.setenv("UNO_PROBE", str(tmp_path / "should-not-run.sh"))
+    assert tbu.main([], repo_root=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert f"skipping 1 UNO test file(s) outside tier=pr: {nightly_rel}" in out
+    assert "no matching UNO tests vs merge-base for tier=pr" in out
+
+    # Invalid WRITERAGENT_UNO_TIER fails loudly via argparse.
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "bogus")
+    with pytest.raises(SystemExit) as exc:
+        tbu.main([], repo_root=tmp_path)
+    assert exc.value.code == 2
+    assert "invalid WRITERAGENT_UNO_TIER" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
+def test_main_forwards_tier_env_to_probe_and_omits_tier_cli_flag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("SKIP_UNO", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
+    monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
+    monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: ["tests/edit_checks/test_slow_uno.py"])
+
+    record = tmp_path / "probe-env.json"
+    probe = tmp_path / "uno-probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            f"""\
+            #!{sys.executable}
+            import json, os, sys
+            with open({str(record)!r}, "w", encoding="utf-8") as handle:
+                json.dump({{"args": sys.argv[1:], "tier": os.environ.get("WRITERAGENT_UNO_TIER")}}, handle)
+            """
+        ),
+        encoding="utf-8",
+    )
+    probe.chmod(0o755)
+    monkeypatch.setenv("UNO_PROBE", str(probe))
+
+    assert tbu.main(["--tier", "all"], repo_root=tmp_path) == 0
+    row = json.loads(record.read_text(encoding="utf-8"))
+    assert "--tier" not in row["args"]
+    assert row["tier"] == "all"

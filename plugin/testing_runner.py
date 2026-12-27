@@ -1088,7 +1088,7 @@ def _suite_rel_path(suite_name: str) -> str:
     return f"tests/{suite_name.replace('.', '/')}.py"
 
 
-def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
+def uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
@@ -1102,7 +1102,7 @@ def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
     """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
 
-    Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
+    Discovery has already dropped files outside the tier (``uno_file_in_tier``),
     so only a file with single nightly tests is split here.
     """
     if is_nightly_uno_file(rel_path):
@@ -1174,7 +1174,7 @@ def discover_uno_files(
                 continue
             full_path = os.path.join(walk_root, filename)
             rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
-            if not _uno_file_in_tier(root_str, rel_path, tier):
+            if not uno_file_in_tier(root_str, rel_path, tier):
                 continue
             rel_paths.append(rel_path)
     return sorted(_select_shard_paths(rel_paths, shard))
@@ -1202,10 +1202,21 @@ def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     parser.add_argument("--repeat", type=int, default=None)
     parser.add_argument("--pair", default=None)
     parser.add_argument("--shard", type=int, choices=range(1, UNO_SHARD_COUNT + 1), default=0)
-    parser.add_argument("--tier", choices=("all", "pr", "nightly"), default="all")
+    parser.add_argument("--tier", choices=("all", "pr", "nightly"), default=None)
     known, filters = parser.parse_known_args(list(argv))
     _office.options.shard = known.shard
-    _office.options.tier = known.tier
+    if known.tier is not None:
+        _office.options.tier = known.tier
+    else:
+        # Callers that run through uno-probe.sh cannot pass --tier on the CLI;
+        # honor WRITERAGENT_UNO_TIER when --tier is omitted.
+        raw_tier = os.environ.get("WRITERAGENT_UNO_TIER", "").strip()
+        if not raw_tier:
+            _office.options.tier = "all"
+        elif raw_tier in ("all", "pr", "nightly"):
+            _office.options.tier = raw_tier
+        else:
+            parser.error(f"invalid WRITERAGENT_UNO_TIER {raw_tier!r} (expected all, pr, or nightly)")
 
     if known.show_window:
         _office.options.show_window = True

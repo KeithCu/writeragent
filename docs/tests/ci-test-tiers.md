@@ -28,7 +28,10 @@ A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
 (`plugin/testing_runner.py`) instead, as `tests/edit_checks` does. A file whose tests are all
 marked one by one fails in PR CI until it is listed there.
 
-Local runs (`make test-bot`, `uno-probe.sh`, `make test-uno-full`) ignore the tier and run both.
+`make test-bot` defaults to the `pr` tier for both pytest and isolated UNO tests (and leaves
+`WRITERAGENT_ROUNDTRIP_FULL` unset); override with `PYTEST_TIER=all|nightly`,
+`WRITERAGENT_UNO_TIER=all|nightly`, or `WRITERAGENT_ROUNDTRIP_FULL=1`. Direct `uno-probe.sh`,
+`make test-uno-full`, and `make pytest` runs ignore the tier and run both.
 Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.
 
 **The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on
