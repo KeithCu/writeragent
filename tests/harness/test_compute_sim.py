@@ -21,6 +21,9 @@ from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     COMPUTE_ORDERS_ENV,
     COMPUTE_SEED_ENV,
+    DIRECT_VAR_PREFIX,
+    RETIRE_AFTER_RUN,
+    SOFT_EXECUTION_TIMEOUT,
     FakeWorker,
     OrderFailure,
     OrderRun,
@@ -107,6 +110,35 @@ def test_fake_worker_fault_kills_child_and_omits_result_json() -> None:
     assert replies[0]["code"] == ec.WORKER_CRASHED and "result_json" not in replies[0]
     assert replies[1]["code"] == ec.EXECUTION_TIMEOUT and "result_json" not in replies[1]
     assert replies[2]["status"] == "ok" and "result_json" in replies[2]
+
+
+def test_fake_worker_soft_timeout_retire_and_direct_var_prefix() -> None:
+    with Scheduler(random_chooser(4), max_steps=100, max_virtual_sec=60.0) as sched:
+        replies: list[dict[str, Any]] = []
+
+        def driver() -> None:
+            faults = iter([None, SOFT_EXECUTION_TIMEOUT, None, RETIRE_AFTER_RUN])
+            w = FakeWorker(sched, 1, fault_picker=lambda _w, _p: next(faults, None))
+            r1 = w.execute({"code": "a = 1", "session_id": "s1"}, timeout_sec=5.0)
+            child_before = w.child
+            r2 = w.execute({"code": "b = 2", "session_id": "s1", "expect_namespace": True}, timeout_sec=5.0)
+            assert w.is_alive() and w.child is child_before
+            # Direct variable is stored on the session but ignored when hashing later cells.
+            r3 = w.execute({"code": f"{DIRECT_VAR_PREFIX}0 = 99", "session_id": "s1"}, timeout_sec=5.0)
+            r4 = w.execute({"code": "b = 2", "session_id": "s1"}, timeout_sec=5.0)
+            assert w.pending_exit is True
+            replies.extend([r1, r2, r3, r4])
+
+        sched.spawn(driver, "driver")
+        sched.run()
+
+    r1, r2, _r3, r4 = replies
+    assert r2["code"] == ec.EXECUTION_TIMEOUT and r2["status"] == "error"
+    assert "result_json" in r2 and json.loads(r2["result_json"].decode("utf-8"))["code"] == ec.EXECUTION_TIMEOUT
+    assert r2["namespace_created"] is False and r2["session_reset"] is False
+    table: dict[str, str] = {}
+    assert eval_fake_cell("a = 1", None, None, table) == _decode_result(r1)
+    assert eval_fake_cell("b = 2", None, None, table) == _decode_result(r4)
 
 
 def test_fake_worker_asserts_single_thread_and_kill_safety() -> None:
