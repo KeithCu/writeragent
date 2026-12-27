@@ -8335,6 +8335,7 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     body.insertControlCharacter(cursor, 0, False)
     body.insertString(cursor, "See the site now", False)
     body.insertControlCharacter(cursor, 0, False)
+    body.insertString(cursor, "Terms & Conditions", False)
 
     def words_at(paragraph, skip, length):
         found = body.createTextCursor()
@@ -8363,6 +8364,7 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     words_at(7, 7, 2).setPropertyValue("CharEscapementHeight", 58)
     words_at(8, 0, 16).setPropertyValue("CharUnderline", 2)
     words_at(8, 8, 4).setPropertyValue("HyperLinkURL", "http://example.org/")
+    words_at(9, 0, 6).setPropertyValue("CharUnderline", 2)
 
     html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
     args = {"target": "full_document", "content": html}
@@ -8386,3 +8388,5 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     assert words_at(7, 7, 2).getPropertyValue("CharEscapementHeight") == 58, html
     for skip, length, expected in ((0, 8, 2), (8, 4, 1), (12, 4, 2)):
         assert words_at(8, skip, length).getPropertyValue("CharUnderline") == expected, (skip, length, html)
+    assert words_at(9, 0, 18).getString() == "Terms & Conditions", html
+    assert words_at(9, 0, 6).getPropertyValue("CharUnderline") == 2, html

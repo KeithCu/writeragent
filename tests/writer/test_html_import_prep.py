@@ -613,6 +613,27 @@ def test_tag_dropped_css_marks_hidden_text_underline_kinds_and_blocks():
         assert tag_dropped_css(plain, "n1") == (plain, False), plain
 
 
+def test_tag_dropped_css_drops_only_white_space_that_import_collapses():
+    from plugin.writer.html_import_prep import tag_dropped_css
+
+    span, token = '<span style="display:none">a </span>', "[[WA-ESC:n1:h:2]]"
+    for after, expected in (
+        ("&amp; b", "&amp; b"),
+        ("&#38; b", "&#38; b"),
+        ("<br/> b", "<br/> b"),
+        (" b", "b"),
+        ("<b> b</b>", "<b>b</b>"),
+        ("  b", "b"),
+        ("\n b", "b"),
+        ("\n\t\tb", "b"),
+        ("\tb", "\tb"),
+        (" <b> b</b>", "<b>b</b>"),
+        ("</p><p> b", "</p><p> b"),
+    ):
+        assert tag_dropped_css(f"<p>{span}{after}</p>", "n1")[0] == f"<p>{span}{token}{expected}</p>", after
+    assert tag_dropped_css(f"<pre>{span} b</pre>", "n1")[0] == f"<pre>{span}{token} b</pre>"
+
+
 def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_punctuation():
     from plugin.writer.html_import_prep import empty_paragraph_token, hold_run_starts
 

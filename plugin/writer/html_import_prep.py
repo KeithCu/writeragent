@@ -315,6 +315,9 @@ _UNCOUNTABLE_RE = re.compile(
     r"<(?!/?(?:span|a|b|i|u|s|em|strong|font|br|sup|sub)\b)|\[\[WA-|[\r\n]", re.IGNORECASE
 )
 DROPPED_CSS_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):([ehuv0-9,]+):(\d+)\]\]")
+# White space at the start of text that StarWriter merges into a space before it.
+# A tab with no line break beside it is left out because mark_inline_tabs keeps it.
+_COLLAPSED_SPACE_RE = re.compile(r"[ \t]*[\r\n][ \t\r\n]*| +")
 
 
 def _underline_kind(css: str) -> int | None:
@@ -474,10 +477,14 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
 
     def handle_data(self, data: str) -> None:
         if self._drop_next_space:
-            self._drop_next_space = False
-            # A token placed after a trailing space keeps StarWriter from collapsing the space after it.
-            if data.startswith(" "):
-                data = data[1:]
+            # The token stops StarWriter from collapsing white space after a trailing space, so
+            # that white space is removed here, unless an entity, a line break or a block tag
+            # stands between, or the text is in <pre>.
+            before = _before_inline_tags(self._lookback_before(len(self._out)))
+            in_pre = any(tag == "pre" for tag, _marks, _start in self._blocks)
+            if before.endswith(" ") and not in_pre and (run := _COLLAPSED_SPACE_RE.match(data)):
+                data = data[run.end() :]
+            self._drop_next_space = not data
         if data:
             super().handle_data(data)
 
@@ -503,7 +510,6 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
             if not decs or "underline" in decs[-1].lower():
                 self._spans.append((tag, "", ["u1"], len(self._out) + 1))
         elif tag in xhtml_post.BLOCK_TAGS:
-            self._drop_next_space = False
             css = dict(attrs).get("style") or ""
             marks = _css_marks(
                 css,
@@ -519,7 +525,6 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag in xhtml_post.BLOCK_TAGS:
-            self._drop_next_space = False
             # A span or link left open ends with its block.
             while self._spans:
                 _stag, name, marks, start = self._spans.pop()
@@ -595,10 +600,15 @@ _EMPTY_ANCHOR_END_RE = re.compile(r"<a\b[^<>]*(?:/>|></a>)(?:<(?:span|b|strong|i
 _INLINE_TAGS_END_RE = re.compile(r"(?:</?(?:span|b|strong|i|em|u|s|a|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
 
 
+def _before_inline_tags(before: str) -> str:
+    """*before* without the inline tags that end it."""
+    tags = _INLINE_TAGS_END_RE.search(before)
+    return before[: tags.start()] if tags else before
+
+
 def _starts_after_text(before: str) -> bool:
     """True when *before* ends with text (past inline tags) that keeps a following space from being dropped."""
-    tags = _INLINE_TAGS_END_RE.search(before)
-    text_before = before[: tags.start()] if tags else before
+    text_before = _before_inline_tags(before)
     return bool(text_before and text_before[-1] not in " \t\r\n>")
 
 
