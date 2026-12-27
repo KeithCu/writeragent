@@ -1219,7 +1219,7 @@ class ToolLoopEffectInterpreter:
                 effect.func_name,
                 effect.func_args_str,
                 ToolExecutionError(
-                    "The reply reached the output token limit inside this call, so its arguments are incomplete and it was not run. This call changed nothing. Send the content again in several smaller calls.",
+                    "The reply was cut off inside this call (by the token limit or a content filter), so its arguments are incomplete and it was not run. This call changed nothing. Send the content again in several smaller calls.",
                     code="TOOL_CALL_CUT_OFF",
                 ),
                 turn,

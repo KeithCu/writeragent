@@ -119,7 +119,7 @@ So **one** tool call is spread across **many** chunks. The client must:
 
 - Maintain a buffer per `index` (or `id` when present): `id`, `type`, `function.name`, `function.arguments`.
 - For each chunk, **merge** `delta.tool_calls[i]` into the buffer for that index (e.g. append `function.arguments`).
-- When the stream ends (`finish_reason` set or `[DONE]`), parse the accumulated `function.arguments` as JSON and run the tools. If `finish_reason` is `"length"` and the last call's arguments are not a complete JSON object, that call is not run and instead returns a `TOOL_CALL_CUT_OFF` error telling the model to split it into smaller calls.
+- When the stream ends (`finish_reason` set or `[DONE]`), parse the accumulated `function.arguments` as JSON and run the tools. If `finish_reason` is `"length"` or `"content_filter"` and the last call's arguments are not a complete JSON object, that call is not run and instead returns a `TOOL_CALL_CUT_OFF` error telling the model to split it into smaller calls.
 
 Order of appearance in the stream is typically: optional reasoning deltas, optional content deltas, then tool_calls deltas (often after content/reasoning). The exact order is provider-dependent.
 

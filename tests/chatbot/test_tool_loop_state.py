@@ -1156,6 +1156,23 @@ def test_stream_done_length_empty_arguments_is_cut_off() -> None:
     assert spawn.cut_off is True
 
 
+def test_stream_done_content_filter_cut_tool_call_is_cut_off() -> None:
+    tool_calls = [
+        {"id": "c1", "function": {"name": "apply_content", "arguments": '{"target": "full_document", "content": "Clause 1'}},
+    ]
+    tr = next_state(
+        create_base_state(),
+        create_event(
+            EventKind.STREAM_DONE,
+            response={"tool_calls": tool_calls, "content": None, "finish_reason": "content_filter"},
+        ),
+    )
+    assert tr.state.pending_tools[0]["cut_off"] is True
+    tr_next = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
+    spawn = next(e for e in tr_next.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn.cut_off is True
+
+
 def test_stream_done_length_complete_arguments_still_run() -> None:
     for args in ('{"content": "done"}', {"content": "done"}):
         tool_calls = [{"id": "c1", "function": {"name": "apply_content", "arguments": args}}]

@@ -1493,14 +1493,15 @@ def test_anthropic_stream_tool_use_accumulates(client):
     assert calls[0]["function"]["arguments"] == "{\"x\":1}"
 
 
-def test_anthropic_message_stop_does_not_clobber_max_tokens(client):
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
+def test_anthropic_message_stop_does_not_clobber_max_tokens(client, stop_reason):
     """message_stop must not overwrite message_delta stop_reason with 'stop'."""
     with patch("plugin.framework.client.llm_client.LlmClient.resolve_auth") as mock_auth:
         mock_auth.return_value = {"provider": "anthropic"}
         shim = client._get_shim()
     finish = None
     for event in (
-        {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason}},
         {"type": "message_stop"},
     ):
         _content, finish_reason, _thinking, _delta = shim.parse_response_chunk(event)
