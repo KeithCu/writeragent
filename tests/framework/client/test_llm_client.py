@@ -1,13 +1,17 @@
 # Edge cases adapted from LiteLLM (BerriAI/litellm) streaming_handler.py; class docstrings cite the source anchors.
 import json
 import logging
+import socket
+import threading
 from unittest.mock import MagicMock
 
 import pytest
 
+import plugin.framework.client.llm_client as llm_client_mod
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
+from plugin.framework.errors import NetworkError
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
@@ -1342,3 +1346,402 @@ class TestSplitSurrogates:
         assert cb == expected
         # strip_think_tags strips leading/trailing whitespace on the assembled result.
         assert result["content"] == expected.strip()
+
+
+class _LocalSseServer:
+    """Minimal single-thread loopback HTTP server for streaming Stop and tail tests."""
+
+    def __init__(self, handler, *, max_requests: int = 4):
+        self._handler = handler
+        self._max_requests = max_requests
+        self._stop = threading.Event()
+        self.requests: list[bytes] = []
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(4)
+        self._srv.settimeout(0.2)
+        self.port = self._srv.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    def _serve(self) -> None:
+        idx = 0
+        while not self._stop.is_set() and idx < self._max_requests:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.settimeout(1.0)
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    try:
+                        part = conn.recv(4096)
+                    except OSError:
+                        break
+                    if not part:
+                        break
+                    req += part
+                # Drain any remaining Content-Length bytes so the client never sees RST on close.
+                if b"\r\n\r\n" in req:
+                    head, body = req.split(b"\r\n\r\n", 1)
+                    cl = 0
+                    for line in head.split(b"\r\n")[1:]:
+                        if line.lower().startswith(b"content-length:"):
+                            cl = int(line.split(b":", 1)[1].strip())
+                    while len(body) < cl:
+                        try:
+                            part = conn.recv(4096)
+                        except OSError:
+                            break
+                        if not part:
+                            break
+                        body += part
+                    req = head + b"\r\n\r\n" + body
+                self.requests.append(req)
+                conn.settimeout(None)
+                self._handler(conn, idx, self._stop)
+                idx += 1
+
+    def __enter__(self) -> "_LocalSseServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        self._srv.close()
+        self._thread.join(timeout=5)
+
+
+def _chunked(data: bytes) -> bytes:
+    return f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n"
+
+
+def _sse_data(obj: dict) -> bytes:
+    return b"data: " + json.dumps(obj).encode("utf-8") + b"\n\n"
+
+
+class TestStreamStopAndTail:
+    """Real-socket regression tests for Stop on silent servers and broken/silent stream tails."""
+
+    @staticmethod
+    def _client(endpoint: str, *, timeout: int = 30) -> LlmClient:
+        return LlmClient(
+            {"endpoint": endpoint, "model": "test", "request_timeout": timeout},
+            MagicMock(),
+            register_with_send=False,
+        )
+
+    @pytest.mark.parametrize("mode", ["connection_close", "chunked"])
+    def test_stop_on_silent_server_closes_socket_and_returns_stop(self, mode: str):
+        chunk_seen = threading.Event()
+        server_saw_close = threading.Event()
+        worker_done = threading.Event()
+        outcome: dict[str, object] = {}
+
+        first_sse = _sse_data(_make_chat_chunk(content="hi"))
+
+        def handler(conn, _idx, stop_event):
+            if mode == "connection_close":
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Connection: close\r\n\r\n" + first_sse
+                )
+            else:
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + _chunked(first_sse)
+                )
+            conn.settimeout(0.2)
+            while not stop_event.is_set():
+                try:
+                    if conn.recv(4096) == b"":
+                        server_saw_close.set()
+                        return
+                except TimeoutError:
+                    continue
+                except OSError:
+                    server_saw_close.set()
+                    return
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+
+            def run():
+                try:
+                    outcome["result"] = client.stream_request_with_tools(
+                        [{"role": "user", "content": "hi"}],
+                        max_tokens=100,
+                        append_callback=lambda _t: chunk_seen.set(),
+                    )
+                except BaseException as exc:
+                    outcome["error"] = exc
+                finally:
+                    worker_done.set()
+
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            try:
+                assert chunk_seen.wait(timeout=5), "client never received first SSE chunk"
+                client.stop()
+                assert worker_done.wait(timeout=2), f"worker stayed blocked after Stop ({mode})"
+                assert server_saw_close.wait(timeout=2), f"server never saw socket close ({mode})"
+            finally:
+                client.stop()
+                thread.join(timeout=5)
+
+        assert "error" not in outcome, f"unexpected error on Stop: {outcome.get('error')!r}"
+        result = outcome["result"]
+        assert isinstance(result, dict)
+        assert result["finish_reason"] == "stop"
+
+    def test_stop_during_chunked_attribute_error_returns_stop(self, monkeypatch, caplog):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+
+        def broken_iterate(_response):
+            yield json.dumps(_make_chat_chunk(content="hi"))
+            client.stop()
+            raise AttributeError("'NoneType' object has no attribute 'close'")
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", broken_iterate)
+        with caplog.at_level(logging.ERROR, logger="plugin.framework.client.llm_client"):
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["finish_reason"] == "stop"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_stop_in_tail_after_tool_calls_returns_stop(self, monkeypatch):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+        tool = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}}
+
+        def stop_in_tail(_response):
+            yield json.dumps(
+                {
+                    "id": "x",
+                    "model": "t",
+                    "choices": [{"index": 0, "delta": {"content": "Text", "tool_calls": [tool]}, "finish_reason": None}],
+                }
+            )
+            yield json.dumps(_make_chat_chunk(finish_reason="tool_calls"))
+            client.stop()
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", stop_in_tail)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+        )
+
+        assert result["finish_reason"] == "stop"
+        assert result["tool_calls"] is None
+        assert result["content"] == "Text"
+
+    def test_finish_reason_then_broken_chunked_body_keeps_reply_and_reuses_client(self):
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                payload = _sse_data(_make_chat_chunk(content="Hello", finish_reason="stop"))
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + _chunked(payload)
+                    + b"10\r\ndata: x"
+                )
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Again", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            first = client.stream_request_with_tools(
+                [{"role": "user", "content": "one"}],
+                max_tokens=100,
+            )
+            assert first["content"] == "Hello"
+            assert first["finish_reason"] == "stop"
+            assert len(srv.requests) == 1
+
+            second = client.stream_request_with_tools(
+                [{"role": "user", "content": "two"}],
+                max_tokens=100,
+            )
+            assert second["content"] == "Again"
+            assert second["finish_reason"] == "stop"
+            assert len(srv.requests) == 2
+
+    def test_finish_reason_then_silence_returns_after_tail_timeout(self, monkeypatch):
+        monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 0.2)
+        client_closed_first: list[bool] = []
+        handler_done = threading.Event()
+
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                payload = _sse_data(_make_chat_chunk(content="Complete", finish_reason="stop"))
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Connection: close\r\n\r\n" + payload
+                )
+                conn.settimeout(2.0)
+                try:
+                    client_closed_first.append(conn.recv(1) == b"")
+                except TimeoutError:
+                    client_closed_first.append(False)
+                finally:
+                    handler_done.set()
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Next", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            first = client.stream_request_with_tools(
+                [{"role": "user", "content": "one"}],
+                max_tokens=100,
+            )
+            assert first["content"] == "Complete"
+            assert first["finish_reason"] == "stop"
+            assert len(srv.requests) == 1
+            assert handler_done.wait(timeout=3.0)
+            assert client_closed_first == [True]
+
+            second = client.stream_request_with_tools(
+                [{"role": "user", "content": "two"}],
+                max_tokens=100,
+            )
+            assert second["content"] == "Next"
+            assert second["finish_reason"] == "stop"
+            assert len(srv.requests) == 2
+
+    def test_finish_reason_still_receives_trailing_usage_and_done(self, monkeypatch):
+        monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 1.0)
+        usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+
+        def handler(conn, _idx, _stop_event):
+            body = (
+                _chunked(_sse_data(_make_chat_chunk(content="Hi", finish_reason="stop")))
+                + _chunked(_sse_data({"choices": [], "usage": usage}))
+                + _chunked(b"data: [DONE]\n\n")
+                + b"0\r\n\r\n"
+            )
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + body
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Hi"
+        assert result["finish_reason"] == "stop"
+        assert result["usage"] == usage
+
+    def test_done_then_broken_chunked_body_keeps_reply_and_closes_connection(self):
+        def handler(conn, _idx, _stop_event):
+            body = (
+                _chunked(_sse_data(_make_chat_chunk(content="Done")))
+                + _chunked(b"data: [DONE]\n\n")
+                + b"10\r\ndata: x"
+            )
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + body
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Done"
+        assert len(srv.requests) == 1
+        assert client._transport._persistent_conn is None
+
+    def test_cut_before_finish_reason_raises_after_emit(self):
+        def handler(conn, _idx, _stop_event):
+            payload = _sse_data(_make_chat_chunk(content="Partial"))
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+                + _chunked(payload)
+                + b"10\r\ndata: x"
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=5)
+            with pytest.raises(NetworkError) as err:
+                client.stream_request_with_tools(
+                    [{"role": "user", "content": "hi"}],
+                    max_tokens=100,
+                )
+
+        assert err.value.code == "CONNECTION_LOST"
+        assert len(srv.requests) == 1
+
+    def test_cut_before_emit_retries_and_succeeds(self):
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + _chunked(b": keepalive\n\n")
+                    + b"10\r\ndata: x"
+                )
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Recovered", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=5)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Recovered"
+        assert result["finish_reason"] == "stop"
+        assert len(srv.requests) == 2

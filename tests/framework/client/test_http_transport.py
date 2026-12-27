@@ -1236,3 +1236,15 @@ def test_stream_connection_error_redacts_header_and_path_secrets(headers, path, 
     assert err.value.code == "CONNECTION_ERROR"
     assert leak not in str(err.value)
     assert "<redacted>" in str(err.value)
+
+
+def test_drop_stopped_connection_non_current_keeps_saved_socket():
+    transport = LlmHttpTransport(lambda: "http://127.0.0.1:9", lambda: 30)
+    saved = MagicMock()
+    transport._sock = saved
+    orphan = http.client.HTTPConnection("127.0.0.1", 9)
+
+    transport._drop_stopped_connection(orphan)
+    transport.close()
+
+    saved.shutdown.assert_called_once()
