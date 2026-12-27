@@ -229,40 +229,47 @@ def replace_text_in_shape(
     *,
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
     use_regex: bool = False,
-) -> bool:
-    """Replace the first occurrence of *old* with *new* inside a drawing shape's own text,
-    preserving the formatting of the surrounding text via a text cursor. Returns True on success.
+    all_matches: bool = False,
+) -> int:
+    """Replace the first (or every, with *all_matches*) occurrence of *old* with *new* inside a
+    drawing shape's own text, preserving surrounding formatting via a text cursor. Returns the
+    number of replacements made (0 on miss or ordinary UNO failure; disposal propagates).
 
-    Uses character-offset navigation (goRight) which aligns with getString() for single-paragraph
-    shape text (the common case for callouts / text boxes). Returns False on an ordinary UNO failure;
-    a disposed document propagates."""
+    Iterates matches from last to first so earlier offsets stay valid when *new* differs in
+    length from the match. Uses character-offset navigation (goRight) which aligns with
+    getString() for single-paragraph shape text (the common case for callouts / text boxes)."""
     try:
         xtext = shape.getText()
         s = xtext.getString()
     except Exception as exc:
         reraise_if_disposed(exc, object_type="Text")
-        return False
-    span = shape_text_span(s, old, case_sensitive=case_sensitive, use_regex=use_regex)
-    if span is None:
-        return False
-    start, end = span
-    # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
-    # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.
-    left_units = len(s[:start].encode("utf-16-le")) // 2
-    old_units = len(s[start:end].encode("utf-16-le")) // 2
+        return 0
+    spans = list(
+        iter_shape_text_spans(s, old, case_sensitive=case_sensitive, use_regex=use_regex)
+    )
+    if not spans:
+        return 0
+    if not all_matches:
+        spans = spans[:1]
     try:
-        cursor = xtext.createTextCursorByRange(xtext.getStart())
-        if left_units:
-            cursor.goRight(left_units, False)
-        cursor.goRight(old_units, True)
-        if "\xa0" in new:
-            prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
-            new = nbsp_normalize.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
-        cursor.setString(new)
-        return True
+        for start, end in reversed(spans):
+            # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
+            # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.
+            left_units = len(s[:start].encode("utf-16-le")) // 2
+            old_units = len(s[start:end].encode("utf-16-le")) // 2
+            cursor = xtext.createTextCursorByRange(xtext.getStart())
+            if left_units:
+                cursor.goRight(left_units, False)
+            cursor.goRight(old_units, True)
+            replacement = new
+            if "\xa0" in replacement:
+                prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
+                replacement = nbsp_normalize.normalize_replaced_nbsp(s[start:end], replacement, prev_char=prev_char)
+            cursor.setString(replacement)
+        return len(spans)
     except Exception as exc:
         reraise_if_disposed(exc, object_type="Text")
-        return False
+        return 0
 
 
 def shape_text_hits(shape_text: str, pattern: str, use_regex: bool, case_sensitive: bool) -> list[str]:

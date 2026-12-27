@@ -524,7 +524,7 @@ def test_shape_replace_leak_is_not_reported_as_replaced():
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True):
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=1):
         res = ApplyDocumentContent().execute(
             ctx, target="search", old_content="foo", content="bar"
         )
@@ -736,7 +736,7 @@ def test_shape_edit_rolls_back_when_replace_returns_false():
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=False), \
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=0), \
          patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="WriterAgent edit#1"):
         res = ApplyDocumentContent().execute(
             ctx, target="search", old_content="foo", content="bar")
@@ -753,7 +753,7 @@ def test_shape_edit_regex_shares_stripped_pattern():
          patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape) as mock_find_shape, \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=True) as mock_replace:
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=1) as mock_replace:
         res = ApplyDocumentContent().execute(
             ctx, target="search", old_content="hel+o  x", content="BAR", regex=True)
 
@@ -763,9 +763,47 @@ def test_shape_edit_regex_shares_stripped_pattern():
         ctx.doc, "hel+o  x", use_regex=True, case_sensitive=False
     )
     mock_replace.assert_called_once_with(
-        shape, "hel+o  x", "BAR", case_sensitive=False, use_regex=True
+        shape, "hel+o  x", "BAR", case_sensitive=False, use_regex=True, all_matches=False
     )
     assert mock_replace.call_args[0][1] != "hel+o x"
+
+
+def test_shape_edit_all_matches_reports_count_and_warns_on_markup():
+    ctx = _edit_ctx()
+    shape = MagicMock()
+    shape.Name = "Box"
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=3) as mock_replace:
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="<b>new</b>", all_matches=True)
+
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 3
+    assert "Replaced 3 occurrences inside drawing shape 'Box'" in res["message"]
+    assert res.get("warnings")
+    assert res["warnings"][0]["code"] == "SHAPE_FORMATTING_DROPPED"
+    mock_replace.assert_called_once_with(
+        shape, "dup", "new", case_sensitive=False, use_regex=False, all_matches=True
+    )
+
+
+def test_shape_edit_plain_text_has_no_formatting_warning():
+    ctx = _edit_ctx()
+    shape = MagicMock()
+    shape.Name = "Box"
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=1):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="new")
+
+    assert res["status"] == "ok"
+    assert "warnings" not in res
 
 
 def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
