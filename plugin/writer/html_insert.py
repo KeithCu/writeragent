@@ -134,13 +134,15 @@ def insert_html_after_paragraph(
     # which is then left over empty. This cursor stays at its start through the
     # import (checked live, also with a table next and at the end of the text).
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
-    start_anchor = insert_start_anchor(text_obj, cursor)
-    skip = html_block_replace.elements_before_import(text_obj, start_anchor, cursor)
+    has_table = "<table" in content.lower()
+    # drop_leftover_paragraph can keep a trailing paragraph only after a table.
+    start_anchor = insert_start_anchor(text_obj, cursor) if has_table else None
+    skip = html_block_replace.elements_before_import(text_obj, start_anchor, cursor) if has_table else 0
     report = insert_html_at_cursor(
         model, ctx, cursor, content, apply_styles=apply_styles, exit_list=True
     )
     kept_table_tail = html_import.drop_leftover_paragraph(
-        leftover, merge_forward_after_table="<table" in content.lower()
+        leftover, merge_forward_after_table=has_table
     )
     # With Track Changes on, the kept paragraph stays in the style it was opened with.
     if kept_table_tail and not record_changes.is_recording_changes(model):
