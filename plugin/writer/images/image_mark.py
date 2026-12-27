@@ -126,6 +126,21 @@ def visible_region(crop: Any, actual_size: Any, graphic: Any) -> Box:
     return to_pixel_box([left, top, width_px - left - right, height_px - top - bottom], "px", width_px, height_px)
 
 
+def display_height(width_100mm: int, region: Box, old_size: tuple[int, int], visible: Box | None) -> int:
+    """Display height (1/100 mm) for *region* at *width_100mm*, keeping the picture's stretch.
+
+    *visible* is the pixel region currently shown in *old_size*. When it is known and *old_size*
+    is positive, height scales by the ratio between the shown height and the height *visible*'s
+    pixels would give at the shown width. Without *visible*, height follows *region*'s pixels.
+    """
+    region_w, region_h = region[2], region[3]
+    old_w, old_h = old_size
+    if visible is not None and old_w > 0 and old_h > 0:
+        vis_w, vis_h = visible[2], visible[3]
+        return max(1, int(round((width_100mm * region_h * old_h * vis_w) / (region_w * old_w * vis_h))))
+    return max(1, int(round(width_100mm * region_h / region_w)))
+
+
 def stroke_px(region_width_px: int, display_width_mm: float) -> int:
     """Stroke width in picture pixels that prints at about ``_STROKE_MM`` at the display width."""
     if display_width_mm <= 0:

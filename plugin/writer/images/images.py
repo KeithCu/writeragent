@@ -1117,8 +1117,9 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         "units='percent' (0-100 of the picture's width/height). crop_box and every highlight box use "
         "the same frame: the picture as it is now. The result is baked into the picture: the cut-away "
         "part is removed from the file and marks cannot drift. Afterwards the picture IS the region "
-        "(new width_px/height_px). The frame keeps its width (or width_mm) and its height follows the "
-        "new shape. Give the image name and new size in your summary so the caller can view the result."
+        "(new width_px/height_px). Without crop_box or width_mm the frame keeps its size; "
+        "otherwise it keeps its width (or width_mm) and scales height by the region's shape "
+        "and any existing stretch. Give the image name and new size in your summary so the caller can view the result."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1178,24 +1179,45 @@ class ImageCropAndHighlight(ToolWriterImageBase):
 
         try:
             width_px, height_px = visual_helpers.pixel_size(source)
+            visible: image_mark.Box | None = None
             if crop_box is not None:
                 region = image_mark.to_pixel_box(crop_box, units, width_px, height_px)
             else:
-                region = image_mark.visible_region(visual_helpers.safe_get_property(obj, "GraphicCrop"), visual_helpers.safe_get_property(obj, "ActualSize"), source)
+                visible = image_mark.visible_region(
+                    visual_helpers.safe_get_property(obj, "GraphicCrop"),
+                    visual_helpers.safe_get_property(obj, "ActualSize"),
+                    source,
+                )
+                region = visible
             marks = image_mark.parse_marks(highlights, units, width_px, height_px, region)
         except ValueError as e:
             return _invalid_param_error(str(e))
 
         size = obj.getSize()
+        old_w, old_h = int(size.Width), int(size.Height)
         width_mm = kwargs.get("width_mm")
         if width_mm is not None:
             width_100mm = int(round(width_mm * 100))
             if width_100mm < 1:
                 return self._tool_error("width_mm must be greater than 0.", code="INVALID_PARAM", parameter="width_mm")
         else:
-            width_100mm = int(size.Width)
+            width_100mm = old_w
         region_w, region_h = region[2], region[3]
-        height_100mm = max(1, int(round(width_100mm * region_h / region_w)))
+        if crop_box is None and width_mm is None:
+            height_100mm = old_h
+        else:
+            if visible is None:
+                # Existing crop may be unmeasurable on a picture with no ActualSize/Size100thMM;
+                # fall back to the region's own aspect instead of failing after crop_box was passed.
+                try:
+                    visible = image_mark.visible_region(
+                        visual_helpers.safe_get_property(obj, "GraphicCrop"),
+                        visual_helpers.safe_get_property(obj, "ActualSize"),
+                        source,
+                    )
+                except ValueError:
+                    visible = None
+            height_100mm = image_mark.display_height(width_100mm, region, (old_w, old_h), visible)
         # Bake failures propagate. The picture is not written until bake returns.
         # execute_safe logs once and maps the error, including disposal.
         try:

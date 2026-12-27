@@ -125,6 +125,25 @@ def test_visible_region_without_crop_is_whole_picture():
     assert image_mark.visible_region(zero, None, _graphic(hmm=(0, 0))) == (0, 0, 2000, 1000)
 
 
+def test_display_height_preserves_stretch():
+    # 300x200 px shown at 40x60 mm (stretch = 2.25).
+    visible = (0, 0, 300, 200)
+    # Full picture resized to half width (20 mm) -> half height (30 mm).
+    assert image_mark.display_height(2000, visible, (4000, 6000), visible) == 3000
+    # Crop half of height at same width -> half shown height (30 mm).
+    assert image_mark.display_height(4000, (0, 0, 300, 100), (4000, 6000), visible) == 3000
+    # Crop half of height and half width -> quarter shown height (15 mm).
+    assert image_mark.display_height(2000, (0, 0, 300, 100), (4000, 6000), visible) == 1500
+    # Crop half of width at same width -> double shown height (120 mm).
+    assert image_mark.display_height(4000, (0, 0, 150, 200), (4000, 6000), visible) == 12000
+    # Unstretched 300x200 px shown at 60x40 mm, half height cropped -> 20 mm.
+    assert image_mark.display_height(6000, (0, 0, 300, 100), (6000, 4000), visible) == 2000
+    # Already-cropped picture: 300x100 visible shown at 40x30 mm, cropped to 300x50 -> 15 mm.
+    assert image_mark.display_height(4000, (0, 0, 300, 50), (4000, 3000), (0, 0, 300, 100)) == 1500
+    # Unmeasurable existing crop (visible=None) falls back to region's pixel aspect.
+    assert image_mark.display_height(4000, (0, 0, 300, 100), (4000, 6000), None) == 1333
+
+
 def test_stroke_px_prints_about_the_same_width():
     # 1600 px shown 160 mm wide = 10 px/mm -> 0.6 mm = 6 px; never thinner than 2 px.
     assert image_mark.stroke_px(1600, 160) == 6
