@@ -34,7 +34,7 @@ Checks:
   and no call appears twice (including ``died`` records for crashed/timed-out cells,
   which Checks 1–3 skip).
 - Check 5: With no faults (and no mid-run shutdown), 30 s ``execute`` and ``reset_session``
-  calls never answer ``WORKER_POOL_BUSY`` or ``QUEUE_TIMEOUT``.
+  calls always answer ok.
 - Check 6: Once clients finish and idle-eviction leases drain (up to 5 virtual seconds,
   checked under the same ``_cond`` hold as the asserts), no session gates, leases, or
   recycling marks remain and every live worker is idle. After ``shutdown()`` all threads
@@ -185,16 +185,16 @@ def _check_history_and_replies(
                     f"Call {call.name} answered {call.code} but appears in execution history"
                 )
 
-    # Check 5: without faults or mid-run shutdown, 30 s calls never wait out as busy/timed out.
+    # Check 5: without faults or mid-run shutdown, every 30 s call answers ok.
     if not faults_on and not shutdown_during_run:
         for call in execute_calls:
             if call.budget_sec >= _LONG_DEADLINE_SEC:
-                assert call.code not in (ec.WORKER_POOL_BUSY, ec.QUEUE_TIMEOUT), (
+                assert call.reply.get("status") == "ok", (
                     f"30s call {call.name} answered {call.code}: {call.reply!r}"
                 )
         for reset in reset_calls:
             if reset.budget_sec >= _LONG_DEADLINE_SEC:
-                assert reset.code not in (ec.WORKER_POOL_BUSY, ec.QUEUE_TIMEOUT), (
+                assert reset.status == "ok", (
                     f"30s reset_session({reset.session!r}) answered {reset.code}"
                 )
 
@@ -542,5 +542,35 @@ def test_planted_recycle_drops_lease_before_kill() -> None:
             run_orders(
                 lambda run: _run_pool_order_scenario(run, mode="recycling"),
                 50,
+                respect_env=False,
+            )
+
+
+def test_planted_new_session_refused_while_recycling() -> None:
+    with planted(
+        FormulaProcessPool,
+        "_pick_new_shared_worker",
+        "eligible = list(self.workers)",
+        "return None",
+    ):
+        with pytest.raises(OrderFailure, match="answered SERVICE_SHUTDOWN"):
+            run_orders(
+                lambda run: _run_pool_order_scenario(run, mode="recycling"),
+                200,
+                respect_env=False,
+            )
+
+
+def test_planted_reset_of_unknown_session_errors() -> None:
+    with planted(
+        FormulaProcessPool,
+        "reset_session",
+        'if s is None:\n                return {"status": "ok"}',
+        'if s is None:\n                return error_dict(ec.INVALID_REQUEST, "unknown session")',
+    ):
+        with pytest.raises(OrderFailure, match="answered INVALID_REQUEST"):
+            run_orders(
+                lambda run: _run_pool_order_scenario(run, mode="healthy"),
+                20,
                 respect_env=False,
             )
