@@ -642,7 +642,8 @@ def rewrite_formula_for_band_delete(
 class BandDeleteFormulaState:
     """Formulas that referred to the edited table, captured around an untracked band delete.
 
-    ``deleted`` is set once the band is gone, so Undo recalculates fields only after a real delete.
+    ``deleted`` is set once the band is gone, so Undo runs the field refresh only after a real
+    delete (see ``_recalculate_after_band_change``).
     """
 
     native_broken: list[tuple[Any, str]]
@@ -679,7 +680,10 @@ def _recalculate_after_band_change(doc: Any) -> None:
     or reapplies it without calling ``UpdateTableFields``. Writer has no
     table-only UNO recalculate call without a side effect, so ``_run_refresh``
     calls ``getTextFields().refresh()`` with Track Changes off only when the
-    document setting ``FieldAutoUpdate`` is enabled.
+    document setting ``FieldAutoUpdate`` is enabled. The refresh recalculates every
+    field in the document, and LibreOffice reads Word amounts such as
+    ``USD 1,200.00`` as 0, so it must not run when nothing was deleted or when
+    automatic updates are off.
     """
     flush_writer_layout(doc)
     if doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate:
@@ -704,8 +708,10 @@ def restore_table_formulas(
     ``sw/source/core/unocore/unotbl.cxx``) and also reads that layout, so
     ``flush_writer_layout`` builds the frames first (Undo holds ``StartAllAction``,
     so ``doc.refresh()`` never lays out restored rows). Afterward,
-    ``_recalculate_after_band_change`` refreshes totals when ``state.deleted`` is
-    set and ``FieldAutoUpdate`` is on, so a refused delete never recalculates fields.
+    ``_recalculate_after_band_change`` refreshes totals only when ``state.deleted``
+    is set and ``FieldAutoUpdate`` is on; a refused delete skips that refresh,
+    though putting back a rewritten native formula still calls ``setFormula`` on
+    that table and can trigger LibreOffice's own idle update.
     """
     tables = text_tables(doc)
     with record_changes(doc, False):

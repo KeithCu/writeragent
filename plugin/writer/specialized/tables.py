@@ -1029,6 +1029,9 @@ class ManageTableStructure(ToolWriterTableBase):
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
+                    # Check before preparing formulas rather than via edit_table_band: preparing
+                    # adds an undo action, so a refusal after it has to be rolled back, which drops
+                    # the user's pending Redo.
                     check_table_band(band, "delete", idx, axis_arg)
                     formula_state = prepare_formulas_for_band_delete(
                         ctx.doc, table, name, axis_arg, band_names

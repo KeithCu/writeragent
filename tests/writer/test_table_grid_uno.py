@@ -261,12 +261,16 @@ def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
             if setup_redo:
                 um.clear()
                 body = wdoc.getText()
+                # write_word_grid_docx leaves no paragraph after the last table, so getEnd() sits
+                # inside it and insertString throws RuntimeException.
                 body.insertString(body.getStart(), "undo me", False)
                 um.undo()
                 assert um.isRedoPossible(), label
 
             def _run(table=t1, other_table=t2, row_idx=idx, do_merge=protect_merge) -> tuple[dict, int, str]:
                 if do_merge:
+                    # Merge in the same callback as the delete and read: the merge marks fields
+                    # dirty, and LibreOffice's idle job otherwise turns the unrelated total into 0.
                     table.getCellByName("A2").setPropertyValue("IsProtected", True)
                     cur = table.createCursorByCellName("A2")
                     cur.gotoCellByName("A3", True)
