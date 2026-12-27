@@ -45,6 +45,7 @@ from plugin.testing_runner import (
 def _keep_helpers_unwrapped(monkeypatch) -> None:
     """The runner wraps these for its whole process; here that would reach later tests, which have no office."""
     monkeypatch.setattr("tests.harness.vcl_main._UNGUARDED_HELPERS", ())
+    monkeypatch.setattr("tests.harness.vcl_main._SOLARMUTEX_CALLBACKS", ())
 
 
 def test_test_function_filters_skips_module_path_tokens() -> None:
