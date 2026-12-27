@@ -359,10 +359,7 @@ def replace_single_range_with_content(
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
-        guarded = _guard_whole_text_para(model, text_obj, text_range)
-        guard: Any | None = None
-        if guarded is not None:
-            text_range, guard = guarded
+        text_range, guard = _guard_whole_text_para(model, text_obj, text_range)
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -644,14 +641,15 @@ def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
     return guard
 
 
-def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[Any, Any] | None:
+def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
     """Add a trailing guard paragraph when *text_range* spans all of a single-paragraph *text_obj*.
 
     Deleting from start to end of a section takes its ``AT_PARAGRAPH`` frames and shapes
     with it (``IsSelectFrameAnchoredAtPara``, ``sw/source/core/undo/undobj.cxx``). Inserting a
     trailing paragraph shifts ``IsAtEndOfSection2`` off the deleted paragraph until
-    ``_drop_guard_paragraph`` removes the guard after import. Returns ``(para_range, guard)``
-    because inserting at ``text_obj.getEnd()`` expands *text_range* past the break.
+    ``_drop_guard_paragraph`` removes the guard after import. Returns ``(text_range, None)``
+    when no guard is needed, or ``(para_range, guard)`` because inserting at
+    ``text_obj.getEnd()`` expands *text_range* past the break.
     """
     if (
         record_changes.is_recording_changes(model)
@@ -664,7 +662,7 @@ def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[
             for shape, anchor in region_shapes(model, text_obj)[0]
         )
     ):
-        return None
+        return text_range, None
     text_obj.insertControlCharacter(text_obj.getEnd(), PARAGRAPH_BREAK, False)
     guard = text_obj.createTextCursorByRange(text_obj.getEnd())
     para = text_obj.createTextCursorByRange(text_obj.getStart())
@@ -673,7 +671,7 @@ def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[
 
 
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` added."""
+    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` or ``_guard_whole_text_para`` added."""
     paras = list(iter_elements(text_obj.createEnumeration()))
     # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
     if len(paras) >= 2 and supports_service(paras[-2], "com.sun.star.text.TextTable"):

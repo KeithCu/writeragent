@@ -845,10 +845,6 @@ def test_inline_replace_selected_paragraph_no_blank_line_uno(ctx: Any, doc: Any)
 @with_native_doc("writer", reuse=False)
 def test_whole_text_search_replace_keeps_header_text_boxes_uno(ctx: Any, doc: Any) -> None:
     """Replacing the lone paragraph of a header keeps its AT_PARAGRAPH text box, frame, logo, and pictures."""
-    body_cur = doc.getText().createTextCursor()
-    body_cur.gotoStart(False)
-    body_cur.gotoEnd(True)
-    body_cur.setPropertyValue("PageDescName", "Standard")
     style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
