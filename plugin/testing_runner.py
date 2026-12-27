@@ -1056,6 +1056,11 @@ NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 # Individual slow UNO tests (> 30s in PR CI) moved to ``--tier nightly``.
 # Mapping of repo-relative suite path (``/`` separators) -> test function names.
 NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
+    "tests/calc/test_spreadsheet_import_pipeline_uno.py": frozenset(
+        {
+            "test_lookup_of_an_empty_cell",
+        }
+    ),
     "tests/writer/test_html_import_uno.py": frozenset(
         {
             "test_recorded_whole_paragraph_replace_matches_untracked_uno",

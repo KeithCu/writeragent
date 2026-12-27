@@ -996,7 +996,7 @@ def test_full_document_does_not_inherit_old_character_formatting_uno(ctx: Any, d
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(timeout=180)
 @with_native_doc("writer")
 @roundtrip
 def test_recorded_whole_paragraph_replace_matches_untracked_uno(ctx: Any, doc: Any) -> None:
