@@ -647,6 +647,13 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     proc = subprocess.run([*base_cmd, *selected], cwd=repo_root, check=False)
+    if proc.returncode == 5:
+        print(
+            f"test-bot: all selected {label} tests were deselected (exit 5)",
+            file=status_stream,
+            flush=True,
+        )
+        return 0
     return int(proc.returncode)
 
 

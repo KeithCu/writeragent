@@ -1066,13 +1066,31 @@ def test_slow_pr_tier_test_gets_a_ci_warning(
 ) -> None:
     monkeypatch.setattr(tr.current_office().options, "filters", [])
     monkeypatch.setattr(tr, "_PR_TEST_WARN_SEC", -1)
-    module = types.SimpleNamespace(test_slow_uno=tr.native_test(lambda: None))
+    nightly_fn = tr.native_test(nightly=True)(lambda: None)
+    nightly_fn.__name__ = "test_nightly_uno"
+    module = types.SimpleNamespace(
+        test_slow_uno=tr.native_test(lambda: None),
+        test_nightly_uno=nightly_fn,
+    )
     module.test_slow_uno.__name__ = "test_slow_uno"
-    for tier, warned in (("all", False), ("pr", True)):
+    for tier, github_actions, warned in (
+        ("all", "true", False),
+        ("pr", "", False),
+        ("pr", "true", True),
+    ):
         monkeypatch.setattr(tr.current_office().options, "tier", tier)
+        if github_actions:
+            monkeypatch.setenv("GITHUB_ACTIONS", github_actions)
+        else:
+            monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
         assert tr.run_module_suite(object(), module, "writer.test_slow_uno")[1] == 0
         out = capsys.readouterr()
-        assert ("::warning title=Slow PR test::writer.test_slow_uno.test_slow_uno" in out.out + out.err) is warned
+        combined = out.out + out.err
+        assert ("::warning title=Slow PR test::writer.test_slow_uno.test_slow_uno" in combined) is warned
+        if tier == "pr":
+            assert "skipping 1 test(s) outside tier=pr in writer.test_slow_uno: test_nightly_uno" in combined
+        else:
+            assert "skipping" not in combined
 
 
 def test_shard_option_limits_discovery_to_its_files(monkeypatch, tmp_path) -> None:

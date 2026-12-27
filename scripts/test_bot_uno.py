@@ -34,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from plugin.testing_runner import uno_file_in_tier  # noqa: E402
+from plugin.testing_runner import UNO_TIERS, resolve_uno_tier, uno_file_in_tier  # noqa: E402
 from scripts.test_incremental import (  # noqa: E402
     get_branch_changed_files,
     select_uno_files,
@@ -49,7 +49,6 @@ from scripts.uno_parallel import (  # noqa: E402
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
 MAIN_CHECKOUT = Path.home() / "Desktop/Python/writeragent"
 DEFAULT_TIER = "pr"
-_VALID_TIERS = ("all", "pr", "nightly")
 # Minimum 900s gives multi-file local test-bot runs headroom without waiting for
 # hung soffice processes forever; 25s/file still scales larger chunks upward.
 _PROBE_BASE_TIMEOUT = 900
@@ -93,18 +92,6 @@ def _probe_timeout_for(file_count: int, user_timeout: str | None) -> tuple[list[
     return ["--timeout", str(timeout_sec)], f"{timeout_sec}s"
 
 
-def _resolve_tier(cli_tier: str | None, parser: argparse.ArgumentParser) -> str:
-    """Resolve the UNO tier from ``--tier``, ``WRITERAGENT_UNO_TIER``, or ``pr``."""
-    if cli_tier is not None:
-        return cli_tier
-    raw = os.environ.get("WRITERAGENT_UNO_TIER", "").strip()
-    if not raw:
-        return DEFAULT_TIER
-    if raw not in _VALID_TIERS:
-        parser.error(f"invalid WRITERAGENT_UNO_TIER {raw!r} (expected {', '.join(_VALID_TIERS)})")
-    return raw
-
-
 def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     """CLI entry point for ``make test-bot``'s isolated UNO step."""
     parser = argparse.ArgumentParser(description="Run the branch's selected UNO tests via uno-probe.sh.")
@@ -115,12 +102,12 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     )
     parser.add_argument(
         "--tier",
-        choices=_VALID_TIERS,
+        choices=UNO_TIERS,
         default=None,
         help="UNO test tier to run (default: WRITERAGENT_UNO_TIER env var or pr).",
     )
     args = parser.parse_args(argv)
-    tier = _resolve_tier(args.tier, parser)
+    tier = resolve_uno_tier(args.tier, DEFAULT_TIER, parser)
 
     if os.environ.get("SKIP_UNO") == "1":
         print("test-bot: SKIP_UNO=1 — skipping isolated UNO tests", flush=True)

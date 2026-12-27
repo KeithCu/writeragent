@@ -587,7 +587,9 @@ def run_lo_uno_files(
     if not run_all and not shard and not items:
         return 0
 
-    tier_args = ["--tier", tier] if tier != "all" else []
+    # Always forward --tier so an exported WRITERAGENT_UNO_TIER cannot make
+    # workers disagree with the parent's discovery when tier == "all".
+    tier_args = ["--tier", tier]
     reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []

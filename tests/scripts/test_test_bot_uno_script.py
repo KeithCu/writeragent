@@ -265,7 +265,7 @@ def test_main_tier_defaults_to_pr_and_skips_nightly_files(tmp_path: Path, monkey
     mixed_rel = "tests/writer/test_mixed_uno.py"
     _touch(tmp_path, nightly_rel, "def test_a(ctx): pass\n")
     _touch(tmp_path, pr_rel, "def test_b(ctx): pass\n")
-    _touch(tmp_path, mixed_rel, "@native_test(nightly=True)\ndef test_c(ctx): pass\n")
+    _touch(tmp_path, mixed_rel, "def test_plain(ctx): pass\n@native_test(nightly=True)\ndef test_c(ctx): pass\n")
     monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: [nightly_rel, pr_rel, mixed_rel])
 
     # Default (pr) omits NIGHTLY_UNO_PATHS in --print-files and skips cleanly when only nightly changed.

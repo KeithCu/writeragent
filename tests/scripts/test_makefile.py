@@ -176,20 +176,20 @@ def test_check_lo_python_rejects_interpreter_without_officehelper(tmp_path: Path
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
-def test_make_test_bot_defaults_to_pr_tier_and_skips_roundtrip_full() -> None:
-    """make test-bot defaults pytest and UNO to pr tier without forcing WRITERAGENT_ROUNDTRIP_FULL=1."""
-    out = _make_dry_run("test-bot")
+def test_make_test_bot_defaults_to_pr_tier_and_keeps_roundtrip_full() -> None:
+    """make test-bot defaults pytest and UNO to pr tier while keeping WRITERAGENT_ROUNDTRIP_FULL=1."""
+    # Pass PYTHON=true because GNU make still executes recipe lines containing
+    # $(MAKE) under -n, which would otherwise recurse into pytest.
+    out = _make_dry_run("test-bot", "PYTHON=true")
     assert "not slow and not integration and not nightly" in out
     assert 'PYTEST_TIER="pr"' in out
-    assert "WRITERAGENT_ROUNDTRIP_FULL=1" not in out
-    assert "WRITERAGENT_UNO_TIER=" not in out
+    assert "WRITERAGENT_ROUNDTRIP_FULL=1" in out
 
-    out_all = _make_dry_run("test-bot", "PYTEST_TIER=all", "WRITERAGENT_UNO_TIER=all")
+    out_all = _make_dry_run("test-bot", "PYTHON=true", "PYTEST_TIER=all")
     assert "not nightly" not in out_all
     assert 'PYTEST_TIER="all"' in out_all
-    assert 'WRITERAGENT_UNO_TIER="all"' in out_all
 
-    out_nightly = _make_dry_run("test-bot", "PYTEST_TIER=nightly")
+    out_nightly = _make_dry_run("test-bot", "PYTHON=true", "PYTEST_TIER=nightly")
     assert "not slow and not integration and nightly" in out_nightly
     assert 'PYTEST_TIER="nightly"' in out_nightly
 

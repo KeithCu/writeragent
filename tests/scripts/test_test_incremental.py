@@ -545,3 +545,18 @@ def test_merge_base_keeps_unpushed_commit_on_local_master(tmp_path: Path) -> Non
     git(tmp_path, "commit", "-m", "unpushed commit on local master")
 
     assert tst.get_branch_changed_files(tmp_path) == ["plugin/alpha.py", "tests/test_alpha.py"]
+
+
+def test_main_treats_pytest_exit_5_as_success(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_repo(tmp_path)
+    git(tmp_path, "checkout", "-b", "feature")
+    _write(tmp_path, "plugin/alpha.py", "x = 1\n")
+    _write(tmp_path, "tests/test_alpha.py", "def test_a(): pass\n")
+    git(tmp_path, "add", "plugin/alpha.py", "tests/test_alpha.py")
+    git(tmp_path, "commit", "-m", "add alpha")
+
+    rc = tst.main(["--", sys.executable, "-c", "raise SystemExit(5)"], repo_root=tmp_path)
+    assert rc == 0
+    assert "all selected pytest tests were deselected (exit 5)" in capsys.readouterr().out

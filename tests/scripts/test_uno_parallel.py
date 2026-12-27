@@ -250,6 +250,23 @@ def test_main_all_with_workers_packs_discovered_tier_files(
         seen.extend(args[2:])
     assert sorted(seen) == sorted(str(tmp_path / rel) for rel in nightly_files)
 
+    # --tier all is still forwarded explicitly so an exported WRITERAGENT_UNO_TIER
+    # cannot make workers drop nightly files discovered by the parent.
+    for path in sync_dir.glob("*.json"):
+        path.unlink()
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "pr")
+    assert (
+        up.main(["--lo-python", sys.executable, "--all", "--workers", "2", "--tier", "all"], repo_root=tmp_path)
+        == 0
+    )
+    rows_all = [json.loads(p.read_text(encoding="utf-8"))["args"] for p in sorted(sync_dir.glob("*.json"))]
+    assert len(rows_all) == 2
+    seen_all: list[str] = []
+    for args in rows_all:
+        assert args[:2] == ["--tier", "all"]
+        seen_all.extend(args[2:])
+    assert sorted(seen_all) == sorted(str(tmp_path / rel) for rel in (*nightly_files, pr_file))
+
 
 def test_run_workers_dumps_surviving_logs_and_stops_children_on_interrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
