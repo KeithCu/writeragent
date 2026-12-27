@@ -270,6 +270,7 @@ class _EqualWrapper:
 def test_set_page_style_properties_writes_first_is_shared():
     doc = MagicMock()
     families, page_styles, style = MagicMock(), MagicMock(), MagicMock()
+    style.getPropertyValue.side_effect = lambda prop: True if prop == "HeaderIsOn" else MagicMock()
     doc.getStyleFamilies.return_value = families
     families.getByName.return_value = page_styles
     page_styles.hasByName.return_value = True
@@ -1766,6 +1767,7 @@ def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
 
 def test_page_set_style_properties_skips_equal_values() -> None:
     doc = MagicMock()
+    doc.RecordChanges = True
     style = MagicMock()
     # 2499 hmm is 25 mm rounded to Writer's internal twips (1417 twips).
     props = {"LeftMargin": 2499, "IsLandscape": False, "Width": 21000, "Height": 29700}
@@ -1777,6 +1779,7 @@ def test_page_set_style_properties_skips_equal_values() -> None:
     res = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25, is_landscape=False)
     assert res["status"] == "ok"
     assert res["updated"] == []
+    assert "style_unreviewed" not in res
     assert "warning" not in res
     style.setPropertyValue.assert_not_called()
 
@@ -1810,6 +1813,18 @@ def test_page_set_style_properties_refuses_header_footer_props_when_off() -> Non
     assert "first_is_shared" in res_first["message"]
 
     style.setPropertyValue.assert_not_called()
+
+    # Mixed call: valid settings still apply, and skipped ones come back in warnings (not warning).
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_mixed = PageSetStyleProperties().execute(
+        ctx, style="Standard", left_margin_mm=30, header_is_on=False, header_height_mm=0
+    )
+    assert res_mixed["status"] == "ok"
+    assert res_mixed["updated"] == ["left_margin"]
+    assert "header_height_mm" in " ".join(res_mixed["warnings"])
+    assert "Nothing was changed" not in " ".join(res_mixed["warnings"])
+    assert "warning" in res_mixed
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 3000)
 
     # Allowed when enabling the region in the same call.
     res_enable = PageSetStyleProperties().execute(ctx, style="Standard", header_is_on=True, header_height_mm=25)

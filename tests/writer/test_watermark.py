@@ -131,9 +131,9 @@ class _FakeDispatchHelper:
     def executeDispatch(self, frame: Any, command: str, target: str, flags: int, args: Any) -> int:
         recorded = {pv.Name: pv.Value for pv in args}
         self.calls.append((command, recorded))
+        if self._clears_undo is not None:
+            self._clears_undo.clear()
         if self._apply_changes:
-            if self._clears_undo is not None:
-                self._clears_undo.clear()
             if recorded.get("Text") == "":
                 # SwEditShell::GetWatermark returns default SfxWatermarkItem once no shape exists.
                 self._state.update(
@@ -587,3 +587,14 @@ def test_set_watermark_warns_when_undo_is_cleared() -> None:
     res_rem = PageSetWatermark().execute(tool_ctx, text="")
     assert res_rem["status"] == "ok", res_rem
     assert res_rem.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+    # Error after dispatch still warns when the dispatch cleared prior undo steps.
+    undo_mgr_err = _FakeUndoManager(titles=["Typing: edit3"])
+    tool_ctx_err, _, _, _, _ = _make_env(
+        apply_changes=False,
+        undo_manager=undo_mgr_err,
+        dispatch_clears_undo=True,
+    )
+    res_err = PageSetWatermark().execute(tool_ctx_err, text="DRAFT")
+    assert res_err["status"] == "error", res_err
+    assert res_err.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)

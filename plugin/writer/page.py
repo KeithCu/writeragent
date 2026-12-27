@@ -99,7 +99,8 @@ def _hmm_to_twip(hmm: int) -> int:
 def _page_prop_equals(current: Any, val: Any, is_mm: bool) -> bool:
     if current == val:
         return True
-    if is_mm and isinstance(current, int) and not isinstance(current, bool) and current >= 0:
+    if is_mm and isinstance(current, int) and current >= 0:
+        # Writer stores lengths in twips, so 25 mm reads back as 2499; an exact compare would rewrite it and clear undo.
         return _hmm_to_twip(current) == _hmm_to_twip(val)
     return False
 
@@ -428,36 +429,32 @@ _HEADER_PROPS = ("header_height_mm", "header_body_distance_mm", "header_is_share
 _FOOTER_PROPS = ("footer_height_mm", "footer_body_distance_mm", "footer_is_shared")
 
 
-def _disabled_region_error(style: Any, style_name: str, kwargs: dict[str, Any]) -> str | None:
-    """Error text if *kwargs* sets a header/footer sub-property while that region is off.
+def _disabled_region_warnings(style: Any, style_name: str, kwargs: dict[str, Any]) -> tuple[set[str], list[str]]:
+    """Return ``(skipped_kwargs, warnings)`` for header/footer sub-properties while that region is off.
 
     ``SwXPageStyle::SetPropertyValues_Impl`` (``sw/source/core/unocore/unostyle.cxx:3018-3048``)
     silently drops those writes when the region's ``SvxSetItem`` is absent while still clearing
     undo; ``lcl_GetHeaderFooterItem`` (line 855) falls back to the other region for ``FirstIsShared``.
     """
-    header_on = (
-        kwargs["header_is_on"]
-        if "header_is_on" in kwargs
-        else uno_read(lambda: style.getPropertyValue("HeaderIsOn"), None)
-    )
-    footer_on = (
-        kwargs["footer_is_on"]
-        if "footer_is_on" in kwargs
-        else uno_read(lambda: style.getPropertyValue("FooterIsOn"), None)
-    )
+    header_on = kwargs.get("header_is_on", _region_is_on(style, "HeaderIsOn"))
+    footer_on = kwargs.get("footer_is_on", _region_is_on(style, "FooterIsOn"))
+    skipped: set[str] = set()
+    warnings: list[str] = []
     for kind, props, is_on in (("header", _HEADER_PROPS, header_on), ("footer", _FOOTER_PROPS, footer_on)):
         bad = [k for k in props if k in kwargs]
-        if bad and is_on is False:
-            return (
+        if bad and not is_on:
+            skipped.update(bad)
+            warnings.append(
                 f"Cannot set {', '.join(bad)} on page style '{style_name}' while the {kind} is off. "
-                f"Pass {kind}_is_on=true with it, or enable the {kind} first. Nothing was changed."
+                f"Pass {kind}_is_on=true with it, or enable the {kind} first."
             )
-    if "first_is_shared" in kwargs and header_on is False and footer_on is False:
-        return (
+    if "first_is_shared" in kwargs and not header_on and not footer_on:
+        skipped.add("first_is_shared")
+        warnings.append(
             f"Cannot set first_is_shared on page style '{style_name}' while both the header and footer are off. "
-            "Pass header_is_on=true or footer_is_on=true with it. Nothing was changed."
+            "Pass header_is_on=true or footer_is_on=true with it."
         )
-    return None
+    return skipped, warnings
 
 
 def _empty_scan() -> dict[str, Any]:
@@ -921,7 +918,9 @@ class PageSetStyleProperties(ToolWriterPageBase):
         "Modify dimensions, margins, and header/footer toggles of a page style. "
         "header_is_on=false / footer_is_on=false refuse if that region still has "
         "text, fields, images, or tables — clear with page_set_header_footer_text "
-        "first, then disable. Enabling (true) is always allowed. No force-off."
+        "first, then disable. Enabling (true) is always allowed. No force-off. "
+        "Header/footer heights, body distances, and sharing flags apply only while "
+        "that region is on (first_is_shared while either is on)."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -990,9 +989,9 @@ class PageSetStyleProperties(ToolWriterPageBase):
         if blocked:
             return self._tool_error(blocked)
 
-        disabled_err = _disabled_region_error(style, style_name, kwargs)
-        if disabled_err:
-            return self._tool_error(disabled_err)
+        skipped_disabled, disabled_warnings = _disabled_region_warnings(style, style_name, kwargs)
+        if skipped_disabled and skipped_disabled == {kwarg for kwarg, _uno, _conv in _PAGE_SET_SPECS if kwarg in kwargs}:
+            return self._tool_error(" ".join(disabled_warnings) + " Nothing was changed.")
 
         # type/enum checks are done by the tool schema in ToolRegistry
         # Convert before any UNO write. _mm_to_hmm, _page_style_layout_to_uno and
@@ -1002,7 +1001,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
         landscape_val: Any = None
 
         for kwarg, uno_prop, converter in _PAGE_SET_SPECS:
-            if kwarg not in kwargs:
+            if kwarg not in kwargs or kwarg in skipped_disabled:
                 continue
             val = kwargs[kwarg]
             converted = converter(val) if converter else val
@@ -1056,8 +1055,11 @@ class PageSetStyleProperties(ToolWriterPageBase):
                     raise
                 return fail(label, e)
 
-        result = {"status": "ok", "style_name": style_name, "updated": updated}
-        flag_style_unreviewed(result, ctx.doc)
+        result: dict[str, Any] = {"status": "ok", "style_name": style_name, "updated": updated}
+        if disabled_warnings:
+            append_warnings(result, disabled_warnings)
+        if updated:
+            flag_style_unreviewed(result, ctx.doc)
         return flag_page_style_undo_cleared(result, doc, undo_before)
 
 

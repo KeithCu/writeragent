@@ -36,7 +36,7 @@ from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
-from .page import flag_page_style_undo_cleared
+from .page import flag_page_style_undo_cleared, page_style_write_cleared_undo
 from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
 from .specialized_base import ToolWriterPageBase
@@ -346,12 +346,19 @@ class PageSetWatermark(ToolWriterPageBase):
         # Do not wrap in WriterCompoundUndo: SwXPageStyle::SetPropertyValues_Impl calls DelAllUndoObj()
         # on every page-style property write (i64460), so LibreOffice empties the undo stack itself.
         execute_dispatch(uno_ctx, ctx.doc.getCurrentController(), WATERMARK_COMMAND, args)
+        # Check here before _dispose_shapes below pushes a "Delete Image" step onto the emptied stack.
+        undo_cleared = page_style_write_cleared_undo(ctx.doc, undo_before)
 
         after = read_watermark(uno_ctx, ctx.doc)
         # On removal (text == ""), SwEditShell::GetWatermark returns the default SfxWatermarkItem
         # once no shape exists, so only text is verifiable.
         if after is None or (after["text"] != "" if text == "" else after != expected):
-            return self._tool_error("LibreOffice did not apply the watermark.")
+            return flag_page_style_undo_cleared(
+                self._tool_error("LibreOffice did not apply the watermark."),
+                ctx.doc,
+                undo_before,
+                cleared=undo_cleared,
+            )
 
         # Word files can carry first-page and even-page headers that are switched off.
         # LibreOffice keeps them as stashed formats that HeaderTextFirst and HeaderTextLeft
@@ -392,6 +399,6 @@ class PageSetWatermark(ToolWriterPageBase):
                 "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
             )
         else:
-            flag_page_style_undo_cleared(result, ctx.doc, undo_before)
+            flag_page_style_undo_cleared(result, ctx.doc, undo_before, cleared=undo_cleared)
         flag_style_unreviewed(result, ctx.doc)
         return result

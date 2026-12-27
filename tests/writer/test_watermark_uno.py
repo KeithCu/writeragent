@@ -530,3 +530,24 @@ def test_set_watermark_warns_when_clearing_undo_uno(ctx: Any, doc: Any) -> None:
     assert res["status"] == "ok", res
     assert doc.getUndoManager().isUndoPossible() is False
     assert res.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_watermark_warns_when_removing_picture_watermark_uno(ctx: Any, doc: Any) -> None:
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx)
+    text_body = doc.getText()
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    text_body.insertTextContent(text_body.getEnd(), pic, False)
+    pic.setName("WordPictureWatermark1")
+    text_body.insertString(text_body.getEnd(), "edit ", False)
+
+    res = PageSetWatermark().execute(tool_ctx, text="DRAFT")
+    assert res["status"] == "ok", res
+    assert res["picture_watermarks_removed"] == 1
+    assert res.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING), res
+    # Picture deletion remains undoable on top of the wiped stack.
+    undo_mgr = doc.getUndoManager()
+    assert undo_mgr.isUndoPossible() is True
+    undo_mgr.undo()
+    assert "WordPictureWatermark1" in [s.getName() for s in iter_draw_shapes(doc.getDrawPage())]
