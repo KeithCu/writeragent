@@ -7737,6 +7737,55 @@ def test_strike_turned_off_inside_a_struck_character_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
+    """Turning off strikethrough inside a struck character style keeps underline from style, link, or paragraph."""
+    for para_style, char_style, url in (
+        (None, "StruckUnder", ""),
+        (None, "Struck", "https://example.com/"),
+        ("UnderPara", "Struck", ""),
+    ):
+        _clear_body(doc)
+        families = doc.getStyleFamilies()
+        for fam, name, strike, ul in (
+            ("Character", "Struck", 1, 0),
+            ("Character", "StruckUnder", 1, 1),
+            ("Paragraph", "UnderPara", 0, 1),
+        ):
+            container = families.getByName(fam + "Styles")
+            if not container.hasByName(name):
+                st = doc.createInstance(f"com.sun.star.style.{fam}Style")
+                container.insertByName(name, st)
+                if strike:
+                    st.setPropertyValue("CharStrikeout", 1)
+                if ul:
+                    st.setPropertyValue("CharUnderline", 1)
+        body = doc.getText()
+        body.setString("Options under any equity plan are out.")
+        words = body.createTextCursor()
+        words.gotoStart(False)
+        words.goRight(14, False)
+        words.goRight(15, True)
+        if para_style:
+            words.setPropertyValue("ParaStyleName", para_style)
+        if url:
+            words.setPropertyValue("HyperLinkURL", url)
+        words.setPropertyValue("CharStyleName", char_style)
+        words.setPropertyValue("CharStrikeout", 0)
+
+        html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+        args = {"target": "full_document", "content": html}
+        assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+        check = body.createTextCursor()
+        check.gotoStart(False)
+        check.goRight(20, False)
+        check.goRight(3, True)
+        assert check.getPropertyValue("CharStrikeout") == 0, (para_style, char_style, url, html)
+        assert check.getPropertyValue("CharUnderline") == 1, (para_style, char_style, url, html)
+
+
+@native_test
+@with_native_doc("writer")
 def test_edge_soft_hyphen_growth_stays_out_of_another_authors_change_uno(ctx, doc):
     """A struck or inserted ``old~`` / ``new~`` before the live hyphen does not get the edit refused."""
     tctx = native_writer_tool_context(doc, ctx)

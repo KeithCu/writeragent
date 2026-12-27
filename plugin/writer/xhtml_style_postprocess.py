@@ -680,7 +680,7 @@ def parse_fodt_automatic_color(fodt: str) -> tuple[set[str], set[str]]:
 
 
 def _merge_no_line_through_css(css: str) -> str:
-    """Emit ``text-decoration:none`` to cancel a struck parent block, keeping any other decoration after it."""
+    """Emit ``text-decoration:none`` to cancel a struck enclosing block or span, keeping any other decoration after it."""
     # crosshair: off
     m = _TEXT_DECORATION_DECL_RE.search(css)
     if m is None:
@@ -1597,7 +1597,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _automatic_color: Collection[str]
     _colored_spans: list[int]  # len(_open) at each open span whose style has a text color
     _struck_spans: list[int]  # len(_open) at each open span whose style strikes through
+    _underlined_spans: list[int]  # len(_open) at each open span whose style underlines
     _in_link: bool
+    _underlined_link: bool
     _colored_paras: Collection[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
@@ -1684,7 +1686,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._automatic_color = automatic_color
         self._colored_spans = []
         self._struck_spans = []
+        self._underlined_spans = []
         self._in_link = False
+        self._underlined_link = False
         self._colored_paras = colored_paras
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
@@ -1968,7 +1972,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # Cells carry no data-lo-para.
             if cell_css := para_text_css(self._autostyle_overrides.get(raw_suffix, "")):
                 raw = edit_style_attr(raw, lambda css: add_css(css, cell_css))
-        if raw_suffix is not None and "text-decoration:underline" in self._autostyle_overrides.get(raw_suffix, ""):
+        if self._classes_have_underline(cls_list):
             self._block_stack[-1].underlined = True
         if raw_suffix is not None and raw_suffix in self._colored_paras:
             self._block_stack[-1].colored = True
@@ -2038,6 +2042,13 @@ class _SemanticTransformer(HtmlPassthroughParser):
         # instead of guessing (unlike range_copy._xref_href kind 2, which sees SourceName).
         return raw
 
+    def _classes_have_underline(self, classes: Iterable[str]) -> bool:
+        for cls in classes:
+            m = _TEXT_DECORATION_DECL_RE.search(self._raw.get(cls, ""))
+            if m and "underline" in m.group(3).lower():
+                return True
+        return False
+
     def _rewrite_span(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
         # crosshair: off
         classes = _attr_value(attrs, "class")
@@ -2046,9 +2057,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if not text_names:
             return raw
         in_struck_scope = bool(self._struck_spans) or any(b.struck for b in self._block_stack)
-        underlined_block = any(b.underlined for b in self._block_stack)
+        in_underlined_scope = (
+            self._underlined_link
+            or bool(self._underlined_spans)
+            or any(b.underlined for b in self._block_stack)
+        )
         css_parts: list[str] = []
         is_struck = False
+        is_underlined = self._classes_have_underline(text_names)
         for c in text_names:
             decl = self._raw.get(c, "")
             suffix = c[5:]
@@ -2056,9 +2072,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 decl = _merge_line_through_css(decl)
                 is_struck = True
             elif in_struck_scope and suffix in self._text_no_line_through:
-                # The ``none`` that cancels the enclosing strikethrough also cancels the block's underline.
-                # A span with no decoration of its own inherits that underline, so restate it.
-                restate = underlined_block and not _TEXT_DECORATION_DECL_RE.search(decl)
+                # The ``none`` that cancels the enclosing strikethrough also cancels an enclosing
+                # underline (paragraph, link, or span). A span with no decoration of its own
+                # inherits that underline, so restate it.
+                restate = in_underlined_scope and not _TEXT_DECORATION_DECL_RE.search(decl)
                 decl = _merge_no_line_through_css(decl)
                 if restate:
                     decl = add_css(decl, "text-decoration:underline")
@@ -2078,6 +2095,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._colored_spans.append(len(self._open))
         if is_struck:
             self._struck_spans.append(len(self._open))
+        if is_underlined:
+            self._underlined_spans.append(len(self._open))
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
         ins = ""
@@ -2330,6 +2349,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             tag_html = self._rewrite_span(raw, attrs)
         elif t == "a":
             self._in_link = bool(_attr_value(attrs, "href"))
+            self._underlined_link = self._classes_have_underline(_attr_value(attrs, "class").split())
             tag_html = self._rewrite_anchor(raw, attrs)
         else:
             if t == "br" and self._in_plain_p(outside_tab_span=False):
@@ -2376,6 +2396,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         t = tag.lower()
         if t == "a":
             self._in_link = False
+            self._underlined_link = False
             if self._pending_anchor is not None:
                 idx, frag, real_name = self._pending_anchor
                 self._pending_anchor = None
@@ -2399,6 +2420,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 self._colored_spans.pop()
             if self._struck_spans and self._struck_spans[-1] > len(self._open):
                 self._struck_spans.pop()
+            if self._underlined_spans and self._underlined_spans[-1] > len(self._open):
+                self._underlined_spans.pop()
             if closed == "label":
                 # The list label is no text of the paragraph, so it is not in space_runs either.
                 self._tail = ""
