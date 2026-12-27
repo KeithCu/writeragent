@@ -20,6 +20,7 @@ from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
     TrackedDeletions,
+    anchored_shapes,
     get_string_without_tracked_deletions,
     go_right,
     iter_elements,
@@ -1255,21 +1256,6 @@ def shape_name(shape: Any) -> str:
 def is_graphic(shape: Any) -> bool:
     """True for a Writer picture, the one anchored object header and footer HTML carries."""
     return supports_service(shape, "com.sun.star.text.TextGraphicObject")
-
-
-def anchored_shapes(text_obj: Any) -> Iterator[Any]:
-    """Yield each shape anchored in the paragraphs of *text_obj*, once.
-
-    A paragraph lists its AT_PARAGRAPH shapes, and its ``Frame`` portions hold the AT_CHARACTER
-    and AS_CHARACTER ones (``CollectFrameAtNode``, sw/source/core/unocore/unoobj2.cxx).
-    """
-    for para in iter_elements(text_obj.createEnumeration()):
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        yield from iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent"))
-        for portion, kind in iter_portions(para.createEnumeration()):
-            if kind == "Frame":
-                yield from iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent"))
 
 
 def region_shapes(

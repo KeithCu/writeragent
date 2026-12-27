@@ -872,7 +872,8 @@ def test_deleted_by_the_edit_walks_enclosing_text_frames():
         table_deleted.assert_not_called()
 
 
-def test_draw_shapes_by_id_skips_writer_layout_copies_and_duplicate_frame_slots():
+def test_draw_shapes_by_id_skips_writer_layout_copies():
+    from plugin.doc import text_helpers
     from plugin.writer import image_placeholders
 
     header = MagicMock()
@@ -897,22 +898,19 @@ def test_draw_shapes_by_id_skips_writer_layout_copies_and_duplicate_frame_slots(
     page.getByIndex.side_effect = lambda idx: raw[idx]
 
     with (
-        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
-        patch.object(image_placeholders, "anchored_shapes", return_value=[master, twin_a, twin_b, frame_obj]) as anchored,
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", return_value=[master, twin_a, twin_b, frame_obj]) as anchored,
     ):
-        found = image_placeholders._draw_shapes_by_id(model, skip_frame_shape=True)
+        found = image_placeholders._draw_shapes_by_id(model)
         assert found["Logo"] == [("Logo", master)]
         assert found["Twin"] == [("Twin", twin_a), ("Twin", twin_b)]
         assert "HFrame" not in found
         assert anchored.call_count == 1
 
-        found_with_frames = image_placeholders._draw_shapes_by_id(model, skip_frame_shape=False)
-        assert found_with_frames["HFrame"] == [("HFrame", frame_obj)]
-
     # A failed anchor walk fails open and keeps the shapes.
     with (
-        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
-        patch.object(image_placeholders, "anchored_shapes", side_effect=RuntimeError("boom")),
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", side_effect=RuntimeError("boom")),
     ):
-        kept = image_placeholders._draw_shapes_by_id(model, skip_frame_shape=True)
+        kept = image_placeholders._draw_shapes_by_id(model)
         assert kept["Logo"] == [("Logo", copy_1), ("Logo", copy_2), ("Logo", master)]

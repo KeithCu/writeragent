@@ -958,7 +958,7 @@ def test_draw_shapes_by_id_lists_header_shape_once_on_multipage_doc_uno(ctx: Any
     doc.getCurrentController().getViewCursor().jumpToLastPage()
     assert doc.getDrawPage().getCount() == 3
 
-    by_id = _draw_shapes_by_id(doc, skip_frame_shape=True)
+    by_id = _draw_shapes_by_id(doc)
     matches = by_id["HeaderLogo"]
     assert len(matches) == 1, matches
     assert matches[0][0] == "HeaderLogo"
@@ -968,3 +968,69 @@ def test_draw_shapes_by_id_lists_header_shape_once_on_multipage_doc_uno(ctx: Any
     resolved = _resolve_unique_id("HeaderLogo", by_id, target_range=header_text, kind_label="shape")
     assert resolved is not None
     assert uno_same(resolved[1], rect)
+
+
+def _extract_div_by_id(html: str, element_id: str) -> str:
+    match = re.search(rf'<div\b[^>]*\bid="{re.escape(element_id)}"[^>]*>', html)
+    assert match is not None, f"Missing wrapper for {element_id!r} in {html[:500]!r}"
+    depth = 0
+    for tag in re.finditer(r"<(/?)div\b[^>]*>", html[match.start():]):
+        if tag.group(0).rstrip().endswith("/>"):
+            continue
+        depth += -1 if tag.group(1) else 1
+        if depth == 0:
+            return html[match.start():match.start() + tag.end()]
+    raise AssertionError(f"Unclosed div wrapper for {element_id!r}")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_repeated_heading_cell_keeps_shape_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a repeated table heading cell with its drawing-shape wrapper keeps the shape instead of turning it into a text frame."""
+    row_count = 60
+    table = insert_named_table(doc, "RepeatTbl", row_count, 1)
+    table.setPropertyValue("RepeatHeadline", True)
+    table.setPropertyValue("HeaderRowCount", 1)
+    for idx in range(row_count):
+        table.getCellByName(f"A{idx + 1}").setString(f"row {idx}.")
+
+    cell = table.getCellByName("A1")
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    size = Size()
+    size.Width, size.Height = 2500, 900
+    rect.setSize(size)
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    rect.setName("CellBox")
+    cell.getText().insertTextContent(cell.getStart(), rect, False)
+    rect.setString("BoxText")
+
+    vc = doc.getCurrentController().getViewCursor()
+    vc.jumpToLastPage()
+    assert int(vc.getPage()) >= 2
+
+    page = doc.getDrawPage()
+    cellbox_before = [
+        page.getByIndex(i) for i in range(page.getCount()) if page.getByIndex(i).getName() == "CellBox"
+    ]
+    assert len(cellbox_before) >= 2
+
+    doc.RecordChanges = False
+    tctx = pinned_writer_tool_context(doc, ctx)
+    read = get_tools().execute("get_content", tctx, scope="full")
+    wrapper = _extract_div_by_id(read["content"], "CellBox")
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="row 0.",
+        content=wrapper + "Changed",
+    )
+    assert wrote.get("status") == "ok", wrote
+
+    cellbox_after = [
+        page.getByIndex(i) for i in range(page.getCount()) if page.getByIndex(i).getName() == "CellBox"
+    ]
+    assert cellbox_after
+    assert all(shape.getShapeType() != "FrameShape" for shape in cellbox_after)
+    assert table.getCellByName("A1").getString() == "Changed"
