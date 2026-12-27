@@ -247,3 +247,50 @@ def test_apply_fill_plan_rolls_back_partial_slides_on_error() -> None:
         )
     assert len(doc._pages.slides) == 1
     assert doc._um.actions == []
+
+
+def test_apply_fill_plan_captures_anchor_before_placeholder_scan() -> None:
+    """Anchor must come from before find_placeholder drops proxies, or undo deletes the wrong slide."""
+
+    class _DetachOnRefetchSlide(_FakeSlide):
+        def getByIndex(self, idx: int) -> _FakePlaceholder:
+            shape = self.shapes[idx]
+            # Simulate LibreOffice clearing a re-fetched SvxShape's SdrObject after the
+            # fill pass dropped an earlier wrapper (unoshape.cxx:194-199 -> svdobj.cxx:2983-2988).
+            if idx == 0 and shape.text:
+                detached = _FakePlaceholder(shape._type, self)
+                detached._parent = None
+                return detached
+            return shape
+
+    class _DetachPages(_FakePages):
+        def insertNewByIndex(self, idx: int) -> _FakeSlide:
+            slide = _DetachOnRefetchSlide(self._master)
+            pos = min(len(self.slides) - 1, idx) + 1 if self.slides else 0
+            self.slides.insert(pos, slide)
+            return slide
+
+    doc = _FakeImpressDoc()
+    doc._pages = _DetachPages([_FakeSlide(doc._master, name="Original")], doc._master)
+    plan = {"slides": [{"replacements": {"title": "Cover", "subtitle": "Sub"}}]}
+
+    res = apply_fill_plan_to_doc(doc, plan)
+    assert res["status"] == "ok"
+
+    def _fallback_front_insert(user_name: str) -> None:
+        shifted = _FakeSlide(doc._master, name="")
+        shifted.shapes = list(doc._pages.slides[0].shapes)
+        for shp in shifted.shapes:
+            shp._parent = shifted
+        doc._pages.slides[0].shapes = []
+        doc._pages.slides[0].Name = user_name
+        doc._pages.slides.insert(1, shifted)
+
+    _fallback_front_insert("UserFront")
+    doc._um.actions[0].undo()
+    assert [s.Name for s in doc._pages.slides] == ["UserFront", "Original"]
+
+    doc._um.actions[0].redo()
+    _fallback_front_insert("UserFrontAfterRedo")
+    doc._um.actions[0].undo()
+    assert [s.Name for s in doc._pages.slides] == ["UserFrontAfterRedo", "UserFront", "Original"]
