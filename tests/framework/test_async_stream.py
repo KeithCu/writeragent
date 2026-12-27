@@ -5,6 +5,7 @@
 """Tests for async_stream core drain loop and basic worker."""
 
 import queue
+import threading
 import time
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -787,11 +788,18 @@ def test_run_stream_drain_loop_connection_drop():
     toolkit = DummyToolkit()
 
     chunks_received = []
+    chunks_before_error = []
     error_received = []
     status_received = []
+    first_chunk_delivered = threading.Event()
+    second_chunk_delivered = threading.Event()
 
     def apply_chunk_fn(text, is_thinking=False):
         chunks_received.append((text, is_thinking))
+        if text == "Hello ":
+            first_chunk_delivered.set()
+        elif text == "world":
+            second_chunk_delivered.set()
 
     def on_stream_done(response):
         return True
@@ -800,18 +808,20 @@ def test_run_stream_drain_loop_connection_drop():
         pass
 
     def on_error(err):
+        chunks_before_error.extend(chunks_received)
         error_received.append(err)
 
     def on_status_fn(text):
         status_received.append(text)
 
-    # Simulate a background thread that yields some chunks then raises an error
+    # Wait for the drain loop to deliver each chunk before queueing the next
+    # item so chunks are not coalesced into one batch under scheduling delay.
     def worker():
         try:
             q.put((StreamQueueKind.CHUNK, "Hello "))
-            time.sleep(0.01)
+            assert first_chunk_delivered.wait(timeout=5.0), "Timed out waiting for first chunk delivery"
             q.put((StreamQueueKind.CHUNK, "world"))
-            time.sleep(0.01)
+            assert second_chunk_delivered.wait(timeout=5.0), "Timed out waiting for second chunk delivery"
             # Simulate a connection drop halfway
             raise ConnectionError("Connection dropped unexpectedly")
         except Exception as e:
@@ -832,12 +842,12 @@ def test_run_stream_drain_loop_connection_drop():
         on_status_fn,
     )
 
-    t.join(timeout=1.0)
+    t.join(timeout=5.0)
     assert not t.is_alive(), "Worker thread should have finished"
 
-    # Verify that we received the initial chunks
-    assert ("Hello ", False) in chunks_received
-    assert ("world", False) in chunks_received
+    # Verify that each chunk was delivered in order before the error callback ran
+    assert chunks_before_error == [("Hello ", False), ("world", False)]
+    assert chunks_received == [("Hello ", False), ("world", False)]
 
     # Verify that the error was caught and propagated
     assert len(error_received) == 1
