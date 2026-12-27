@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from plugin.framework.ipc import HOST_PICKLE_LEAF_TYPES
+from plugin.framework.ipc import HOST_PICKLE_LEAF_TYPES, pack_pickle_frame, unpack_pickle_frame
 from plugin.scripting.calc_range import CalcRange
 from plugin.scripting.payload_codec import (
     BINARY_MIN_CELLS,
@@ -18,7 +18,9 @@ from plugin.scripting.payload_codec import (
     host_unpack_data,
     is_split_grid,
 )
+from plugin.scripting.venv.calc_functions_util import CalcErrorToken, CalcText
 from plugin.scripting.venv.to_wire import to_wire
+from tests.scripting.sandbox_support import sandbox_run
 
 
 def test_pickle_scalars_and_leaves():
@@ -583,3 +585,25 @@ def test_fraction_overflow_matches_decimal_inf() -> None:
     assert isinstance(neg, float) and math.isinf(neg) and neg < 0
     assert to_wire(fractions.Fraction(3, 2)) == 1.5
     assert to_wire(decimal.Decimal("2.5")) == 2.5
+
+
+@pytest.mark.parametrize("sample", [CalcText("abx"), CalcErrorToken("#REF!")], ids=["calc_text", "calc_error_token"])
+def test_text_subclasses_cross_as_plain_str(sample: str) -> None:
+    def roundtrip(value: Any) -> Any:
+        return unpack_pickle_frame(pack_pickle_frame(to_wire(value))[4:])
+
+    scalar = roundtrip(sample)
+    assert type(scalar) is str and scalar == str(sample)
+
+    listed = roundtrip([sample])
+    assert type(listed[0]) is str and listed[0] == str(sample)
+
+    mapped = roundtrip({"k": sample})
+    assert type(mapped["k"]) is str and mapped["k"] == str(sample)
+
+
+def test_joined_result_reaches_host_as_plain_str() -> None:
+    reply = sandbox_run('result = calc.join(data, "x")', data="ab")
+    decoded = unpack_pickle_frame(pack_pickle_frame(reply)[4:])
+    assert decoded["status"] == "ok"
+    assert type(decoded["result"]) is str and decoded["result"] == "abx"
