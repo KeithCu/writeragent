@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 from unittest.mock import patch
@@ -22,9 +23,23 @@ from plugin.framework.config import save
 from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
-from plugin.testing_runner import native_test
+from plugin.testing_runner import native_test, setup, teardown
 from plugin.tests.testing_utils import skip_if_py_worker_unavailable, with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 from tests.testing_utils import TestingFactory
+
+_cleanup = contextlib.ExitStack()
+
+
+@setup
+def use_repo_venv():
+    """The converted cells need NumPy, which soffice's own Python lacks in CI."""
+    _cleanup.enter_context(repo_venv_in_profile())
+
+
+@teardown
+def restore_venv():
+    _cleanup.close()
 
 
 def _run_conversion(doc, _ctx, **kwargs):
