@@ -443,7 +443,10 @@ def to_wire(
                 seen.discard(oid)
 
         # 9. Scalars
-        # np.str_, np.bytes_, and np.complex128 subclass the leaf types but pickle as numpy globals;
+        # CalcText and CalcErrorToken pickle by class name, which the host unpickler refuses.
+        if isinstance(val, str) and type(val) is not str:
+            return str(val)
+        # np.bytes_ and np.complex128 subclass the leaf types but pickle as numpy globals;
         # the .item() step below converts them to builtins.
         if isinstance(val, HOST_PICKLE_LEAF_TYPES) and not (np_mod is not None and isinstance(val, np_mod.generic)):
             return val

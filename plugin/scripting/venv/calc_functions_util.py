@@ -2406,8 +2406,9 @@ def range_cells(val: CalcRange) -> list[list[Any]]:
 
 
 class CalcText(str):
-    """Text that must stay text even when spelled like a Calc error ("#N/A"): either a quoted
-    formula literal or error-spelled cell text returned from a ``CalcRange`` by ``found_cell``."""
+    """Text that must stay text even when spelled like a Calc error ("#N/A"): a quoted formula
+    literal, joined text (``join``), the text of a one-cell range (``_compare_operand``), or
+    error-spelled cell text returned from a ``CalcRange`` by ``found_cell``."""
 
     __slots__: tuple[str, ...] = ()
 

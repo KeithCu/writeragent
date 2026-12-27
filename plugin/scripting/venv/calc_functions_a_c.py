@@ -34,6 +34,7 @@ from .calc_functions_util import (
     ILLEGAL_PARAMETER_NAN,
     MAX_GENERATED_CELLS,
     OMITTED,
+    CalcText,
     VALUE_NAN,
     approx_floor,
     argument_error,
@@ -497,7 +498,11 @@ _COMPARE_RESULT: dict[str, Any] = {
 def _compare_operand(val: Any) -> Any:
     if isinstance(val, CalcRange):
         if val.shape == (1, 1):
-            return range_cells(val)[0][0]
+            # On stock Calc a real error in a single cell stops =PY() before Python runs
+            # (docs/calc/py-data-shapes.md), so a string there is text; Online with Gerrit 21286
+            # sends a real error in A1:A1 as the same string and compares it as text, matching py_str.
+            cell = range_cells(val)[0][0]
+            return CalcText(cell) if isinstance(cell, str) else cell
         return np.array(range_cells(val), dtype=object)
     if isinstance(val, (list, tuple, np.ndarray)):
         # sequence/filter/sort/vstack return plain lists, and converted code compares them through calc.eq and the other comparison helpers.
