@@ -617,6 +617,8 @@ def test_block_only_html_not_wrapped_in_p_or_br():
 
 
 def test_ensure_html_linebreaks_closes_trailing_loose_content():
+    assert "<p></p>" not in ensure_html_linebreaks("<p>a</p>tail")
+
     for open_tail in (
         "<p>a</p>tail",
         "<p>a</p><br>",
@@ -625,8 +627,11 @@ def test_ensure_html_linebreaks_closes_trailing_loose_content():
         "<table><tr><td>x</td></tr></table>tail",
         "<p>a</p><b>tail</b>",
         "<p>a</p><br>[[WA-EMPTY:12345678]]",
+        "<p>a</p><section>tail</section>",
+        "<p>a</p>\xa0",
+        "<p>a</p>" + "<!--c-->" * 200 + "tail",
     ):
-        res = ensure_html_linebreaks(open_tail)
+        res = ensure_html_linebreaks(open_tail, close_open_tail=True)
         assert f"{open_tail}<p></p>" in res, res
 
     assert html_import_styles.ENDS_WITH_CLOSED_BLOCK_RE.search("<p>a</p>tail<!-- </p> -->") is None
@@ -638,7 +643,7 @@ def test_ensure_html_linebreaks_closes_trailing_loose_content():
         "<div><p>a</p>tail</div>",
         "<hr>",
     ):
-        res = ensure_html_linebreaks(closed_tail)
+        res = ensure_html_linebreaks(closed_tail, close_open_tail=True)
         assert "<p></p>" not in res, res
 
 

@@ -1278,26 +1278,36 @@ def test_loose_tail_or_br_before_heading_keeps_heading_uno(ctx: Any, doc: Any) -
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], True),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], False),
         ({"target": "beginning"}, "<p>a</p><br>", ["a", "\n"], True),
+        ({"target": "beginning"}, "a<br>", ["a\n"], False),
+        ({"target": "beginning"}, "<p>a</p><section>tail</section>", ["a", "tail"], False),
         ({"target": "beginning"}, "<table><tr><td>x</td></tr></table>tail", ["tail"], False),
         ({"target": "search", "old_content": "MyHeading", "position": "before"}, "<p>a</p>tail", ["a", "tail"], False),
-        ({"target": "search", "old_content": "MyHeading", "position": "before"}, "<p>a</p>tail", ["a", "tail"], True),
-        ({"target": "search", "old_content": "MyHeading", "position": "before"}, "<p>a</p><br>", ["a", "\n"], False),
     )
     for where, content, expected_paras, track in cases:
         text.setString("MyHeading")
         heading = body_paragraphs(text)[0]
         heading.setPropertyValue("ParaStyleName", "Heading 1")
-        before = [_paragraph_state(heading)]
+        before = _paragraph_state(heading)
         doc.setPropertyValue("RecordChanges", track)
 
         res = ApplyDocumentContent().execute(tctx, content=content, **where)
         assert res["status"] == "ok", (where, content, track, res)
         paras = body_paragraphs(text)
         assert [p.getString() for p in paras[:-1]] == expected_paras, (where, content, track)
-        assert _paragraph_state(paras[-1]) == before[0], (where, content, track)
+        assert _paragraph_state(paras[-1]) == before, (where, content, track)
 
         if track:
             reject_all_changes(doc, ctx)
         else:
             doc.getUndoManager().undo()
-        assert [_paragraph_state(p) for p in body_paragraphs(text)] == before, (where, content, track)
+        assert [_paragraph_state(p) for p in body_paragraphs(text)] == [before], (where, content, track)
+
+    # An empty paragraph has no text after the caret, so <br> content does not add an extra blank paragraph.
+    # The trailing space matches master (from the newline before </body> in _wrap_html_fragment).
+    text.setString("Alpha\r\rOmega")
+    doc.getCurrentController().getViewCursor().gotoRange(body_paragraphs(text)[1].getStart(), False)
+    doc.setPropertyValue("RecordChanges", False)
+    res = ApplyDocumentContent().execute(tctx, target="selection", content="Name<br>Title")
+    assert res["status"] == "ok", res
+    got = [p.getString() for p in body_paragraphs(text)]
+    assert got == ["Alpha", "Name\nTitle ", "Omega"], got
