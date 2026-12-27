@@ -1429,6 +1429,7 @@ def test_dangerous_sys_function_is_refused(func_name: str, monkeypatch: pytest.M
         ("gc", "get_objects", "gc"),
         ("gc", "get_referrers", "gc"),
         ("gc", "get_referents", "gc"),
+        ("gc", "set_debug", "gc"),
         ("threading", "settrace", "sys"),
         ("threading", "setprofile", "sys"),
         ("threading", "settrace_all_threads", "sys"),
@@ -1448,9 +1449,49 @@ def test_object_scans_and_thread_hooks_need_an_extra_module(module: str, func_na
 
 
 def test_gc_collect_is_allowed() -> None:
-    res = sandbox_run("import gc\nresult = gc.collect() >= 0")
+    res = sandbox_run("import gc\nresult = (gc.collect() >= 0, isinstance(gc.get_debug(), int))")
     assert res["status"] == "ok", res
-    assert res["result"] is True
+    assert res["result"] == [True, True]
+
+
+def test_gc_callbacks_and_set_debug_leave_worker_clean() -> None:
+    prior_callbacks = list(gc.callbacks)
+    prior_debug = gc.get_debug()
+    try:
+        callback_attempts = (
+            "import gc\ngc.callbacks.append(lambda phase, info: None)",
+            "from gc import callbacks\ncallbacks.append(lambda phase, info: None)",
+            "import gc, weakref\nweakref.proxy(gc).callbacks",
+            "import gc, inspect\nlist(map(inspect.getattr_static, [gc], ['callbacks']))",
+        )
+        for code in callback_attempts:
+            res = sandbox_run(code)
+            assert res["status"] == "error", (code, res)
+            assert "Forbidden access to gc.callbacks" in res["message"]
+            assert gc.callbacks == prior_callbacks
+
+        debug_res = sandbox_run("import gc\ngc.set_debug(gc.DEBUG_SAVEALL)")
+        assert debug_res["status"] == "error", debug_res
+        assert "Forbidden access to function: set_debug" in debug_res["message"]
+        assert gc.get_debug() == prior_debug
+
+        ex = Executor(policy=Policy(imports=Allow("*")))
+        with pytest.raises(CodeError, match="Forbidden access to gc.callbacks"):
+            ex.run("import gc\ngc.callbacks.append(lambda phase, info: None)")
+        with pytest.raises(CodeError, match="Forbidden access to function: set_debug"):
+            ex.run("import gc\ngc.set_debug(gc.DEBUG_SAVEALL)")
+        assert gc.callbacks == prior_callbacks
+        assert gc.get_debug() == prior_debug
+
+        opened = sandbox_run(
+            "import gc\nresult = isinstance(gc.callbacks, list)",
+            sandbox_policy={"extra_modules": "gc"},
+        )
+        assert opened["status"] == "ok", opened
+        assert opened["result"] is True
+    finally:
+        gc.callbacks[:] = prior_callbacks
+        gc.set_debug(prior_debug)
 
 
 @pytest.mark.nightly
