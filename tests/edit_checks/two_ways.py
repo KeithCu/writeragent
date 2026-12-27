@@ -298,21 +298,9 @@ def _rule3_cases() -> list[Case]:
 
 CASES: dict[str, Case] = {case.id: case for case in (*_rule1_cases(), *_rule2_cases(), *_rule3_cases())}
 
-_BOLD_BEFORE_HEADING = "bold and font size are lost in content added before a heading or title"
-
 # Cases that fail because of a bug that is still open. ``run.py --two-ways`` names the ones that pass.
 # The native test runs only some of them, and fails when one of those passes.
-KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
-    (case_id, "neighbours"): _BOLD_BEFORE_HEADING
-    for case_id in (
-        "rule1/after-bravo/Heading 1/centered",
-        "rule1/after-bravo/Heading 1/colored",
-        "rule1/after-bravo/Title/centered",
-        "rule2/before/Heading 1/centered",
-        "rule2/before/Heading 1/colored",
-        "rule2/before/Title/centered",
-    )
-}
+KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {}
 
 
 def check_case(case: Case, run_variant: RunVariant) -> list[Failure]:
