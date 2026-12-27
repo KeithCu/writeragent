@@ -1190,7 +1190,7 @@ run and 331 s in the next), so average several runs, divide each job's times by
 that job's speed relative to the other jobs, and do not chase differences of
 10% or less.
 
-Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/2` in
+Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and the count in
 the job name; `test_pr_ci_shard_matrix_runs_every_shard` fails until the
 matrix matches, `test_uno_shards_cover_every_suite_file` checks that every
 discovered file lands in exactly one non-empty shard,
@@ -1214,12 +1214,12 @@ A workflow_dispatch to another OS uses the same pattern with that OS.
 
 When `make test` (`make test-uno` without `FILTER`) or `make test-bot`
 (`scripts/test_bot_uno.py`) selects more than 6 UNO test files,
-`scripts/uno_parallel.py` runs `UNO_SHARD_COUNT` (2) parallel worker processes
-sharing the runner's `uno_shard_durations.json` weights. Full-suite fallbacks
-(`--all` without `--workers`) launch `plugin.testing_runner --shard 1..2` so suite discovery stays
-in the runner; `--all --workers W` (used by `make test-uno-nightly` with `W=3`) packs
-`discover_uno_files(..., tier=...)` across `W` workers, and explicit subsets use `pack_uno_subset` so every worker gets at
-least one file. At 6 or fewer files, both keep a single streaming process.
+`scripts/uno_parallel.py` runs `UNO_DEFAULT_WORKERS` (3) parallel worker processes
+sharing the runner's `uno_shard_durations.json` weights. Full runs (`--all`)
+discover files via `discover_uno_files(..., tier=...)` and pack them across
+`--workers` (or `UNO_DEFAULT_WORKERS`; `make test-uno-nightly` passes
+`--workers 3` explicitly); explicit subsets use `pack_uno_subset` so every worker
+gets at least one file. At 6 or fewer files, both keep a single streaming process.
 
 Each worker runs its own LibreOffice instance with an isolated temporary
 directory (`TMPDIR` / `TEMP` / `TMP`), a throwaway `UserInstallation` profile

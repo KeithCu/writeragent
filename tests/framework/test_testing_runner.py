@@ -792,7 +792,7 @@ def test_new_suite_file_does_not_move_recorded_files() -> None:
 
 def test_pack_uno_subset_balances_durations_and_fills_every_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Subset packing balances known durations and keeps every worker non-empty."""
-    assert tr.pack_uno_subset([]) == []
+    assert tr.pack_uno_subset([], workers=3) == []
     fake_durations = {
         "tests/a/test_slow_uno.py": 40.0,
         "tests/a/test_med1_uno.py": 20.0,
@@ -836,7 +836,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-ci.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     shard_job = jobs["test-uno-shard"]
-    assert shard_job["name"] == "UNO Shard ${{ matrix.shard }}/2 (${{ matrix.os }})"
+    assert shard_job["name"] == f"UNO Shard ${{{{ matrix.shard }}}}/{tr.UNO_SHARD_COUNT} (${{{{ matrix.os }}}})"
     assert shard_job["strategy"]["matrix"]["shard"] == list(range(1, tr.UNO_SHARD_COUNT + 1))
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
@@ -859,7 +859,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
 
 
 def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> None:
-    """Every PR-tier suite runs exactly once across all 2 shards and 3 workers per shard."""
+    """Every PR-tier suite runs exactly once across both shards and 3 workers per shard."""
     repo_root = Path(__file__).resolve().parents[2]
     all_pr = tr.discover_uno_files(repo_root, tier="pr")
     assert all_pr

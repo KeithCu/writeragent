@@ -79,16 +79,14 @@ class RunOptions:
     tier: str = "all"
 
 
-# PR CI and local parallel UNO runs share this worker count and duration table.
-# Every file listed in ``uno_shard_durations.json`` is packed by longest-
-# processing-time, ties by path, so full-suite shard assignments depend only on
-# that file: adding or deleting a test file never moves the others. A file the
-# JSON does not list gets the median recorded duration and joins the lightest
-# shard. The ``shard`` matrix of ``test-uno-shard`` in
-# ``.github/workflows/pr-ci.yml`` must list 1 .. UNO_SHARD_COUNT. This is the
-# number of CI shards and the default local worker count (fitting memory under
-# uno-probe's 4G MemoryMax per worker); Ubuntu's workers per shard are set in
-# ``.github/workflows/pr-ci.yml``.
+# PR CI shard count and packing rule. Every file listed in
+# ``uno_shard_durations.json`` is packed by longest-processing-time, ties by
+# path, so full-suite shard assignments depend only on that file: adding or
+# deleting a test file never moves the others. A file the JSON does not list
+# gets the median recorded duration and joins the lightest shard. The ``shard``
+# matrix of ``test-uno-shard`` in ``.github/workflows/pr-ci.yml`` must list
+# 1 .. UNO_SHARD_COUNT; Ubuntu's workers per shard are set there, and the local
+# default worker count lives in ``scripts/uno_parallel.py``.
 UNO_SHARD_COUNT = 2
 _UNO_SHARD_DURATIONS_NAME = "uno_shard_durations.json"
 _uno_shard_durations_cache: dict[str, float] | None = None
@@ -148,7 +146,7 @@ def _uno_shards_for(rel_paths: list[str]) -> dict[str, int]:
     return assigned
 
 
-def pack_uno_subset(rel_paths: Sequence[str], workers: int = UNO_SHARD_COUNT) -> list[list[str]]:
+def pack_uno_subset(rel_paths: Sequence[str], workers: int) -> list[list[str]]:
     """Pack a selected subset of UNO paths into *workers* duration-balanced groups.
 
     Uses the checked-in ``uno_shard_durations.json`` weights with longest-first

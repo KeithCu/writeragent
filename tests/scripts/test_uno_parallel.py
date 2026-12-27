@@ -71,7 +71,7 @@ def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
     assert unrelated_dir.is_dir()
 
 
-def test_run_lo_uno_files_runs_two_parallel_workers_above_threshold(
+def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     sync_dir = tmp_path / "sync"
@@ -79,7 +79,7 @@ def test_run_lo_uno_files_runs_two_parallel_workers_above_threshold(
     unrelated_dir = tmp_path / "keep-other-profile"
     unrelated_dir.mkdir()
 
-    # Each worker writes its metadata file, then waits until all 2 workers are live at once.
+    # Each worker writes its metadata file, then waits until all 3 workers are live at once.
     _write_fake_runner(
         tmp_path,
         f"""\
@@ -94,10 +94,10 @@ def test_run_lo_uno_files_runs_two_parallel_workers_above_threshold(
             encoding="utf-8",
         )
         deadline = time.monotonic() + 10.0
-        while len(list(sync.glob("*.json"))) < 2 and time.monotonic() < deadline:
+        while len(list(sync.glob("*.json"))) < 3 and time.monotonic() < deadline:
             time.sleep(0.05)
-        if len(list(sync.glob("*.json"))) < 2:
-            print("did not observe 2 concurrent workers", file=sys.stderr)
+        if len(list(sync.glob("*.json"))) < 3:
+            print("did not observe 3 concurrent workers", file=sys.stderr)
             raise SystemExit(2)
         print(f"worker pid={{pid}} ran {{len(sys.argv) - 1}} files")
         """,
@@ -112,22 +112,23 @@ def test_run_lo_uno_files_runs_two_parallel_workers_above_threshold(
     assert rc == 0
 
     rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(sync_dir.glob("*.json"))]
-    assert len(rows) == UNO_SHARD_COUNT
+    assert len(rows) == up.UNO_DEFAULT_WORKERS
     tmpdirs = [Path(row["tmpdir"]) for row in rows]
-    assert len(set(tmpdirs)) == UNO_SHARD_COUNT
+    assert len(set(tmpdirs)) == up.UNO_DEFAULT_WORKERS
     assert all(not path.exists() for path in tmpdirs)
     assert set(killed_under) == set(tmpdirs)
     assert unrelated_dir.is_dir()
 
     counts = sorted(len(row["args"]) for row in rows)
-    assert counts == [3, 4]
+    assert counts == [2, 2, 3]
     seen_files = sorted(arg for row in rows for arg in row["args"])
     assert seen_files == sorted(str(tmp_path / rel) for rel in files)
 
     out = capsys.readouterr().out
-    assert "worker 1/2" in out
-    assert "worker 2/2" in out
-    assert "all 2 worker(s) passed" in out
+    assert "worker 1/3" in out
+    assert "worker 2/3" in out
+    assert "worker 3/3" in out
+    assert "all 3 worker(s) passed" in out
 
 
 def test_run_lo_uno_files_aggregates_failure_keeps_logs_and_cleans_only_own_office(
@@ -159,9 +160,9 @@ def test_run_lo_uno_files_aggregates_failure_keeps_logs_and_cleans_only_own_offi
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(8)]
     rc = up.run_lo_uno_files(files, lo_python=sys.executable, repo_root=tmp_path)
     assert rc == 7
-    assert len(killed_under) == UNO_SHARD_COUNT
+    assert len(killed_under) == up.UNO_DEFAULT_WORKERS
     assert all(not path.exists() for path in killed_under)
-    assert killed_pids == [4201, 4202]
+    assert killed_pids == [4201, 4202, 4203]
 
     captured = capsys.readouterr()
     assert "boom in worker for test_f1_uno.py" in captured.out
@@ -179,9 +180,15 @@ def test_run_lo_uno_files_aggregates_failure_keeps_logs_and_cleans_only_own_offi
         shutil.rmtree(log_path.parent, ignore_errors=True)
 
 
-def test_main_all_launches_runner_shards_without_file_list(
+def test_main_all_packs_discovered_files_across_default_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    files = [f"tests/writer/test_a{idx}_uno.py" for idx in range(7)]
+    for rel in files:
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+
     sync_dir = tmp_path / "sync"
     sync_dir.mkdir()
     _write_fake_runner(
@@ -199,8 +206,10 @@ def test_main_all_launches_runner_shards_without_file_list(
     monkeypatch.setattr(lo_kill, "office_pids_under", lambda _path: [])
 
     assert up.main(["--lo-python", sys.executable, "--all"], repo_root=tmp_path) == 0
-    seen_args = sorted(json.loads(p.read_text(encoding="utf-8"))["args"] for p in sync_dir.glob("*.json"))
-    assert seen_args == [["--shard", str(idx)] for idx in range(1, UNO_SHARD_COUNT + 1)]
+    rows = [json.loads(p.read_text(encoding="utf-8"))["args"] for p in sorted(sync_dir.glob("*.json"))]
+    assert len(rows) == up.UNO_DEFAULT_WORKERS
+    seen = sorted(arg for args in rows for arg in args)
+    assert seen == sorted(str(tmp_path / rel) for rel in files)
 
 
 def test_main_all_with_workers_packs_discovered_tier_files(
@@ -351,7 +360,7 @@ def test_uno_worker_chunks_threshold() -> None:
 
     seven = [f"tests/writer/test_f{idx}_uno.py" for idx in range(7)]
     chunks = up.uno_worker_chunks(seven)
-    assert len(chunks) == UNO_SHARD_COUNT
+    assert len(chunks) == up.UNO_DEFAULT_WORKERS
     assert sorted(path for chunk in chunks for path in chunk) == sorted(seven)
 
 
