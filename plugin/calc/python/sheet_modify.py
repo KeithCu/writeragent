@@ -284,7 +284,7 @@ def ensure_sheet_modify_listener(ctx: Any, doc: Any, sheet: Any) -> Any | None:
     if existing is not None:
         existing.doc = doc
         return existing
-    listener = SheetModifyDispatcher(ctx, doc, name)
+    listener = SheetModifyDispatcher(ctx, doc, name, sheet)
     try:
         sheet.addModifyListener(listener)
     except Exception:
@@ -300,12 +300,22 @@ class SheetModifyDispatcher(BaseModifyListener):
     ctx: Any
     doc: Any
     sheet_name: str
+    sheet: Any
 
-    def __init__(self, ctx: Any, doc: Any, sheet_name: str) -> None:
+    def __init__(self, ctx: Any, doc: Any, sheet_name: str, sheet: Any) -> None:
         super().__init__()
         self.ctx = ctx
         self.doc = doc
         self.sheet_name = sheet_name
+        # Keep the exact sheet object passed to addModifyListener so detach() can
+        # remove the listener from it: ScTableSheetsObj::GetObjectByName_Impl returns
+        # a new ScTableSheetObj on every call (sc/source/ui/unoobj/docuno.cxx:4240-4246),
+        # and each object stores its own aValueListeners (sc/source/ui/unoobj/cellsuno.cxx:3258-3307).
+        self.sheet = sheet
+
+    def detach(self) -> None:
+        """Remove this dispatcher from the sheet object it was added to."""
+        self.sheet.removeModifyListener(self)
 
     def modified(self, aEvent: Any) -> None:  # noqa: N802, N803 -- UNO signature
         try:

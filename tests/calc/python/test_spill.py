@@ -152,7 +152,7 @@ def _fire_sheet_modify(ctx, doc, sheet, sheet_name="Sheet1"):
     got = sheet.getName() if callable(getattr(sheet, "getName", None)) else None
     if not isinstance(got, str):
         sheet.getName = lambda: sheet_name  # MagicMock.getName() would rename spills
-    SheetModifyDispatcher(ctx, doc, sheet_name).modified(SimpleNamespace(Source=sheet))
+    SheetModifyDispatcher(ctx, doc, sheet_name, sheet).modified(SimpleNamespace(Source=sheet))
     flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
     return st
 
@@ -402,7 +402,7 @@ def test_spill_orphan_cleanup_saves_sheet_owner_not_active_doc(monkeypatch: pyte
     SPILL_REGISTRY[key] = _seen_record(sheet, 1, 1, '=PY("test")', 2, 1)
     try:
         ctx = MagicMock()
-        SheetModifyDispatcher(ctx, active, "Sheet1").modified(SimpleNamespace(Source=sheet))
+        SheetModifyDispatcher(ctx, active, "Sheet1", sheet).modified(SimpleNamespace(Source=sheet))
         flush_sheet_modify_pass_for_tests(ctx, owner, sheet, sheet_name="Sheet1")
         st.flush_spill_registry()
         assert key not in SPILL_REGISTRY

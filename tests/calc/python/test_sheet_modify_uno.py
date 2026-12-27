@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from plugin.calc.python.spill import perform_deferred_spill
 from plugin.calc.python.workbook_state import WorkbookState
@@ -80,3 +81,26 @@ def test_sheet_rename_migrates_modify_listener_and_spill(ctx, doc):
     assert sheet.getCellByPosition(1, 0).getString() == "" or sheet.getCellByPosition(1, 0).getValue() == 0.0
     assert sheet.getCellByPosition(0, 1).getString() == "" or sheet.getCellByPosition(0, 1).getValue() == 0.0
     assert sheet.getCellByPosition(1, 1).getString() == "" or sheet.getCellByPosition(1, 1).getValue() == 0.0
+
+
+@native_test
+@with_native_doc("calc")
+def test_forget_key_detaches_modify_listener_from_pooled_sheet(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    key = st.key
+    calls = 0
+
+    def _count(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+
+    with patch("plugin.calc.python.sheet_modify.dispatch_sheet_modified", side_effect=_count):
+        ensure_sheet_modify_listener(ctx, doc, sheet)
+        sheet.getCellByPosition(0, 0).setValue(1.0)
+        assert calls > 0, "control failed: modify listener did not fire before forget_key"
+        before = calls
+        WorkbookState.forget_key(key)
+        sheet.getCellByPosition(0, 0).setValue(2.0)
+        assert calls == before, f"leaked modify listener fired {calls - before} time(s) after forget_key"

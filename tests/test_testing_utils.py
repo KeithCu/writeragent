@@ -196,7 +196,7 @@ def test_reset_calc_doc_detaches_modify_dispatcher_and_clears_state():
         with patch("plugin.framework.queue_executor.main.is_current", return_value=True):
             state = WorkbookState.for_doc(doc)
         assert state is not None
-        listener = SheetModifyDispatcher(MagicMock(), doc, "Sheet1")
+        listener = SheetModifyDispatcher(MagicMock(), doc, "Sheet1", sheet)
         state.listeners["Sheet1"] = listener
         state.spills[("Sheet1", 0, 0)] = MagicMock()
         state.debounce.schedule("sheet:Sheet1", 10.0, lambda: None)
@@ -210,47 +210,6 @@ def test_reset_calc_doc_detaches_modify_dispatcher_and_clears_state():
         assert state.listeners == {}
         assert state.spills == {}
         assert any(call.args[1] == SPILL_REGISTRY_PROP and call.args[2] == "" for call in set_prop.call_args_list)
-    finally:
-        WorkbookState.reset_for_tests()
-
-
-def test_reset_calc_doc_leaves_no_modify_dispatcher_after_forget_key():
-    """Calling WorkbookState.forget_key before _reset_calc_doc leaves no SheetModifyDispatcher attached."""
-    from types import SimpleNamespace
-    from unittest.mock import patch
-
-    from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener
-    from plugin.calc.python.workbook_state import WorkbookState
-    from plugin.tests import testing_utils as tu
-    from plugin.tests.testing_utils import CalcDocStub
-
-    doc = CalcDocStub(props={"RuntimeUID": "calc-forget-reset-test"})
-    sheet = doc.getSheets().getByName("Sheet1")
-    empty = SimpleNamespace(getElementNames=lambda: [])
-    sheet.getCharts = lambda: empty
-    sheet.getDataPilotTables = lambda: empty
-    sheet.getDrawPage = lambda: SimpleNamespace(getCount=lambda: 0)
-    sheet.getRows = lambda: SimpleNamespace(IsVisible=True)
-    sheet.getColumns = lambda: SimpleNamespace(IsVisible=True)
-    sheet.createCursor = lambda: SimpleNamespace(
-        gotoStartOfUsedArea=lambda _expand: None,
-        gotoEndOfUsedArea=lambda _expand: None,
-        clearContents=lambda _flags: None,
-    )
-
-    WorkbookState.reset_for_tests()
-    try:
-        with patch("plugin.framework.queue_executor.main.is_current", return_value=True):
-            state = WorkbookState.for_doc(doc)
-            assert state is not None
-            ensure_sheet_modify_listener("ctx", doc, sheet)
-        assert len(sheet._modify_listeners) == 1
-
-        WorkbookState.forget_key(state.key)
-        with patch("plugin.doc.udprops.set_document_property"):
-            tu._reset_calc_doc(doc, "ctx")
-
-        assert sheet._modify_listeners == []
     finally:
         WorkbookState.reset_for_tests()
 

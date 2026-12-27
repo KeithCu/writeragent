@@ -847,16 +847,7 @@ def _reset_calc_workbook_state(doc) -> None:
     state = WorkbookState.known(doc)
     if state is None:
         return
-    try:
-        sheets = doc.getSheets()
-        for name, listener in list(state.listeners.items()):
-            try:
-                if sheets.hasByName(name):
-                    sheets.getByName(name).removeModifyListener(listener)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    state.detach_listeners()
     state.clear()
 
 
