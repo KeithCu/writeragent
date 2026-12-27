@@ -959,6 +959,11 @@ def writer_snapshot(doc: Any, drop: _Drop | None = None, *, styles: bool = True)
     snap["parts"]["index_list"] = _collect_index_list(doc)
     snap["parts"]["watermarks"] = _collect_watermarks(doc)
     _record_conditional_style_rules(doc, snap)
+    # The frames, pictures and embedded objects by name, for the object checks in object_snapshot.py.
+    snap["object_records"] = {
+        **{name: (anchor, props, _norm_elements(els, visible_elements(els))[0]) for name, anchor, props, els in raw["frames"]},
+        **{entry[0]: entry[1:] for key in ("graphics", "embedded") for entry in raw[key]},
+    }
     return snap
 
 

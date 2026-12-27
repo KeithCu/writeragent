@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING, Any
 import uno
 from com.sun.star.awt import Point, Size
 
+from plugin.doc.compound_undo import UndoLock, add_shape_insert_undo
 from plugin.draw.base import DRAW_REQUIRED_PAGE_PROPERTY, ToolDrawMathBase
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import best_effort, is_disposal
+from plugin.framework.i18n import _
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_latex_to_starmath, convert_mathml_to_starmath
 
 if TYPE_CHECKING:
@@ -164,32 +166,36 @@ class InsertMathDraw(ToolDrawMathBase):
 
         shape = None
         added = False
-        try:
-            shape = ctx.doc.createInstance("com.sun.star.drawing.OLE2Shape")
-            # Draw/Impress OLE: add to page first, then CLSID (see charts OLE path).
-            page.add(shape)
-            added = True
-            shape.setPosition(Point(kwargs["x"], kwargs["y"]))
-            shape.setSize(Size(_MIN_W_HMM, _MIN_H_HMM))
-            shape.CLSID = MATH_CLSID
+        with UndoLock(ctx.doc) as um:
+            try:
+                shape = ctx.doc.createInstance("com.sun.star.drawing.OLE2Shape")
+                # Draw/Impress OLE: add to page first, then CLSID (see charts OLE path).
+                page.add(shape)
+                added = True
+                shape.setPosition(Point(kwargs["x"], kwargs["y"]))
+                shape.setSize(Size(_MIN_W_HMM, _MIN_H_HMM))
+                shape.CLSID = MATH_CLSID
 
-            model = shape.Model
-            if model is None or not hasattr(model, "Formula"):
-                raise RuntimeError("Math OLE model is not available on this build.")
-            model.Formula = res.starmath
+                model = shape.Model
+                if model is None or not hasattr(model, "Formula"):
+                    raise RuntimeError("Math OLE model is not available on this build.")
+                model.Formula = res.starmath
 
-            # A real formula can be narrower than the minimum box (a stacked fraction is about 499 x 2069 hmm), so keep the measured pair and clamp each side below.
-            w, h = _try_ole_shape_content_size_hmm(shape) or _heuristic_size_hmm(res.starmath or formula)
-            w = max(_MIN_W_HMM, min(_MAX_W_HMM, w))
-            h = max(_MIN_H_HMM, min(_MAX_H_HMM, h))
-            shape.setSize(Size(w, h))
-            shape_name = ensure_shape_name(page, shape)
-        except Exception as exc:
-            # Remove the half-built shape before re-raising disposal: the page can outlive a disposed embedded object, and on a closed document page.remove fails inside best_effort.
-            if added:
-                best_effort(lambda: page.remove(shape), "remove partial math shape")
-            if is_disposal(exc):
-                raise
-            return self._tool_error(f"Failed to insert math shape: {exc}")
+                # A real formula can be narrower than the minimum box (a stacked fraction is about 499 x 2069 hmm), so keep the measured pair and clamp each side below.
+                w, h = _try_ole_shape_content_size_hmm(shape) or _heuristic_size_hmm(res.starmath or formula)
+                w = max(_MIN_W_HMM, min(_MAX_W_HMM, w))
+                h = max(_MIN_H_HMM, min(_MAX_H_HMM, h))
+                shape.setSize(Size(w, h))
+                shape_name = ensure_shape_name(page, shape)
+            except Exception as exc:
+                # Remove the half-built shape before re-raising disposal: the page can outlive a disposed embedded object, and on a closed document page.remove fails inside best_effort.
+                if added:
+                    best_effort(lambda: page.remove(shape), "remove partial math shape")
+                if is_disposal(exc):
+                    raise
+                return self._tool_error(f"Failed to insert math shape: {exc}")
+
+        if um is not None:
+            add_shape_insert_undo(um, _("WriterAgent: Insert formula"), shape)
 
         return {"status": "ok", "message": "Math formula inserted successfully", "index": page.getCount() - 1, "page": actual_idx, "name": shape_name}

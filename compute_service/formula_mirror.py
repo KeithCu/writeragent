@@ -862,7 +862,9 @@ class GeometricSessionManager:
                 deadline=Deadline(float(cell_timeout)),
                 reset_to_init=use_reset_to_init,
             )
-            has_worker_reply = envelope.get("result_json") is not None
+            # RESULT_TOO_LARGE has no result_json, but the worker sent it after running the cell
+            # (worker_stdio.run_worker_stdio_loop), so its namespace is live like any other reply's.
+            has_worker_reply = envelope.get("result_json") is not None or envelope.get("code") == ec.RESULT_TOO_LARGE
             unrun = not has_worker_reply and envelope.get("code") in _UNRUN_CODES
             # Only a worker reply proves the worker applied reset_to_init (formula_worker._handle_request
             # applies it before any validation). A host error with no reply leaves it armed for the next cell.
@@ -870,11 +872,9 @@ class GeometricSessionManager:
                 need_reset_to_init = False
 
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
-            # A host error with no result_json means the worker died or was killed, so this cell
-            # left no live namespace for later cells to lose on session_reset.
-            cell_ran = has_worker_reply and (
-                bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code != ec.MISSING_CODE)
-            )
+            # A host error with no worker reply means the worker died or was killed, so this cell
+            # left no live namespace for later cells to lose.
+            cell_ran = has_worker_reply and (bool(envelope.get("namespace_created")) or (bool(code) and err_code != ec.MISSING_CODE))
 
             with session.cond:
                 cur_pos = pass_obj.running_cell
@@ -886,9 +886,10 @@ class GeometricSessionManager:
                     self._end_pass_with_error_unlocked(session, pass_obj, _format_infra_error(envelope, default="Execution failed."))
                     return
                 pass_obj.running_cell = None
-                if envelope.get("session_reset") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
-                    # The worker lost the namespace that earlier cells of this pass built; re-run the pass once from cell 0
-                    # and re-arm reset_to_init so the rerun does not see names the resetting cell left in the new namespace.
+                if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
+                    # A later cell had to create the namespace, so the names earlier cells of this pass built are gone (a lost
+                    # worker, or an explicit reset). Re-run the pass once from cell 0 and re-arm reset_to_init so the rerun
+                    # does not see names the resetting cell left.
                     pass_obj.kernel_restarted = True
                     pass_obj.ran_cell = False
                     pass_obj.next_index = 0

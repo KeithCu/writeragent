@@ -314,3 +314,63 @@ def test_uno_worker_chunks_threshold() -> None:
     chunks = up.uno_worker_chunks(seven)
     assert len(chunks) == UNO_SHARD_COUNT
     assert sorted(path for chunk in chunks for path in chunk) == sorted(seven)
+
+
+def test_report_worker_results_lists_unfinished_files_and_timed_out_tests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_path = tmp_path / "worker-1.log"
+    log_path.write_text(
+        textwrap.dedent(
+            """\
+            SUITE start writer.test_done_uno
+            TEST call writer.test_done_uno.test_ok
+            TEST end writer.test_done_uno.test_ok OK
+            SUITE end writer.test_done_uno passed=1 failed=0
+            SUITE start writer.test_wd_uno
+            TEST call writer.test_wd_uno.test_slow
+            TIMEOUT writer.test_wd_uno.test_slow after 240s: stopping soffice
+            TEST end writer.test_wd_uno.test_slow FAIL timeout
+            SUITE end writer.test_wd_uno passed=0 failed=1
+            SUITE start writer.test_hung_uno
+            TEST call writer.test_hung_uno.test_stuck
+            """
+        ),
+        encoding="utf-8",
+    )
+    files = [
+        "tests/writer/test_done_uno.py",
+        "tests/writer/test_wd_uno.py",
+        "tests/writer/test_hung_uno.py",
+        "tests/writer/test_never_started_uno.py",
+    ]
+    res = up.WorkerResult(
+        index=1,
+        files=files,
+        returncode=124,
+        log_path=log_path,
+        timeout_label="900s",
+    )
+    assert up.report_worker_results([res], label="test-bot") == 124
+    err = capsys.readouterr().err
+    assert "timed out after 900s (exit 124)" in err
+    assert "timed out test(s): tests/writer/test_wd_uno.py::test_slow" in err
+    assert "in-flight test(s): tests/writer/test_hung_uno.py::test_stuck" in err
+    assert "unfinished file(s):" in err
+    unfinished_section = err.split("unfinished file(s):\n", 1)[1]
+    assert unfinished_section.splitlines() == [
+        "  tests/writer/test_wd_uno.py",
+        "  tests/writer/test_hung_uno.py",
+        "  tests/writer/test_never_started_uno.py",
+    ]
+
+    # Per-test watchdog timeout reported even when worker exits non-124.
+    res_wd = up.WorkerResult(
+        index=1,
+        files=files,
+        returncode=1,
+        log_path=log_path,
+    )
+    assert up.report_worker_results([res_wd], label="test-bot") == 1
+    err_wd = capsys.readouterr().err
+    assert "timed out test(s): tests/writer/test_wd_uno.py::test_slow" in err_wd

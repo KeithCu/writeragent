@@ -254,6 +254,46 @@ def test_apply_shape_properties_font_size_skips_autofit() -> None:
     apply_chars.assert_called_once()
 
 
+def test_apply_shape_properties_edit_keeps_text_autogrow_without_size() -> None:
+    """Editing text alone on a growing TextShape leaves AutoGrow untouched."""
+    shape = MagicMock()
+    shape.getShapeType.return_value = "com.sun.star.drawing.TextShape"
+    shape.getPropertyValue.side_effect = lambda name: True if name == "TextAutoGrowHeight" else None
+    shape.setString = MagicMock()
+
+    _apply_shape_properties(shape, {"action": "edit", "text": "one\ntwo\nthree\nfour"})
+
+    shape.setString.assert_called_once_with("one\ntwo\nthree\nfour")
+    shape.setPropertyValue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("shape_type", "autogrow", "extra", "expect_autofit"),
+    [
+        ("com.sun.star.drawing.TextShape", True, {"width": 5000}, True),
+        ("com.sun.star.drawing.TextShape", False, {}, False),
+        ("com.sun.star.drawing.CustomShape", True, {}, False),
+    ],
+    ids=["text-with-size", "text-autogrow-off", "custom-shape"],
+)
+def test_apply_shape_properties_edit_clamps_text_autogrow_when_required(
+    shape_type: str,
+    autogrow: bool,
+    extra: dict[str, Any],
+    expect_autofit: bool,
+) -> None:
+    shape = MagicMock()
+    shape.getShapeType.return_value = shape_type
+    shape.getPropertyValue.side_effect = lambda name: autogrow if name == "TextAutoGrowHeight" else None
+    shape.setString = MagicMock()
+
+    _apply_shape_properties(shape, {"action": "edit", "text": "hello", **extra})
+
+    names = [c.args[0] for c in shape.setPropertyValue.call_args_list]
+    assert "TextAutoGrowHeight" in names
+    assert "TextAutoGrowWidth" in names
+    assert ("TextFitToSize" in names) is expect_autofit
+
 
 def test_shape_group_uses_service_manager_not_document_factory() -> None:
     """ShapeCollection is a global service. Document factories reject it (LO 26).
@@ -263,6 +303,8 @@ def test_shape_group_uses_service_manager_not_document_factory() -> None:
     Writer and Calc documents run this same Draw ``execute``.
     """
     shapes = [MagicMock(), MagicMock()]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getByIndex.side_effect = lambda i, shapes=shapes: shapes[i]
     page.getCount.return_value = 2
@@ -579,6 +621,8 @@ def test_shape_upsert_creation_failure_keeps_draw_error_code():
 
 def test_shape_group_failure_propagates():
     shapes = [MagicMock(), MagicMock()]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getByIndex.side_effect = lambda i, shapes=shapes: shapes[i]
     page.getCount.return_value = 2
@@ -1747,6 +1791,8 @@ def test_shape_group_partial_count_adds_warning():
     s1 = MagicMock()
     s1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
     shapes = [s0, s1]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getCount.return_value = 2
     page.getByIndex.side_effect = lambda i: shapes[i]

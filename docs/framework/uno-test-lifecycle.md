@@ -1128,16 +1128,31 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 ## CI shards
 
-PR CI runs the full UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
+PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`), each with its own
-soffice, through `make test-uno-full FILTER="--shard N"`. `--shard N` keeps
-only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
+soffice, through `make test-uno-full FILTER="--shard N --tier pr"`. `--shard N`
+keeps only the suite files that `_uno_shards_for` (`plugin/testing_runner.py`)
 assigns to shard N. The assignment packs every file listed in
 `plugin/uno_shard_durations.json` (suite seconds) by longest-processing-time,
 so it depends only on that file: adding or deleting a test file never moves
 the others. A file the JSON does not list is still discovered; it takes the
 median recorded duration and joins the lightest shard. The check names stay
 `UNO Shard N/3 (<os>)`.
+
+`--tier {all,pr,nightly}` partitions slow UNO tests without changing local
+runs (default `all` runs every discovered test):
+
+- `NIGHTLY_UNO_PATHS` (`plugin/testing_runner.py`, currently `tests/edit_checks`)
+  lists directories or single files whose tests run only under `--tier nightly`
+  and are skipped in `--tier pr`.
+- `NIGHTLY_UNO_TESTS` (`plugin/testing_runner.py`) lists individual slow
+  `@native_test` functions (>30 s in PR CI) moved to `--tier nightly` while
+  keeping faster tests in the same file on PR CI. Move a file to
+  `NIGHTLY_UNO_PATHS` once all of its tests belong in nightly.
+- `.github/workflows/nightly-uno.yml` runs `make test-uno-full FILTER="--tier nightly"`
+  on a daily schedule and `workflow_dispatch` only (never `pull_request`).
+  `plugin/uno_shard_durations.json` records PR-tier weights only so excluded
+  nightly suites do not distort the three PR shards.
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
@@ -1185,8 +1200,11 @@ or interrupt, and dumped on Ctrl-C / `SIGTERM`). `make test-bot` launches
 parallel `uno-probe.sh` processes without locking; `make test-uno` launches
 parallel `LO_PYTHON -m plugin.testing_runner` workers, reaps stale dead-PID
 worker dirs at startup, and cleans up only LibreOffice processes and temp
-directories belonging to each worker (`lo_kill.office_pids_under`). Per-test
-timeouts stay unchanged, and a non-zero exit in any worker fails the whole run.
+directories belonging to each worker (`lo_kill.office_pids_under`). `make test-bot`
+sets a 240 s per-test watchdog floor (`WRITERAGENT_UNO_TEST_TIMEOUT`) and a
+worker timeout of at least 900 s (scaling by 25 s/file), and a timed-out
+parallel worker prints its timed-out tests, in-flight tests, and unfinished
+files. A non-zero exit in any worker fails the whole run.
 
 ## 2026-11 Windows skip experiment (TSLOP-WIN)
 

@@ -5708,6 +5708,17 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
     assert res_bm.get("status") == "ok", res_bm
     assert doc.getBookmarks().hasByName("bm1")
 
+    # Selected whole paragraph: dropping the leftover before checking inserted_nothing still refuses.
+    reset_body(doc, ctx, "Before", "Please remedy this.", "After")
+    para = body_paragraphs(text)[1]
+    sel_cur = text.createTextCursorByRange(para.getStart())
+    sel_cur.gotoEndOfParagraph(True)
+    doc.getCurrentController().select(sel_cur)
+    res_sel = tool.execute(tctx, target="search", old_content="Please remedy this.", content="<title>quick</title>")
+    assert res_sel.get("status") == "error", res_sel
+    assert res_sel.get("code") == "HTML_IMPORT_FAILED", res_sel
+    assert body_texts(text) == ["Before", "Please remedy this.", "After"]
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

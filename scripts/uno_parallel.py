@@ -51,6 +51,11 @@ _STOP_WAIT_SEC = 5.0
 _INTERRUPT_LOG_TAIL_LINES = 60
 _WORKER_TMP_PREFIX = "writeragent-uno-worker-"
 _WORKER_TMP_PID_RE = re.compile(r"^writeragent-uno-worker-([0-9]+)-")
+_SUITE_START_RE = re.compile(r"^SUITE start (\S+)")
+_SUITE_END_RE = re.compile(r"^SUITE end (\S+)")
+_TEST_CALL_RE = re.compile(r"^TEST call (\S+)")
+_TEST_END_RE = re.compile(r"^TEST end (\S+) ")
+_TEST_TIMEOUT_RE = re.compile(r"^TIMEOUT (\S+) after \d+s:")
 
 
 @dataclass(frozen=True)
@@ -261,6 +266,67 @@ def run_workers(
     return ordered, log_dir
 
 
+def _rel_to_suite_name(rel: str) -> str | None:
+    """Convert ``tests/a/test_b_uno.py`` to ``testing_runner``'s suite name ``a.test_b_uno``."""
+    norm = rel.replace("\\", "/")
+    if norm.startswith("tests/") and norm.endswith(".py"):
+        return norm[len("tests/") : -len(".py")].replace("/", ".")
+    return None
+
+
+def _summarize_unfinished_from_log(
+    files: Sequence[str], log_text: str
+) -> tuple[list[str], list[str], list[str]]:
+    """Parse ``testing_runner`` progress markers into ``(unfinished_files, timed_out_tests, inflight_tests)``."""
+    suite_map: dict[str, str] = {}
+    for rel in files:
+        suite = _rel_to_suite_name(rel)
+        if suite is not None:
+            suite_map[suite] = rel
+
+    def _format_qual(qual: str) -> str:
+        if "." in qual:
+            suite, func = qual.rsplit(".", 1)
+            rel = suite_map.get(suite)
+            if rel is not None:
+                return f"{rel}::{func}"
+        return qual
+
+    saw_suite = False
+    finished_suites: set[str] = set()
+    inflight: dict[str, None] = {}
+    timed_out: dict[str, None] = {}
+
+    for raw in log_text.splitlines():
+        line = raw.strip()
+        if _SUITE_START_RE.match(line):
+            saw_suite = True
+        elif m := _SUITE_END_RE.match(line):
+            saw_suite = True
+            finished_suites.add(m.group(1))
+        elif m := _TEST_CALL_RE.match(line):
+            inflight[m.group(1)] = None
+        elif m := _TEST_END_RE.match(line):
+            inflight.pop(m.group(1), None)
+        elif m := _TEST_TIMEOUT_RE.match(line):
+            timed_out[m.group(1)] = None
+
+    # A suite that hit a per-test watchdog still emits SUITE end after breaking
+    # out, leaving later tests in that file unrun.
+    finished_suites -= {q.rsplit(".", 1)[0] for q in timed_out if "." in q}
+
+    unfinished_files: list[str] = []
+    if saw_suite:
+        for rel in files:
+            suite = _rel_to_suite_name(rel)
+            if suite is not None and suite not in finished_suites:
+                unfinished_files.append(rel)
+
+    timed_out_ids = [_format_qual(q) for q in timed_out]
+    inflight_ids = [_format_qual(q) for q in inflight]
+    return unfinished_files, timed_out_ids, inflight_ids
+
+
 def report_worker_results(
     results: Sequence[WorkerResult],
     *,
@@ -312,7 +378,31 @@ def report_worker_results(
             print(f"{label}: {worker_tag} failed (exit {res.returncode})", file=sys.stderr, flush=True)
         if res.log_path is not None:
             print(f"{label}: {worker_tag} log: {res.log_path}", file=sys.stderr, flush=True)
-        if res.files:
+        unfinished_files: list[str] = []
+        timed_out_tests: list[str] = []
+        inflight_tests: list[str] = []
+        if res.log_path is not None:
+            log_text = _read_log_text(res.log_path)
+            unfinished_files, timed_out_tests, inflight_tests = _summarize_unfinished_from_log(
+                res.files, log_text
+            )
+        if timed_out_tests:
+            print(
+                f"{label}: {worker_tag} timed out test(s): {', '.join(timed_out_tests)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if res.returncode == 124 and inflight_tests:
+            print(
+                f"{label}: {worker_tag} in-flight test(s): {', '.join(inflight_tests)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if res.returncode == 124 and unfinished_files:
+            print(f"{label}: {worker_tag} unfinished file(s):", file=sys.stderr, flush=True)
+            for rel in unfinished_files:
+                print(f"  {rel}", file=sys.stderr, flush=True)
+        elif res.files:
             print(f"{label}: {worker_tag} files:", file=sys.stderr, flush=True)
             for rel in res.files:
                 print(f"  {rel}", file=sys.stderr, flush=True)

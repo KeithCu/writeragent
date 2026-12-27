@@ -6,7 +6,13 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import subprocess
+import sys
 from typing import Any
+
+import pytest
 
 from plugin.doc.compound_undo import unlocked_undo_manager
 from plugin.draw.undo_helpers import (
@@ -216,3 +222,70 @@ def test_resolve_live_master_returns_none_when_named_master_is_gone() -> None:
     doc._masters.items[:] = [m0, unnamed]
     unnamed_ref = capture_master_ref(doc, unnamed)
     assert resolve_live_master(doc, unnamed_ref) is unnamed
+
+
+def test_resolve_live_shape_prefers_the_held_shape_and_never_takes_another_unnamed_shape() -> None:
+    first, second, third = _FakeShape(""), _FakeShape(""), _FakeShape("")
+    page = _FakePage("page1", [first, second, third])
+    doc = _FakeDoc([page])
+    ref_first = capture_shape_ref(page, 0, first, 0)
+    ref_third = capture_shape_ref(page, 0, third, 2)
+
+    # first is gone and second now sits at its index.
+    page.shapes.remove(first)
+    assert resolve_live_shape(doc, ref_first) is None
+    assert resolve_live_shape(doc, ref_third) is third
+
+    # Undo of the delete puts a new object back at the old index.
+    recreated = _FakeShape("")
+    page.shapes.insert(0, recreated)
+    assert resolve_live_shape(doc, ref_first) is recreated
+
+
+def test_resolve_live_shape_keeps_the_held_shape_when_a_same_named_shape_is_gone() -> None:
+    box_a, box_b = _FakeShape("Box"), _FakeShape("Box")
+    page = _FakePage("page1", [box_a, box_b])
+    doc = _FakeDoc([page])
+    ref_b = capture_shape_ref(page, 0, box_b, 1)
+    page.shapes.remove(box_a)
+    assert resolve_live_shape(doc, ref_b) is box_b
+
+
+def test_undo_helpers_imports_without_writer_cycle() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+
+    def run_child(code: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    if run_child("import uno, pyuno").returncode != 0:
+        pytest.skip("UNO (pyuno) is not importable in this interpreter")
+    proc = run_child("import plugin.draw.undo_helpers")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_undo_helpers_imports_before_writer() -> None:
+    """Importing plugin.draw.undo_helpers first must not hit a cycle with plugin.writer."""
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = repo_root
+    # A fresh interpreter does not inherit the parent's headless uno/com.sun.star stubs.
+    code = (
+        "import sys; import tests.conftest; "
+        "import plugin.draw.undo_helpers; "
+        "assert 'plugin.writer' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

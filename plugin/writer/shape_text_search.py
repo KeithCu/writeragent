@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import re as re_mod
-from itertools import islice
+from itertools import chain, islice
 from typing import Any, Iterator
 
 from plugin.doc.text_helpers import FAILED, iter_annotations
@@ -202,26 +202,6 @@ def iter_shape_text_spans(
         idx = hay.find(needle, idx + step)
 
 
-def shape_text_span(
-    shape_text: str,
-    pattern: str,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-    *,
-    use_regex: bool = False,
-) -> tuple[int, int] | None:
-    """Return the [start, end) character offset span of pattern in shape_text, or None.
-
-    Literal search folds typographic quotes via _SHAPE_QUOTE_FOLD.
-    Offsets index the original shape_text string.
-    """
-    return next(
-        iter_shape_text_spans(
-            shape_text, pattern, case_sensitive=case_sensitive, use_regex=use_regex
-        ),
-        None,
-    )
-
-
 def replace_text_in_shape(
     shape: Any,
     old: str,
@@ -229,40 +209,58 @@ def replace_text_in_shape(
     *,
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
     use_regex: bool = False,
-) -> bool:
-    """Replace the first occurrence of *old* with *new* inside a drawing shape's own text,
-    preserving the formatting of the surrounding text via a text cursor. Returns True on success.
+    all_matches: bool = False,
+) -> int:
+    """Replace the first (or every, with *all_matches*) occurrence of *old* with *new* inside a
+    drawing shape's own text, preserving surrounding formatting via a text cursor. Returns the
+    number of replacements made (0 on miss or ordinary UNO failure; disposal propagates).
 
-    Uses character-offset navigation (goRight) which aligns with getString() for single-paragraph
-    shape text (the common case for callouts / text boxes). Returns False on an ordinary UNO failure;
-    a disposed document propagates."""
+    Iterates matches from last to first so earlier offsets stay valid when *new* differs in
+    length from the match. Character-offset navigation (goRight) counts a text field as one
+    unit while getString() expands its text; a prefix probe checks both ends of every match
+    and refuses before writing if a field shifts any of them."""
     try:
         xtext = shape.getText()
         s = xtext.getString()
     except Exception as exc:
         reraise_if_disposed(exc, object_type="Text")
-        return False
-    span = shape_text_span(s, old, case_sensitive=case_sensitive, use_regex=use_regex)
-    if span is None:
-        return False
-    start, end = span
-    # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
-    # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.
-    left_units = len(s[:start].encode("utf-16-le")) // 2
-    old_units = len(s[start:end].encode("utf-16-le")) // 2
+        return 0
+    spans = list(
+        iter_shape_text_spans(s, old, case_sensitive=case_sensitive, use_regex=use_regex)
+    )
+    if not spans:
+        return 0
+    if not all_matches:
+        spans = spans[:1]
     try:
-        cursor = xtext.createTextCursorByRange(xtext.getStart())
-        if left_units:
-            cursor.goRight(left_units, False)
-        cursor.goRight(old_units, True)
-        if "\xa0" in new:
-            prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
-            new = nbsp_normalize.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
-        cursor.setString(new)
-        return True
+        # goRight counts a text field as one cursor unit, but getString() expands it to its text, so
+        # a field can shift later offsets. Check both ends of every match before writing anything,
+        # because an empty field and a two-character field cancel out by the last match. On a
+        # mismatch the caller returns SHAPE_TEXT_NEEDS_DELEGATION.
+        for pos in chain.from_iterable(spans):
+            prefix = s[:pos]
+            probe = xtext.createTextCursorByRange(xtext.getStart())
+            probe.goRight(len(prefix.encode("utf-16-le")) // 2, True)
+            if probe.getString() != prefix:
+                return 0
+        for start, end in reversed(spans):
+            # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
+            # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.
+            left_units = len(s[:start].encode("utf-16-le")) // 2
+            old_units = len(s[start:end].encode("utf-16-le")) // 2
+            cursor = xtext.createTextCursorByRange(xtext.getStart())
+            if left_units:
+                cursor.goRight(left_units, False)
+            cursor.goRight(old_units, True)
+            replacement = new
+            if "\xa0" in replacement:
+                prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
+                replacement = nbsp_normalize.normalize_replaced_nbsp(s[start:end], replacement, prev_char=prev_char)
+            cursor.setString(replacement)
+        return len(spans)
     except Exception as exc:
         reraise_if_disposed(exc, object_type="Text")
-        return False
+        return 0
 
 
 def shape_text_hits(shape_text: str, pattern: str, use_regex: bool, case_sensitive: bool) -> list[str]:

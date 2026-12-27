@@ -186,3 +186,115 @@ def test_content_size_disposal_propagates() -> None:
 
     with pytest.raises(DisposedException):
         _try_ole_shape_content_size_hmm(_DisposedGetterShape())
+
+
+def test_insert_math_builds_under_undo_lock_and_records_insert_undo(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "plugin.draw.math_insert.convert_latex_to_starmath",
+        lambda *args, **kwargs: MathConversionResult(True, "x^2", None),
+    )
+
+    class _FakeUndoManager:
+        def __init__(self) -> None:
+            self.locked = False
+            self.locked_on_add: list[bool] = []
+            self.locked_on_remove: list[bool] = []
+            self.actions: list[Any] = []
+
+        def isLocked(self) -> bool:
+            return self.locked
+
+        def lock(self) -> None:
+            self.locked = True
+
+        def unlock(self) -> None:
+            self.locked = False
+
+        def addUndoAction(self, action: Any) -> None:
+            self.actions.append(action)
+
+        def getParent(self) -> None:
+            return None
+
+    class _FakeShape:
+        def __init__(self, has_formula: bool) -> None:
+            self.Model = SimpleNamespace(Formula="") if has_formula else None
+            self.VisibleArea = _AwtSize(2000, 1000)
+            self.Name = ""
+            self.CLSID = ""
+            self._parent: Any = None
+
+        def setPosition(self, pos: Any) -> None:
+            pass
+
+        def setSize(self, sz: Any) -> None:
+            pass
+
+        def getParent(self) -> Any:
+            return self._parent
+
+        def getPropertyValue(self, name: str) -> Any:
+            assert name == "ZOrder"
+            return 0
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            assert name == "ZOrder"
+
+    class _FakePage:
+        def __init__(self, um: _FakeUndoManager) -> None:
+            self._um = um
+            self.shapes: list[_FakeShape] = []
+
+        def add(self, shape: _FakeShape) -> None:
+            self._um.locked_on_add.append(self._um.locked)
+            self.shapes.append(shape)
+            shape._parent = self
+
+        def remove(self, shape: _FakeShape) -> None:
+            self._um.locked_on_remove.append(self._um.locked)
+            self.shapes.remove(shape)
+            shape._parent = None
+
+        def getCount(self) -> int:
+            return len(self.shapes)
+
+        def getByIndex(self, idx: int) -> _FakeShape:
+            return self.shapes[idx]
+
+    class _UndoDoc(_FakeDoc):
+        def __init__(self, page: _FakePage, um: _FakeUndoManager, has_formula: bool) -> None:
+            super().__init__([page])
+            self._um = um
+            self._has_formula = has_formula
+
+        def getUndoManager(self) -> _FakeUndoManager:
+            return self._um
+
+        def createInstance(self, service: str) -> _FakeShape:
+            assert service == "com.sun.star.drawing.OLE2Shape"
+            return _FakeShape(self._has_formula)
+
+    um = _FakeUndoManager()
+    page = _FakePage(um)
+    ctx = SimpleNamespace(doc=_UndoDoc(page, um, has_formula=True), active_page_index=0, ctx=None)
+    res = InsertMathDraw().execute(ctx, formula_type="latex", formula="x^2", page=0, x=100, y=200)
+    assert res["status"] == "ok"
+    assert um.locked is False
+    assert um.locked_on_add == [True]
+    assert len(um.actions) == 1
+    assert page.getCount() == 1
+    um.actions[0].undo()
+    assert page.getCount() == 0
+    um.actions[0].redo()
+    assert page.getCount() == 1
+
+    fail_um = _FakeUndoManager()
+    fail_page = _FakePage(fail_um)
+    fail_ctx = SimpleNamespace(doc=_UndoDoc(fail_page, fail_um, has_formula=False), active_page_index=0, ctx=None)
+    fail_res = InsertMathDraw().execute(fail_ctx, formula_type="latex", formula="x^2", page=0, x=100, y=200)
+    assert fail_res["status"] == "error"
+    assert fail_um.locked is False
+    assert fail_um.locked_on_add == [True]
+    assert fail_um.locked_on_remove == [True]
+    assert fail_um.actions == []
+    assert fail_page.getCount() == 0

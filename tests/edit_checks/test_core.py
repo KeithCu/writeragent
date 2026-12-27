@@ -11,6 +11,8 @@ import random
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from tests.edit_checks.core import Action, App, Call, Failure, PlantedFault, check_edits, classify_known_failures, run_with_fault
 
 
@@ -638,6 +640,153 @@ def test_check_edits_keeps_the_other_calls_when_one_edit_is_taken_out() -> None:
     assert drawn == [full[0], full[2], full[3]]
     # The same action draws differently the second time it comes up.
     assert full[0] != full[3]
+
+
+def test_check_edits_history_steps_walk_the_undo_states() -> None:
+    doc = _FakeDoc(["a", "b"])
+    redo: list[tuple[str, list[str]]] = []
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "undo":
+            redo.append((d.um.getAllUndoActionTitles()[0], list(d.lines)))
+            d.um.undo()
+        elif name == "redo":
+            title, lines = redo.pop()
+            d.um.push(title, d.lines)
+            d.lines = lines
+        elif name == "bad_undo":
+            # Takes the step off the stack but leaves the document as it was.
+            d.um._stack.pop()
+        else:
+            d.um.push("edit", d.lines)
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    def history(name: str, steps: int) -> Action[list[str], int]:
+        return Action(
+            name=name,
+            tool=name,
+            area="history",
+            make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, _a: True, history_steps=steps),
+        )
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        chain = [_edit_line_action(0, "A"), _edit_line_action(1, "B"), history("undo", -1), history("redo", 1)]
+        assert check_edits(None, doc, _make_fake_app(), chain, check_save=False) == []
+
+        wrong = check_edits(
+            None,
+            _FakeDoc(["a", "b"]),
+            _make_fake_app(),
+            [_edit_line_action(0, "A"), history("bad_undo", -1)],
+            check_save=False,
+        )
+    assert [(f.check, f.action) for f in wrong] == [("undo", "bad_undo")]
+
+
+def test_check_edits_history_steps_do_not_blame_undo_for_an_earlier_edit() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "undo":
+            if d.um.isUndoPossible():
+                d.um.undo()
+        else:
+            if args["index"] == 0:
+                d.um.push("edit", d.lines)
+            # The edit of line 1 records no step.
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    undo: Action[list[str], int] = Action(
+        name="undo",
+        tool="undo",
+        area="history",
+        make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, _a: True, history_steps=-1),
+    )
+    unrecorded = replace(
+        _edit_line_action(1, "B"),
+        make=lambda _v, _r: Call(args={"index": 1, "value": "B"}, allowed=1, landed=lambda _b, _a: True, expect_undo=False),
+    )
+    for edit in (_edit_line_action(1, "B"), unrecorded):
+        with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+            failures = check_edits(
+                None, _FakeDoc(["a", "b"]), _make_fake_app(), [_edit_line_action(0, "A"), edit, undo], check_save=False
+            )
+        assert [f.action for f in failures if f.action == "undo"] == []
+
+    # The closing Undo check cannot take back the unrecorded edit either.
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        failures = check_edits(
+            None, _FakeDoc(["a", "b"]), _make_fake_app(), [unrecorded, _edit_line_action(0, "A")], check_save=False
+        )
+    assert failures == []
+
+
+def test_check_edits_partial_refusal_checks_what_landed() -> None:
+    def fails_after_first(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.um.push("partial", d.lines)
+        d.lines[0] = "A"
+        return {"status": "error", "code": "ITEM_FAILED", "message": "second item failed"}
+
+    action: Action[list[str], int] = Action(
+        name="batch",
+        tool="batch",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            expect_refused=True,
+            partial=True,
+        ),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fails_after_first):
+        assert check_edits(None, _FakeDoc(["a", "b"]), _make_fake_app(), [action], check_save=False) == []
+
+
+@pytest.mark.parametrize("code", ["OTHER", 123])
+def test_check_edits_partial_refusal_checks_the_error_code(code: Any) -> None:
+    def fails_after_first(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.um.push("partial", d.lines)
+        d.lines[0] = "A"
+        return {"status": "error", "code": code, "message": "second item failed"}
+
+    action: Action[list[str], int] = Action(
+        name="batch",
+        tool="batch",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={},
+            allowed=1,
+            landed=lambda _b, after: after[0] == "A",
+            expect_refused=True,
+            expect_code="ITEM_FAILED",
+            partial=True,
+        ),
+    )
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fails_after_first):
+        failures = check_edits(None, _FakeDoc(["a", "b"]), _make_fake_app(), [action], check_save=False)
+    assert [f.check for f in failures] == ["refused"]
+
+
+def test_check_edits_reports_a_history_landed_check_that_raises() -> None:
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "undo":
+            d.um.undo()
+        else:
+            d.um.push("edit", d.lines)
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    undo: Action[list[str], int] = Action(
+        name="undo",
+        tool="undo",
+        area="history",
+        make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, after: after[9] == "", history_steps=-1),
+    )
+    chain = [_edit_line_action(0, "A"), undo, _edit_line_action(1, "B")]
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        failures = check_edits(None, _FakeDoc(["a", "b"]), _make_fake_app(), chain, check_save=False)
+    assert [(f.check, f.action) for f in failures] == [("landed", "undo")]
 
 
 def test_check_edits_takes_no_saved_base_for_an_expected_refusal() -> None:

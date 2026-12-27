@@ -4882,6 +4882,53 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+def _assert_text_box_refused(doc, res, boxes, undo_before, count):
+    """The call named every box, added no undo step and left the page's shapes as they were."""
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    for box in boxes:
+        assert box in res["message"], res
+    assert "one by one" in res["message"], res
+    assert undo_titles(doc) == undo_before
+    assert doc.getDrawPage().getCount() == count
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_text_box_uno(ctx, doc):
+    _writer_caption_box(doc, "Caption")
+    _anchored_rectangle(doc, doc.getText(), "Plain", 8000)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    undo_before = undo_titles(doc)
+
+    res = GroupShapes().execute(tctx, indices=["Plain", "CaptionBox"])
+
+    _assert_text_box_refused(doc, res, ["CaptionBox ("], undo_before, 2)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_refuse_grouped_text_boxes_uno(ctx, doc):
+    """Text boxes inside a group from a Word file are found, for both tools."""
+    from tests.writer.docx_objects_fixture import build_grouped_text_boxes
+
+    reloaded, docx_path = build_grouped_text_boxes(ctx, doc, anchor_type=AT_PARAGRAPH)
+    try:
+        _anchored_rectangle(reloaded, reloaded.getText(), "Plain", 12000)
+        tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
+        undo_before = undo_titles(reloaded)
+
+        res = GroupShapes().execute(tctx, indices=["Grp", "Plain"])
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
+
+        res = UngroupShape().execute(tctx, name="Grp")
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
+    finally:
+        close_scratch_document(reloaded)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
 def _shapes_in_places(doc, places):
     """Add one rectangle per ``(name, place)``; *place* is "body", "header" or "footer"."""
     style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
@@ -5361,3 +5408,225 @@ def test_impress_table_edit_warns_unsupported_props_uno(ctx, doc):
     rot_res = UpsertShape().execute(tctx, action="edit", index=table["index"], rotation_angle=30)
     assert rot_res["status"] == "ok", f"impress table rotation_angle: {rot_res!r}"
     assert "rotation_angle" in " ".join(rot_res.get("warnings", [])), f"impress table rotation_angle missing from warnings: {rot_res!r}"
+
+
+def _assert_text_box_create_sizes(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    upsert = UpsertShape()
+
+    # Measure LibreOffice's natural one-line height for a freshly added empty TextShape,
+    # and run the short box before tall: in Calc, laying out a TextShape with text changes
+    # subsequent empty TextShapes from 939 to 469 (below 600), which would skip the one-line minimum.
+    ref = doc.createInstance("com.sun.star.drawing.TextShape")
+    ref.setSize(Size(9000, 600))
+    page.add(ref)
+    one_line_h = ref.getSize().Height
+    assert one_line_h > 600, f"{doc_type} expected one-line height > 600, got {one_line_h}"
+
+    short = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="text",
+        page=0,
+        x=1000,
+        y=5000,
+        width=9000,
+        height=600,
+        text="Line 1",
+    )
+    assert short["status"] == "ok", f"{doc_type} short text box: {short!r}"
+    short_shape = settled_shape(page, short["index"])
+    short_size = short_shape.getSize()
+    assert short_size.Width == 9000, f"{doc_type} short width={short_size.Width}"
+    assert short_size.Height == one_line_h, f"{doc_type} short height={short_size.Height} expected one-line {one_line_h}"
+
+    tall = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="text",
+        page=0,
+        x=1000,
+        y=1000,
+        width=9000,
+        height=3000,
+        text="Line 1\nLine 2\nLine 3",
+    )
+    assert tall["status"] == "ok", f"{doc_type} tall text box: {tall!r}"
+    tall_shape = settled_shape(page, tall["index"])
+    tall_size = tall_shape.getSize()
+    assert (tall_size.Width, tall_size.Height) == (9000, 3000), f"{doc_type} tall size=({tall_size.Width}, {tall_size.Height})"
+    assert abs(tall["bbox"]["height"] - 3000) <= 5, f"{doc_type} tall bbox={tall['bbox']!r}"
+    assert tall_shape.getPropertyValue("TextAutoGrowHeight") is False
+    assert tall_shape.getPropertyValue("TextAutoGrowWidth") is False
+    assert tall_shape.getPropertyValue("TextFitToSize") == uno.Enum("com.sun.star.drawing.TextFitToSizeType", "AUTOFIT")
+
+    sized = upsert.execute(
+        tctx,
+        action="create",
+        shape_type="text",
+        page=0,
+        x=1000,
+        y=8000,
+        width=9000,
+        height=3000,
+        text="Line 1\nLine 2",
+        font_size=24,
+    )
+    assert sized["status"] == "ok", f"{doc_type} sized text box: {sized!r}"
+    sized_shape = settled_shape(page, sized["index"])
+    assert (sized_shape.getSize().Width, sized_shape.getSize().Height) == (9000, 3000)
+    assert sized_shape.getPropertyValue("TextFitToSize") == uno.Enum("com.sun.star.drawing.TextFitToSizeType", "NONE")
+    assert sized_shape.getPropertyValue("CharHeight") == 24.0
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_text_box_create_size_uno(ctx, doc):
+    _assert_text_box_create_sizes(ctx, doc, "impress")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_text_box_create_size_uno(ctx, doc):
+    _assert_text_box_create_sizes(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_text_box_create_size_uno(ctx, doc):
+    _assert_text_box_create_sizes(ctx, doc, "calc")
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_text_box_edit_keeps_autogrow_and_undo_uno(ctx, doc):
+    """Text-only edit on a growing TextShape keeps AutoGrow on, grows height, and undoes in one step."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    page.add(shape)
+    shape.Name = "GrowingBox"
+    shape.setSize(Size(9000, 1000))
+    shape.setPropertyValue("TextAutoGrowHeight", True)
+    shape.setString("One line")
+    before_h = shape.getSize().Height
+    assert shape.getPropertyValue("TextAutoGrowHeight") is True
+    doc.getUndoManager().clear()
+
+    four_lines = "Line 1\nLine 2\nLine 3\nLine 4"
+    res = UpsertShape().execute(tctx, action="edit", page=0, name="GrowingBox", text=four_lines)
+    assert res["status"] == "ok", res
+    assert shape.getString() == four_lines
+    assert shape.getPropertyValue("TextAutoGrowHeight") is True
+    assert shape.getSize().Height > before_h, f"expected height > {before_h}, got {shape.getSize().Height}"
+
+    undone = Undo().execute(tctx, steps=1)
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    assert shape.getString() == "One line"
+    assert shape.getSize().Height == before_h, f"expected Undo height {before_h}, got {shape.getSize().Height}"
+    assert shape.getPropertyValue("TextAutoGrowHeight") is True
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_empty_text_box_grows_uno(ctx, doc):
+    """A text box created without text keeps the requested height and still grows when filled."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="text",
+        page=0,
+        x=1000,
+        y=1000,
+        width=9000,
+        height=2000,
+        name="EmptyGrowBox",
+    )
+    assert res["status"] == "ok", res
+    shape = settled_shape(page, res["index"])
+    assert shape.getSize().Height == 2000, f"expected height 2000, got {shape.getSize().Height}"
+    assert shape.getPropertyValue("TextAutoGrowHeight") is True
+
+    shape.setString("\n".join(f"Line {i}" for i in range(1, 9)))
+    assert shape.getSize().Height > 2000, f"expected height > 2000 after 8 lines, got {shape.getSize().Height}"
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_text_box_edit_undo_keeps_min_height_uno(ctx, doc):
+    """Undo of a text-only edit on a growing box does not raise TextMinimumFrameHeight."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    page.add(shape)
+    shape.Name = "MinHeightBox"
+    shape.setPosition(Point(1000, 9000))
+    shape.setSize(Size(9000, 1000))
+    shape.setPropertyValue("TextAutoGrowHeight", True)
+    shape.setPropertyValue("TextMinimumFrameHeight", 100)
+    shape.setString("\n".join(f"Line {i}" for i in range(1, 5)))
+    before_h = shape.getSize().Height
+    before_min = shape.getPropertyValue("TextMinimumFrameHeight")
+    assert before_min == 100, f"expected min height 100, got {before_min}"
+    doc.getUndoManager().clear()
+
+    res = UpsertShape().execute(
+        tctx,
+        action="edit",
+        page=0,
+        name="MinHeightBox",
+        text="\n".join(f"Line {i}" for i in range(1, 9)),
+    )
+    assert res["status"] == "ok", res
+    assert shape.getSize().Height > before_h
+
+    undone = Undo().execute(tctx, steps=1)
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    assert shape.getPropertyValue("TextMinimumFrameHeight") == 100
+    shape.setString("x")
+    assert shape.getSize().Height < before_h, f"expected height < {before_h} for one line, got {shape.getSize().Height}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
+    """Undo of a text-only edit on a vertically centred Writer TextShape keeps its position."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = doc.createInstance("com.sun.star.drawing.TextShape")
+    shape.setPropertyValue("AnchorType", uno.Enum("com.sun.star.text.TextContentAnchorType", "AT_PAGE"))
+    page.add(shape)
+    shape.Name = "CenteredGrowBox"
+    shape.setPropertyValue("AnchorPageNo", 1)
+    shape.setPropertyValue("HoriOrient", 0)
+    shape.setPropertyValue("VertOrient", 0)
+    shape.setPosition(Point(1000, 9000))
+    shape.setSize(Size(9000, 1000))
+    shape.setPropertyValue("TextVerticalAdjust", uno.Enum("com.sun.star.drawing.TextVerticalAdjust", "CENTER"))
+    shape.setPropertyValue("TextAutoGrowHeight", True)
+    shape.setPropertyValue("TextMinimumFrameHeight", 100)
+    shape.setString("\n".join(f"Line {i}" for i in range(1, 5)))
+    before_pos = shape.getPosition()
+    before_h = shape.getSize().Height
+    doc.getUndoManager().clear()
+
+    res = UpsertShape().execute(
+        tctx,
+        action="edit",
+        page=0,
+        name="CenteredGrowBox",
+        text="\n".join(f"Line {i}" for i in range(1, 9)),
+    )
+    assert res["status"] == "ok", res
+    assert shape.getSize().Height > before_h
+
+    undone = Undo().execute(tctx, steps=1)
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    after_pos = shape.getPosition()
+    assert (after_pos.X, after_pos.Y) == (before_pos.X, before_pos.Y), (
+        f"expected position ({before_pos.X}, {before_pos.Y}), got ({after_pos.X}, {after_pos.Y})"
+    )
+    assert shape.getSize().Height == before_h

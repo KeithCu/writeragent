@@ -2232,6 +2232,22 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # Raising lets the caller's undo group roll back any text a replace already deleted.
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
+    if text.compareRegionStarts(cursor.getStart(), tail.getStart()) != 0:
+        # A range mark collapsed into an emptied paragraph (e.g. the window selection
+        # KeepViewSelection holds) or a floating picture added by the import makes
+        # SwHTMLParser::Continue (sw/source/filter/html/swhtml.cxx:826-856) see
+        # HasCurrentParaBookmarks(true) or HasCurrentParaFlys() and keep the trailing
+        # split node empty. Delete that break with RecordChanges off because it belongs
+        # to the fresh insertion and a tracked delete of it would join paragraphs on Accept.
+        leftover = text.createTextCursorByRange(tail.getStart())
+        if leftover.isStartOfParagraph() and leftover.isEndOfParagraph():
+            with record_changes.record_changes(model, False):
+                drop_leftover_paragraph(
+                    leftover,
+                    merge_forward_after_table=False,
+                    model=model,
+                    first_imported=cursor,
+                )
     inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):
@@ -2533,6 +2549,14 @@ def content_needs_html_import(content: str | None) -> bool:
     object while plain-text guards (such as TOC entries) still accept it.
     """
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
+
+
+_PLAIN_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>", re.IGNORECASE)
+
+
+def content_has_formatting_markup(content: str) -> bool:
+    """Return ``True`` if *content* has HTML or math markup beyond plain ``<p>`` / ``<br>`` tags."""
+    return content_needs_html_import(_PLAIN_TAG_RE.sub("", content))
 
 
 def plain_text_if_markup(text: str) -> str:

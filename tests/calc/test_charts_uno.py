@@ -25,6 +25,7 @@ from plugin.tests.testing_utils import (
     TestingFactory,
     with_native_doc,
 )
+from tests.calc import chart_undo_inproc
 from com.sun.star.awt import Size
 from com.sun.star.table import CellAddress
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE
@@ -410,6 +411,21 @@ def test_writer_chart_insert_is_one_undo_step_uno(ctx, doc):
 
     assert len(doc.getEmbeddedObjects().getElementNames()) == 0
     assert doc.getText().getString() == "Alpha one."
+
+
+@native_test
+def test_writer_chart_insert_offscreen_is_one_undo_step_uno(ctx):
+    """A chart inserted past page 1 or in a hidden doc undoes in one step inside LibreOffice."""
+    for hidden in (False, True):
+        out = chart_undo_inproc.run_in_soffice(ctx, hidden=hidden)
+        assert out["res_status"] == "ok", out
+        assert out["pages_before"] >= 2 and out["pages_after_insert"] >= 2, out
+        assert out["titles_after_layout"] == ["WriterAgent: Insert chart"], out
+        assert out["embeds_before_undo"] == 1, out
+        assert out["embeds_after_undo"] == 0, out
+        assert out["titles_after_undo"] == [], out
+        assert out["embeds_after_redo"] == 1, out
+        assert out["titles_after_redo"] == ["WriterAgent: Insert chart"], out
 
 
 def _word_chart_file(ctx, doc, folder):
