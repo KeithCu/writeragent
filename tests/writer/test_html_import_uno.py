@@ -26,6 +26,7 @@ from plugin.doc.text_helpers import (
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
+from plugin.writer import hyperlink_fixup
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.page import PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
@@ -8195,6 +8196,7 @@ def test_styled_link_in_hidden_header_keeps_style_and_clears_marker_uno(ctx: Any
     assert link.getPropertyValue("CharUnderline") == 0
     assert link.getPropertyValue("CharColor") == -1
     assert link.getPropertyValue("HyperLinkTarget") == ""
+    assert hyperlink_fixup.linked_ranges(doc) == []
 
 
 @native_test
@@ -8240,3 +8242,36 @@ def test_unmatched_link_class_keeps_explicit_target_uno(ctx: Any, doc: Any) -> N
     link.goRight(4, True)
     assert link.getString() == "here"
     assert link.getPropertyValue("HyperLinkTarget") == "_blank"
+
+
+@native_test
+@with_native_doc("writer")
+def test_styled_link_with_bold_middle_stays_one_link_uno(ctx: Any, doc: Any) -> None:
+    """Restoring a styled link that contains a bold run keeps it as one hyperlink."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Plain Link", style)
+    body = doc.getText()
+    body.setString("See foobarbaz now.")
+    bold_cur = body.createTextCursor()
+    bold_cur.gotoStart(False)
+    bold_cur.goRight(7, False)
+    bold_cur.goRight(3, True)
+    bold_cur.setPropertyValue("CharWeight", BOLD)
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(4, False)
+    link.goRight(9, True)
+    link.setPropertyValue("HyperLinkURL", "http://example.org/")
+    link.setPropertyValue("UnvisitedCharStyleName", "Plain Link")
+    link.setPropertyValue("VisitedCharStyleName", "Plain Link")
+
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    html = "".join(html) if isinstance(html, list) else html
+    args = {"target": "search", "old_content": html, "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+    ranges = hyperlink_fixup.linked_ranges(doc)
+    assert len(ranges) == 1
+    assert ranges[0].getString() == "foobarbaz"
+    assert ranges[0].getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
+    assert ranges[0].getPropertyValue("HyperLinkTarget") == ""

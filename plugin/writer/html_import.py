@@ -421,19 +421,24 @@ def _restore_link_styles(
                 _apply(graphic, mark, is_text=False)
 
         found: set[str] = set()
-        pending: list[tuple[Any, str, _LinkStyleTarget]] = []
+        spans: list[tuple[Any, Any, _LinkStyleTarget]] = []
         for para, _state in iter_xtext_paragraphs(imported_range, DeletionState()):
+            # Group portions by marker per paragraph: writing per portion splits one link
+            # (for example, one with a bold word inside) into separate hyperlink attributes.
+            ends: dict[str, tuple[Any, Any]] = {}
             for portion, _kind in iter_portions(para.createEnumeration()):
                 if portion is None:
                     continue
                 target = uno_read(lambda: portion.getPropertyValue("HyperLinkTarget"), None)
-                if isinstance(target, str):
-                    mark = marks.get(target)
-                    if mark is not None:
-                        pending.append((portion, target, mark))
-        for portion, target, mark in pending:
-            _apply(portion, mark, is_text=True)
-            found.add(target)
+                if isinstance(target, str) and target in marks:
+                    first = ends[target][0] if target in ends else portion
+                    ends[target] = (first, portion)
+            spans.extend((first, last, marks[marker]) for marker, (first, last) in ends.items())
+            found.update(ends)
+        for first, last, mark in spans:
+            rng = first.getText().createTextCursorByRange(first.getStart())
+            rng.gotoRange(last.getEnd(), True)
+            _apply(rng, mark, is_text=True)
 
         remaining = {marker: mark for marker, mark in marks.items() if marker not in found}
         if remaining:
