@@ -514,9 +514,6 @@ def strip_think_tags(text: str | None) -> tuple[str, str | None]:
     return clean, thinking
 
 
-_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
-
-
 def has_surrogate_escape(raw: str | bytes | bytearray) -> bool:
     """True when raw JSON contains a ``\\ud`` / ``\\uD`` escape (the only way ``json.loads`` can yield a surrogate)."""
     if isinstance(raw, (bytes, bytearray)):
@@ -556,8 +553,6 @@ class SurrogateJoiner:
         if self._hold and allow_hold and "\ud800" <= text[-1] <= "\udbff":
             self._held[path] = text[-1]
             text = text[:-1]
-        if _SURROGATE_RE.search(text) is None:
-            return text
         return replace_lone_surrogates(text)
 
     def _walk(self, value: Any, path: tuple[Any, ...]) -> Any:
@@ -580,9 +575,13 @@ class SurrogateJoiner:
             return out
         return value
 
-    def clean(self, value: Any) -> Any:
+    def clean(self, value: dict[str, Any]) -> dict[str, Any]:
         """Walk *value* (strings, dicts, lists), joining split pairs and replacing lone surrogates with U+FFFD."""
+        # Responses events name their output item in "output_index" and Anthropic events name their
+        # content block in "index", both beside "delta". Starting the path with that number keeps
+        # one tool call's held half apart from another's.
+        item = tuple(value[key] for key in ("output_index", "index") if type(value.get(key)) is int)
         try:
-            return self._walk(value, ())
+            return self._walk(value, item)
         except RecursionError as exc:
             raise NetworkError("LLM response was not JSON", code="BAD_RESPONSE") from exc

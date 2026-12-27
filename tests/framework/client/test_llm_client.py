@@ -1198,6 +1198,50 @@ class TestSplitSurrogates:
         by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
         assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":"x"}'}
 
+    @pytest.mark.parametrize(
+        ("endpoint", "model", "lines"),
+        [
+            (
+                "https://api.openai.com/v1",
+                "gpt-6",
+                [
+                    rb'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c0","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"a\":\"\ud83c"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"b\":1}"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"\udf89\"}"}' + b"\n",
+                    rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+                ],
+            ),
+            (
+                "https://api.anthropic.com/v1",
+                "claude-opus-5-6",
+                [
+                    rb'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c0","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":\"\ud83c"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"b\":1}"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\udf89\"}"}}' + b"\n",
+                    rb'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}' + b"\n",
+                    rb'data: {"type":"message_stop"}' + b"\n",
+                ],
+            ),
+        ],
+        ids=["responses", "anthropic"],
+    )
+    def test_interleaved_output_items_keep_halves_separate(self, endpoint, model, lines):
+        client = LlmClient({"endpoint": endpoint, "api_key": "k", "model": model, "request_timeout": 60}, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=lambda _text: None,
+        )
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":1}'}
+
     def test_thinking_and_usage_chunks_between_content_halves(self):
         lines = [
             rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
