@@ -49,6 +49,10 @@ class Call(Generic[SnapT, AllowT]):
     When *allowed* masks out an entire snapshot record (such as a named range,
     pivot table, comment, or slide transition), *landed* must check that
     record's remaining fields because ``neighbours`` ignores the masked entry.
+    *history_steps* marks a ``document_undo`` (negative) or ``document_redo``
+    (positive) call, which must give back the state that many edits away.
+    *partial* goes with *expect_refused* for a tool that refuses but keeps its
+    earlier work: the call is then judged like an edit.
     """
 
     args: dict[str, Any]
@@ -58,6 +62,8 @@ class Call(Generic[SnapT, AllowT]):
     expect_code: str = ""
     expect_undo: bool = True
     skip_save_formats: frozenset[str] = frozenset()
+    history_steps: int = 0
+    partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,6 +223,27 @@ def edit_rng(seed: int, action_name: str, earlier: int = 0) -> random.Random:
     return random.Random(f"{seed}:{action_name}:{earlier}")
 
 
+def _code_problem(call: Call[Any, Any], result: dict[str, Any]) -> str | None:
+    """What is wrong with the error code of a refused *result*, or None."""
+    code = result.get("code")
+    msg = result.get("message") or result.get("error")
+    if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
+        return f"unexpected error code {code!r}: {msg}"
+    if call.expect_code and code != call.expect_code:
+        return f"expected error code {call.expect_code!r}, got {code!r}: {msg}"
+    return None
+
+
+def _landed_failure(action_name: str, call: Call[SnapT, Any], before: SnapT, after: SnapT) -> Failure | None:
+    """The failure of the edit's own ``landed`` check, or None when it holds."""
+    try:
+        did_land = bool(call.landed(before, after))
+    except Exception as exc:
+        tb = traceback.format_exc().rstrip()
+        return Failure("landed", action_name, f"landed predicate raised {type(exc).__name__}: {exc}\n{tb}")
+    return None if did_land else Failure("landed", action_name, f"edit did not land for args={call.args!r}")
+
+
 def check_edits(
     ctx: Any,
     doc: Any,
@@ -258,6 +285,11 @@ def check_edits(
     titles_before = undo_titles(um)
     undo_actions: list[str] = []
     undo_broken = False
+    # Document states by undo depth, and the states Redo can bring back (the next one last).
+    undo_states: list[SnapT] = [current]
+    redo_states: list[SnapT] = []
+    # An edit changed the document without recording a step, so Undo cannot bring the states back.
+    untracked_change = False
     last_edit_action = ""
     skip_formats: set[str] = set()
     # Asked of the unedited document: an edit can delete what breaks Undo while Undo stays broken.
@@ -291,14 +323,10 @@ def check_edits(
         after = app.snapshot(doc)
         titles_after = undo_titles(um)
 
-        if result.get("status") == "error":
-            problems: list[str] = []
-            code = result.get("code")
-            msg = result.get("message") or result.get("error")
-            if not isinstance(code, str) or not code or code == "TOOL_EXECUTION_ERROR":
-                problems.append(f"unexpected error code {code!r}: {msg}")
-            elif call.expect_code and code != call.expect_code:
-                problems.append(f"expected error code {call.expect_code!r}, got {code!r}: {msg}")
+        partial_refusal = result.get("status") == "error" and call.partial
+        if result.get("status") == "error" and not partial_refusal:
+            code_problem = _code_problem(call, result)
+            problems = [code_problem] if code_problem else []
             diffs = app.differences(before, after, None)
             if diffs:
                 problems.extend(diffs[:20])
@@ -308,26 +336,55 @@ def check_edits(
             if problems:
                 failures.append(Failure("refused", action.name, "\n".join(problems)))
             if not call.expect_refused:
+                msg = result.get("message") or result.get("error")
                 failures.append(
-                    Failure("landed", action.name, f"unexpected refusal (code={code!r}): {msg}")
+                    Failure("landed", action.name, f"unexpected refusal (code={result.get('code')!r}): {msg}")
                 )
             current = after
             titles_before = titles_after
             continue
 
-        if result.get("status") != "ok":
-            failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
-        else:
-            try:
-                did_land = bool(call.landed(before, after))
-            except Exception as exc:
-                tb = traceback.format_exc().rstrip()
-                failures.append(
-                    Failure("landed", action.name, f"landed predicate raised {type(exc).__name__}: {exc}\n{tb}")
-                )
+        if call.history_steps:
+            undoing = call.history_steps < 0
+            steps = abs(call.history_steps)
+            source, target = (undo_states, redo_states) if undoing else (redo_states, undo_states)
+            if undo_broken or untracked_change:
+                # An earlier edit is to blame for any difference; only check that this one landed.
+                # The recorded states no longer match the stack, so the closing Undo check is off too.
+                undo_broken = True
+            # The first undo state is the document before any edit, which no Undo leaves.
+            elif steps > len(source) - (1 if undoing else 0):
+                failures.append(Failure("undo", action.name, f"{steps} step(s) asked, fewer were recorded"))
+                undo_broken = True
             else:
-                if not did_land:
-                    failures.append(Failure("landed", action.name, f"edit did not land for args={call.args!r}"))
+                for _step in range(steps):
+                    target.append(source.pop())
+                    if undoing:
+                        undo_actions.pop()
+                    else:
+                        undo_actions.append(action.name)
+                state_diffs = app.differences(undo_states[-1], after, app.undo_allowed)
+                if state_diffs:
+                    failures.append(Failure("undo", action.name, "\n".join(state_diffs[:20])))
+                    undo_broken = True
+            if result.get("status") != "ok":
+                failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
+            elif landed_failure := _landed_failure(action.name, call, before, after):
+                failures.append(landed_failure)
+            history.append(after)
+            last_edit_action = action.name
+            current = after
+            titles_before = titles_after
+            continue
+
+        if partial_refusal:
+            code_problem = _code_problem(call, result)
+            if code_problem or not call.expect_refused:
+                failures.append(Failure("refused", action.name, code_problem or f"unexpected refusal: {result}"))
+        if result.get("status") != "ok" and not partial_refusal:
+            failures.append(Failure("landed", action.name, f"tool returned status {result.get('status')!r}: {result}"))
+        elif landed_failure := _landed_failure(action.name, call, before, after):
+            failures.append(landed_failure)
 
         neighbour_diffs = app.differences(before, after, call.allowed)
         if neighbour_diffs:
@@ -340,9 +397,12 @@ def check_edits(
 
         if app.undo_cleared(result):
             undo_base = after
+            undo_states, redo_states = [after], []
             undo_actions = []
             undo_broken = False
+            untracked_change = False
         elif not call.expect_undo:
+            untracked_change = untracked_change or bool(app.differences(before, after, app.undo_allowed))
             if titles_after != titles_before:
                 failures.append(
                     Failure(
@@ -372,6 +432,8 @@ def check_edits(
                 undo_broken = True
             else:
                 undo_actions.append(action.name)
+                undo_states.append(after)
+                redo_states = []
 
         current = after
         titles_before = titles_after
@@ -398,7 +460,7 @@ def check_edits(
         if not can_undo:
             if end_snapshot is not None:
                 end_snapshot.append(current)
-        elif not undo_broken and undo_actions:
+        elif not undo_broken and not untracked_change and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
             for step_idx in range(total_steps):

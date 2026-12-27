@@ -66,6 +66,7 @@ from tests.edit_checks.core import (  # noqa: E402
 )
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
+from tests.edit_checks.object_actions import OBJECT_TARGETS  # noqa: E402
 from tests.edit_checks.recipes import RECIPES, Recipe, build as build_recipe, parse_recipe_spec  # noqa: E402
 from tests.edit_checks.saved_files import LIBRARY_PYTHON_ENV  # noqa: E402
 from tests.edit_checks.shrink import DEFAULT_TRIES, shrink  # noqa: E402
@@ -94,7 +95,8 @@ from tests.testing_utils import forget_office_documents, libreoffice_version  # 
 _T = TypeVar("_T")
 
 TARGETS: dict[str, AppTarget[Any, Any]] = {
-    target.name: target for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET)
+    target.name: target
+    for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
 }
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
@@ -1665,6 +1667,10 @@ class DocSession:
                         self.saved_by_fixture[key] = self.target.app.save_snapshots(self.ctx, self.doc)
                     self.base_saved = self.saved_by_fixture[key]
             else:
+                # A rebuilt Writer object document does not save like a new one (styles and
+                # positions carry over), so each of its sequences gets a new document.
+                if self.target.app.doc_type == "writer" and self.ran:
+                    self.ready = False
                 self._open_fresh_if_needed()
                 if recipe_json is not None:
                     out["building_recipe"] = True
@@ -2184,7 +2190,7 @@ def run_files_in_session(
                     return _Attempt(failures, step_skipped, fatal=True, stop=True)
                 # Reusing the copy assumes Undo restored base_open. The session reports when it did not try
                 # (cleared undo stack, or a Word file with a chart); otherwise this holds for Writer because
-                # WRITER_APP sets no undo_allowed and no Writer action sets expect_undo=False.
+                # WRITER_APP sets no undo_allowed and no action in the Writer catalog sets expect_undo=False.
                 # A --chains run does not reuse it: a replay starts from a fresh copy, and leftovers that
                 # the snapshot does not see would otherwise look like a flaky failure.
                 if chain_seeds is not None:
