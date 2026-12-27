@@ -376,7 +376,7 @@ class TestSendDispose:
             tool_loop=None,
         )
         listener.status_control.setText.reset_mock()
-        listener.start_extracted_peer_send("hello", already_appended=False)
+        listener.start_extracted_peer_send("hello")
         assert "Ready" not in [call.args[0] for call in listener.status_control.setText.call_args_list if call.args]
         listener.status_control.setText.assert_called_once_with("Starting...")
         listener.audio_recorder.start_recording.assert_not_called()
@@ -428,24 +428,6 @@ class TestSendDispose:
         selector.getSelectedItemPos.return_value = pos
         listener.chat_mode_selector = selector
         assert listener.in_chat_mode() is False
-
-    def test_inject_user_turn_writes_user_row_and_repaints(self) -> None:
-        from plugin.chatbot.chat_session import ChatSession
-
-        listener = _make_send_listener()
-        session = ChatSession(session_id="test_peer_session")
-        listener.session = session
-        listener.render_session_messages = MagicMock()
-
-        ok = listener.inject_user_turn("hello peer")
-        assert ok is True
-        assert session.messages[-1] == {"role": "user", "content": "hello peer"}
-        listener.render_session_messages.assert_called_once_with(session)
-
-        listener.session = None
-        listener.render_session_messages.reset_mock()
-        assert listener.inject_user_turn("another message") is False
-        listener.render_session_messages.assert_not_called()
 
     def test_disposing_unsubscribes_mcp_on_the_services_bus(self) -> None:
         from plugin.framework.event_bus import EventBus
@@ -2000,7 +1982,7 @@ class TestClearButtonAndPeerDrain:
                             mock_session.return_value.__enter__.return_value = mock_cancel_scope
 
                             with pytest.raises(RuntimeError, match="dispatch error"):
-                                listener.start_extracted_peer_send("query", already_appended=True)
+                                listener.start_extracted_peer_send("query")
 
                             mock_drop_turn.assert_called_once_with(listener)
                             mock_kick.assert_called_once()
@@ -2013,7 +1995,7 @@ class TestClearButtonAndPeerDrain:
 
         listener._interpret_effect = _raise_effect  # type: ignore[assignment]
         with pytest.raises(RuntimeError, match="effect failed"):
-            listener.start_extracted_peer_send("hello", already_appended=False)
+            listener.start_extracted_peer_send("hello")
         assert listener.sidebar_state.send.is_busy is False
 
 
@@ -2352,7 +2334,7 @@ def test_extracted_peer_send_sets_error_on_missing_document(caplog: pytest.LogCa
     listener = _make_send_listener()
     listener.frame = None
     with caplog.at_level(logging.ERROR, logger="plugin.chatbot.panel"):
-        listener._do_send_extracted_peer("hello", already_appended=True)
+        listener._do_send_extracted_peer("hello")
     assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
     assert send_outcome_terminal_display(listener) == "Error"
 
@@ -2366,7 +2348,7 @@ def test_extracted_peer_send_starts_one_chat_turn() -> None:
     listener._require_send_document = MagicMock(return_value=(MagicMock(), "calc"))
     listener._tool_calling = MagicMock()
     with patch("plugin.chatbot.panel.mode_from_selector_with_flags", return_value=CHAT_MODE_CHAT):
-        listener._do_send_extracted_peer("hello", already_appended=True)
+        listener._do_send_extracted_peer("hello")
     listener._tool_calling._do_send_chat_with_tools.assert_called_once_with("hello", ANY, "calc", skip_append_user=True)
 
 

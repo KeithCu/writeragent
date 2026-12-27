@@ -571,8 +571,8 @@ def test_end_selection_cancel_kicks_queued_peer_turn(monkeypatch: pytest.MonkeyP
         def close_selection_run(self) -> None:
             SendButtonListener.close_selection_run(self)
 
-        def start_extracted_peer_send(self, query_text: str, *, already_appended: bool) -> bool:
-            self.started.append((query_text, already_appended))
+        def start_extracted_peer_send(self, query_text: str) -> bool:
+            self.started.append(query_text)
             return True
 
     host = FakeHostWithPeer()
@@ -580,14 +580,14 @@ def test_end_selection_cancel_kicks_queued_peer_turn(monkeypatch: pytest.MonkeyP
     arm = bind_selection_cancel(host, model)
     assert arm.armed is True
 
-    turn = PeerPendingTurn("peer query", False)
+    turn = PeerPendingTurn("peer query")
     enqueue_peer_turn(host, turn)
     assert len(host.started) == 0
 
     end_selection_cancel(arm)
     assert host.flushed_restarts == 1
     assert len(host.started) == 1
-    assert host.started[0] == ("peer query", False)
+    assert host.started[0] == "peer query"
 
 
 @pytest.mark.parametrize("locked", [True, False], ids=["locked", "unlocked"])

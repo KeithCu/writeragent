@@ -32,7 +32,6 @@ from plugin.tests.testing_utils import (
 class _Listener:
     def __init__(self):
         self.session = _Session()
-        self.injected = []
         self.started = []
         self.sidebar_state = _SendState()
 
@@ -42,15 +41,8 @@ class _Listener:
     def in_chat_mode(self) -> bool:
         return True
 
-    def inject_user_turn(self, text: str) -> bool:
-        if self.session is None:
-            return False
-        self.session.add_user_message(text)
-        self.injected.append(text)
-        return True
-
-    def start_extracted_peer_send(self, query_text, *, already_appended):
-        self.started.append((query_text, already_appended))
+    def start_extracted_peer_send(self, query_text):
+        self.started.append(query_text)
         return True
 
 
@@ -303,9 +295,11 @@ def _assert_send_opens_deck(ctx, prepare_peer_sidebar) -> None:
                 drain_owner_scope("stream"),
             ):
                 result = SendPeerWork().execute(_tool_ctx(ctx, writer), document_url=get_runtime_uid(other), message="Compute Q4")
+                assert pm.peer_queue.pending(listener) == 1
+                assert listener.started == []
+                assert listener.session.messages == []
                 assert not check_focus or _wait_until(refocused.is_set)
             assert result["status"] == "ok", result
-            assert listener.injected
             assert not check_focus or _wait_until(lambda: uno_same(toolkit.getActiveTopWindow(), caller_window))
             assert _deck_active(other, "WriterAgentDeck")
         finally:
@@ -340,11 +334,11 @@ def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) 
             assert result["status"] == "ok"
             assert result["accepted"] is True
             assert listener.started == []
-            assert listener.session.messages
-            assert "[Peer work from:" in listener.session.messages[0]["content"]
+            assert listener.session.messages == []
+            assert pm.peer_queue.pending(listener) == 1
         kick_pending_peer_starts()
         assert listener.started
-        assert listener.started[0][1] is True
+        assert "[Peer work from:" in listener.started[0]
     finally:
         drop_listener_queue(listener)
         unregister_live_panel(target_uid, panel)

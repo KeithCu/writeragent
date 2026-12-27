@@ -45,7 +45,6 @@ class _Listener:
     def __init__(self):
         self.session = MagicMock()
         self.session.messages = []
-        self.injected = []
         self.started = []
         self.sidebar_state = MagicMock()
         self.sidebar_state.send.is_busy = False
@@ -56,15 +55,8 @@ class _Listener:
     def in_chat_mode(self) -> bool:
         return True
 
-    def inject_user_turn(self, text: str) -> bool:
-        if self.session is None:
-            return False
-        self.session.add_user_message(text)
-        self.injected.append(text)
-        return True
-
-    def start_extracted_peer_send(self, query_text: str, *, already_appended: bool) -> bool:
-        self.started.append((query_text, already_appended))
+    def start_extracted_peer_send(self, query_text: str) -> bool:
+        self.started.append(query_text)
         return True
 
 
@@ -369,11 +361,11 @@ def test_addressing_unique_name():
 
 def test_queue_fifo_cap_overflow_and_stop_drops():
     listener = _Listener()
-    turns = [PeerPendingTurn(f"t{i}", False) for i in range(PEER_QUEUE_CAP)]
+    turns = [PeerPendingTurn(f"t{i}") for i in range(PEER_QUEUE_CAP)]
     for turn in turns:
         assert enqueue_peer_turn(listener, turn) is None
     assert pm.peer_queue.pending(listener) == PEER_QUEUE_CAP
-    overflow = enqueue_peer_turn(listener, PeerPendingTurn("extra", False))
+    overflow = enqueue_peer_turn(listener, PeerPendingTurn("extra"))
     assert overflow == "PEER_QUEUE_FULL"
     drop_listener_queue(listener)
     assert pm.peer_queue.pending(listener) == 0
@@ -381,7 +373,7 @@ def test_queue_fifo_cap_overflow_and_stop_drops():
 
 def test_schedule_does_not_start_while_drain_owned():
     listener = _Listener()
-    turn = PeerPendingTurn("wrapped", True)
+    turn = PeerPendingTurn("wrapped")
     with drain_owner_scope("stream"):
         err = schedule_peer_turn(listener, turn)
         assert err is None
@@ -389,20 +381,20 @@ def test_schedule_does_not_start_while_drain_owned():
         assert listener.started == []
     # idle callback may schedule but testing post is deferred; kick explicitly
     kick_pending_peer_starts()
-    assert listener.started == [("wrapped", True)]
+    assert listener.started == ["wrapped"]
     assert pm.peer_queue.pending(listener) == 0
 
 
 def test_user_busy_wins_over_queued_inject():
     listener = _Listener()
     listener.sidebar_state.send.is_busy = True
-    turn = PeerPendingTurn("wrapped", False)
+    turn = PeerPendingTurn("wrapped")
     assert schedule_peer_turn(listener, turn) is None
     assert listener.started == []
     assert pm.peer_queue.pending(listener) == 1
     listener.sidebar_state.send.is_busy = False
     kick_pending_peer_starts()
-    assert listener.started == [("wrapped", False)]
+    assert listener.started == ["wrapped"]
 
 
 def _patch_peer_target(panel):
@@ -416,7 +408,7 @@ def _patch_peer_target(panel):
 
 
 def test_p3_execute_queues_reply_while_writer_busy():
-    """Calc peer_send_result while Writer is rambling: accept, no inject, start later."""
+    """Calc peer_send_result while Writer is rambling: accept, no early row, start later."""
     tool = SendPeerResult()
     ctx = _ctx()
     listener = _Listener()
@@ -430,13 +422,56 @@ def test_p3_execute_queues_reply_while_writer_busy():
         )
     assert result["status"] == "ok"
     assert result["accepted"] is True
-    assert listener.injected == []
     listener.session.add_user_message.assert_not_called()
     assert listener.started == []
     assert pm.peer_queue.pending(listener) == 1
     listener.sidebar_state.send.is_busy = False
     kick_pending_peer_starts()
-    assert listener.started and listener.started[0][1] is False
+    assert len(listener.started) == 1
+    assert "[Peer result from:" in listener.started[0]
+
+
+def test_two_messages_to_idle_listener_store_rows_when_turns_start():
+    """Two messages while the drain is owned are stored in turn order, not up front."""
+    tool = SendPeerWork()
+    ctx = _ctx()
+    listener = _Listener()
+    listener.session.add_user_message.side_effect = lambda text: listener.session.messages.append(
+        {"role": "user", "content": text}
+    )
+
+    def _run_turn(query_text: str) -> bool:
+        n = len(listener.started) + 1
+        listener.started.append(query_text)
+        listener.session.add_user_message(query_text)
+        listener.session.messages.append({"role": "assistant", "content": f"answer {n}"})
+        return True
+
+    listener.start_extracted_peer_send = _run_turn
+    panel = MagicMock(send_listener=listener)
+    with _patch_peer_target(panel), drain_owner_scope("stream"):
+        r1 = tool.execute(ctx, document_url="peer-uid", message="message 1")
+        r2 = tool.execute(ctx, document_url="peer-uid", message="message 2")
+        assert r1["status"] == "ok" and r1["accepted"] is True
+        assert r2["status"] == "ok" and r2["accepted"] is True
+        assert listener.session.messages == []
+        assert listener.started == []
+        assert pm.peer_queue.pending(listener) == 2
+
+    # Depending on main.policy, exiting the drain may already start turn 1 via _on_drain_idle.
+    for _idx in range(2):
+        kick_pending_peer_starts()
+    assert pm.peer_queue.pending(listener) == 0
+    assert [m["role"] for m in listener.session.messages] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert "message 1" in listener.session.messages[0]["content"]
+    assert listener.session.messages[1]["content"] == "answer 1"
+    assert "message 2" in listener.session.messages[2]["content"]
+    assert listener.session.messages[3]["content"] == "answer 2"
 
 
 def test_execute_status_ok_accepted():
@@ -446,12 +481,16 @@ def test_execute_status_ok_accepted():
     panel = MagicMock(send_listener=listener)
     with _patch_peer_target(panel), drain_owner_scope("stream"):
         result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
-    assert result["status"] == "ok"
-    assert result["accepted"] is True
-    assert result.get("envelope_kind") == "work"
-    assert "peer_ask_id" not in result
-    assert listener.session.add_user_message.called
-    assert listener.injected
+        assert result["status"] == "ok"
+        assert result["accepted"] is True
+        assert result.get("envelope_kind") == "work"
+        assert "peer_ask_id" not in result
+        assert pm.peer_queue.pending(listener) == 1
+        assert listener.started == []
+        listener.session.add_user_message.assert_not_called()
+    kick_pending_peer_starts()
+    assert len(listener.started) == 1
+    assert "[Peer work from:" in listener.started[0]
 
 
 def test_execute_refuses_mcp_caller():
@@ -463,7 +502,7 @@ def test_execute_refuses_mcp_caller():
 
 
 def test_execute_allows_specialized_document_research_caller():
-    """Subagent ToolContext may not be caller=chat; domain must still inject."""
+    """Subagent ToolContext may not be caller=chat; domain must still queue."""
     tool = SendPeerWork()
     ctx = _ctx(caller="")
     ctx.active_domain = PEER_SPECIALIZED_DOMAIN
@@ -471,9 +510,13 @@ def test_execute_allows_specialized_document_research_caller():
     panel = MagicMock(send_listener=listener)
     with _patch_peer_target(panel), drain_owner_scope("stream"):
         result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
-    assert result["status"] == "ok"
-    assert result["accepted"] is True
-    assert listener.session.add_user_message.called
+        assert result["status"] == "ok"
+        assert result["accepted"] is True
+        assert pm.peer_queue.pending(listener) == 1
+        assert listener.started == []
+        listener.session.add_user_message.assert_not_called()
+    kick_pending_peer_starts()
+    assert len(listener.started) == 1
 
 
 def test_peer_send_caller_allowed_mcp_blocked_specialized_ok():
@@ -499,17 +542,13 @@ def test_execute_missing_sidebar():
 
 
 def test_execute_queue_full():
-    """A full queue returns PEER_QUEUE_FULL and does not inject a user turn.
-
-    The listener is idle, so a successful send would append. Queue-full must
-    not: nothing is queued to run that turn, and a retry must not append again.
-    """
+    """A full queue returns PEER_QUEUE_FULL and leaves the queue and transcript untouched."""
     tool = SendPeerWork()
     ctx = _ctx()
     listener = _Listener()
     panel = MagicMock(send_listener=listener)
     for i in range(PEER_QUEUE_CAP):
-        enqueue_peer_turn(listener, PeerPendingTurn(f"t{i}", False))
+        enqueue_peer_turn(listener, PeerPendingTurn(f"t{i}"))
     queued = pm.peer_queue.pending(listener)
 
     # Stay inside the drain scope. Leaving it kicks already-queued turns
@@ -519,7 +558,6 @@ def test_execute_queue_full():
         assert result["status"] == "error"
         assert result["code"] == "PEER_QUEUE_FULL"
         listener.session.add_user_message.assert_not_called()
-        assert listener.injected == []
         assert listener.started == []
         assert pm.peer_queue.pending(listener) == queued
 
@@ -527,7 +565,6 @@ def test_execute_queue_full():
         assert retry["status"] == "error"
         assert retry["code"] == "PEER_QUEUE_FULL"
         listener.session.add_user_message.assert_not_called()
-        assert listener.injected == []
         assert listener.started == []
         assert pm.peer_queue.pending(listener) == queued
 
@@ -757,13 +794,13 @@ def test_kick_start_extracted_peer_send_returns_false():
     listener = _Listener()
     start_calls = 0
 
-    def _start_extracted(query_text: str, *, already_appended: bool) -> bool:
+    def _start_extracted(query_text: str) -> bool:
         nonlocal start_calls
         start_calls += 1
         return start_calls > 1
 
     listener.start_extracted_peer_send = _start_extracted
-    turn = PeerPendingTurn(wrapped_text="hi", already_appended=True)
+    turn = PeerPendingTurn(wrapped_text="hi")
 
     # enqueue manually to avoid schedule_peer_turn calling kick_pending_peer_starts immediately
     enqueue_peer_turn(listener, turn)
@@ -836,20 +873,6 @@ def test_peer_in_chat_mode_returns_true_on_probe_failure():
     assert _peer_in_chat_mode(_FailingListener()) is True
 
 
-def test_execute_idle_without_add_user_message_does_not_mark_appended():
-    tool = SendPeerWork()
-    ctx = _ctx()
-    listener = _Listener()
-    listener.session = None
-    panel = MagicMock(send_listener=listener)
-    with _patch_peer_target(panel):
-        result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
-    assert result["status"] == "ok"
-    assert result["accepted"] is True
-    assert len(listener.started) == 1
-    assert listener.started[0][1] is False
-
-
 def test_resolve_self_when_caller_uid_empty():
     self_doc = MagicMock()
     self_doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
@@ -890,8 +913,8 @@ def test_list_v1_peers_omits_self_when_self_uid_empty():
 def test_kick_keeps_distinct_equal_turns_while_busy():
     listener = _Listener()
     listener.sidebar_state.send.is_busy = True
-    turn1 = PeerPendingTurn("same", False)
-    turn2 = PeerPendingTurn("same", False)
+    turn1 = PeerPendingTurn("same")
+    turn2 = PeerPendingTurn("same")
     assert turn1 is not turn2
     enqueue_peer_turn(listener, turn1)
     enqueue_peer_turn(listener, turn2)
@@ -902,7 +925,7 @@ def test_kick_keeps_distinct_equal_turns_while_busy():
     listener.sidebar_state.send.is_busy = False
     kick_pending_peer_starts()
     assert len(listener.started) == 1
-    assert listener.started[0][0] == "same"
+    assert listener.started[0] == "same"
     assert pm.peer_queue.pending(listener) == 1
 
     kick_pending_peer_starts()
@@ -916,14 +939,14 @@ def test_kick_reentrant_call_during_start_does_not_double_start():
     listener = _Listener()
     start_count = 0
 
-    def _start_reentrant(query_text: str, *, already_appended: bool) -> bool:
+    def _start_reentrant(query_text: str) -> bool:
         nonlocal start_count
         start_count += 1
         kick_pending_peer_starts()
         return True
 
     listener.start_extracted_peer_send = _start_reentrant
-    turn = PeerPendingTurn("msg", False)
+    turn = PeerPendingTurn("msg")
     enqueue_peer_turn(listener, turn)
 
     kick_pending_peer_starts()
@@ -939,7 +962,7 @@ def test_kick_requeues_when_start_raises():
         raise RuntimeError("start failed")
 
     listener.start_extracted_peer_send = _raise_start
-    turn = PeerPendingTurn("msg", False)
+    turn = PeerPendingTurn("msg")
     enqueue_peer_turn(listener, turn)
 
     kick_pending_peer_starts()
@@ -956,7 +979,7 @@ def test_kick_drops_turn_when_start_raises_after_busy():
         raise RuntimeError("start failed after busy")
 
     listener.start_extracted_peer_send = _raise_after_busy
-    turn = PeerPendingTurn("msg", False)
+    turn = PeerPendingTurn("msg")
     enqueue_peer_turn(listener, turn)
 
     kick_pending_peer_starts()
@@ -1020,9 +1043,9 @@ def test_drop_listener_queue_purges_dead_fifo_refs():
     live = _Listener()
     other = _Listener()
 
-    turn_dead = PeerPendingTurn("dead", False)
-    turn_live = PeerPendingTurn("live", False)
-    turn_other = PeerPendingTurn("other", False)
+    turn_dead = PeerPendingTurn("dead")
+    turn_live = PeerPendingTurn("live")
+    turn_other = PeerPendingTurn("other")
 
     q = PeerQueue()
     q.append(dead, turn_dead)
@@ -1049,8 +1072,8 @@ def test_peer_queue_pending_counts_only_live_entries():
     listener = _Listener()
     dead = _Listener()
     dead_ref = weakref.ref(dead)
-    turn1 = PeerPendingTurn("t1", False)
-    turn2 = PeerPendingTurn("t2", False)
+    turn1 = PeerPendingTurn("t1")
+    turn2 = PeerPendingTurn("t2")
     q.append(listener, turn1)
     q.append(dead, turn2)
     assert q.pending(listener) == 1
@@ -1066,27 +1089,13 @@ def test_peer_queue_pending_counts_only_live_entries():
     assert q.pending(fresh) == 0
 
 
-def test_peer_queue_remove_by_identity_keeps_equal_turn():
-    q = PeerQueue()
-    listener = _Listener()
-    turn1 = PeerPendingTurn("same", False)
-    turn2 = PeerPendingTurn("same", False)
-    q.append(listener, turn1)
-    q.append(listener, turn2)
-    assert len(q) == 2
-    q.remove(turn1)
-    assert len(q) == 1
-    assert q.pop_oldest() == (listener, turn2)
-    assert q.pop_oldest() is None
-
-
 def test_peer_queue_pop_oldest_is_fifo_across_listeners():
     q = PeerQueue()
     listener_a = _Listener()
     listener_b = _Listener()
-    turn_a1 = PeerPendingTurn("a1", False)
-    turn_b1 = PeerPendingTurn("b1", False)
-    turn_a2 = PeerPendingTurn("a2", False)
+    turn_a1 = PeerPendingTurn("a1")
+    turn_b1 = PeerPendingTurn("b1")
+    turn_a2 = PeerPendingTurn("a2")
 
     q.append(listener_a, turn_a1)
     q.append(listener_b, turn_b1)
@@ -1354,10 +1363,15 @@ def test_execute_opens_closed_peer_sidebar_and_delivers():
 
     with _patch_peer_target(None), patch("plugin.doc.peer_message._try_open_peer_sidebar", side_effect=_open), drain_owner_scope("stream"):
         result = tool.execute(ctx, document_url="peer-uid", message="Do the thing")
-    assert opened == ["peer-uid"]
-    assert result["status"] == "ok"
-    assert result["accepted"] is True
-    assert listener.injected
+        assert opened == ["peer-uid"]
+        assert result["status"] == "ok"
+        assert result["accepted"] is True
+        assert pm.peer_queue.pending(listener) == 1
+        assert listener.started == []
+        listener.session.add_user_message.assert_not_called()
+    kick_pending_peer_starts()
+    assert len(listener.started) == 1
+    assert "[Peer work from:" in listener.started[0]
 
 
 def test_execute_does_not_open_sidebar_when_panel_live():
