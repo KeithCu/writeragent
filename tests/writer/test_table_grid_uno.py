@@ -231,7 +231,7 @@ def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
 
 @native_test
 def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
-    """Refusing a row delete leaves unrelated Word totals intact and keeps pending Redo."""
+    """Refusing a row delete leaves unrelated Word totals intact (when no native formula was rewritten) and keeps pending Redo."""
     five_row = [
         ["Item", "Cost"],
         ["a", "10"],

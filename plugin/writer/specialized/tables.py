@@ -17,7 +17,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
@@ -1057,6 +1057,8 @@ class ManageTableStructure(ToolWriterTableBase):
                 undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
                 try:
                     tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                except (RollbackFailedError, UndoContextLeakError):
+                    raise
                 except ToolExecutionError as exc:
                     zeroed = warnings_after_refused_band_delete(ctx.doc, formula_state)
                     if zeroed:
