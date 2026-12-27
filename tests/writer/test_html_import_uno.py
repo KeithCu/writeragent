@@ -8201,6 +8201,38 @@ def test_styled_link_in_hidden_header_keeps_style_and_clears_marker_uno(ctx: Any
 
 @native_test
 @with_native_doc("writer")
+def test_styled_link_in_hidden_header_frame_keeps_style_and_clears_marker_uno(ctx: Any, doc: Any) -> None:
+    """A styled link inside a text frame in a hidden header keeps its style and drops the marker."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Plain Link", style)
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("FirstIsShared", False)
+    tctx = native_writer_tool_context(doc, ctx)
+    html = (
+        '<p>x</p>'
+        '<div style="width:3in; float:left; position:relative; left:0cm;" id="F1">'
+        '<p><a href="http://example.org/" class="text-Plain_20_Link" target="_blank">frm</a></p>'
+        '</div>'
+        '<p>end</p>'
+    )
+    res = PageSetHeaderFooterText().execute(tctx, style="Standard", region="header", content=html)
+    assert res.get("status") == "ok", res
+
+    frames = doc.getTextFrames()
+    assert frames.hasByName("F1"), list(frames.getElementNames())
+    frame_text = frames.getByName("F1").getText()
+    link = frame_text.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(3, True)
+    assert link.getString() == "frm"
+    assert link.getPropertyValue("HyperLinkTarget") == "_blank"
+    assert link.getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
+    assert hyperlink_fixup.linked_ranges(doc) == []
+
+
+@native_test
+@with_native_doc("writer")
 def test_styled_link_around_new_picture_restores_target_uno(ctx: Any, doc: Any) -> None:
     """A styled link around a new picture restores the original target on the picture too."""
     style = doc.createInstance("com.sun.star.style.CharacterStyle")

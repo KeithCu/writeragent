@@ -394,11 +394,14 @@ def _restore_link_styles(
     1. Added pictures first: LibreOffice copies the link's target onto an ``<img>`` inside it
        (``sw/source/filter/html/htmlgrin.cxx:868-878``). A picture can share its marker with
        adjacent text, so matching a picture does not mark the key as finished.
-    2. Walk *imported_range* before calling ``findAll``: ``findAll`` skips paragraphs without a
-       visible layout frame (hidden headers/footers, unused page styles, text under a folded
-       heading), and walking only the new range avoids scanning the whole document on every import.
+    2. Walk *imported_range*, then each text frame in the document (a positioned ``<div>``
+       becomes a text frame, which the paragraph walk does not enter), until every mark is
+       found. Walking these before calling ``findAll`` matters because ``findAll`` skips
+       paragraphs without a visible layout frame (hidden headers/footers, unused page styles,
+       text under a folded heading), and stopping once all marks are found avoids scanning
+       frames or the whole document when the links are already in *imported_range*.
     3. Call ``hyperlink_fixup.linked_ranges`` only for marks still not found in step 2 (such as
-       a positioned ``<div>`` turned into a text frame outside *imported_range*).
+       a link in an imported footnote).
     """
     by_suffix: dict[str, str | None] = {}
     for name in model.getStyleFamilies().getByName("CharacterStyles").getElementNames():
@@ -420,21 +423,29 @@ def _restore_link_styles(
             if mark is not None:
                 _apply(graphic, mark, is_text=False)
 
+        def _frame_texts() -> Iterator[Any]:
+            frames = model.getTextFrames()
+            for i in range(frames.getCount()):
+                yield frames.getByIndex(i).getText()
+
         found: set[str] = set()
         spans: list[tuple[Any, Any, _LinkStyleTarget]] = []
-        for para, _state in iter_xtext_paragraphs(imported_range, DeletionState()):
-            # Group portions by marker per paragraph: writing per portion splits one link
-            # (for example, one with a bold word inside) into separate hyperlink attributes.
-            ends: dict[str, tuple[Any, Any]] = {}
-            for portion, _kind in iter_portions(para.createEnumeration()):
-                if portion is None:
-                    continue
-                target = uno_read(lambda: portion.getPropertyValue("HyperLinkTarget"), None)
-                if isinstance(target, str) and target in marks:
-                    first = ends[target][0] if target in ends else portion
-                    ends[target] = (first, portion)
-            spans.extend((first, last, marks[marker]) for marker, (first, last) in ends.items())
-            found.update(ends)
+        for text in itertools.chain([imported_range], _frame_texts()):
+            if len(found) == len(marks):
+                break
+            for para, _state in iter_xtext_paragraphs(text, DeletionState()):
+                # Group portions by marker per paragraph: writing per portion splits one link
+                # (for example, one with a bold word inside) into separate hyperlink attributes.
+                ends: dict[str, tuple[Any, Any]] = {}
+                for portion, _kind in iter_portions(para.createEnumeration()):
+                    if portion is None:
+                        continue
+                    target = uno_read(lambda: portion.getPropertyValue("HyperLinkTarget"), None)
+                    if isinstance(target, str) and target in marks:
+                        first = ends[target][0] if target in ends else portion
+                        ends[target] = (first, portion)
+                spans.extend((first, last, marks[marker]) for marker, (first, last) in ends.items())
+                found.update(ends)
         for first, last, mark in spans:
             rng = first.getText().createTextCursorByRange(first.getStart())
             rng.gotoRange(last.getEnd(), True)
