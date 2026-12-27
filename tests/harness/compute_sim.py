@@ -122,6 +122,34 @@ def eval_fake_cell(
     return digest
 
 
+@dataclass(frozen=True)
+class FakeCallRecord:
+    """One cell execution that ran (or may have run before a fault) on a :class:`FakeWorker`.
+
+    ``died`` is True only for ``WORKER_CRASHED`` and ``EXECUTION_TIMEOUT``, where
+    the child may have started executing user code before failing.
+    """
+
+    worker_id: int
+    start: float
+    end: float
+    session: str | None
+    name: str
+    seen: frozenset[str]
+    session_reset: bool
+    died: bool = False
+
+
+_SUPPORTED_FAULTS = frozenset(
+    {
+        ec.WORKER_CRASHED,
+        ec.EXECUTION_TIMEOUT,
+        ec.WORKER_SPAWN_FAILED,
+        ec.WORKER_PIPE_BROKEN,
+    }
+)
+
+
 FaultPicker = Callable[["FakeWorker", dict[str, Any]], str | None]
 
 
@@ -135,11 +163,18 @@ class FakeWorker:
         *,
         fault_picker: FaultPicker | None = None,
         worker_name: str = "Formula worker",
+        spawn_delay_sec: float = 0.0,
+        kill_delay_sec: float = 0.0,
+        history: list[FakeCallRecord] | None = None,
     ) -> None:
         self._scheduler = scheduler
         self.worker_id = worker_id
         self.worker_name = worker_name
         self._fault_picker = fault_picker
+        self._spawn_delay_sec = float(spawn_delay_sec)
+        # Models process reap latency so a lease dropped before kill() leaves is_alive() True across a yield.
+        self._kill_delay_sec = float(kill_delay_sec)
+        self._history = history
         self.child: _FakeChild | None = _FakeChild()
         self.tasks_executed: int = 0
         self.pending_exit: bool = False
@@ -164,6 +199,8 @@ class FakeWorker:
             err = AssertionError(f"FakeWorker #{self.worker_id} killed while another thread is inside execute()")
             self._violations.append(err)
             raise err
+        if self._kill_delay_sec > 0.0 and self.child is not None:
+            self._scheduler.sleep(self._kill_delay_sec)
         self._drop_child()
 
     def check_invariants(self) -> None:
@@ -179,10 +216,15 @@ class FakeWorker:
             raise err
         self._in_execute = True
         try:
+            start = self._scheduler.now
             if self._shutting_down:
                 return error_dict(ec.SERVICE_SHUTDOWN, f"FakeWorker #{self.worker_id} is shutting down.", req_id=req_id)
 
             if self.child is None or not self.child.managed.is_alive():
+                if self._spawn_delay_sec > 0.0:
+                    self._scheduler.sleep(self._spawn_delay_sec)
+                    if self._shutting_down:
+                        return error_dict(ec.SERVICE_SHUTDOWN, f"FakeWorker #{self.worker_id} is shutting down.", req_id=req_id)
                 self.child = _FakeChild()
                 self.tasks_executed = 0
                 self.pending_exit = False
@@ -210,19 +252,34 @@ class FakeWorker:
                     reply["id"] = req_id
                 return reply
 
+            code = str(payload.get("code") or "")
+            sid_raw = payload.get("session_id")
+            use_sid = sid_raw if isinstance(sid_raw, str) and sid_raw else None
+
             if self._fault_picker is not None:
                 fault_code = self._fault_picker(self, payload)
                 if fault_code is not None:
-                    if fault_code not in (ec.WORKER_CRASHED, ec.EXECUTION_TIMEOUT):
+                    if fault_code not in _SUPPORTED_FAULTS:
                         raise ValueError(f"Unsupported fake fault code: {fault_code!r}")
+                    if fault_code in (ec.WORKER_CRASHED, ec.EXECUTION_TIMEOUT) and self._history is not None:
+                        self._history.append(
+                            FakeCallRecord(
+                                worker_id=self.worker_id,
+                                start=start,
+                                end=self._scheduler.now,
+                                session=use_sid,
+                                name=cell_var_name(code),
+                                seen=frozenset(),
+                                session_reset=False,
+                                died=True,
+                            )
+                        )
+                    # Harsher than production on WORKER_SPAWN_FAILED: can drop a live child after run time.
                     self._drop_child()
                     return error_dict(fault_code, f"Simulated {fault_code} on worker #{self.worker_id}", req_id=req_id)
 
-            code = str(payload.get("code") or "")
             raw_data = payload.get("data_json")
             data_bytes = bytes(raw_data) if isinstance(raw_data, (bytes, bytearray)) else None
-            sid_raw = payload.get("session_id")
-            use_sid = sid_raw if isinstance(sid_raw, str) and sid_raw else None
             init_script = _normalize_init(payload.get("init_script"))
             reset_to_init = bool(payload.get("reset_to_init"))
             expect_namespace = bool(payload.get("expect_namespace"))
@@ -245,10 +302,23 @@ class FakeWorker:
                         ns.names.clear()
                 names = ns.names
 
+            seen = frozenset(names)
             result_val = eval_fake_cell(code, data_bytes, init_script, names)
             self.tasks_executed += 1
 
             session_reset = expect_namespace and created
+            if self._history is not None:
+                self._history.append(
+                    FakeCallRecord(
+                        worker_id=self.worker_id,
+                        start=start,
+                        end=self._scheduler.now,
+                        session=use_sid,
+                        name=cell_var_name(code),
+                        seen=seen,
+                        session_reset=session_reset,
+                    )
+                )
             body: dict[str, Any] = {"status": "ok", "result": result_val, "stdout": ""}
             if req_id is not None:
                 body["id"] = req_id
