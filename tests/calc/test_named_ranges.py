@@ -241,6 +241,7 @@ def test_named_range_tools_error_handling():
 
     # 4. Edit rename collision
     named_ranges.hasByName.side_effect = lambda name: name in ("RangeA", "RangeB")
+    named_ranges.getByName.side_effect = {"RangeA": _nr("RangeA", "A1"), "RangeB": _nr("RangeB", "B1")}.__getitem__
     res_edit_coll = tool_edit.execute_safe(ctx, name="RangeA", new_name="RangeB")
     assert res_edit_coll["status"] == "error"
     assert res_edit_coll["code"] == "NAMED_RANGE_EXISTS"
@@ -654,21 +655,36 @@ def test_edit_allows_case_only_rename():
     """Case-only rename succeeds despite LibreOffice's case-insensitive hasByName."""
 
     def _ci_container(items: dict[str, MagicMock]) -> MagicMock:
-        folded = {k.casefold(): v for k, v in items.items()}
+        # Use .lower() so Straße and Strasse stay distinct like a locale where they differ;
+        # return a proxy with the requested spelling sharing getPropertyValue and setName
+        # to mirror ScNamedRangesObj::getByName.
+        folded = {k.lower(): v for k, v in items.items()}
         container = MagicMock()
         container.getElementNames.return_value = list(items)
-        container.hasByName.side_effect = lambda n: n.casefold() in folded
-        container.getByName.side_effect = lambda n: folded[n.casefold()]
+        container.hasByName.side_effect = lambda n: n.lower() in folded
+
+        def _get(n: str) -> MagicMock:
+            entry = folded[n.lower()]
+            proxy = _nr(n, entry.getContent())
+            proxy.getPropertyValue = entry.getPropertyValue
+            proxy.setName = entry.setName
+            return proxy
+
+        container.getByName.side_effect = _get
         return container
 
     qty = _nr("Qty", "$Sales.$A$1")
     amount = _nr("Amount", "$Sales.$A$2")
+    strasse_sharp = _nr("Straße", "$Sales.$A$3")
+    strasse_ss = _nr("Strasse", "$Sales.$A$4")
     local_qty = _nr("Qty", "$Sales.$B$1")
     sales = _sheet("Sales", {})
     sales.NamedRanges = _ci_container({"Qty": local_qty})
     sales.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     ctx = _workbook("Sales", [sales], {})
-    ctx.doc.NamedRanges = _ci_container({"Qty": qty, "Amount": amount})
+    ctx.doc.NamedRanges = _ci_container(
+        {"Qty": qty, "Amount": amount, "Straße": strasse_sharp, "Strasse": strasse_ss}
+    )
     tool = calc_tool("named_range_edit")
 
     # Exact same spelling and case is a no-op.
@@ -688,3 +704,17 @@ def test_edit_allows_case_only_rename():
     assert res_coll["status"] == "error"
     assert res_coll["code"] == "NAMED_RANGE_EXISTS"
     qty.setName.assert_called_once_with("QTY")
+
+    # Distinct entries that Python casefold()/upper() equate must still be refused.
+    res_strasse = tool.execute_safe(ctx, name="Straße", new_name="Strasse", scope="global")
+    assert res_strasse["status"] == "error"
+    assert res_strasse["code"] == "NAMED_RANGE_EXISTS"
+    strasse_sharp.setName.assert_not_called()
+
+    # Passing the target spelling as name when the stored spelling differs still renames.
+    fresh_qty = _nr("Qty", "$Sales.$A$1")
+    ctx_fresh = _workbook("Sales", [sales], {})
+    ctx_fresh.doc.NamedRanges = _ci_container({"Qty": fresh_qty})
+    res_target_spelling = tool.execute_safe(ctx_fresh, name="QTY", new_name="QTY", scope="global")
+    assert res_target_spelling["status"] == "ok"
+    fresh_qty.setName.assert_called_once_with("QTY")

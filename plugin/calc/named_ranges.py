@@ -384,9 +384,19 @@ class NamedRangeEdit(ToolCalcRangeBase):
 
         old_name = nr.getName()
         new_clean = new_name.strip() if new_name is not None else ""
-        if new_clean == old_name:
+        # ScNamedRangesObj::getByName constructs the object with the caller's spelling
+        # (sc/source/ui/unoobj/nameuno.cxx), so confirm new_clean matches a stored name
+        # from getElementNames before treating the rename as a no-op.
+        if new_clean == old_name and new_clean in container.getElementNames():
             new_clean = ""
-        case_only_rename = bool(new_clean) and new_clean.casefold() == old_name.casefold()
+        # Calc looks names up without case using the active locale (ScNamedRangesObj::hasByName,
+        # sc/source/ui/unoobj/nameuno.cxx), so compare TokenIndex instead of Python case folding:
+        # the new spelling is a case-only rename only when it resolves to this same entry.
+        case_only_rename = (
+            bool(new_clean)
+            and container.hasByName(new_clean)
+            and container.getByName(new_clean).getPropertyValue("TokenIndex") == nr.getPropertyValue("TokenIndex")
+        )
         if new_clean:
             # setName does not run IsNameValid, so reject A1, Sales.2026,
             # 1abc, and names with spaces before opening the undo bracket.
@@ -438,7 +448,8 @@ class NamedRangeEdit(ToolCalcRangeBase):
             # Refuse any same-spelled name in the other scope without checking uses:
             # a conditional format, a data validation, or a named range whose base
             # cell is on another sheet would switch to the same-spelled name when
-            # the file is reloaded or a name is edited.
+            # the file is reloaded or a name is edited. A case-only rename is
+            # exempt because the names already match, so it adds no new shadow.
             if not case_only_rename:
                 if sheet_obj is None:
                     sheets = doc.getSheets()
