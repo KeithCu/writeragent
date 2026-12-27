@@ -8,6 +8,8 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import uno
+
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -350,6 +352,70 @@ def test_insert_cell_html_keeps_the_fill_uno(ctx, doc):
         note_windows_html_paste_leftover()
         assert (cell.getPropertyValue("CellBackColor"), cell.getPropertyValue("CharColor")) == (blue, white), html
         assert all(p.getPropertyValue("CharColor") == white for p in _cell_portions(cell)), html
+
+
+_KEPT_PROPS = ("NumberFormat", "HoriJustify", "VertJustify", "IsTextWrapped", "BottomBorder2", "CellProtection", "CellBackColor", "CharUnderline", "CharStrikeout")
+
+
+def _kept_values(cell) -> dict:
+    values = {name: cell.getPropertyValue(name) for name in _KEPT_PROPS}
+    values["HoriJustify"] = values["HoriJustify"].value
+    return values
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_the_cell_attributes_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    line = uno.createUnoStruct("com.sun.star.table.BorderLine2")
+    line.OuterLineWidth = line.LineWidth = 50
+    unlocked = uno.createUnoStruct("com.sun.star.util.CellProtection")
+    unlocked.IsLocked = False
+    # Each HTML with the displayed text and the one attribute it sets itself.
+    cases = (
+        ("Q1 <i>total</i>", "Q1 total", None),
+        ("42", "42.00", None),
+        ("2024-03-04", "2024-03-04", "NumberFormat"),
+        ("<p align='center'>mid</p>", "mid", "HoriJustify"),
+    )
+    for row, (html, shown, own) in enumerate(cases):
+        cell = sheet.getCellByPosition(0, row)
+        cell.setString("old")
+        for name, value in (
+            ("NumberFormat", 4),
+            ("HoriJustify", uno.Enum("com.sun.star.table.CellHoriJustify", "RIGHT")),
+            ("VertJustify", 2),
+            ("IsTextWrapped", True),
+            ("BottomBorder2", line),
+            ("CellProtection", unlocked),
+            ("CellBackColor", 0x1F3864),
+            ("CharUnderline", 1),
+            ("CharStrikeout", 1),
+        ):
+            cell.setPropertyValue(name, value)
+        # Read back: LibreOffice rounds a border width.
+        before = _kept_values(cell)
+
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": f"A{row + 1}", "html": html})
+        assert res.get("status") == "ok", res
+        note_windows_html_paste_leftover()
+        after = _kept_values(cell)
+        assert cell.getString() == shown, (html, cell.getString())
+        assert {n: v for n, v in after.items() if n != own} == {n: v for n, v in before.items() if n != own}, html
+        if own == "HoriJustify":
+            assert after[own] == "CENTER"
+
+        # One Undo brings back the old text and all the attributes.
+        doc.getUndoManager().undo()
+        assert cell.getString() == "old" and _kept_values(cell) == before, html
+
+    plain = sheet.getCellByPosition(2, 0)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "C1", "html": "<a href='http://x.y/'>link</a>"})
+    assert res.get("status") == "ok", res
+    field = _cell_portions(plain)[0].getPropertyValue("TextField")
+    assert field.getPropertyValue("URL") == "http://x.y/"
+    assert _cell_portions(plain)[0].getPropertyValue("CharUnderline") == 1
+    assert plain.getPropertyValue("CharUnderline") == 0
 
 
 @native_test

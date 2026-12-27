@@ -22,7 +22,7 @@ import logging
 from typing import Any
 
 from plugin.doc.compound_undo import UndoStepOrRollback
-from plugin.doc.text_helpers import DeletionState, iter_elements, iter_xtext_paragraphs
+from plugin.doc.text_helpers import DeletionState, direct_para_values, iter_elements, iter_xtext_paragraphs
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import (
@@ -58,7 +58,7 @@ _idle_writers: list[Any] = []
 # XMultiPropertySet::setPropertyValues takes the names in ascending order.
 _LOOK_PROPS = tuple(
     sorted(
-        ["CharColor"]
+        ["CharColor", "CharStrikeout", "CharUnderline"]
         + [
             name + script
             for name in ("CharFontName", "CharHeight", "CharPosture", "CharWeight")
@@ -66,10 +66,23 @@ _LOOK_PROPS = tuple(
         ]
     )
 )
-# A link keeps its own color: Calc shows the link color anyway, but .xlsx export writes the
-# stored one.
-_LINK_PROPS = tuple(name for name in _LOOK_PROPS if name != "CharColor")
+# A link keeps its own color and underline: Calc shows the link color anyway, but .xlsx
+# export writes the stored one, and the cell's underline would replace the link's.
+_LINK_PROPS = tuple(name for name in _LOOK_PROPS if name not in ("CharColor", "CharUnderline"))
 _FONT_PROPS = tuple(name for name in _LOOK_PROPS if name.startswith("CharFontName"))
+# The attributes of the cell itself, not of its text, that the paste drops.
+_CELL_PROPS = (
+    "CellBackColor",
+    "CellProtection",
+    "HoriJustify",
+    "VertJustify",
+    "IsTextWrapped",
+    "NumberFormat",
+    "TopBorder2",
+    "BottomBorder2",
+    "LeftBorder2",
+    "RightBorder2",
+)
 
 
 def _take_hidden_writer(uno_ctx: Any) -> Any:
@@ -157,21 +170,26 @@ def _cell_font_name(name: str, value: Any, look: dict[str, Any]) -> Any:
     return value
 
 
-def _restore_cell_look(cell: Any, look: dict[str, Any], back_color: int) -> None:
-    """Put the cell's look and fill back after the paste, keeping what the HTML styled.
+def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) -> None:
+    """Put the cell's look and attributes back after the paste, keeping what the HTML styled.
 
     Pasting rich text drops the cell's direct attributes and leaves the styling in the
     text runs, so the cell would lose its fill (white text on a dark header becomes
-    unreadable) and the next write to the cell would start from the default. Calc's RTF
-    import also drops a link's character attributes, so a link gets the look here, except
-    its color.
+    unreadable), number format, alignment, borders and protection, and the next write to the
+    cell would start from the default. Calc's RTF import also drops a link's character
+    attributes, so a link gets the look here, except its color and underline.
+
+    *kept* holds the cell's direct values of _CELL_PROPS from before the paste.
 
     When the HTML styles the whole content, Calc holds that styling on the cell, so it is
     the cell's look from then on.
     """
-    # Written only when it differs, so a fill from a cell style gets no direct attribute.
-    if cell.getPropertyValue("CellBackColor") != back_color:
-        cell.setPropertyValue("CellBackColor", back_color)
+    # What the paste set itself wins: a date's number format, or the HTML's alignment.
+    # Only direct values are written, so a cell style's attributes do not become direct.
+    pasted = direct_para_values(cell, _CELL_PROPS)
+    for name, value in kept.items():
+        if name not in pasted:
+            cell.setPropertyValue(name, value)
     # A number has no text runs: the paste put its styling on the cell itself.
     if cell.getType() not in (TEXT, EMPTY):
         for name in _FONT_PROPS:
@@ -241,7 +259,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
     check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
     look = _look_of(cell)
-    back_color = cell.getPropertyValue("CellBackColor")
+    kept = direct_para_values(cell, _CELL_PROPS)
     other_cells_look = _look_of(doc.getStyleFamilies().getByName("CellStyles").getByName("Default"))
 
     content = normalize_character_references(html)
@@ -295,7 +313,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 c_ctrl.insertTransferable(transferable)
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report which other cells got text.
-                _restore_cell_look(cell, look, back_color)
+                _restore_cell_look(cell, look, kept)
     except ToolExecutionError:
         raise
     except Exception as e:
