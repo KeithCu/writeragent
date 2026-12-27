@@ -534,7 +534,7 @@ flowchart TB
 3. **Separate extension id** — `org.extension.librepy` in [`extension-core/`](../extension-core/). Add-in implementation name stays `org.extension.writeragent.PythonFunction` so `=PY()` formulas stay portable.
 4. **`doc_type.py` / `udprops.py` / `text_helpers.py` / `compound_undo.py`** — type detection, document properties, Writer text/path helpers, and compound undo context manager. `document_helpers.py` is WriterAgent-only and **must not re-export** those names.
 5. **`html_import.py` local-imports** — `styles` / `review_authors` stay local; optional `recorded_edit` via `ImportError`. Do not hoist.
-6. **Sandbox slimming** — `SandboxExecutor.send_tools` takes a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
+6. **Sandbox slimming** — `SandboxExecutor` takes `additional_functions` as a dict; LibrePy does not ship `tools.py` / `agent_types.py` / `tool_validation.py` / `_function_type_hints_utils.py`.
 7. **`pkgutil.extend_path`** in [`plugin/__init__.py`](../../plugin/__init__.py).
 8. **Slim bootstrap** — [`plugin/main_core.py`](../../plugin/main_core.py); `make build-core` / `deploy-core`. `deploy-core` removes WriterAgent (xor install).
 9. **`plugin.framework.client/__init__.py` is docstring-only** — no re-exports and no eager imports; callers import submodules directly. LibrePy and LibreHarper ship it without `llm_client` (do not import `llm_client` here). Embeddings stay in `plugin.embeddings`.
