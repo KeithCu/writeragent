@@ -201,10 +201,21 @@ class LlmHttpTransport:
         except Exception:
             log.debug("persistent socket shutdown failed", exc_info=True)
 
+    def _active_socket(
+        self,
+        conn: http.client.HTTPConnection | http.client.HTTPSConnection | None,
+        sock: Any,
+    ) -> Any:
+        # http.client calls self.close() inside getresponse() for
+        # Connection: close and HTTP/1.0 replies (http/client.py
+        # HTTPConnection.getresponse), setting conn.sock to None while the
+        # response still holds the socket via response.fp. Fall back to our
+        # saved reference so Stop and the tail timeout still reach it.
+        return (conn.sock if conn is not None else None) or sock
+
     def set_socket_timeout(self, timeout_sec: float | None) -> None:
         """Apply a timeout to the active socket, including after ``Connection: close`` detached ``conn.sock``."""
-        conn = self._persistent_conn
-        sock = (conn.sock if conn is not None else None) or self._sock
+        sock = self._active_socket(self._persistent_conn, self._sock)
         if sock is None:
             return
         try:
@@ -223,12 +234,7 @@ class LlmHttpTransport:
         self._sock = None
         try:
             log.debug("Closing persistent connection to %s", conn_key)
-            # http.client calls self.close() inside getresponse() for
-            # Connection: close and HTTP/1.0 replies (http/client.py
-            # HTTPConnection.getresponse), setting conn.sock to None while the
-            # response still holds the socket via response.fp. Shut down our
-            # saved reference so Stop still wakes a blocked read.
-            self._shutdown_socket((conn.sock if conn is not None else None) or sock)
+            self._shutdown_socket(self._active_socket(conn, sock))
             if conn is not None:
                 conn.close()
         except Exception:
@@ -239,7 +245,6 @@ class LlmHttpTransport:
         if conn is self._persistent_conn:
             self.close()
             return
-        self._sock = None
         try:
             self._shutdown_socket(conn.sock)
             conn.close()

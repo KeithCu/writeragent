@@ -766,8 +766,9 @@ class LlmClient:
             if not budget.emitted_any and reset_unemitted_attempt is not None:
                 reset_unemitted_attempt()
             last_finish_reason: str | None = None
-            # Set only when the SSE loop finishes without an error or Stop.
-            # The finally block drains solely in that case.
+            # clean_finish is set when the loop ends without an error or Stop.
+            # tail_broken marks an error or timeout after finish_reason or [DONE];
+            # the body is then half-read, so the finally block closes instead of draining.
             clean_finish = False
             tail_broken = False
             try:
@@ -799,7 +800,11 @@ class LlmClient:
                         except CONNECTION_ERRORS as exc:
                             if not (content_finished or last_finish_reason):
                                 raise
-                            log.debug("streaming_loop: ignoring tail error after completion: %s", exc)
+                            log.info(
+                                "streaming_loop: ignoring tail error after completion (%s): %s",
+                                type(exc).__name__,
+                                exc,
+                            )
                             tail_broken = True
                             return
 
@@ -1032,11 +1037,11 @@ class LlmClient:
             finally:
                 # STREAM_ERROR, INFINITE_LOOP, finish_reason error, and any
                 # other raised stream exception must not fall into
-                # response.read(). That waits out the rest of the generation
-                # (up to request_timeout, holding llm_request_lane). Drain
-                # only after a clean finish so the keep-alive socket can be
-                # reused. Every other exit closes. Stop still skips the
-                # drain (B13).
+                # response.read(), which would wait out the rest of the
+                # generation (up to request_timeout, holding llm_request_lane).
+                # A broken or timed-out tail also leaves the body half-read, so
+                # only a clean finish with an intact tail drains for keep-alive
+                # reuse; every other exit (including Stop, B13) closes.
                 if clean_finish and not tail_broken:
                     try:
                         remaining = response.read()
@@ -1044,15 +1049,13 @@ class LlmClient:
                             log.debug("Consumed extra %d bytes after loop", len(remaining))
                     except Exception:
                         log.debug("stream trailing read failed", exc_info=True)
-                        self.close_connection()
-                    else:
-                        # Honor Connection: close so we don't try to reuse when the server closed.
-                        self._close_if_connection_close(response)
+                    # Honor Connection: close so we don't try to reuse when the server closed.
+                    self._close_if_connection_close(response)
                 else:
                     self.close_connection()
             if slot["pending"] is not None:
                 remember_accepted_effort(self.endpoint(), first_body, slot["body"], parameter_unsupported=slot["unsupported"])
-            if last_finish_reason is None and self._stop_latched(active):
+            if self._stop_latched(active):
                 last_finish_reason = "stop"
             return last_finish_reason
 
@@ -1082,7 +1085,7 @@ class LlmClient:
             raise
         except Exception as e:
             if not isinstance(e, WriterAgentException) and not is_disposal(e) and self._stop_latched(active):
-                log.debug("streaming_loop: Stop requested during %s", type(e).__name__)
+                log.debug("streaming_loop: Stop requested during %s", type(e).__name__, exc_info=True)
                 return "stop"
             _raise_unexpected(e, path, "streaming_loop: Unexpected error")
         finally:

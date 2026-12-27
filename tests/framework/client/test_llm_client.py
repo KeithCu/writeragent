@@ -1,13 +1,17 @@
 # Edge cases adapted from LiteLLM (BerriAI/litellm) streaming_handler.py; class docstrings cite the source anchors.
 import json
 import logging
+import socket
+import threading
 from unittest.mock import MagicMock
 
 import pytest
 
+import plugin.framework.client.llm_client as llm_client_mod
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
+from plugin.framework.errors import NetworkError
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
@@ -1348,9 +1352,6 @@ class _LocalSseServer:
     """Minimal single-thread loopback HTTP server for streaming Stop and tail tests."""
 
     def __init__(self, handler, *, max_requests: int = 4):
-        import socket
-        import threading
-
         self._handler = handler
         self._max_requests = max_requests
         self._stop = threading.Event()
@@ -1437,8 +1438,6 @@ class TestStreamStopAndTail:
 
     @pytest.mark.parametrize("mode", ["connection_close", "chunked"])
     def test_stop_on_silent_server_closes_socket_and_returns_stop(self, mode: str):
-        import threading
-
         chunk_seen = threading.Event()
         server_saw_close = threading.Event()
         worker_done = threading.Event()
@@ -1503,8 +1502,6 @@ class TestStreamStopAndTail:
         assert result["finish_reason"] == "stop"
 
     def test_stop_during_chunked_attribute_error_returns_stop(self, monkeypatch, caplog):
-        import plugin.framework.client.llm_client as llm_client_mod
-
         client = self._client("http://127.0.0.1:5000", timeout=30)
         client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
 
@@ -1522,6 +1519,32 @@ class TestStreamStopAndTail:
 
         assert result["finish_reason"] == "stop"
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_stop_in_tail_after_tool_calls_returns_stop(self, monkeypatch):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+        tool = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}}
+
+        def stop_in_tail(_response):
+            yield json.dumps(
+                {
+                    "id": "x",
+                    "model": "t",
+                    "choices": [{"index": 0, "delta": {"content": "Text", "tool_calls": [tool]}, "finish_reason": None}],
+                }
+            )
+            yield json.dumps(_make_chat_chunk(finish_reason="tool_calls"))
+            client.stop()
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", stop_in_tail)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+        )
+
+        assert result["finish_reason"] == "stop"
+        assert result["tool_calls"] is None
+        assert result["content"] == "Text"
 
     def test_finish_reason_then_broken_chunked_body_keeps_reply_and_reuses_client(self):
         def handler(conn, idx, _stop_event):
@@ -1565,14 +1588,11 @@ class TestStreamStopAndTail:
             assert len(srv.requests) == 2
 
     def test_finish_reason_then_silence_returns_after_tail_timeout(self, monkeypatch):
-        import threading
-
-        import plugin.framework.client.llm_client as llm_client_mod
-
         monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 0.2)
-        release = threading.Event()
+        client_closed_first: list[bool] = []
+        handler_done = threading.Event()
 
-        def handler(conn, idx, stop_event):
+        def handler(conn, idx, _stop_event):
             if idx == 0:
                 payload = _sse_data(_make_chat_chunk(content="Complete", finish_reason="stop"))
                 conn.sendall(
@@ -1580,8 +1600,13 @@ class TestStreamStopAndTail:
                     b"Content-Type: text/event-stream\r\n"
                     b"Connection: close\r\n\r\n" + payload
                 )
-                while not release.is_set() and not stop_event.is_set():
-                    release.wait(0.1)
+                conn.settimeout(2.0)
+                try:
+                    client_closed_first.append(conn.recv(1) == b"")
+                except TimeoutError:
+                    client_closed_first.append(False)
+                finally:
+                    handler_done.set()
             else:
                 body = (
                     _chunked(_sse_data(_make_chat_chunk(content="Next", finish_reason="stop")))
@@ -1596,16 +1621,15 @@ class TestStreamStopAndTail:
 
         with _LocalSseServer(handler, max_requests=2) as srv:
             client = self._client(srv.endpoint, timeout=30)
-            try:
-                first = client.stream_request_with_tools(
-                    [{"role": "user", "content": "one"}],
-                    max_tokens=100,
-                )
-                assert first["content"] == "Complete"
-                assert first["finish_reason"] == "stop"
-                assert len(srv.requests) == 1
-            finally:
-                release.set()
+            first = client.stream_request_with_tools(
+                [{"role": "user", "content": "one"}],
+                max_tokens=100,
+            )
+            assert first["content"] == "Complete"
+            assert first["finish_reason"] == "stop"
+            assert len(srv.requests) == 1
+            assert handler_done.wait(timeout=3.0)
+            assert client_closed_first == [True]
 
             second = client.stream_request_with_tools(
                 [{"role": "user", "content": "two"}],
@@ -1616,8 +1640,6 @@ class TestStreamStopAndTail:
             assert len(srv.requests) == 2
 
     def test_finish_reason_still_receives_trailing_usage_and_done(self, monkeypatch):
-        import plugin.framework.client.llm_client as llm_client_mod
-
         monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 1.0)
         usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
 
@@ -1670,8 +1692,6 @@ class TestStreamStopAndTail:
         assert client._transport._persistent_conn is None
 
     def test_cut_before_finish_reason_raises_after_emit(self):
-        from plugin.framework.errors import NetworkError
-
         def handler(conn, _idx, _stop_event):
             payload = _sse_data(_make_chat_chunk(content="Partial"))
             conn.sendall(
