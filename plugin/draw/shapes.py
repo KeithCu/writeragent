@@ -577,7 +577,19 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
     (``svx/source/unodraw/unoshap2.cxx:938-952``). Reading
     ``FrameRect - getPosition()`` at ``Point(0, 0)`` yields one constant layout
     origin for every shape on the page, avoiding per-shape ±1 twip-rounding
-    drift between adjacent polygons sharing vertices.
+    drift between adjacent polygons sharing vertices. Calling
+    ``setPosition(Point(0, 0))`` only updates the orient attributes inside a
+    ``UnoActionContext`` (``SwXShape::AdjustPositionProperties``,
+    ``sw/source/core/unocore/unodraw.cxx:2575-2645``;
+    ``SwXShape::setPropertyValue``, ``unodraw.cxx:1228-1246``), which marks the
+    object position invalid (``SwDrawContact::InvalidateObjs_``,
+    ``sw/source/core/draw/dcontact.cxx:1538, 1676-1703``) and finishes with a
+    non-complete, interruptible ``SwLayAction``
+    (``SwViewShell::ImplEndAction``, ``sw/source/core/view/viewsh.cxx:342-350``;
+    ``sw/source/core/layout/layact.cxx:90-93, 577, 1061-1105``). Without
+    ``flush_writer_layout(doc)`` afterwards, ``getPosition()`` can already be
+    ``(0, 0)`` while ``FrameRect`` is still at the previous position, shifting
+    the written points by the shape's own position (doubling coordinates).
 
     Under ``lockControllers()`` (``SwXTextDocument::lockControllers``,
     ``sw/source/uibase/uno/unotxdoc.cxx:473-488``, which holds a
@@ -603,6 +615,8 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
                 if doc.hasControllersLocked() is not True:
                     moved_from = shape.getPosition()
                     shape.setPosition(Point(0, 0))
+                    # Ensure FrameRect reflects Point(0, 0) before reading the layout origin.
+                    flush_writer_layout(doc)
                 fr = shape.getPropertyValue("FrameRect")
                 pos = shape.getPosition()
                 ox = int(fr.X) - int(pos.X)

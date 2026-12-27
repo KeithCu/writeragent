@@ -2294,6 +2294,58 @@ def test_write_points_draw_writes_points_without_shift():
     assert written == [[(1000, 2500), (5000, 2500), (3000, 5000)]]
 
 
+def test_write_points_writer_flushes_layout_before_reading_frame_rect():
+    from plugin.draw.shapes import _write_points
+
+    state = {
+        "pos": SimpleNamespace(X=3136, Y=2499),
+        "frame": SimpleNamespace(X=5637, Y=5001),
+        "dirty": False,
+    }
+    ctrl = MagicMock()
+
+    def _get_ctrl_prop(name):
+        assert name == "PageCount"
+        if state["dirty"]:
+            state["frame"] = SimpleNamespace(X=2501 + state["pos"].X, Y=2501 + state["pos"].Y)
+            state["dirty"] = False
+        return 1
+
+    ctrl.getPropertyValue.side_effect = _get_ctrl_prop
+
+    writer_doc = MagicMock()
+    writer_doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+    writer_doc.hasControllersLocked.return_value = False
+    writer_doc.getCurrentController.return_value = ctrl
+
+    writer_shape = MagicMock()
+    writer_shape.getPosition.side_effect = lambda: state["pos"]
+
+    def _set_pos(pt):
+        state["pos"] = pt
+        state["dirty"] = True
+
+    writer_shape.setPosition.side_effect = _set_pos
+    writer_shape.getPropertyValue.side_effect = (
+        lambda name: SimpleNamespace(X=501, Y=501) if name == "AnchorPosition" else state["frame"]
+    )
+    written: list[list[tuple[int, int]]] = []
+
+    def _fake_invoke(_shape, _method, args):
+        prop, val = args
+        assert prop == "PolyPolygon"
+        written.append([(pt.X, pt.Y) for pt in val[0]])
+
+    with (
+        patch("plugin.draw.undo_helpers.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.undo_helpers.uno_any", side_effect=lambda _t, v: v),
+        patch("plugin.draw.shapes.Point", side_effect=lambda x, y: SimpleNamespace(X=x, Y=y)),
+    ):
+        _write_points(writer_shape, [[3137, 2500], [5000, 2500], [3137, 2917]], doc=writer_doc)
+
+    assert written == [[(5638, 5001), (7501, 5001), (5638, 5418)]]
+
+
 def test_get_summary_match_fields_and_shape_count():
     from plugin.draw.shapes import ShapeCount
 
