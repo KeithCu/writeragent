@@ -24,6 +24,7 @@ from com.sun.star.table.CellContentType import EMPTY, TEXT
 
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 from plugin.app import get_tools
+from plugin.doc.compound_undo import UndoLock
 from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, with_native_doc
@@ -738,6 +739,42 @@ def test_calc_form_generate_existing_form_non_text_cell_undo_uno(ctx, doc):
 
         um.redo()
         assert page.getCount() == count_before + 1
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert b2.getString() == f"user_{label}"
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_generate_undo_after_merged_cell_write_uno(ctx, doc):
+    """A cell write merged into form_generate's undo step (as a deferred spill does) must not crash Undo/Redo."""
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    sheet = doc.getCurrentController().ActiveSheet
+    page = sheet.getDrawPage()
+    um = doc.getUndoManager()
+    a1 = sheet.getCellByPosition(0, 0)
+    d1 = sheet.getCellByPosition(3, 0)
+
+    res = FormGenerate()._process_form_content(tctx, "<p>A</p>{FIELD:control='text',name='n1'}")
+    assert res["status"] == "ok", res
+    with UndoLock(doc, hide=True):
+        d1.setString("spilled")
+
+    assert page.getCount() == 1
+    assert a1.getString() == "A "
+    assert d1.getString() == "spilled"
+
+    for _idx in range(2):
+        um.undo()
+        assert page.getCount() == 0
+        assert a1.getString() == ""
+        assert d1.getString() == ""
+        assert um.getAllRedoActionTitles() == ("WriterAgent: Form Generate",)
+
+        um.redo()
+        assert page.getCount() == 1
+        assert a1.getString() == "A "
+        assert d1.getString() == "spilled"
 
 
 @native_test

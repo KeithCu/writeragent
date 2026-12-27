@@ -301,8 +301,8 @@ def _commit_form_batch(
     and then the group undo removes the default form
     ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text
     written by ``form_generate``. A batch that succeeds adds one insert entry
-    per new shape inside the same step, after *mutate* so Undo removes the
-    shapes before replaying any Calc cell undo.
+    per new shape inside the same step, after *mutate* succeeds, because a
+    failed batch has already removed its shapes.
     """
     doc = ctx.doc
     if page_cursors is None:
@@ -321,11 +321,9 @@ def _commit_form_batch(
         if err is not None:
             page_cursors.remove_added(doc)
         else:
-            shapes = page_cursors.added_shapes()
-            if shapes:
-                um = doc.getUndoManager()
-                for shape in shapes:
-                    add_shape_insert_undo(um, title, shape)
+            um = doc.getUndoManager()
+            for shape in page_cursors.added_shapes():
+                add_shape_insert_undo(um, title, shape)
         return err
 
     return commit_or_rollback_mutation(doc, title, all_or_nothing, what, rollback_msg)
