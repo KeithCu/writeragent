@@ -7991,7 +7991,35 @@ def test_drawing_shape_text_replace_undo_all_matches_and_markup_warning_uno(ctx,
         assert any(isinstance(w, dict) and w.get("code") == "SHAPE_FORMATTING_DROPPED" for w in warnings), res_fmt
         assert xtext.getString() == "new longer longer"
 
-        # 4. Word text box inside a shape stays on the Writer path (formats bold, no review_bypassed).
+        # 4. A text field before a match shifts cursor offsets, so replace refuses cleanly.
+        for before_field, field_text, after_field, all_matches in (
+            ("See ", "linktext", " dup and dup end", True),
+            ("", "12345", "dup dup dup dup", False),
+        ):
+            xtext.setString("")
+            cur = xtext.createTextCursor()
+            if before_field:
+                xtext.insertString(cur, before_field, False)
+                cur.gotoEnd(False)
+            field = doc.createInstance("com.sun.star.text.TextField.URL")
+            field.setPropertyValue("URL", "https://example.com")
+            field.setPropertyValue("Representation", field_text)
+            xtext.insertTextContent(cur, field, False)
+            cur.gotoEnd(False)
+            xtext.insertString(cur, after_field, False)
+            expected_text = f"{before_field}{field_text}{after_field}"
+            assert xtext.getString() == expected_text
+            um.clear()
+
+            res_field = tool.execute(
+                tctx, target="search", old_content="dup", content="NEW", all_matches=all_matches
+            )
+            assert res_field.get("status") == "error", (expected_text, res_field)
+            assert res_field.get("code") == "SHAPE_TEXT_NEEDS_DELEGATION", (expected_text, res_field)
+            assert res_field.get("replaced_count") == 0, (expected_text, res_field)
+            assert xtext.getString() == expected_text
+
+        # 5. Word text box inside a shape stays on the Writer path (formats bold, no review_bypassed).
         _tb_shape, tb_text = _add_writer_rect_shape(doc, "BoxShape", is_text_box=True)
         tb_text.setString("Box target text")
         um.clear()

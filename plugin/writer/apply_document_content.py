@@ -846,9 +846,7 @@ def _edit_selection(
 
 
 def _capture_writer_shape_ref(doc: Any, shape: Any) -> ShapeRef | None:
-    page = uno_read(lambda: doc.getDrawPage(), None)
-    if page is None:
-        return None
+    page = doc.getDrawPage()
     for addr, candidate, _parent in iter_shape_addresses(page):
         if uno_same(candidate, shape):
             return capture_shape_ref(page, 0, shape, addr)
@@ -1101,15 +1099,14 @@ class ApplyDocumentContent(ToolBase):
             def mutate() -> dict[str, Any] | None:
                 nonlocal replaced_count
                 shape_ref = _capture_writer_shape_ref(doc, shape)
-                if shape_ref is not None:
-                    replaced_count = edit_text_with_undo(
-                        doc,
-                        title,
-                        functools.partial(resolve_live_shape, doc, shape_ref),
-                        _do_replace,
-                    )
-                else:
-                    replaced_count = _do_replace()
+                if shape_ref is None:
+                    return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
+                replaced_count = edit_text_with_undo(
+                    doc,
+                    title,
+                    functools.partial(resolve_live_shape, doc, shape_ref),
+                    _do_replace,
+                )
                 if not replaced_count:
                     return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
                 return None
@@ -1141,12 +1138,13 @@ class ApplyDocumentContent(ToolBase):
                         "replaced_count": replaced_count,
                         "review_bypassed": True,
                     }
-                    if params.has_markup:
+                    if params.has_markup and html_import.content_has_formatting_markup(params.content):
                         append_warnings(res, [{
                             "code": "SHAPE_FORMATTING_DROPPED",
                             "message": (
                                 f"Formatting in content was not applied inside drawing shape '{shape_name}'; "
-                                "plain text was written instead. To format text in a shape, use shape_upsert."
+                                "plain text was written instead. To format the shape's whole text (not "
+                                "part of it), use the shapes toolset (delegate_to_subagent domain='shapes')."
                             ),
                         }])
                     return res

@@ -202,26 +202,6 @@ def iter_shape_text_spans(
         idx = hay.find(needle, idx + step)
 
 
-def shape_text_span(
-    shape_text: str,
-    pattern: str,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-    *,
-    use_regex: bool = False,
-) -> tuple[int, int] | None:
-    """Return the [start, end) character offset span of pattern in shape_text, or None.
-
-    Literal search folds typographic quotes via _SHAPE_QUOTE_FOLD.
-    Offsets index the original shape_text string.
-    """
-    return next(
-        iter_shape_text_spans(
-            shape_text, pattern, case_sensitive=case_sensitive, use_regex=use_regex
-        ),
-        None,
-    )
-
-
 def replace_text_in_shape(
     shape: Any,
     old: str,
@@ -236,8 +216,9 @@ def replace_text_in_shape(
     number of replacements made (0 on miss or ordinary UNO failure; disposal propagates).
 
     Iterates matches from last to first so earlier offsets stay valid when *new* differs in
-    length from the match. Uses character-offset navigation (goRight) which aligns with
-    getString() for single-paragraph shape text (the common case for callouts / text boxes)."""
+    length from the match. Character-offset navigation (goRight) counts a text field as one
+    unit while getString() expands its text; a prefix probe refuses before writing if a field
+    precedes the last match."""
     try:
         xtext = shape.getText()
         s = xtext.getString()
@@ -252,6 +233,14 @@ def replace_text_in_shape(
     if not all_matches:
         spans = spans[:1]
     try:
+        # A text field counts as one cursor unit for goRight but expands to its full text in
+        # getString(), shifting every later offset. Probe once before writing so a mismatch
+        # refuses cleanly (caller returns SHAPE_TEXT_NEEDS_DELEGATION) instead of corrupting text.
+        prefix = s[: spans[-1][1]]
+        probe = xtext.createTextCursorByRange(xtext.getStart())
+        probe.goRight(len(prefix.encode("utf-16-le")) // 2, True)
+        if probe.getString() != prefix:
+            return 0
         for start, end in reversed(spans):
             # goRight counts UTF-16 code units, while str offsets count code points. Convert so astral
             # characters (emoji, rare CJK) in the shape text don't misalign the selection / corrupt text.

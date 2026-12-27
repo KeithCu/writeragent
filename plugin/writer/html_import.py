@@ -2490,6 +2490,14 @@ def content_needs_html_import(content: str | None) -> bool:
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
 
 
+_PLAIN_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>", re.IGNORECASE)
+
+
+def content_has_formatting_markup(content: str) -> bool:
+    """Return ``True`` if *content* has HTML or math markup beyond plain ``<p>`` / ``<br>`` tags."""
+    return content_needs_html_import(_PLAIN_TAG_RE.sub("", content))
+
+
 def plain_text_if_markup(text: str) -> str:
     """Return plain search text if text contains markup, else text unchanged.
 

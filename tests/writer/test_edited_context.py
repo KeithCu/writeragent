@@ -205,6 +205,7 @@ def test_apply_document_content_edited_context_wired(mode, kwargs):
             shape = MagicMock()
             stack.enter_context(patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))))
             stack.enter_context(patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape))
+            stack.enter_context(patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()))
             stack.enter_context(patch("plugin.writer.shape_text_search.shape_display_name", return_value="Box1"))
             stack.enter_context(patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=1))
         elif mode == "all_matches":
