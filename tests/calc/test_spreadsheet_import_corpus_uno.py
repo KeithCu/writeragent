@@ -53,9 +53,14 @@ def test_corpus_income_statement_verify(ctx):
         report = res.get("report", {})
         converted = report.get("converted", [])
         failed = res.get("failed_verifications", [])
-        total_attempted = len(converted) + len(failed)
-        assert total_attempted, f"No formulas converted in {path} (skipped={len(report.get('skipped', []))})"
-        pass_rate = len(converted) / total_attempted
+        skipped = report.get("skipped", [])
+        # 44 of the sheet's 109 formulas call a function and convert; the other 65 (such as =C13/C7) stay native Calc.
+        attempted = len(converted) + len(failed)
+        assert attempted >= 40, (
+            f"Too few formulas converted in {path}: converted={len(converted)} "
+            f"failed={len(failed)} skipped={len(skipped)}"
+        )
+        pass_rate = len(converted) / attempted
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
         TestingFactory.close_doc(doc)
