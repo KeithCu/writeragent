@@ -431,7 +431,7 @@ def test_poll_messages_load_handles_missing_window_methods():
 def test_save_script_sends_requested_flag(monkeypatch):
     _reset_state()
     written: list[dict[str, Any]] = []
-    monkeypatch.setattr(em, "_write_parent", lambda msg: written.append(dict(msg)))
+    monkeypatch.setattr(em, "_write_parent", lambda msg, **_kw: written.append(dict(msg)))
     api = em.EditorApi()
 
     api.save_script("MyScript", "x = 1", "user", True)
@@ -459,3 +459,44 @@ def test_notify_stop_run_writes_stamped_stop_run(monkeypatch):
             "target": {"resource": "run_script"},
         }
     ]
+
+
+def test_notify_dirty_keeps_child_session_after_later_load(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+    api = em.EditorApi()
+
+    buf = io.BytesIO()
+    write_message(buf, {"type": "load", "session_id": "b", "mode": "calc_cell", "target": {"cell_address": "B2"}})
+    buf.seek(0)
+    em._pipe_reader_loop(buf)
+
+    api.notify_dirty(False, "a", "calc_cell", {"cell_address": "A1"})
+
+    assert written[0]["type"] == "dirty"
+    assert written[0]["session_id"] == "a"
+    assert em.session.session_id == "b"
+
+
+def test_notify_cancel_ignores_stale_session_and_closes_current(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+    api = em.EditorApi()
+    mock_window = MagicMock()
+    em.session.window = mock_window
+
+    buf = io.BytesIO()
+    write_message(buf, {"type": "load", "session_id": "b", "mode": "run_script", "target": {"script_name": "n"}})
+    buf.seek(0)
+    em._pipe_reader_loop(buf)
+
+    api.notify_cancel("a")
+    assert written == []
+    mock_window.hide.assert_not_called()
+
+    api.notify_cancel("b")
+    assert written[0]["type"] == "closed"
+    assert written[0]["session_id"] == "b"
+    mock_window.hide.assert_called()

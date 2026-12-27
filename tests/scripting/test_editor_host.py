@@ -778,10 +778,25 @@ def _reset_persistent_editor() -> None:
     pe._stderr_tail = None
     pe.run_script_doc = None
     pe.run_script_doc_url = None
+    pe._flush_event = None
     # Tests assign pe.send. That instance attribute would shadow the real
     # method for every later test that shares this singleton.
     if "send" in pe.__dict__:
         del pe.send
+
+
+def _answer_flush(pe: PersistentEditor, record: list[dict] | None = None):
+    """Fake child: reply flushed so launch does not wait out the 1 s timeout."""
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            pe._dispatch_incoming({"type": "flushed"})
+            return
+        if record is not None:
+            record.append(dict(message))
+
+    return _send
 
 
 def test_monaco_session_needs_flush_any_mode():
@@ -800,6 +815,92 @@ def test_monaco_session_needs_flush_any_mode():
             state.dirty = False
             assert launch_mod.monaco_session_needs_flush() is False
     finally:
+        _reset_persistent_editor()
+
+
+def test_launch_applies_waiting_dirty_before_asking():
+    """A dirty flag still in the pipe must land before the unsaved-edit question."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    state = launch_mod.EditorSessionState(
+        "sid-cell",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+    )
+    pe.register_session(state)
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid-cell"})
+            pe._dispatch_incoming({"type": "flushed"})
+
+    pe.send = _send  # type: ignore[method-assign]
+    try:
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={"type": "load", "mode": "run_script", "script_name": "Demo", "code": "print(1)"},
+                on_save=MagicMock(),
+            )
+        confirm.assert_called_once()
+        assert ok is True
+        assert pe.focused() is state
+        assert state.dirty is True
+    finally:
+        _reset_persistent_editor()
+
+
+def test_launch_applies_waiting_closed_before_new_session():
+    """A close still in the pipe must end the old session before the next open."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    closed: list[str] = []
+    state = launch_mod.EditorSessionState(
+        "sid-old",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("old"),
+    )
+    pe.register_session(state)
+    sent: list[dict] = []
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            pe._dispatch_incoming({"type": "closed", "session_id": "sid-old"})
+            pe._dispatch_incoming({"type": "flushed"})
+            return
+        sent.append(dict(message))
+
+    pe.send = _send  # type: ignore[method-assign]
+    try:
+        ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe="/venv/bin/python",
+            load_message={"type": "load", "mode": "calc_cell", "cell_address": "B2", "code": "y"},
+            on_save=MagicMock(),
+        )
+        assert ok is True
+        assert closed == ["old"]
+        assert "sid-old" not in pe.sessions
+        assert pe.focused() is not None
+        assert pe.focused().session_id != "sid-old"
+        assert sent and sent[-1]["type"] == "load"
+        assert sent[-1]["target"]["cell_address"] == "B2"
+    finally:
+        pe.executor = launch_mod.main
         _reset_persistent_editor()
 
 
@@ -853,10 +954,7 @@ def test_launch_cancel_keeps_dirty_run_script_buffer():
     pe.register_session(state)
     sent: list[dict] = []
 
-    def _send(message: dict, session: object = None) -> None:
-        sent.append(message)
-
-    pe.send = _send  # type: ignore[method-assign]
+    pe.send = _answer_flush(pe, sent)  # type: ignore[method-assign]
     try:
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
             ok = launch_mod.launch_monaco_editor(
@@ -893,10 +991,7 @@ def test_launch_save_queues_request_save_for_dirty_cell():
     pe.register_session(state)
     sent: list[dict] = []
 
-    def _send(message: dict, session: object = None) -> None:
-        sent.append(dict(message))
-
-    pe.send = _send  # type: ignore[method-assign]
+    pe.send = _answer_flush(pe, sent)  # type: ignore[method-assign]
     try:
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="save"):
             ok = launch_mod.launch_monaco_editor(
@@ -939,7 +1034,7 @@ def test_launch_discard_replaces_dirty_init_script():
     )
     state.dirty = True
     pe.register_session(state)
-    pe.send = MagicMock()
+    pe.send = MagicMock(side_effect=_answer_flush(pe))
     try:
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="discard"):
             ok = launch_mod.launch_monaco_editor(
@@ -971,6 +1066,7 @@ def test_launch_keeps_dirty_session_while_child_runs():
     state = launch_mod.EditorSessionState("sid", "latex", {"resource": "F1"}, on_save=on_save)
     state.dirty = True
     pe.register_session(state)
+    pe.send = _answer_flush(pe)  # type: ignore[method-assign]
     try:
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel"):
             launch_mod.launch_monaco_editor(
@@ -1003,7 +1099,14 @@ def test_launch_while_child_runs_preserves_clean_session_for_same_target():
     )
     pe.register_session(state)
     sent_messages: list[dict] = []
-    pe.send = MagicMock(side_effect=lambda msg, **_kw: sent_messages.append(msg))
+
+    def _send(msg: dict, **_kw: object) -> None:
+        if msg.get("type") == "flush":
+            pe._dispatch_incoming({"type": "flushed"})
+            return
+        sent_messages.append(msg)
+
+    pe.send = MagicMock(side_effect=_send)
     try:
         ok = launch_mod.launch_monaco_editor(
             MagicMock(),
@@ -2346,7 +2449,7 @@ def test_switch_to_run_script_gives_picker_the_launch_document(monkeypatch: pyte
     proc.poll.return_value = None
     pe._proc = proc
     pe.register_session(launch_mod.EditorSessionState("sid-cell", "calc_cell", {"cell_address": "A1"}))
-    pe.send = MagicMock()
+    pe.send = MagicMock(side_effect=_answer_flush(pe))
     pe.executor = MagicMock()
     pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
 
@@ -2638,10 +2741,7 @@ def test_prepare_save_cancel_when_focused_session_disappears():
     pe.register_session(state)
     sent: list[dict] = []
 
-    def _send(message: dict, session: object = None) -> None:
-        sent.append(dict(message))
-
-    pe.send = _send  # type: ignore[method-assign]
+    pe.send = _answer_flush(pe, sent)  # type: ignore[method-assign]
 
     def _confirm_and_clear(_ctx: object, _label: str) -> str:
         pe.sessions.clear()
@@ -2764,10 +2864,7 @@ def test_launch_enriches_pending_load_when_save_is_queued():
     pe.register_session(state)
     sent: list[dict] = []
 
-    def _send(message: dict, session: object = None) -> None:
-        sent.append(dict(message))
-
-    pe.send = _send  # type: ignore[method-assign]
+    pe.send = _answer_flush(pe, sent)  # type: ignore[method-assign]
     try:
         mock_doc = object()
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="save"):
