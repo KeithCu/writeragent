@@ -8138,3 +8138,105 @@ def test_link_keeps_its_own_character_style_uno(ctx: Any, doc: Any) -> None:
     assert link.getPropertyValue("CharUnderline") == 0
     assert link.getPropertyValue("CharColor") == -1
     assert link.getPropertyValue("HyperLinkTarget") == ""
+
+
+@native_test
+@with_native_doc("writer")
+def test_link_keeps_dot_character_style_uno(ctx: Any, doc: Any) -> None:
+    """A style name with a dot (encoded with '_' in HTML) survives a round trip."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Hyperlink.0", style)
+    body = doc.getText()
+    body.setString("See foobar now.")
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(4, False)
+    link.goRight(6, True)
+    link.setPropertyValue("HyperLinkURL", "http://example.org/")
+    link.setPropertyValue("UnvisitedCharStyleName", "Hyperlink.0")
+    link.setPropertyValue("VisitedCharStyleName", "Hyperlink.0")
+
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    html = "".join(html) if isinstance(html, list) else html
+    args = {"target": "search", "old_content": html, "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(5, False)
+    link.goRight(3, True)
+    assert link.getPropertyValue("UnvisitedCharStyleName") == "Hyperlink.0"
+    assert link.getPropertyValue("CharUnderline") == 0
+    assert link.getPropertyValue("CharColor") == -1
+    assert link.getPropertyValue("HyperLinkTarget") == ""
+
+
+@native_test
+@with_native_doc("writer")
+def test_styled_link_in_hidden_header_keeps_style_and_clears_marker_uno(ctx: Any, doc: Any) -> None:
+    """A styled link in a header with no visible layout frame keeps its style and drops the marker."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Plain Link", style)
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("FirstIsShared", False)
+    tctx = native_writer_tool_context(doc, ctx)
+    html = '<p>x <a href="http://example.org/" class="text-Plain_20_Link">hdr</a></p>'
+    res = PageSetHeaderFooterText().execute(tctx, style="Standard", region="header", content=html)
+    assert res.get("status") == "ok", res
+
+    hdr_text = page_style.getPropertyValue("HeaderTextRight")
+    link = hdr_text.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(2, False)
+    link.goRight(3, True)
+    assert link.getString() == "hdr"
+    assert link.getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
+    assert link.getPropertyValue("CharUnderline") == 0
+    assert link.getPropertyValue("CharColor") == -1
+    assert link.getPropertyValue("HyperLinkTarget") == ""
+
+
+@native_test
+@with_native_doc("writer")
+def test_styled_link_around_new_picture_restores_target_uno(ctx: Any, doc: Any) -> None:
+    """A styled link around a new picture restores the original target on the picture too."""
+    style = doc.createInstance("com.sun.star.style.CharacterStyle")
+    doc.getStyleFamilies().getByName("CharacterStyles").insertByName("Plain Link", style)
+    html = (
+        f'<p>Hi <a href="http://example.org/" class="text-Plain_20_Link" target="_blank">'
+        f'see <img src="file://{logo_32_path()}"/> logo</a> end</p>'
+    )
+    res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="full_document", content=html)
+    assert res.get("status") == "ok", res
+
+    graphics = doc.getGraphicObjects()
+    assert graphics.getCount() == 1
+    pic = graphics.getByIndex(0)
+    assert pic.getPropertyValue("HyperLinkTarget") == "_blank"
+
+    body = doc.getText()
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(len("Hi "), False)
+    link.goRight(3, True)
+    assert link.getString() == "see"
+    assert link.getPropertyValue("UnvisitedCharStyleName") == "Plain Link"
+    assert link.getPropertyValue("HyperLinkTarget") == "_blank"
+
+
+@native_test
+@with_native_doc("writer")
+def test_unmatched_link_class_keeps_explicit_target_uno(ctx: Any, doc: Any) -> None:
+    """A class with no matching character style still restores the link's original target."""
+    html = '<p>See <a href="http://example.org/" class="text-NoSuchStyle" target="_blank">here</a> now.</p>'
+    res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="full_document", content=html)
+    assert res.get("status") == "ok", res
+
+    body = doc.getText()
+    link = body.createTextCursor()
+    link.gotoStart(False)
+    link.goRight(len("See "), False)
+    link.goRight(4, True)
+    assert link.getString() == "here"
+    assert link.getPropertyValue("HyperLinkTarget") == "_blank"

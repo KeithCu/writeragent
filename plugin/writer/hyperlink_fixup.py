@@ -840,7 +840,11 @@ def heading_renames(
 
 
 def linked_ranges(doc: Any) -> list[Any]:
-    """One range per hyperlink and paragraph, in every text of *doc* (cells, frames, notes, headers)."""
+    """One range per hyperlink and paragraph, in every text of *doc* that has a visible layout frame.
+
+    ``findAll`` skips paragraphs without one (``GetNode``, ``sw/source/core/crsr/pam.cxx:1045-1051``,
+    ``1087-1093``), such as hidden headers/footers, unused page styles, and text under a folded heading.
+    """
     search = doc.createSearchDescriptor()
     search.ValueSearch = False  # search for the presence of HyperLinkURL, not a value
     attr = create_property_value(_URL, None)

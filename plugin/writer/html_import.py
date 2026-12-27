@@ -46,6 +46,7 @@ from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     FAILED,
     PARA_FILL_PROPERTIES,
+    DeletionState,
     TrackedDeletions,
     cell_paragraphs,
     clear_direct_numbering,
@@ -56,6 +57,8 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     insert_start_from_anchor,
     iter_elements,
+    iter_portions,
+    iter_xtext_paragraphs,
     keep_style_alive,
     language_at_start,
     normalize_linebreaks as _normalize,
@@ -70,7 +73,17 @@ from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.uno_context import create_property_value, supports_service
-from . import field_restore, html_import_prep, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes, write_report
+from . import (
+    field_restore,
+    html_import_prep,
+    html_import_styles,
+    html_ruby,
+    hyperlink_fixup,
+    image_placeholders,
+    record_changes,
+    write_report,
+    xhtml_style_postprocess,
+)
 from .edit_locks import (
     CROSSREF_BOOKMARK_PREFIXES,
     TD_PARA_STYLE,
@@ -230,7 +243,7 @@ def _parked_cursor(cursor: Any) -> Any:
     return cursor.getText().createTextCursorByRange(cursor.getEnd())
 
 
-_LINK_TAG_RE = re.compile(r"<(/?)a(?=[\s/>])([^>]*)>", re.IGNORECASE)
+_LINK_TAG_RE = re.compile(r"""<(/?)a(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>""", re.IGNORECASE)
 
 
 def _strip_link_anchor_attrs(open_tag: str) -> str:
@@ -301,12 +314,11 @@ def _graphic_objects(model: Any) -> list[Any]:
     return [graphics.getByIndex(i) for i in range(graphics.getCount())]
 
 
-_LINK_STYLE_HEX_RE = re.compile(r"_([0-9a-f]+)_")
-_INTERNET_LINK_STYLE = "Internet link"
+_INTERNET_LINK_SUFFIX = xhtml_style_postprocess.encode_css_style_suffix("Internet link")
 
 
 class _LinkStyleTarget(NamedTuple):
-    style: str
+    style_suffix: str
     old_target: str
 
 
@@ -320,9 +332,11 @@ def _unquote_attr(value_part: str) -> str:
 def _mark_link_styles(html: str) -> tuple[str, dict[str, _LinkStyleTarget]]:
     """Give each ``<a href>`` carrying a non-default ``text-<style>`` class a unique target.
 
-    StarWriter's HTML import applies ``Internet link`` to every hyperlink regardless of class.
-    Tagging each link with a marker target lets ``_restore_link_styles`` put back both the
-    original ``HyperLinkTarget`` and the link's own character styles right after import.
+    ``SwHTMLParser::NewAnchor`` (``sw/source/filter/html/htmlgrin.cxx``) builds
+    ``SwFormatINetFormat`` from the address and target only and sets no character style from the
+    class, so every imported link gets ``Internet link``. Tagging each link with a marker target
+    lets ``_restore_link_styles`` put back both the original ``HyperLinkTarget`` and the link's
+    own character styles right after import.
     """
     if "text-" not in html or "<a" not in html.lower():
         return html, {}
@@ -334,63 +348,99 @@ def _mark_link_styles(html: str) -> tuple[str, dict[str, _LinkStyleTarget]]:
         if m.group(1) or re.search(r'(?:^|[\s"\'])/$', attrs):
             return m.group(0)
         has_href = False
-        style_name = ""
+        style_suffix = ""
         old_target = ""
-        target_spans: list[tuple[int, int]] = []
+        seen_target = False
         for attr in html_import_prep.TAG_ATTR_RE.finditer(attrs):
             name = attr.group(1).lower()
             value_part = attr.group(2)
             if name == "href" and value_part is not None:
                 has_href = True
-            elif name == "class" and value_part is not None and not style_name:
+            elif name == "class" and value_part is not None and not style_suffix:
                 for cls in _unquote_attr(value_part).split():
                     if cls.startswith("text-") and len(cls) > 5:
-                        style_name = _LINK_STYLE_HEX_RE.sub(
-                            lambda h: chr(int(h[1], 16)), cls[5:]
-                        )
+                        style_suffix = cls[5:]
                         break
-            elif name == "target":
-                if not target_spans and value_part is not None:
+            elif name == "target" and not seen_target:
+                seen_target = True
+                if value_part is not None:
                     old_target = _unquote_attr(value_part)
-                target_spans.append((attr.start(), attr.end()))
-        if not has_href or not style_name or style_name == _INTERNET_LINK_STYLE:
+        if not has_href or not style_suffix or style_suffix == _INTERNET_LINK_SUFFIX:
             return m.group(0)
         marker = f"WA-LINK-{nonce}-{len(marks)}"
-        marks[marker] = _LinkStyleTarget(style=style_name, old_target=old_target)
-        if target_spans:
-            parts: list[str] = []
-            pos = 0
-            for idx, (start, end) in enumerate(target_spans):
-                parts.append(attrs[pos:start])
-                if idx == 0:
-                    parts.append(f' target="{marker}"')
-                pos = end
-            parts.append(attrs[pos:])
-            new_attrs = "".join(parts)
-        else:
-            new_attrs = f'{attrs} target="{marker}"'
-        return f"<a{new_attrs}>"
+        marks[marker] = _LinkStyleTarget(style_suffix=style_suffix, old_target=old_target)
+        cleaned = html_import_prep.TAG_ATTR_RE.sub(
+            lambda attr: "" if attr.group(1).lower() == "target" else attr.group(0),
+            attrs,
+        )
+        return f'<a{cleaned} target="{marker}">'
 
     return _LINK_TAG_RE.sub(_replace, html), marks
 
 
-def _restore_link_styles(model: Any, marks: Mapping[str, _LinkStyleTarget]) -> None:
+def _restore_link_styles(
+    model: Any,
+    marks: Mapping[str, _LinkStyleTarget],
+    added_graphics: Sequence[Any],
+    imported_range: Any,
+) -> None:
     """Restore the original target and character style on links marked by ``_mark_link_styles``.
 
     Runs right after ``insertDocumentFromURL`` so later style passes see the link's own look
     instead of copying ``Internet link``'s blue and underline as direct formatting. The marker
-    target is always removed, even when the named character style does not exist in *model*.
+    target is always removed, even when no character style matches.
+
+    Order:
+    1. Added pictures first: LibreOffice copies the link's target onto an ``<img>`` inside it
+       (``sw/source/filter/html/htmlgrin.cxx:868-878``). A picture can share its marker with
+       adjacent text, so matching a picture does not mark the key as finished.
+    2. Walk *imported_range* before calling ``findAll``: ``findAll`` skips paragraphs without a
+       visible layout frame (hidden headers/footers, unused page styles, text under a folded
+       heading), and walking only the new range avoids scanning the whole document on every import.
+    3. Call ``hyperlink_fixup.linked_ranges`` only for marks still not found in step 2 (such as
+       a positioned ``<div>`` turned into a text frame outside *imported_range*).
     """
-    char_styles = model.getStyleFamilies().getByName("CharacterStyles")
-    with record_changes.record_changes(model, False):
-        for rng in hyperlink_fixup.linked_ranges(model):
-            mark = marks.get(rng.getPropertyValue("HyperLinkTarget"))
-            if mark is None:
-                continue
-            rng.setPropertyValue("HyperLinkTarget", mark.old_target)
-            if char_styles.hasByName(mark.style):
+    by_suffix: dict[str, str | None] = {}
+    for name in model.getStyleFamilies().getByName("CharacterStyles").getElementNames():
+        suffix = xhtml_style_postprocess.encode_css_style_suffix(name)
+        by_suffix[suffix] = None if suffix in by_suffix else name
+
+    def _apply(obj: Any, mark: _LinkStyleTarget, *, is_text: bool) -> None:
+        obj.setPropertyValue("HyperLinkTarget", mark.old_target)
+        if is_text:
+            style_name = by_suffix.get(mark.style_suffix)
+            if style_name is not None:
                 for prop in hyperlink_fixup.LINK_STYLE_PROPS:
-                    rng.setPropertyValue(prop, mark.style)
+                    obj.setPropertyValue(prop, style_name)
+
+    with record_changes.record_changes(model, False):
+        for graphic in added_graphics:
+            target = uno_read(lambda: graphic.getPropertyValue("HyperLinkTarget"), None)
+            mark = marks.get(target) if isinstance(target, str) else None
+            if mark is not None:
+                _apply(graphic, mark, is_text=False)
+
+        found: set[str] = set()
+        pending: list[tuple[Any, str, _LinkStyleTarget]] = []
+        for para, _state in iter_xtext_paragraphs(imported_range, DeletionState()):
+            for portion, _kind in iter_portions(para.createEnumeration()):
+                if portion is None:
+                    continue
+                target = uno_read(lambda: portion.getPropertyValue("HyperLinkTarget"), None)
+                if isinstance(target, str):
+                    mark = marks.get(target)
+                    if mark is not None:
+                        pending.append((portion, target, mark))
+        for portion, target, mark in pending:
+            _apply(portion, mark, is_text=True)
+            found.add(target)
+
+        remaining = {marker: mark for marker, mark in marks.items() if marker not in found}
+        if remaining:
+            for rng in hyperlink_fixup.linked_ranges(model):
+                mark = remaining.get(rng.getPropertyValue("HyperLinkTarget"))
+                if mark is not None:
+                    _apply(rng, mark, is_text=True)
 
 
 def insert_html_fragment_at_cursor(
@@ -429,7 +479,7 @@ def insert_html_fragment_at_cursor(
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
     if model is not None:
         _create_heading_styles(model, prepared)
-    tail = _parked_cursor(cursor) if advance else None
+    tail = _parked_cursor(cursor) if (advance or link_marks) else None
     with with_temp_buffer(prepared) as (_path, file_url):
         filter_name = HTML_WRITER_FILTER
         filter_props = (create_property_value("FilterName", filter_name),)
@@ -460,13 +510,17 @@ def insert_html_fragment_at_cursor(
                 "LibreOffice could not import the content (%s)." % (str(e) or type(e).__name__),
                 code="HTML_IMPORT_FAILED",
             ) from e
-    if tail is not None:
-        cursor.gotoRange(tail.getStart(), False)
     if model is None:
+        if tail is not None and advance:
+            cursor.gotoRange(tail.getStart(), False)
         return []
-    if link_marks:
-        _restore_link_styles(model, link_marks)
     added = [p for p in _graphic_objects(model) if p not in pictures_before]
+    if link_marks and tail is not None:
+        imported = cursor.getText().createTextCursorByRange(cursor.getStart())
+        imported.gotoRange(tail.getStart(), True)
+        _restore_link_styles(model, link_marks, added, imported)
+    if tail is not None and advance:
+        cursor.gotoRange(tail.getStart(), False)
     return store_imported_pictures(model, added, in_header_footer=in_header_footer(cursor.getText()))
 
 
