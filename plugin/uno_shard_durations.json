@@ -1,5 +1,5 @@
 {
-  "_comment": "x",
+  "_comment": "PR-tier suite seconds: sums of per-test medians from 36 UNO shard jobs of PR CI runs on Dec 26 and 27, 2026, scaled to one runner speed, without the tests marked nightly=True. tests/edit_checks/* excluded. Keys starting with _ are ignored. Files not listed use the median.",
   "tests/calc/python/test_collabora_formula_uno.py": 0.6,
   "tests/calc/python/test_doc_settings_uno.py": 0.6,
   "tests/calc/python/test_editor_uno.py": 0.5,
