@@ -158,6 +158,7 @@ Pass `--rough` to add two plain-socket client threads built on [`tests/harness/c
 
 ```bash
 .venv/bin/python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --rough --out /tmp/compute-mix-rough
+make compute-mix SECONDS=180 SEED=<run number>
 ```
 
 Each thread cycles through a shuffled deck of ten connection behaviors hitting all six HTTP routes (`/v1/execute`, `/v1/session/sync`, `/v1/session/results`, `/v1/session/reset`, `/v1/vision`, `/health`). Rough `/v1/execute` calls are one-shot (no `session_id`) so they do not pin all three workers away from recycling; session routes use isolated `rough-<idx>-*` sessions:
@@ -199,6 +200,6 @@ To handle a failure printed in the report:
 2. Inspect `events`, `trace`, and `overrides` in the JSON file to see the minimal event count, thread count, and interleaving.
 3. Fix the bug, add a regression test (or planted-fault test), and confirm the replay command passes (exit code `0`).
 
-The nightly workflow ([`.github/workflows/nightly-uno.yml`](../../.github/workflows/nightly-uno.yml)) runs a separate `compute-fuzz` job (`make compute-fuzz MINUTES=15`, no LibreOffice), writes the report to the job summary, and uploads `build/compute-fuzz/` on failure.
+The nightly workflow ([`.github/workflows/nightly-uno.yml`](../../.github/workflows/nightly-uno.yml)) runs a separate `compute-fuzz` job (no LibreOffice) that executes `make compute-fuzz MINUTES=15` followed by `make compute-mix SECONDS=180 SEED=${{ github.run_number }}` (with `--rough`, even when the fuzz step failed), writes both reports to the job summary, and, when either step fails, uploads `build/compute-fuzz/`, plus `build/compute-mix/` if the mix failed.
 
 Deep Hypothesis runs for `tests/compute_service/test_parsers_verification.py` and `test_pass_orders.py::test_pass_orders_hypothesis` are included in `make vhs`.
