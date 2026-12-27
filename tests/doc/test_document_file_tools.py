@@ -10,7 +10,7 @@ from plugin.doc.document_file_tools import (
     DocumentExport,
     DocumentOpen,
     DocumentSave,
-    _AbortPrompts,
+    AbortPrompts,
     _save_failure,
     export_filter,
 )
@@ -515,7 +515,7 @@ def test_document_save_own_path_saves_in_place(tmp_path):
 def test_save_failure_explains_refused_prompt(tmp_path):
     from com.sun.star.document import ChangedByOthersRequest, LockedOnSavingRequest, OwnLockOnDocumentRequest
 
-    prompts = _AbortPrompts()
+    prompts = AbortPrompts()
     prompts.request = ChangedByOthersRequest()
     err_changed = _save_failure(prompts, RuntimeError("boom"), "/tmp/a.odt", "SAVE_FAILED")
     assert err_changed.code == "FILE_CHANGED_ON_DISK"

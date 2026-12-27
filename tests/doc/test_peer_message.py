@@ -85,7 +85,7 @@ def _ctx(caller="chat", doc=None):
         doc = MagicMock()
         doc.getURL.return_value = "file:///tmp/self.odt"
         doc.getTitle.return_value = "self.odt"
-        doc.getRuntimeUID.return_value = "self-uid"
+        doc.RuntimeUID = "self-uid"
         doc.RuntimeUID = "self-uid"
         doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
     return ToolContext(doc=doc, ctx=object(), doc_type="writer", services=None, caller=caller)
@@ -95,7 +95,7 @@ def test_envelope_from_ctx_doc():
     doc = MagicMock()
     doc.getURL.return_value = "file:///tmp/Budget%202026.ods"
     doc.getTitle.return_value = "Budget 2026.ods"
-    doc.getRuntimeUID.return_value = "uid-budget"
+    doc.RuntimeUID = "uid-budget"
     doc.RuntimeUID = "uid-budget"
     with patch("plugin.doc.peer_message.get_document_path", return_value="/tmp/Budget 2026.ods"):
         ident = identity_from_doc(doc)
@@ -119,7 +119,7 @@ def test_identity_basename_untitled_kept():
     doc = MagicMock()
     doc.getURL.return_value = "file:///tmp/Untitled"
     doc.getTitle.return_value = "Real Title"
-    doc.getRuntimeUID.return_value = "uid-untitled"
+    doc.RuntimeUID = "uid-untitled"
     doc.RuntimeUID = "uid-untitled"
     with patch("plugin.doc.peer_message.get_document_path", return_value="/tmp/Untitled"):
         ident = identity_from_doc(doc)
@@ -132,7 +132,7 @@ def test_envelope_untitled_url_empty():
     doc = MagicMock()
     doc.getURL.return_value = ""
     doc.getTitle.return_value = "Untitled 1"
-    doc.getRuntimeUID.return_value = "uid-untitled"
+    doc.RuntimeUID = "uid-untitled"
     doc.RuntimeUID = "uid-untitled"
     ident = identity_from_doc(doc)
     assert ident["url"] == ""
@@ -179,9 +179,9 @@ def test_list_v1_peers_includes_impress_type():
 def test_addressing_impress_accepted():
     """resolve_peer_target accepts PresentationDocument; type stays impress."""
     self_doc = MagicMock()
-    self_doc.getRuntimeUID.return_value = "self"
+    self_doc.RuntimeUID = "self"
     impress = MagicMock()
-    impress.getRuntimeUID.return_value = "impress-uid"
+    impress.RuntimeUID = "impress-uid"
     impress.supportsService.side_effect = lambda s: s in (
         "com.sun.star.drawing.DrawingDocument",
         "com.sun.star.presentation.PresentationDocument",
@@ -201,9 +201,9 @@ def test_addressing_impress_accepted():
 def test_addressing_unsupported_unknown_model():
     """PEER_UNSUPPORTED is for non-v1 apps, not Impress."""
     self_doc = MagicMock()
-    self_doc.getRuntimeUID.return_value = "self"
+    self_doc.RuntimeUID = "self"
     other = MagicMock()
-    other.getRuntimeUID.return_value = "other-uid"
+    other.RuntimeUID = "other-uid"
     other.supportsService.return_value = False
 
     with patch("plugin.doc.peer_message.resolve_document_by_url", return_value=(other, "unknown")):
@@ -223,7 +223,7 @@ def test_list_v1_peers_magicmock_ctx_does_not_hang():
 
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "self"
+    doc.RuntimeUID = "self"
     assert list_v1_peers(ctx, doc) == []
     model = MagicMock()
     model.supportsService.return_value = False
@@ -304,10 +304,10 @@ def test_visibility_filter_specialized_hides_when_alone():
 
 def test_addressing_self_rejected():
     self_doc = MagicMock()
-    self_doc.getRuntimeUID.return_value = "uid-self"
+    self_doc.RuntimeUID = "uid-self"
     self_doc.RuntimeUID = "uid-self"
     peer = MagicMock()
-    peer.getRuntimeUID.return_value = "uid-self"
+    peer.RuntimeUID = "uid-self"
     peer.RuntimeUID = "uid-self"
     peer.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
     with patch("plugin.doc.peer_message.resolve_document_by_url", return_value=(peer, "writer")):
@@ -341,9 +341,9 @@ def test_addressing_ambiguous_name():
 
 def test_addressing_unique_name():
     self_doc = MagicMock()
-    self_doc.getRuntimeUID.return_value = "self"
+    self_doc.RuntimeUID = "self"
     peer = mark_calc(MagicMock())
-    peer.getRuntimeUID.return_value = "peer-uid"
+    peer.RuntimeUID = "peer-uid"
     peers = [{"name": "Budget.ods", "uid": "peer-uid", "url": "", "type": "calc"}]
 
     def _resolve(_ctx, target):
@@ -1117,7 +1117,7 @@ def test_resolve_self_display_name_is_peer_self():
     self_doc = MagicMock()
     self_doc.getURL.return_value = "file:///tmp/Mine.odt"
     self_doc.getTitle.return_value = "Mine.odt"
-    self_doc.getRuntimeUID.return_value = "self-uid"
+    self_doc.RuntimeUID = "self-uid"
     self_doc.RuntimeUID = "self-uid"
 
     with patch("plugin.doc.peer_message.resolve_document_by_url", return_value=(None, None)):
@@ -1139,7 +1139,7 @@ def test_resolve_ambiguous_name_not_overridden_by_self_title():
     self_doc = MagicMock()
     self_doc.getURL.return_value = "file:///tmp/Budget.ods"
     self_doc.getTitle.return_value = "Budget.ods"
-    self_doc.getRuntimeUID.return_value = "self-uid"
+    self_doc.RuntimeUID = "self-uid"
     self_doc.RuntimeUID = "self-uid"
 
     with patch("plugin.doc.peer_message.resolve_document_by_url", return_value=(None, None)):
@@ -1153,13 +1153,13 @@ def test_resolve_ambiguous_name_not_overridden_by_self_title():
 
 def test_resolve_unique_peer_name_wins_over_caller_title():
     peer_model = mark_calc(MagicMock())
-    peer_model.getRuntimeUID.return_value = "peer-uid"
+    peer_model.RuntimeUID = "peer-uid"
     peer_model.RuntimeUID = "peer-uid"
 
     self_doc = MagicMock()
     self_doc.getURL.return_value = "file:///tmp/Budget.ods"
     self_doc.getTitle.return_value = "Budget.ods"
-    self_doc.getRuntimeUID.return_value = "self-uid"
+    self_doc.RuntimeUID = "self-uid"
     self_doc.RuntimeUID = "self-uid"
 
     peer = {"name": "Budget.ods", "uid": "peer-uid", "url": "file:///tmp/PeerBudget.ods", "type": "calc"}

@@ -164,13 +164,13 @@ def test_get_open_documents_skips_registered_scratch_documents(monkeypatch):
     scratch_doc = MagicMock()
     scratch_doc.getURL.return_value = ""
     scratch_doc.getController.return_value = None
-    scratch_doc.getRuntimeUID.return_value = "uid-scratch"
+    scratch_doc.RuntimeUID = "uid-scratch"
     scratch_doc.supportsService.return_value = True
 
     user_untitled = MagicMock()
     user_untitled.getURL.return_value = ""
     user_untitled.getController.return_value = None
-    user_untitled.getRuntimeUID.return_value = "uid-user"
+    user_untitled.RuntimeUID = "uid-user"
     user_untitled.isModified.return_value = False
     user_untitled.isReadonly.return_value = False
     user_untitled.supportsService.return_value = True

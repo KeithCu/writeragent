@@ -2716,6 +2716,13 @@ def main() -> int:
     return 0 if total_failed == 0 else 1
 
 
+def _stop_office_keeping_profiles() -> None:
+    if _office.throwaway_profile_dirs:
+        _terminate_bootstrap_soffice()
+    for profile in _office.throwaway_profile_dirs:
+        _progress("OFFICE PROFILE kept for debugging: %s" % profile)
+
+
 def _exit_after_summary(code: int) -> None:
     """End ``python -m plugin.testing_runner`` after the suite summary.
 
@@ -2735,13 +2742,19 @@ def _exit_after_summary(code: int) -> None:
     if code == 0:
         _remove_throwaway_profiles()
         os._exit(0)
-    if _office.throwaway_profile_dirs:
-        _terminate_bootstrap_soffice()
-    for profile in _office.throwaway_profile_dirs:
-        _progress("OFFICE PROFILE kept for debugging: %s" % profile)
+    _stop_office_keeping_profiles()
     raise SystemExit(code)
 
 
-if __name__ == "__main__":
+def _run_main() -> None:
     _alias_runner_module()
-    _exit_after_summary(main())
+    try:
+        code = main()
+    except BaseException:
+        _stop_office_keeping_profiles()
+        raise
+    _exit_after_summary(code)
+
+
+if __name__ == "__main__":
+    _run_main()

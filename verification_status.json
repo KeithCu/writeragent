@@ -62,18 +62,18 @@
       ],
       "ci_integration": true
     },
-    "tool.py": {
+    "tool_schema.py": {
       "status": "verified",
       "priority": "high",
       "tool": "crosshair+deal+hypothesis",
       "functions_contracted": [
         "_collapse_union_type",
         "_make_optional_scalar_nullable",
-        "_normalize_schema_for_strict_providers",
+        "normalize_schema_for_strict_providers",
         "to_openai_schema",
         "to_mcp_schema"
       ],
-      "crosshair_target": "plugin.framework.tool._normalize_schema_for_strict_providers",
+      "crosshair_target": "plugin.framework.tool_schema.normalize_schema_for_strict_providers",
       "ci_integration": true
     },
     "async_stream.py": {
@@ -449,7 +449,7 @@
           "_parse_quoted_string",
           "_parse_unquoted_code_arg",
           "normalize_formula_string",
-          "parse_python_formula",
+          "PyFormula.parse",
           "escape_code_for_formula",
           "rebuild_python_formula",
           "format_py_data_range",
@@ -457,7 +457,7 @@
           "build_data_suffix",
           "rebuild_python_formula_with_data"
         ],
-        "crosshair_target": "plugin.calc.python.formula_edit.parse_python_formula",
+        "crosshair_target": "plugin.calc.python.formula_edit.PyFormula.parse",
         "crosshair_last_run": "2026-08-25",
         "crosshair_result": "no_counterexamples",
         "notes": "Promoted 2026-08-27. PatternError on normalize/parse('PY') fixed by alias startswith scan; data-binding/range helpers ascii_bounded",

@@ -55,7 +55,7 @@ def test_wire_all_with_registry_off_main_thread_does_not_raise(monkeypatch):
     tg.GUARD_ON = True
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-dummy-2"
+    doc.RuntimeUID = "uid-dummy-2"
     state = MagicMock()
     state.code_cells = [MagicMock(), MagicMock(), MagicMock()]
     try:
@@ -75,7 +75,7 @@ def test_wire_all_returns_0_no_container():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-form-no-container"
+    doc.RuntimeUID = "uid-form-no-container"
 
     state = MagicMock()
     state.code_cells = [MagicMock()]
@@ -108,7 +108,7 @@ def test_ensure_form_design_mode_off_with_controller():
 def test_notebook_run_button_listener_resolves_by_runtime_uid():
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-resolve-order"
+    doc.RuntimeUID = "uid-resolve-order"
     listener = NotebookFormRunListener(ctx, doc)
 
     resolved_doc = MagicMock()
@@ -122,7 +122,7 @@ def test_notebook_run_button_listener_resolves_by_runtime_uid():
 
     # When runtime_uid is empty
     doc_no_uid = MagicMock()
-    doc_no_uid.getRuntimeUID.return_value = ""
+    doc_no_uid.RuntimeUID = ""
     listener_no_uid = NotebookFormRunListener(ctx, doc_no_uid)
     with patch("plugin.framework.uno_context.resolve_document_by_url") as resolve_url:
         assert listener_no_uid._resolve_doc() is None
@@ -132,7 +132,7 @@ def test_notebook_run_button_listener_resolves_by_runtime_uid():
 def test_listener_init_when_get_url_raises():
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-runtime-works"
+    doc.RuntimeUID = "uid-runtime-works"
     doc.getURL.side_effect = RuntimeError("broken getURL")
     listener = NotebookFormRunListener(ctx, doc)
     assert listener._doc_key_val == "uid:uid-runtime-works"
@@ -142,7 +142,7 @@ def test_listener_init_when_get_url_raises():
 def test_notebook_run_button_listener_calls_runner():
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-run-button"
+    doc.RuntimeUID = "uid-run-button"
     listener = NotebookFormRunListener(ctx, doc)
     event = MagicMock(ActionCommand="nb_run_deadbeef", Source=None)
     with (
@@ -159,7 +159,7 @@ def test_notebook_run_button_listener_untitled_resolves_by_runtime_uid():
     doc = MagicMock()
     found = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-hidden-nb"
+    doc.RuntimeUID = "uid-hidden-nb"
     listener = NotebookFormRunListener(ctx, doc)
     event = MagicMock(ActionCommand="nb_run_cafebabecafebabecafebabecafebabe", Source=None)
     with (
@@ -174,7 +174,7 @@ def test_notebook_run_button_listener_untitled_resolves_by_runtime_uid():
 def test_form_run_listener_dispatches_nb_run_name():
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-form-run"
+    doc.RuntimeUID = "uid-form-run"
     listener = NotebookFormRunListener(ctx, doc)
     model = MagicMock()
     model.Name = "nb_run_deadbeefdeadbeefdeadbeefdeadbeef"
@@ -213,7 +213,7 @@ def test_wire_all_attaches_one_form_listener_without_getcontrol():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-form-1"
+    doc.RuntimeUID = "uid-form-1"
 
     run_ctrl = MagicMock()
     run_model = MagicMock()
@@ -264,7 +264,7 @@ def test_wire_all_attaches_one_form_listener_without_getcontrol():
 def _play_button_doc(uid: str):
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = uid
+    doc.RuntimeUID = uid
     run_ctrl = MagicMock()
     run_model = MagicMock()
     run_model.Name = "nb_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -362,7 +362,7 @@ def test_prune_keeps_container_listener():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = "file:///tmp/nb.odt"
-    doc.getRuntimeUID.return_value = "uid-prune-container"
+    doc.RuntimeUID = "uid-prune-container"
 
     form = NotebookFormRunListener(ctx, doc)
     container = NotebookFormContainerListener(form, MagicMock())
@@ -388,7 +388,7 @@ def test_doc_listener_retry_off_main_thread_does_not_raise(monkeypatch):
 
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-dummy-3"
+    doc.RuntimeUID = "uid-dummy-3"
 
     ctx = MagicMock()
     notebook_controls._install_doc_event_listener(ctx)
@@ -420,12 +420,12 @@ def test_prune_does_not_restore_listener_unregistered_during_resolve():
     """OnUnload / on_disposing during resolve must not be written back."""
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-prune-race"
+    doc.RuntimeUID = "uid-prune-race"
     kept = NotebookFormRunListener(ctx, doc)
     removed = NotebookFormRunListener(ctx, doc)
     added = NotebookFormRunListener(ctx, doc)
     id_doc = MagicMock()
-    id_doc.getRuntimeUID.return_value = ""
+    id_doc.RuntimeUID = ""
     id_lis = NotebookFormRunListener(ctx, id_doc)
     assert id_lis._doc_key_val.startswith("id:")
     notebook_controls._listener_refs = [kept, removed, id_lis]
@@ -452,14 +452,14 @@ def test_prune_keeps_registered_id_key_and_drops_closed_uid():
     """An id: listener stays while registered; a closed RuntimeUID document does not."""
     ctx = MagicMock()
     live = MagicMock()
-    live.getRuntimeUID.return_value = ""
+    live.RuntimeUID = ""
     id_run = NotebookFormRunListener(ctx, live)
     id_cont = NotebookFormContainerListener(id_run, MagicMock())
     assert id_run._doc_key_val.startswith("id:")
     assert id_run._runtime_uid == ""
 
     gone_doc = MagicMock()
-    gone_doc.getRuntimeUID.return_value = "uid-gone"
+    gone_doc.RuntimeUID = "uid-gone"
     gone_run = NotebookFormRunListener(ctx, gone_doc)
     gone_cont = NotebookFormContainerListener(gone_run, MagicMock())
 
@@ -484,7 +484,7 @@ def test_form_run_listeners_reads_listener_list_under_lock():
 
     ctx = MagicMock()
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "uid-lock-read"
+    doc.RuntimeUID = "uid-lock-read"
     lis = NotebookFormRunListener(ctx, doc)
     notebook_controls._listener_refs = _LockedRefs([lis])
     assert form_run_listeners() == [lis]
@@ -554,7 +554,7 @@ def test_prune_dead_listeners_off_main_thread_keeps_listeners(monkeypatch):
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-prune-off-main"
+    doc.RuntimeUID = "uid-prune-off-main"
 
     lis = NotebookFormRunListener(ctx, doc)
 
@@ -920,7 +920,7 @@ def test_container_on_disposing_removes_pair_and_leaves_second_container():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-disposing-test"
+    doc.RuntimeUID = "uid-disposing-test"
 
     run_lis1 = NotebookFormRunListener(ctx, doc)
     container1 = MagicMock()
@@ -946,7 +946,7 @@ def test_wire_all_continues_when_one_control_get_model_raises():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getURL.return_value = ""
-    doc.getRuntimeUID.return_value = "uid-broken-control"
+    doc.RuntimeUID = "uid-broken-control"
 
     bad_control = MagicMock()
     bad_control.getModel.side_effect = Exception("disposed control")

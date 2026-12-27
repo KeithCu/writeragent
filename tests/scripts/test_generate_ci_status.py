@@ -780,6 +780,37 @@ def test_collect_status_release_verify_beats_older_pr_ci_windows() -> None:
     assert win.run_id == 600
 
 
+def test_collect_status_release_verify_matches_by_name_when_specs_reordered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import generate_ci_status
+
+    monkeypatch.setattr(generate_ci_status, "SUITE_SPECS", tuple(reversed(generate_ci_status.SUITE_SPECS)))
+    now = datetime(2026, 9, 20, 12, 0, 0, tzinfo=timezone.utc)
+
+    def fetch(url: str) -> dict[str, Any]:
+        if "release-verify.yml" in url and "/jobs" not in url:
+            return {
+                "workflow_runs": [
+                    _run_with_event(
+                        600,
+                        "sha_rv_ok",
+                        "https://github.com/KeithCu/writeragent/actions/runs/600",
+                        created_at="2026-09-20T10:00:00Z",
+                    )
+                ]
+            }
+        if "/600/jobs" in url:
+            return {"jobs": [_job("Release Verify (windows-latest)", "success", "2026-09-20T10:05:00Z")]}
+        return {"workflow_runs": []}
+
+    rows = collect_status(fetch, "KeithCu/writeragent", max_age_days=60, now=now)
+    win = {(r.suite, r.os): r for r in rows}[("Test & Typecheck", "windows-latest")]
+    assert win.conclusion == "success"
+    assert win.source == "Release Verify"
+    assert win.run_id == 600
+
+
 def test_collect_status_pr_ci_beats_older_release_verify_windows() -> None:
     now = datetime(2026, 9, 20, 12, 0, 0, tzinfo=timezone.utc)
     runs = {

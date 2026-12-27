@@ -1032,6 +1032,43 @@ def test_failed_exit_stops_office_and_keeps_profile(
     assert str(profile) in captured.err
 
 
+def test_run_main_stops_office_and_keeps_profile_when_main_raises(
+    monkeypatch, tmp_path: Path, _fake_officehelper, capsys
+) -> None:
+    office = tr.current_office()
+    monkeypatch.setattr(office.options, "use_user_profile", False)
+    monkeypatch.setattr(tr, "_seed_throwaway_profile", lambda _p: None)
+    _touch_soffice_next_to_helper(tmp_path)
+
+    tr._soffice_bootstrap_command()
+    profile = office.throwaway_profile_dir
+    assert profile is not None and profile.is_dir()
+
+    terminated: list[int] = []
+
+    class _FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self) -> None:
+            terminated.append(1)
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    monkeypatch.setattr(office, "soffice_proc", _FakeProc())
+    monkeypatch.setattr(tr, "_alias_runner_module", lambda: None)
+    monkeypatch.setattr(tr, "main", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        tr._run_main()
+
+    assert terminated == [1]
+    assert profile.is_dir()
+    captured = capsys.readouterr()
+    assert str(profile) in captured.err
+
+
 def test_exit_leaves_user_profile_office_running(monkeypatch) -> None:
     office = tr.current_office()
     assert office.throwaway_profile_dirs == []

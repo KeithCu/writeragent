@@ -1589,7 +1589,7 @@ def test_clear_undo_releases_tracked_undo_actions():
         pass
 
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "test-clear-undo-releases-actions"
+    doc.RuntimeUID = "test-clear-undo-releases-actions"
     um = MagicMock()
     um.isLocked.return_value = False
     um.getParent.return_value = doc
