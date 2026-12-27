@@ -133,7 +133,7 @@ The mix runs one thread per workbook (sharing `SheetClient` from [`tests/harness
 
 ### Record Format & Offline Checks
 
-`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
+`record.jsonl` starts with a `header` line holding the seed and settings, followed by counter-ordered `req`, `reply`, `trouble`, `client_error`, `quiet_start`, `quiet_end`, `rough`, `rough_probe`, `health`, and `proc` lines. `check_record(path)` reads only the file and checks six invariants (plus any `client_error`):
 
 1. **Plain-run match:** at every 10 s quiet point and at the end (troublemaker stopped, each workbook sends `run: true` and drains), every cell matches a sequential top-to-bottom run computed in the test process with the same blake2b checksum (`eval_real_cell`).
 2. **Completeness, `seq`, and quiet time:** every cell has an answer at each quiet point, quiet arrives within 20 s, and `seq` strictly increases within a session (allowing lost-reply re-polls and resetting after `unknown_session`).
@@ -150,4 +150,27 @@ When a live run fails on a workbook, replay that workbook's recorded syncs, rese
 .venv/bin/python -m tests.harness.compute_mix --replay /tmp/compute-mix-out/record.jsonl --workbook 2
 ```
 
-Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record`, the planted-fault replay check, and a 10 s `@pytest.mark.slow` / `@pytest.mark.integration` run live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+Replay prints the first failing seed (or reports that none failed in 500 orders). Unit tests for `check_record` (including the rough checker tests), the planted-fault replay check, and the 10 s `@pytest.mark.slow` / `@pytest.mark.integration` normal and `--rough` runs live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).
+
+### Slow and Broken Connections (`--rough`)
+
+Pass `--rough` to add two plain-socket client threads built on [`tests/harness/compute_raw_client.py`](../../tests/harness/compute_raw_client.py) (which also owns `ConnectionReader`, imported back by `tests/compute_service/test_keepalive.py`):
+
+```bash
+.venv/bin/python -m tests.harness.compute_mix --seconds 30 --workbooks 4 --seed 7 --rough --out /tmp/compute-mix-rough
+```
+
+Each thread cycles through a shuffled deck of ten connection behaviors hitting all six HTTP routes (`/v1/execute`, `/v1/session/sync`, `/v1/session/results`, `/v1/session/reset`, `/v1/vision`, `/health`). Rough `/v1/execute` calls are one-shot (no `session_id`) so they do not pin all three workers away from recycling; session routes use isolated `rough-<idx>-*` sessions:
+
+1. `fragmented`: sends a request (with multibyte UTF-8 text) in 2–20 random byte pieces with 0–200 ms pauses.
+2. `truncated`: sends half of the headers or half of the body and closes.
+3. `fire_and_close`: sends a complete request and closes without reading the reply.
+4. `rst_mid_run`: sends a one-shot `/v1/execute` cell and resets the socket (`SO_LINGER` timeout 0) while it runs.
+5. `pipelined`: sends two complete requests at once on one connection and reads both replies.
+6. `idle_reuse`: sends one request, waits 0–3 s, and reuses the same connection.
+7. `slow_large_read`: reads a ~5 MB `/v1/execute` reply in 4096- or 8192-byte bites with a 1 ms pause between reads in the mix (0 ms in fast unit tests).
+8. `bad_content_length`: declares a `Content-Length` larger (with `SHUT_WR`) or smaller (with `Connection: keep-alive` and a 0.5 s follow-up read for stray replies) than the body sent.
+9. `silent_burst`: opens 50 idle connections, sends nothing, holds them for 1 s, and closes them.
+10. `poll_hangup`: creates an empty rough session, starts a `/v1/session/results` long-poll, and closes while waiting.
+
+With `--rough`, `run_mix` warms the lazy `_RequestThreads` pool up to `listener_thread_count(workers) + results_poll_permits(workers)` (56 for 3 workers; abandoned `poll_hangup` long-polls stay in `cond.wait()` until `results_poll_sec` expires and `_RequestThreads` retains idle daemon threads until shutdown), waits 35 s after the rough threads exit (past the 10 s header and 30 s body limits) before taking the idle `/proc/<pid>` snapshot, then fires 8 concurrent `/v1/execute` probes via `http.post_json` and asserts all 8 return HTTP 200 with matching `id` within 10 s. Uncaught rough-client exceptions are recorded as `client_error` (`workbook=None`) instead of silently stopping the thread. `check_record` adds `check_rough_complete` (well-formed replies, no 4xx, matching `id` in order, ~5 MB body on `ok` `slow_large_read` replies, 501 allowed without `id` for disabled `/v1/vision`), `check_rough_incomplete` (closed or well-formed error reply—a read timeout is a failure, not a closed connection—never a wrong `id`, zero connect errors on `silent_burst`, HTTP 200 setup sync on `poll_hangup`), and `check_rough_probe`. In-process tests for all ten actions (with short timeouts via `monkeypatch`, a follow-up `/v1/execute`, and a `server._conns` drain check) and the `bad_content_length` timeout tests live in [`tests/compute_service/test_compute_raw_client.py`](../../tests/compute_service/test_compute_raw_client.py); the offline checker tests and the 10 s `@pytest.mark.slow` / `@pytest.mark.integration` rough mix live in [`tests/compute_service/test_compute_mix.py`](../../tests/compute_service/test_compute_mix.py).

@@ -48,12 +48,14 @@ from compute_service.json_forward import (
     SetCell,
     dumps_response,
 )
+from compute_service.wsgi_server import listener_thread_count, results_poll_permits
 from plugin.framework.child_runtime import Deadline
 from scripts.benchmark_compute_service import (
     HealthMonitor,
     ManagedBenchmarkServer,
     _kill_formula_workers,
 )
+from tests.harness.compute_raw_client import ROUGH_KINDS, parse_base_url, run_rough_action
 from tests.harness.compute_sim import (
     ClientCell,
     DirectSheetTransport,
@@ -67,12 +69,17 @@ from tests.harness.thread_scheduler import Scheduler, random_chooser
 
 # 3 workers so one stays free of sticky sessions and recycles at --worker-max-tasks 50:
 # compute_service/formula_pool.py:should_recycle_worker skips workers holding active sessions,
-# and 4 workbooks plus the shared session keep 2 workers permanently bound.
+# and 4 workbooks plus the shared session keep 2 workers permanently bound. Rough /v1/execute
+# calls are one-shot (no session_id) for the same reason.
 _WORKERS = 3
 _WORKER_MAX_TASKS = 50
 _QUIET_INTERVAL_SEC = 10.0
 _QUIET_LIMIT_SEC = 20.0
 _IDLE_WAIT_SEC = 10.0
+_ROUGH_IDLE_WAIT_SEC = 35.0
+_ROUGH_PROBE_COUNT = 8
+_ROUGH_PROBE_LIMIT_SEC = 10.0
+_LARGE_REPLY_MIN_BYTES = 4_000_000
 _PROC_SLACK = 5
 _HEALTH_LIMIT_MS = 2000.0
 _REPLY_SLACK_SEC = 10.0
@@ -446,6 +453,7 @@ class MixSummary:
     workers_after_stop: int
     distinct_worker_pids: int
     failures: list[CheckFailure]
+    rough_per_kind: dict[str, int] = field(default_factory=dict)
 
 
 class _MixCoordinator:
@@ -537,6 +545,8 @@ def run_mix(
     out_dir: Path | str | None = None,
     idle_wait_sec: float = _IDLE_WAIT_SEC,
     trouble_wait_sec: tuple[float, float] = (1.0, 5.0),
+    rough: bool = False,
+    rough_idle_wait_sec: float = _ROUGH_IDLE_WAIT_SEC,
 ) -> MixSummary:
     """Run the real-service random mix, write its JSONL record, check all invariants, and return a summary."""
     target_dir = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="compute-mix-"))
@@ -546,6 +556,8 @@ def run_mix(
     wb_ids = [f"wb-{idx}" for idx in range(workbooks)]
     writer = RecordWriter(record_path)
     trouble_counts: Counter[str] = Counter()
+    rough_counts: Counter[str] = Counter()
+    rough_lock = threading.Lock()
     seen_worker_pids: set[int] = set()
     pid_lock = threading.Lock()
     quiet_points_checked = 0
@@ -568,6 +580,7 @@ def run_mix(
         workers=_WORKERS,
         worker_max_tasks=_WORKER_MAX_TASKS,
         shared_session=_SHARED_SESSION,
+        rough=rough,
     )
 
     server = ManagedBenchmarkServer(workers=_WORKERS, worker_max_tasks=_WORKER_MAX_TASKS)
@@ -622,13 +635,23 @@ def run_mix(
             warmup_threads: list[threading.Thread] = [
                 threading.Thread(target=_warmup_wb, args=(wb,), name=f"warmup-{wb}") for wb in wb_ids
             ]
-            warmup_wave = workbooks + 6
+            # _RequestThreads retains its daemon threads up to server.py:listener_threads.
+            # With --rough, abandoned /v1/session/results long-polls stay in cond.wait() until
+            # results_poll_sec expires, so warm to that cap to avoid reporting normal pool growth.
+            # Stuck connections show up in the open-file count instead.
+            if rough:
+                pool_settings = ComputeSettings(workers=_WORKERS)
+                warmup_wave = listener_thread_count(pool_settings.threads) + results_poll_permits(pool_settings)
+                warmup_timeout = 15.0
+            else:
+                warmup_wave = workbooks + 6
+                warmup_timeout = 5.0
             for w_idx in range(warmup_wave):
                 warmup_threads.append(
                     threading.Thread(
                         target=http.post_json,
-                        args=("/v1/execute", {"code": "result = 1", "timeout_ms": 5000}),
-                        kwargs={"workbook": None, "timeout_sec": 5.0, "req_id": f"warmup-{w_idx}"},
+                        args=("/v1/execute", {"code": "result = 1", "timeout_ms": int(warmup_timeout * 1000)}),
+                        kwargs={"workbook": None, "timeout_sec": warmup_timeout, "req_id": f"warmup-{w_idx}"},
                         name=f"warmup-exec-{w_idx}",
                     )
                 )
@@ -817,6 +840,50 @@ def run_mix(
                         writer.write("trouble", action="pause", workbook=target_wb, duration_sec=pause_sec)
                         coord.pause_workbook(target_wb, pause_sec)
 
+            rough_stop = threading.Event()
+            rough_threads: list[threading.Thread] = []
+            if rough:
+                host, port = parse_base_url(base_url)
+
+                def rough_loop(worker_idx: int) -> None:
+                    rng = random.Random(seed * 5003 + worker_idx + 1)
+                    deck: list[str] = []
+                    seq = 0
+                    prefix = f"rough-{worker_idx}"
+                    while not rough_stop.is_set():
+                        if not deck:
+                            deck = list(ROUGH_KINDS)
+                            rng.shuffle(deck)
+                        action = deck.pop()
+                        seq += 1
+                        try:
+                            rec = run_rough_action(
+                                action,
+                                host,
+                                port,
+                                rng,
+                                session_prefix=prefix,
+                                seq=seq,
+                                large_pause_sec=0.001,
+                            )
+                        except Exception as exc:
+                            writer.write(
+                                "client_error",
+                                workbook=None,
+                                error=f"{prefix} {action}: {type(exc).__name__}: {exc}",
+                            )
+                            rough_stop.wait(rng.uniform(0.05, 0.2))
+                            continue
+                        writer.write("rough", thread=worker_idx, **rec)
+                        with rough_lock:
+                            rough_counts[action] += 1
+                        rough_stop.wait(rng.uniform(0.05, 0.2))
+
+                rough_threads = [
+                    threading.Thread(target=rough_loop, args=(idx,), name=f"mix-rough-{idx}")
+                    for idx in range(2)
+                ]
+
             threads: list[threading.Thread] = [
                 *(threading.Thread(target=workbook_loop, args=(wb,), name=f"mix-{wb}") for wb in wb_ids),
                 threading.Thread(target=oneshot_loop, args=(0,), name="mix-oneshot-0"),
@@ -826,6 +893,8 @@ def run_mix(
                 threading.Thread(target=troublemaker_loop, name="mix-troublemaker"),
             ]
             for t in threads:
+                t.start()
+            for t in rough_threads:
                 t.start()
 
             try:
@@ -847,22 +916,66 @@ def run_mix(
                     else:
                         time.sleep(max(0.0, mix_end - now))
                         break
+                rough_stop.set()
                 coord.run_quiet_point(final=True)
                 _record_worker_pids(_formula_worker_pids(server_pid))
                 quiet_points_checked += 1
             finally:
+                rough_stop.set()
                 coord.stop_requested.set()
                 coord.quiet_requested.clear()
                 coord.quiet_go_event.set()
                 coord.resume_event.set()
                 for t in threads:
                     t.join()
+                for t in rough_threads:
+                    t.join()
 
-            if idle_wait_sec > 0:
-                time.sleep(idle_wait_sec)
+            wait_sec = max(idle_wait_sec, rough_idle_wait_sec) if rough else idle_wait_sec
+            if wait_sec > 0:
+                time.sleep(wait_sec)
             proc_idle, idle_pids = _proc_snapshot(server_pid)
             _record_worker_pids(idle_pids)
             writer.write("proc", phase="idle", **proc_idle)
+
+            if rough:
+                barrier = threading.Barrier(_ROUGH_PROBE_COUNT)
+                probe_results: list[dict[str, Any]] = [{} for _ in range(_ROUGH_PROBE_COUNT)]
+
+                def _probe(idx: int) -> None:
+                    assert http is not None
+                    rid = f"rough-probe-{idx}"
+                    barrier.wait()
+                    status, parsed, elapsed = http.post_json(
+                        "/v1/execute",
+                        {"id": rid, "code": "result = 1", "timeout_ms": int(_ROUGH_PROBE_LIMIT_SEC * 1000)},
+                        timeout_sec=_ROUGH_PROBE_LIMIT_SEC,
+                        req_id=rid,
+                    )
+                    ok = (
+                        status == 200
+                        and isinstance(parsed, dict)
+                        and parsed.get("status") == "ok"
+                        and parsed.get("id") == rid
+                        and elapsed <= _ROUGH_PROBE_LIMIT_SEC
+                    )
+                    probe_results[idx] = {
+                        "req_id": rid,
+                        "status": status,
+                        "duration_sec": elapsed,
+                        "id": parsed.get("id") if isinstance(parsed, dict) else None,
+                        "ok": ok,
+                    }
+
+                probe_threads = [
+                    threading.Thread(target=_probe, args=(idx,), name=f"mix-rough-probe-{idx}")
+                    for idx in range(_ROUGH_PROBE_COUNT)
+                ]
+                for t in probe_threads:
+                    t.start()
+                for t in probe_threads:
+                    t.join()
+                writer.write("rough_probe", results=probe_results)
 
             health_monitor.stop()
             health_probes = health_monitor.probes_total
@@ -893,6 +1006,8 @@ def run_mix(
     failures = check_record(record_path)
     with pid_lock:
         distinct_pids = len(seen_worker_pids)
+    with rough_lock:
+        rough_snapshot = dict(sorted(rough_counts.items()))
     return MixSummary(
         seed=seed,
         seconds=seconds,
@@ -909,6 +1024,7 @@ def run_mix(
         workers_after_stop=workers_after_stop,
         distinct_worker_pids=distinct_pids,
         failures=failures,
+        rough_per_kind=rough_snapshot,
     )
 
 
@@ -1071,6 +1187,189 @@ def _check_503_never_ran(session_exec_calls: list[_SharedCall]) -> list[CheckFai
                     )
                 )
                 break
+    return failures
+
+
+def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
+    """Check rough connection records and post-rough concurrent probe replies."""
+    failures: list[CheckFailure] = []
+    rough_recs = [r for r in records if r.get("kind") == "rough"]
+    probe_recs = [r for r in records if r.get("kind") == "rough_probe"]
+    if not rough_recs and not probe_recs:
+        return failures
+
+    for rec in rough_recs:
+        action = str(rec.get("action") or "")
+        reqs: list[dict[str, Any]] = list(rec.get("requests") or ())
+        reps: list[dict[str, Any]] = list(rec.get("replies") or ())
+        if rec.get("complete"):
+            if len(reps) != len(reqs):
+                failures.append(
+                    CheckFailure(
+                        check="check_rough_complete",
+                        workbook=None,
+                        message=f"Rough {action} expected {len(reqs)} replies, got {len(reps)}",
+                        relevant_lines=[rec],
+                    )
+                )
+                continue
+            for idx, (req, rep) in enumerate(zip(reqs, reps)):
+                if rep.get("closed") or not rep.get("well_formed"):
+                    failures.append(
+                        CheckFailure(
+                            check="check_rough_complete",
+                            workbook=None,
+                            message=(
+                                f"Rough {action} reply[{idx}] for {req.get('route')} was not well-formed "
+                                f"(closed={rep.get('closed')}, status={rep.get('status')}, error={rep.get('error')})"
+                            ),
+                            relevant_lines=[rec],
+                        )
+                    )
+                    break
+                status = int(rep.get("status", 0))
+                if 400 <= status <= 499:
+                    failures.append(
+                        CheckFailure(
+                            check="check_rough_complete",
+                            workbook=None,
+                            message=(
+                                f"Rough {action} reply[{idx}] for {req.get('route')} returned HTTP {status}"
+                            ),
+                            relevant_lines=[rec],
+                        )
+                    )
+                    break
+                if req.get("expects_id"):
+                    if rep.get("id") != req.get("req_id"):
+                        failures.append(
+                            CheckFailure(
+                                check="check_rough_complete",
+                                workbook=None,
+                                message=(
+                                    f"Rough {action} reply[{idx}] id mismatch: "
+                                    f"got {rep.get('id')!r}, expected {req.get('req_id')!r}"
+                                ),
+                                relevant_lines=[rec],
+                            )
+                        )
+                        break
+                elif req.get("route") == "/health":
+                    if rep.get("json_status") != "healthy":
+                        failures.append(
+                            CheckFailure(
+                                check="check_rough_complete",
+                                workbook=None,
+                                message=(
+                                    f"Rough {action} reply[{idx}] for /health had json_status={rep.get('json_status')!r}"
+                                ),
+                                relevant_lines=[rec],
+                            )
+                        )
+                        break
+                elif req.get("route") == "/v1/vision":
+                    got_id = rep.get("id")
+                    if got_id != req.get("req_id") and (got_id is not None or status != 501):
+                        failures.append(
+                            CheckFailure(
+                                check="check_rough_complete",
+                                workbook=None,
+                                message=(
+                                    f"Rough {action} reply[{idx}] for /v1/vision unexpected reply: "
+                                    f"status={status}, got id={got_id!r}, expected {req.get('req_id')!r}"
+                                ),
+                                relevant_lines=[rec],
+                            )
+                        )
+                        break
+                # Only require ~5 MB on ok replies; a concurrent worker kill legitimately produces an error reply.
+                if (
+                    action == "slow_large_read"
+                    and rep.get("json_status") == "ok"
+                    and int(rep.get("body_len", 0)) < _LARGE_REPLY_MIN_BYTES
+                ):
+                    failures.append(
+                        CheckFailure(
+                            check="check_rough_complete",
+                            workbook=None,
+                            message=(
+                                f"Rough slow_large_read body too small: {rep.get('body_len')} < {_LARGE_REPLY_MIN_BYTES}"
+                            ),
+                            relevant_lines=[rec],
+                        )
+                    )
+                    break
+        else:
+            if action == "silent_burst" and int(rec.get("errors", 0)) != 0:
+                failures.append(
+                    CheckFailure(
+                        check="check_rough_incomplete",
+                        workbook=None,
+                        message=f"Rough silent_burst had {rec.get('errors')} connect error(s)",
+                        relevant_lines=[rec],
+                    )
+                )
+            elif action == "poll_hangup" and rec.get("sync_status") != 200:
+                failures.append(
+                    CheckFailure(
+                        check="check_rough_incomplete",
+                        workbook=None,
+                        message=f"Rough poll_hangup setup sync failed with status={rec.get('sync_status')!r}",
+                        relevant_lines=[rec],
+                    )
+                )
+            for idx, rep in enumerate(reps):
+                expected_id = reqs[idx].get("req_id") if idx < len(reqs) else None
+                got_id = rep.get("id")
+                if got_id is not None and got_id != expected_id:
+                    failures.append(
+                        CheckFailure(
+                            check="check_rough_incomplete",
+                            workbook=None,
+                            message=f"Rough {action} reply[{idx}] id mismatch: got {got_id!r}, expected {expected_id!r}",
+                            relevant_lines=[rec],
+                        )
+                    )
+                    break
+                if not rep.get("closed"):
+                    status = int(rep.get("status", 0))
+                    is_error = bool(rep.get("well_formed")) and (status >= 400 or rep.get("json_status") == "error")
+                    if not is_error:
+                        failures.append(
+                            CheckFailure(
+                                check="check_rough_incomplete",
+                                workbook=None,
+                                message=(
+                                    f"Rough {action} reply[{idx}] expected error or closed connection, "
+                                    f"got HTTP {status} (well_formed={rep.get('well_formed')}, json_status={rep.get('json_status')!r})"
+                                ),
+                                relevant_lines=[rec],
+                            )
+                        )
+                        break
+
+    for rec in probe_recs:
+        results = list(rec.get("results") or ())
+        if len(results) != _ROUGH_PROBE_COUNT:
+            failures.append(
+                CheckFailure(
+                    check="check_rough_probe",
+                    workbook=None,
+                    message=f"Post-rough probe expected {_ROUGH_PROBE_COUNT} results, got {len(results)}",
+                    relevant_lines=[rec],
+                )
+            )
+            continue
+        bad = [r for r in results if not r.get("ok")]
+        if bad:
+            failures.append(
+                CheckFailure(
+                    check="check_rough_probe",
+                    workbook=None,
+                    message=f"Post-rough concurrent probe had {len(bad)} failed/slow replies: {bad}",
+                    relevant_lines=[rec],
+                )
+            )
     return failures
 
 
@@ -1403,6 +1702,7 @@ def check_record(path: Path | str) -> list[CheckFailure]:
     failures.extend(_check_shared_names(session_exec_calls, shared_session, kill_windows))
     failures.extend(_check_503_never_ran(session_exec_calls))
     failures.extend(_check_proc_leftovers(proc_by_phase))
+    failures.extend(_check_rough_records(records))
     return failures
 
 
@@ -1430,14 +1730,21 @@ def format_summary(summary: MixSummary) -> str:
         f"record: {summary.record_path}",
         f"requests: {routes} (http_503={summary.http_503_count})",
         f"trouble: {troubles}",
-        f"quiet_points: {summary.quiet_points_checked}  health: {summary.health_probes} probes (max {summary.health_max_ms:.1f}ms)",
-        (
-            f"proc: start(w={summary.proc_start.get('workers')}, fd={summary.proc_start.get('fds')}, th={summary.proc_start.get('threads')}) "
-            f"idle(w={summary.proc_idle.get('workers')}, fd={summary.proc_idle.get('fds')}, th={summary.proc_idle.get('threads')}) "
-            f"after_stop(w={summary.workers_after_stop}) worker_pids_seen={summary.distinct_worker_pids}"
-        ),
-        f"failures: {len(summary.failures)}",
     ]
+    if summary.rough_per_kind:
+        rough_str = ", ".join(f"{k}={v}" for k, v in summary.rough_per_kind.items())
+        lines.append(f"rough: {rough_str}")
+    lines.extend(
+        [
+            f"quiet_points: {summary.quiet_points_checked}  health: {summary.health_probes} probes (max {summary.health_max_ms:.1f}ms)",
+            (
+                f"proc: start(w={summary.proc_start.get('workers')}, fd={summary.proc_start.get('fds')}, th={summary.proc_start.get('threads')}) "
+                f"idle(w={summary.proc_idle.get('workers')}, fd={summary.proc_idle.get('fds')}, th={summary.proc_idle.get('threads')}) "
+                f"after_stop(w={summary.workers_after_stop}) worker_pids_seen={summary.distinct_worker_pids}"
+            ),
+            f"failures: {len(summary.failures)}",
+        ]
+    )
     for fail in summary.failures:
         lines.append(format_failure(fail, summary.record_path))
     return "\n".join(lines)
@@ -1641,6 +1948,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seconds", type=float, default=30.0, help="Duration of the live mix in seconds (default: 30)")
     parser.add_argument("--workbooks", type=int, default=4, help="Number of concurrent workbook threads (default: 4)")
     parser.add_argument("--seed", type=int, default=7, help="RNG seed for the mix (default: 7)")
+    parser.add_argument("--rough", action="store_true", help="Enable two rough client threads with slow and broken connections")
     parser.add_argument("--out", dest="out_dir", default=None, help="Output directory for record.jsonl")
     parser.add_argument("--replay", dest="replay_path", default=None, help="Path to a recorded JSONL file to replay")
     parser.add_argument("--workbook", default="0", help="Workbook index or session_id to replay (default: 0)")
@@ -1670,6 +1978,7 @@ def main(argv: list[str] | None = None) -> int:
         workbooks=args.workbooks,
         seed=args.seed,
         out_dir=args.out_dir,
+        rough=args.rough,
     )
     print(format_summary(summary))
     return 0 if not summary.failures else 1

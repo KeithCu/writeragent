@@ -1,0 +1,246 @@
+# WriterAgent - Rough Connection Tests for Compute Service
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Exercise all ten rough socket actions and timeout handling against raw sockets."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import random
+import socket
+import threading
+import time
+from typing import Any
+
+import pytest
+
+import compute_service.server as cs_server
+import compute_service.wsgi_server as cs_http
+from compute_service.config import ComputeSettings
+from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest
+from compute_service.server import create_wsgi_app
+from compute_service.wsgi_server import WSGIDualStackServer
+from tests.harness.compute_mix import CheckFailure, RecordWriter, check_record
+from tests.harness.compute_raw_client import (
+    ROUGH_KINDS,
+    ConnectionReader,
+    build_route_request,
+    read_raw_reply,
+    run_rough_action,
+)
+
+
+class _StubMirror:
+    """Minimal in-process mirror matching ``GeometricSessionManager`` for socket tests."""
+
+    def __init__(self, poll_sec: float) -> None:
+        self._poll_sec = poll_sec
+        self._lock = threading.Lock()
+        self._sessions: set[str] = set()
+        self._stop = threading.Event()
+        self.poll_entered = threading.Event()
+
+    def close(self) -> None:
+        self._stop.set()
+
+    def sync(self, session_id: str, req: CellsSyncRequest, *, deadline: Any) -> CellsSyncReply:
+        del deadline
+        with self._lock:
+            self._sessions.add(session_id)
+        reply: CellsSyncReply = {"status": "ok", "pass_id": 1, "started": False, "missing": []}
+        if req.req_id is not None:
+            reply["id"] = req.req_id
+        return reply
+
+    def results(
+        self, session_id: str, req: CellsResultsRequest, *, deadline: Any
+    ) -> tuple[CellsResultsReply, list[bytes]]:
+        with self._lock:
+            known = session_id in self._sessions
+        if not known:
+            reply: CellsResultsReply = {"status": "unknown_session", "pass_id": None, "running": False, "results": []}
+            if req.req_id is not None:
+                reply["id"] = req.req_id
+            return reply, []
+        self.poll_entered.set()
+        self._stop.wait(min(self._poll_sec, max(0.0, float(deadline.left()))))
+        reply = {"status": "ok", "pass_id": 1, "running": False, "results": []}
+        if req.req_id is not None:
+            reply["id"] = req.req_id
+        return reply, []
+
+
+@contextmanager
+def _rough_server(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    header_timeout_sec: float = 0.5,
+    read_timeout_sec: float = 1.0,
+    poll_sec: float = 0.4,
+) -> Iterator[tuple[WSGIDualStackServer, int, _StubMirror, threading.Event]]:
+    monkeypatch.setattr(cs_http, "_HEADER_READ_TIMEOUT_SEC", header_timeout_sec)
+    monkeypatch.setattr(cs_http, "REQUEST_READ_TIMEOUT_SEC", read_timeout_sec)
+    monkeypatch.setattr(cs_server, "REQUEST_READ_TIMEOUT_SEC", read_timeout_sec)
+
+    rst_started = threading.Event()
+    mirror = _StubMirror(poll_sec=poll_sec)
+
+    def _exec(code: str, **kwargs: Any) -> dict[str, Any]:
+        req_id = kwargs.get("req_id")
+        if "sleep" in code:
+            rst_started.set()
+            time.sleep(0.2)
+            return {"status": "ok", "result": 1, "id": req_id}
+        if "5_000_000" in code:
+            return {"status": "ok", "result": "x" * 5_000_000, "id": req_id}
+        return {"status": "ok", "result": 3, "id": req_id}
+
+    def _reset(session_id: str, **kwargs: Any) -> dict[str, Any]:
+        del session_id, kwargs
+        return {"status": "ok"}
+
+    settings = ComputeSettings(log_level="WARNING", api_key="", results_poll_sec=poll_sec)
+    app = create_wsgi_app(
+        settings,
+        execute_fn=_exec,
+        reset_fn=_reset,
+        mirror=mirror,  # type: ignore[arg-type]
+    )
+    server = WSGIDualStackServer("127.0.0.1", 0, listener_threads=8)
+    server.set_app(app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, server.server_port, mirror, rst_started
+    finally:
+        mirror.close()
+        server.shutdown()
+        server.close_sockets()
+        server.drain_executor(3.0)
+        server.server_close()
+        thread.join(timeout=3.0)
+
+
+def _check_one_rough_record(tmp_path: Path, rec: dict[str, Any]) -> list[CheckFailure]:
+    path = tmp_path / "record.jsonl"
+    writer = RecordWriter(path)
+    try:
+        writer.write("header", seed=1)
+        writer.write("rough", thread=0, **rec)
+    finally:
+        writer.close()
+    return check_record(path)
+
+
+@pytest.mark.parametrize("action", ROUGH_KINDS)
+def test_each_rough_action_against_in_process_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    action: str,
+) -> None:
+    """Every rough connection kind runs cleanly against a real WSGIDualStackServer with short timeouts."""
+    with _rough_server(monkeypatch) as (server, port, mirror, rst_started):
+        rng = random.Random(101 + ROUGH_KINDS.index(action))
+        rec = run_rough_action(
+            action,
+            "127.0.0.1",
+            port,
+            rng,
+            session_prefix="test-rough",
+            seq=1,
+            max_fragment_gap_sec=0.01,
+            max_idle_wait_sec=0.1,
+            rst_code="import time\ntime.sleep(0.2)\nresult = 1\n",
+            rst_wait_sec=0.05,
+            large_bite_size=16384,
+            large_pause_sec=0.0,
+            burst_count=50,
+            burst_hold_sec=0.15,
+            poll_hold_sec=0.1,
+            reply_timeout_sec=3.0,
+        )
+        if action == "rst_mid_run":
+            assert rst_started.wait(timeout=1.0)
+        elif action == "poll_hangup":
+            assert rec.get("sync_status") == 200
+            assert mirror.poll_entered.wait(timeout=1.0)
+        elif action == "silent_burst":
+            assert rec["opened"] == 50
+            assert rec["errors"] == 0
+        elif action == "bad_content_length":
+            assert len(rec["replies"]) >= 1
+            rep = rec["replies"][0]
+            assert rep["closed"] or rep["status"] >= 400
+        elif action == "fragmented":
+            assert 2 <= rec["pieces"] <= 20
+        elif action == "pipelined":
+            assert len(rec["replies"]) == 2
+        elif action == "slow_large_read":
+            assert rec["replies"][0]["body_len"] >= 4_000_000
+
+        assert _check_one_rough_record(tmp_path, rec) == []
+
+        # Confirm the server still answers a normal request and drops all rough connections.
+        follow_raw, follow_id, _exp = build_route_request(
+            "127.0.0.1", port, "/v1/execute", f"after-{action}", "unused", connection="close"
+        )
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        reader = ConnectionReader(sock)
+        try:
+            sock.sendall(follow_raw)
+            follow_rep = read_raw_reply(reader, timeout=3.0)
+        finally:
+            reader.close()
+        assert follow_rep.well_formed and follow_rep.status == 200
+        assert json.loads(follow_rep.body.decode("utf-8"))["id"] == follow_id
+
+        deadline = time.monotonic() + 2.0
+        while server._conns and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not server._conns, f"{action} left connections open: {len(server._conns)}"
+
+
+def test_bad_content_length_silent_server_fails_check(tmp_path: Path) -> None:
+    """A server that accepts a connection and never replies fails the check instead of passing as closed."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        rec = run_rough_action(
+            "bad_content_length",
+            "127.0.0.1",
+            port,
+            random.Random(0),
+            session_prefix="test-silent",
+            seq=1,
+            route="/v1/execute",
+            reply_timeout_sec=0.1,
+        )
+    assert len(rec["replies"]) == 1
+    assert rec["replies"][0]["closed"] is False
+    failures = _check_one_rough_record(tmp_path, rec)
+    assert any(f.check == "check_rough_incomplete" for f in failures)
+
+
+def test_bad_content_length_quiet_follow_up_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A quiet keep-alive follow-up timeout after a smaller Content-Length stays valid."""
+    with _rough_server(monkeypatch, header_timeout_sec=5.0) as (_server, port, _mirror, _rst_started):
+        rec = run_rough_action(
+            "bad_content_length",
+            "127.0.0.1",
+            port,
+            random.Random(0),
+            session_prefix="test-quiet-followup",
+            seq=1,
+            route="/v1/execute",
+            reply_timeout_sec=3.0,
+        )
+    assert rec["cl_mode"] == "smaller"
+    assert len(rec["replies"]) == 1
+    assert _check_one_rough_record(tmp_path, rec) == []
