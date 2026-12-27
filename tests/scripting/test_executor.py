@@ -1917,10 +1917,18 @@ def test_forked_child_has_a_time_limit() -> None:
 
     def child() -> None:
         ex.run("1")  # starts a watchdog, which the next run has to wake
-        time.sleep(0.05)
+        wait_until = time.monotonic() + 10
+        while True:
+            with ex.runner._changed:
+                if ex.runner._next_look is not None:
+                    break
+            if time.monotonic() >= wait_until:
+                os._exit(8)
+            time.sleep(0.005)
         ex.timeout = 0.1
+        # _run_forked kills a hung child, so unlike _SPIN a scheduling stall cannot end this loop early.
         try:
-            ex.run(_SPIN)
+            ex.run("while True: pass")
         except CodeTimeout:
             os._exit(7)
 
@@ -1947,7 +1955,7 @@ def test_forked_child_resets_watchdog_lock_held_across_fork() -> None:
         def child() -> None:
             ex.timeout = 0.1
             try:
-                ex.run(_SPIN)
+                ex.run("while True: pass")
             except CodeTimeout:
                 os._exit(7)
 
