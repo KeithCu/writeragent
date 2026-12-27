@@ -1142,3 +1142,203 @@ def test_stream_completion_retries_thinking_only_reply_at_low_effort():
     assert finish == "stop"
     second_body = json.loads(conns[1].request.call_args.kwargs["body"])
     assert second_body["output_config"] == {"effort": "low"}
+
+
+class TestSplitSurrogates:
+    """UTF-16 surrogate halves split across SSE JSON chunks are joined; lone halves become U+FFFD."""
+
+    def setup_method(self):
+        self.ctx = MagicMock()
+        self.config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+
+    def _stream(self, lines):
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        thinking_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+            append_callback=content_parts.append,
+            append_thinking_callback=thinking_parts.append,
+        )
+        return content_parts, thinking_parts, result
+
+    def test_split_emoji_in_content_thinking_and_tool_arguments(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"reasoning_content":"Think \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"reasoning_content":"\udf89 ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"Party \uD83C"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\uDF89"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":" time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"foo","arguments":"{\"t\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "Think 🎉 ok"
+        assert result["reasoning_content"] == "Think 🎉 ok"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"t":"🎉"}'
+
+    def test_interleaved_parallel_tool_calls_keep_halves_separate(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"foo","arguments":"{\"a\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","type":"function","function":{"name":"bar","arguments":"{\"b\":\"x\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        _c, _t, result = self._stream(lines)
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":"x"}'}
+
+    @pytest.mark.parametrize(
+        ("endpoint", "model", "lines"),
+        [
+            (
+                "https://api.openai.com/v1",
+                "gpt-6",
+                [
+                    rb'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c0","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"a\":\"\ud83c"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"b\":1}"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"\udf89\"}"}' + b"\n",
+                    rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+                ],
+            ),
+            (
+                "https://api.anthropic.com/v1",
+                "claude-opus-5-6",
+                [
+                    rb'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c0","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":\"\ud83c"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"b\":1}"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\udf89\"}"}}' + b"\n",
+                    rb'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}' + b"\n",
+                    rb'data: {"type":"message_stop"}' + b"\n",
+                ],
+            ),
+        ],
+        ids=["responses", "anthropic"],
+    )
+    def test_interleaved_output_items_keep_halves_separate(self, endpoint, model, lines):
+        client = LlmClient({"endpoint": endpoint, "api_key": "k", "model": model, "request_timeout": 60}, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=lambda _text: None,
+        )
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":1}'}
+
+    def test_thinking_and_usage_chunks_between_content_halves(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"","reasoning_content":"pause"}}]}' + b"\n",
+            rb'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\udf89 time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "pause"
+        assert result["usage"]["prompt_tokens"] == 3
+
+    def test_responses_trailing_high_half_does_not_leak_into_tool_arguments(self):
+        config = {"endpoint": "https://api.openai.com/v1", "api_key": "k", "model": "gpt-6", "request_timeout": 60}
+        client = LlmClient(config, self.ctx)
+        lines = [
+            rb'data: {"type":"response.output_text.delta","output_index":0,"delta":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_text.done","output_index":0,"text":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.done","output_index":1,"arguments":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+        ]
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=content_parts.append,
+        )
+
+        assert "".join(content_parts) == "Done "
+        assert result["content"] == "Done"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"a":1}'
+
+    def test_deeply_nested_chunk_with_surrogate_escape_is_skipped(self):
+        deep = b'{"choices":[{"delta":{"content":"hi \\ud83c\\udf89"}}],"x":' + b"[" * 3000 + b"]" * 3000 + b"}"
+        lines = [
+            b"data: " + deep + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, _thinking, result = self._stream(lines)
+
+        assert "".join(content_parts) == "ok"
+        assert result["content"] == "ok"
+
+    @pytest.mark.parametrize(
+        ("lines", "expected"),
+        [
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\ud83cb"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\udf89b"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party ",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{"content":" ok"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party  ok",
+            ),
+        ],
+    )
+    def test_lone_surrogate_encodes_to_utf8(self, lines, expected):
+        content_parts, _thinking, result = self._stream(lines)
+
+        cb = "".join(content_parts)
+        cb.encode("utf-8")
+        result["content"].encode("utf-8")
+        assert cb == expected
+        # strip_think_tags strips leading/trailing whitespace on the assembled result.
+        assert result["content"] == expected.strip()

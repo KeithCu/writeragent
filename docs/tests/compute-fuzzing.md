@@ -128,15 +128,18 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 - Name every module whose locks or clock the code uses, for example `plugin.framework.child_runtime` for `Deadline`.
 - Create locks and services inside `patched`. A lock made before it is a real one, and a thread that waits on it never gives its turn back.
-- Only the usual names are replaced: `Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`, `run_in_background`, and `monotonic`, `perf_counter`, `time` and `sleep`. Anything else, such as `threading.Thread`, raises `AttributeError`.
+- By default, only the usual names are replaced: `Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`, `run_in_background`, and `monotonic`, `perf_counter`, `time` and `sleep`. Passing `passthrough_threading=True` also lets `current_thread`, `main_thread`, `Thread`, `_DummyThread` and `local` through to the real `threading` module, and `patch_queue=True` replaces `queue.Queue`. Any other name still raises `AttributeError`.
 - `run()` returns when every thread has ended, so a service with a background loop needs a thread that shuts it down.
+
+[`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
 
 ## The files
 
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker, the sheet client, `run_orders` and `planted` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
+| [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |
 | [`fuzz_compute_service.py`](../../scripts/fuzz_compute_service.py) | what `make compute-fuzz` runs |

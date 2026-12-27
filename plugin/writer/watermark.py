@@ -30,12 +30,13 @@ import uno
 import unohelper
 from com.sun.star.frame import XStatusListener
 
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
+from .page import flag_page_style_undo_cleared, page_style_write_cleared_undo
 from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
 from .specialized_base import ToolWriterPageBase
@@ -338,18 +339,26 @@ class PageSetWatermark(ToolWriterPageBase):
                 ("Color", expected["color"]),
             )
         )
+        undo_before = undo_titles(ctx.doc)
         # Look for the shapes themselves: SwEditShell::GetWatermark (sw/source/core/edit/edfcol.cxx) reports
         # no watermark when an earlier page's style has its header off.
         had_watermark = text == "" and bool(_watermark_shapes(ctx.doc, TEXT_WATERMARK_PREFIX))
         # Do not wrap in WriterCompoundUndo: SwXPageStyle::SetPropertyValues_Impl calls DelAllUndoObj()
         # on every page-style property write (i64460), so LibreOffice empties the undo stack itself.
         execute_dispatch(uno_ctx, ctx.doc.getCurrentController(), WATERMARK_COMMAND, args)
+        # Check here before _dispose_shapes below pushes a "Delete Image" step onto the emptied stack.
+        undo_cleared = page_style_write_cleared_undo(ctx.doc, undo_before)
 
         after = read_watermark(uno_ctx, ctx.doc)
         # On removal (text == ""), SwEditShell::GetWatermark returns the default SfxWatermarkItem
         # once no shape exists, so only text is verifiable.
         if after is None or (after["text"] != "" if text == "" else after != expected):
-            return self._tool_error("LibreOffice did not apply the watermark.")
+            return flag_page_style_undo_cleared(
+                self._tool_error("LibreOffice did not apply the watermark."),
+                ctx.doc,
+                undo_before,
+                cleared=undo_cleared,
+            )
 
         # Word files can carry first-page and even-page headers that are switched off.
         # LibreOffice keeps them as stashed formats that HeaderTextFirst and HeaderTextLeft
@@ -389,5 +398,7 @@ class PageSetWatermark(ToolWriterPageBase):
             result["warning"] = _(
                 "LibreOffice clears the undo history when removing a watermark, so Undo will not bring it back. Tell the user."
             )
+        else:
+            flag_page_style_undo_cleared(result, ctx.doc, undo_before, cleared=undo_cleared)
         flag_style_unreviewed(result, ctx.doc)
         return result
