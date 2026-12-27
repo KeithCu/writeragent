@@ -72,7 +72,8 @@ def _run_planted(planted: str, *, timeout: int) -> list[SequenceRecord]:
 
 @native_test(timeout=240)
 def test_endless_loop_times_out_and_next_chain_runs_uno(ctx: Any) -> None:
-    records = _run_planted("planted hang", timeout=60)
+    # Each chain gets its own watchdog; the two normal chains finish in ~1-2s each.
+    records = _run_planted("planted hang", timeout=20)
     assert [f["check"] for f in records[1].failures] == ["timeout"], records[1].failures
 
 

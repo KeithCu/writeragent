@@ -74,6 +74,8 @@ class RunOptions:
     use_user_profile: bool = False
     # 1-based ``--shard`` from ``UNO_SHARD_COUNT``; 0 runs every suite file.
     shard: int = 0
+    # ``all`` (local default), ``pr`` (PR CI shards), or ``nightly`` (moved slow suites/tests).
+    tier: str = "all"
 
 
 # PR CI and local parallel UNO runs share this worker count and duration table.
@@ -1045,6 +1047,56 @@ _USER_PROFILE_ONLY_UNO = frozenset(
 # Demo UNO modules skip without WRITERAGENT_DEMO=1—that skip must not count as failure.
 _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 
+# Directories or single ``test_*_uno.py`` files whose suites run only in the
+# nightly workflow (``--tier nightly``) and are skipped in PR CI (``--tier pr``).
+# List directories so newly added suites in them become nightly-only automatically;
+# list a single file here once every test in it has moved to nightly.
+NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
+
+# Individual slow UNO tests (> 30s in PR CI) moved to ``--tier nightly``.
+# Mapping of repo-relative suite path (``/`` separators) -> test function names.
+NIGHTLY_UNO_TESTS: dict[str, frozenset[str]] = {
+    "tests/writer/test_html_import_uno.py": frozenset(
+        {
+            "test_recorded_whole_paragraph_replace_matches_untracked_uno",
+            "test_recorded_whole_paragraph_shapes_and_roundtrip_uno",
+        }
+    ),
+}
+
+
+def is_nightly_uno_file(rel_path: str) -> bool:
+    """True if every suite test in *rel_path* belongs to the nightly tier."""
+    return any(rel_path == p or rel_path.startswith(p + "/") for p in NIGHTLY_UNO_PATHS)
+
+
+def _suite_rel_path(suite_name: str) -> str:
+    return f"tests/{suite_name.replace('.', '/')}.py"
+
+
+def _uno_file_in_tier(rel_path: str, tier: str) -> bool:
+    """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
+    if tier == "all":
+        return True
+    if is_nightly_uno_file(rel_path):
+        return tier == "nightly"
+    if tier == "pr":
+        return True
+    return rel_path in NIGHTLY_UNO_TESTS
+
+
+def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
+    """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
+
+    Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
+    so only a file listed in ``NIGHTLY_UNO_TESTS`` is split here.
+    """
+    nightly_names = NIGHTLY_UNO_TESTS.get(rel_path)
+    if nightly_names is None:
+        return list(test_funcs)
+    return [tf for tf in test_funcs if (tf.__name__ in nightly_names) == (tier == "nightly")]
+
+
 # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
 # and refuses to run them directly (uno-probe.sh:71-72). Shared with
 # scripts/test_incremental.py so neither test-bot nor full-suite discovery sweeps
@@ -1066,6 +1118,7 @@ def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     _office.options.exact_function_names = []
     _office.options.show_window = False
     _office.options.use_user_profile = False
+    _office.options.tier = "all"
 
     parser = argparse.ArgumentParser(prog="plugin.testing_runner", allow_abbrev=False)
     parser.add_argument("--visible", "--show-window", action="store_true", dest="show_window")
@@ -1073,8 +1126,10 @@ def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     parser.add_argument("--repeat", type=int, default=None)
     parser.add_argument("--pair", default=None)
     parser.add_argument("--shard", type=int, choices=range(1, UNO_SHARD_COUNT + 1), default=0)
+    parser.add_argument("--tier", choices=("all", "pr", "nightly"), default="all")
     known, filters = parser.parse_known_args(list(argv))
     _office.options.shard = known.shard
+    _office.options.tier = known.tier
 
     if known.show_window:
         _office.options.show_window = True
@@ -1890,9 +1945,11 @@ def run_module_suite(
         selected = [tf for tf in test_funcs if _function_name_matches(tf.__name__, name_filters)]
     else:
         selected = list(test_funcs)
-    if (dotted_funcs is not None or name_filters or options.exact_function_names) and not selected:
-        msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} in {name}"
-        _progress(f"SUITE filter miss {name}: {name_filters}")
+    if options.tier != "all":
+        selected = _select_tier_tests(selected, _suite_rel_path(name), options.tier)
+    if (dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected:
+        msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} (tier={options.tier!r}) in {name}"
+        _progress(f"SUITE filter miss {name}: {name_filters} tier={options.tier}")
         set_windows_notebook_host(False)
         _progress(f"SUITE end {name} passed=0 failed=1")
         return 0, 1, [msg]
@@ -2225,6 +2282,9 @@ def run_all_tests(ctx: Any) -> str:
                     if filename in _DEMO_ONLY_UNO and os.environ.get("WRITERAGENT_DEMO") != "1":
                         continue
                     full_path = os.path.join(root, filename)
+                    rel_path = os.path.relpath(full_path, repo_root).replace(os.sep, "/")
+                    if not _uno_file_in_tier(rel_path, options.tier):
+                        continue
                     test_candidates.append(full_path)
 
             bare_err: str | None = None
@@ -2238,7 +2298,7 @@ def run_all_tests(ctx: Any) -> str:
                     options.filters = expanded
 
             if options.shard and test_candidates:
-                # Pack the full discovered set first so ``--shard N`` plus a name
+                # Pack the full discovered set first so ``--shard N --tier pr`` plus a name
                 # filter matches the CI assignment, then apply filters.
                 shard_of = _uno_shards_for(
                     [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates]
@@ -2493,8 +2553,10 @@ def main() -> int:
         make test-uno-soak FILTER="test_get_draw_tree test_insert_math_draw" REPEAT=50
 
     ``--shard N`` runs only the suite files packed into shard N of
-    ``UNO_SHARD_COUNT`` (PR CI runs each shard as its own job). It combines
-    with other filters.
+    ``UNO_SHARD_COUNT`` (PR CI runs each shard as its own job with ``--tier pr``).
+    ``--tier {all,pr,nightly}`` selects the default full set (``all``), the PR CI
+    subset (``pr``), or the nightly-only slow suites and tests (``nightly``). It
+    combines with other filters.
 
     See ``docs/framework/uno-test-lifecycle.md``.
 

@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.doc.undo import Undo
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.pages import AddSlide
+from plugin.draw.tables import insert_draw_table
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -4881,6 +4882,53 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+def _assert_text_box_refused(doc, res, boxes, undo_before, count):
+    """The call named every box, added no undo step and left the page's shapes as they were."""
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    for box in boxes:
+        assert box in res["message"], res
+    assert "one by one" in res["message"], res
+    assert undo_titles(doc) == undo_before
+    assert doc.getDrawPage().getCount() == count
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_text_box_uno(ctx, doc):
+    _writer_caption_box(doc, "Caption")
+    _anchored_rectangle(doc, doc.getText(), "Plain", 8000)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    undo_before = undo_titles(doc)
+
+    res = GroupShapes().execute(tctx, indices=["Plain", "CaptionBox"])
+
+    _assert_text_box_refused(doc, res, ["CaptionBox ("], undo_before, 2)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_refuse_grouped_text_boxes_uno(ctx, doc):
+    """Text boxes inside a group from a Word file are found, for both tools."""
+    from tests.writer.docx_objects_fixture import build_grouped_text_boxes
+
+    reloaded, docx_path = build_grouped_text_boxes(ctx, doc, anchor_type=AT_PARAGRAPH)
+    try:
+        _anchored_rectangle(reloaded, reloaded.getText(), "Plain", 12000)
+        tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
+        undo_before = undo_titles(reloaded)
+
+        res = GroupShapes().execute(tctx, indices=["Grp", "Plain"])
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
+
+        res = UngroupShape().execute(tctx, name="Grp")
+        _assert_text_box_refused(reloaded, res, ["S0 (0.0)", "S1 (0.1)"], undo_before, 2)
+    finally:
+        close_scratch_document(reloaded)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
 def _shapes_in_places(doc, places):
     """Add one rectangle per ``(name, place)``; *place* is "body", "header" or "footer"."""
     style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
@@ -5293,3 +5341,70 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert res["status"] == "error", res
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
+
+
+def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:
+    upsert = UpsertShape()
+    empty_res = upsert.execute(tctx, action="edit", index=shape_idx, text="")
+    assert empty_res["status"] == "ok", f"{kind} empty text: {empty_res!r}"
+    assert not empty_res.get("warnings"), f"{kind} empty text warned: {empty_res!r}"
+
+    for prop, value in (
+        ("text", "hello"),
+        ("gradient", ["#ff0000", "#0000ff"]),
+        ("transparency", 50),
+        ("line_width", 100),
+        ("line_style", "solid"),
+    ):
+        res = upsert.execute(tctx, action="edit", index=shape_idx, **{prop: value})
+        assert res["status"] == "ok", f"{kind} {prop}: {res!r}"
+        warnings = " ".join(res.get("warnings", []))
+        assert prop in warnings, f"{kind} {prop} missing from warnings: {res!r}"
+        if prop == "text":
+            assert hint in warnings, f"{kind} {prop} missing hint {hint!r}: {res!r}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_group_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing a Writer group with unsupported properties reports each one."""
+    _page, start, _grouped = _group_two_rectangles(ctx, doc, "writer")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    _assert_unsupported_edit_warnings(
+        tctx,
+        start,
+        kind="writer group",
+        hint="index (such as 2.0) or name",
+    )
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_group_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing an Impress group with unsupported properties reports each one."""
+    _page, start, _grouped = _group_two_rectangles(ctx, doc, "impress")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    _assert_unsupported_edit_warnings(
+        tctx,
+        start,
+        kind="impress group",
+        hint="index (such as 2.0) or name",
+    )
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_table_edit_warns_unsupported_props_uno(ctx, doc):
+    """Editing an Impress table shape with unsupported properties reports each one."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
+    table = insert_draw_table(tctx, rows=2, columns=2, data=[["A", "B"], ["C", "D"]])
+    assert table["status"] == "ok", table
+    _assert_unsupported_edit_warnings(
+        tctx,
+        table["index"],
+        kind="impress table",
+        hint="table_set_cell",
+    )
+    rot_res = UpsertShape().execute(tctx, action="edit", index=table["index"], rotation_angle=30)
+    assert rot_res["status"] == "ok", f"impress table rotation_angle: {rot_res!r}"
+    assert "rotation_angle" in " ".join(rot_res.get("warnings", [])), f"impress table rotation_angle missing from warnings: {rot_res!r}"

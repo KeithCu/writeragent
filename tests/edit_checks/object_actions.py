@@ -1650,9 +1650,6 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("landed", "a new connector gets no width or height"): (
             "shape_create_connector"
         ),
-        ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
-            "shape_distribute_vertical"
-        ),
         ("landed", "the edit does not leave the asked-for result"): (
             "shape_group"
         ),
@@ -1677,9 +1674,6 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("landed", "a new connector gets no width or height"): (
             "shape_create_connector"
         ),
-        ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
-            "shape_distribute_vertical"
-        ),
         ("neighbours", "the edit changes more than its target"): (
             "form_create_many"
         ),
@@ -1700,9 +1694,6 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     "impress": _known({
         ("landed", "a new connector gets no width or height"): (
             "shape_create_connector"
-        ),
-        ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
-            "shape_distribute_vertical"
         ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
@@ -1725,9 +1716,6 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     "draw": _known({
         ("landed", "a new connector gets no width or height"): (
             "shape_create_connector"
-        ),
-        ("landed", "gaps stay unequal when the last shape does not reach farthest"): (
-            "shape_distribute_vertical"
         ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"

@@ -788,8 +788,202 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     yaml = pytest.importorskip("yaml")
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-ci.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-    assert jobs["test-uno-shard"]["strategy"]["matrix"]["shard"] == list(range(1, tr.UNO_SHARD_COUNT + 1))
+    shard_job = jobs["test-uno-shard"]
+    assert shard_job["strategy"]["matrix"]["shard"] == list(range(1, tr.UNO_SHARD_COUNT + 1))
     assert "test-uno" not in jobs
+    run_steps = [step.get("run", "") for step in shard_job["steps"]]
+    assert any('--tier pr' in cmd and '--shard ${{ matrix.shard }}' in cmd for cmd in run_steps)
+
+
+def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:
+    """Nightly workflow runs on schedule/dispatch only and invokes --tier nightly."""
+    skip_if_release_build(".github/ not in stripped release tree")
+    yaml = pytest.importorskip("yaml")
+    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly-uno.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    # PyYAML parses bare YAML `on:` as boolean True.
+    triggers = data.get("on", data.get(True))
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    assert "pull_request" not in triggers
+    run_steps = [step.get("run", "") for step in data["jobs"]["nightly-uno"]["steps"]]
+    assert any('--tier nightly' in cmd for cmd in run_steps)
+
+
+def test_uno_shard_durations_excludes_nightly_dirs() -> None:
+    """Nightly-only directory weights must not distort PR shard packing."""
+    durations = tr._load_uno_shard_durations()
+    assert not [path for path in durations if tr.is_nightly_uno_file(path)]
+
+
+def test_nightly_uno_tests_exist_on_disk() -> None:
+    """Every individual test listed in NIGHTLY_UNO_TESTS must exist as a module-level def."""
+    import ast
+
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel_path, names in tr.NIGHTLY_UNO_TESTS.items():
+        # A file in both lists would run only its named tests at night and the rest in neither tier.
+        assert not tr.is_nightly_uno_file(rel_path), f"{rel_path} is also covered by NIGHTLY_UNO_PATHS"
+        path = repo_root / rel_path
+        assert path.is_file(), f"Missing file in NIGHTLY_UNO_TESTS: {rel_path}"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        present = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        missing = names - present
+        assert not missing, f"Missing test function(s) in {rel_path}: {sorted(missing)}"
+
+
+def test_parse_cli_args_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tr.current_office().options, "tier", "pr")
+    assert tr._parse_cli_args(["test_cells_uno"]) == ["test_cells_uno"]
+    assert tr.current_office().options.tier == "all"
+    assert tr._parse_cli_args(["--shard", "2", "--tier", "pr", "test_html_import_uno"]) == [
+        "test_html_import_uno"
+    ]
+    assert tr.current_office().options.shard == 2
+    assert tr.current_office().options.tier == "pr"
+    assert tr._parse_cli_args(["--tier", "nightly"]) == []
+    assert tr.current_office().options.tier == "nightly"
+    with pytest.raises(SystemExit):
+        tr._parse_cli_args(["--tier", "invalid"])
+
+
+def test_run_all_tests_tier_partition_is_complementary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PR and nightly tiers partition the suite cleanly while default 'all' runs everything."""
+    plugin_dir = tmp_path / "plugin"
+    plugin_dir.mkdir()
+    files = {
+        "tests/edit_checks/test_ec_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_ec_one_uno(ctx=None):\n"
+            "    pass\n"
+        ),
+        "tests/writer/test_partial_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "def _wrapped_test(fn):\n"
+            "    return native_test(fn)\n"
+            "@_wrapped_test\n"
+            "def test_fast_part_uno(ctx=None):\n"
+            "    pass\n"
+            "@native_test\n"
+            "def test_slow_part_uno(ctx=None):\n"
+            "    pass\n"
+        ),
+        "tests/writer/test_all_moved_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_only_slow_uno(ctx=None):\n"
+            "    pass\n"
+        ),
+        "tests/writer/test_fast_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_quick_uno(ctx=None):\n"
+            "    pass\n"
+        ),
+    }
+    for rel, content in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    monkeypatch.setattr(
+        tr,
+        "NIGHTLY_UNO_PATHS",
+        frozenset({"tests/edit_checks", "tests/writer/test_all_moved_uno.py"}),
+    )
+    monkeypatch.setattr(
+        tr,
+        "NIGHTLY_UNO_TESTS",
+        {"tests/writer/test_partial_uno.py": frozenset({"test_slow_part_uno"})},
+    )
+    opts = tr.current_office().options
+    monkeypatch.setattr(opts, "use_user_profile", False)
+    monkeypatch.setattr(opts, "filters", [])
+    monkeypatch.setattr(opts, "soak_repeat", 1)
+    monkeypatch.setattr(opts, "shard", 0)
+    monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
+    monkeypatch.setattr("plugin.framework.uno_context.set_fallback_ctx", lambda _ctx: None)
+    monkeypatch.setattr("plugin.framework.config.init_config", lambda _ctx=None: "")
+    monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
+    monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
+
+    def _run_tier(tier: str) -> tuple[set[str], set[str]]:
+        monkeypatch.setattr(opts, "tier", tier)
+        summary = json.loads(tr.run_all_tests(types.SimpleNamespace(getServiceManager=lambda: object())))
+        assert not summary.get("total_failed"), summary
+        suites = {entry["name"] for entry in summary["suites"]}
+        tests = {
+            f"{entry['name']}.{line.removeprefix('Running test: ').split(' — ')[0]}"
+            for entry in summary["suites"]
+            for line in entry["log"]
+            if line.startswith("Running test: ")
+        }
+        return suites, tests
+
+    mod_names = (
+        "plugin.tests.edit_checks.test_ec_uno",
+        "plugin.tests.writer.test_partial_uno",
+        "plugin.tests.writer.test_all_moved_uno",
+        "plugin.tests.writer.test_fast_uno",
+    )
+    try:
+        all_suites, all_tests = _run_tier("all")
+        pr_suites, pr_tests = _run_tier("pr")
+        nightly_suites, nightly_tests = _run_tier("nightly")
+    finally:
+        for name in mod_names:
+            sys.modules.pop(name, None)
+
+    assert all_suites == {
+        "edit_checks.test_ec_uno",
+        "writer.test_partial_uno",
+        "writer.test_all_moved_uno",
+        "writer.test_fast_uno",
+    }
+    assert pr_suites == {"writer.test_partial_uno", "writer.test_fast_uno"}
+    assert nightly_suites == {
+        "edit_checks.test_ec_uno",
+        "writer.test_partial_uno",
+        "writer.test_all_moved_uno",
+    }
+    assert pr_tests == {
+        "writer.test_partial_uno.test_fast_part_uno",
+        "writer.test_fast_uno.test_quick_uno",
+    }
+    assert nightly_tests == {
+        "edit_checks.test_ec_uno.test_ec_one_uno",
+        "writer.test_partial_uno.test_slow_part_uno",
+        "writer.test_all_moved_uno.test_only_slow_uno",
+    }
+    assert pr_tests.isdisjoint(nightly_tests)
+    assert pr_tests | nightly_tests == all_tests
+
+
+def test_run_module_suite_nightly_miss_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale entry in NIGHTLY_UNO_TESTS must fail loudly rather than passing with 0 tests."""
+    monkeypatch.setattr(
+        tr,
+        "NIGHTLY_UNO_TESTS",
+        {"tests/writer/test_stale_uno.py": frozenset({"test_renamed_uno"})},
+    )
+    monkeypatch.setattr(tr.current_office().options, "tier", "nightly")
+    monkeypatch.setattr(tr.current_office().options, "filters", [])
+
+    def test_other_uno(ctx=None):
+        return None
+
+    test_other_uno._is_test = True
+    module = types.SimpleNamespace(test_other_uno=test_other_uno)
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "writer.test_stale_uno")
+    assert (passed, failed) == (0, 1)
+    assert any("tier='nightly'" in line for line in suite_log)
 
 
 def test_shard_option_limits_discovery_to_its_files(monkeypatch, tmp_path) -> None:

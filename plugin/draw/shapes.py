@@ -60,6 +60,7 @@ from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
 from .bridge import DrawBridge, page_box, page_size, printable_size, shape_has_text, shape_text
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
+from .tables import is_table_shape
 from .tree import (
     custom_geometry_is_empty,
     custom_shape_geometry,
@@ -78,6 +79,7 @@ from .tree import (
     shape_is_as_character,
 )
 
+from .shape_clone import fill_style_kind
 from .undo_helpers import (
     capture_shape_ref,
     resolve_live_page,
@@ -662,9 +664,8 @@ def _apply_rotation(
     # edits still write 0 so callers can clear an existing rotation.
     if angle is None or (is_create and angle == 0):
         return
-    if hasattr(shape, "RotateAngle"):
-        origin = kwargs.get("rotation_origin") or "center"
-        _try(failed_props, "rotation_angle", lambda: _rotate(shape, angle, origin))
+    origin = kwargs.get("rotation_origin") or "center"
+    _try(failed_props, "rotation_angle", lambda: _rotate(shape, angle, origin))
 
 
 def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str | None) -> dict[str, Any] | None:
@@ -876,6 +877,16 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _failed_props_warning(shape: Any, failed_props: list[str]) -> str:
+    """Format the warning for properties that could not be applied to *shape*."""
+    msg = f"Failed to apply properties: {', '.join(failed_props)}"
+    if "text" in failed_props and is_table_shape(shape):
+        msg += "; use table_set_cell to edit table cells"
+    elif is_group(shape):
+        msg += "; edit the shapes inside the group by their own index (such as 2.0) or name"
+    return msg
+
+
 def _fill_color_paints_line(shape: Any) -> bool:
     """True when ``fill_color`` sets the line colour: lines and open polylines have no area to fill."""
     return "LineShape" in shape.getShapeType()
@@ -1002,6 +1013,8 @@ def _apply_shape_properties(
                 set_shape_string(shape, text_str)
 
         _try(failed_props, "text", _apply_text)
+    elif kwargs.get("text") not in (None, ""):
+        failed_props.append("text")
 
     stripped_name = _wanted_name(kwargs)
     if stripped_name and hasattr(shape, "Name"):
@@ -1043,9 +1056,11 @@ def _apply_shape_properties(
                 shape.setPropertyValue("FillStyle", _drawing_enum("FillStyle", "SOLID"))
 
         _try(failed_props, "fill_style", _apply_fill_style)
+    elif kwargs.get("fill_style"):
+        failed_props.append("fill_style")
 
     # Gradient fill
-    if kwargs.get("gradient") is not None and hasattr(shape, "FillGradient"):
+    if kwargs.get("gradient") is not None:
         raw_stops = kwargs["gradient"]
         parsed_stops = [parse_color_to_uno_int(c) for c in raw_stops]
         if len(parsed_stops) < 2 or any(c is None for c in parsed_stops):
@@ -1087,7 +1102,7 @@ def _apply_shape_properties(
 
             _try(failed_props, "gradient", _apply_gradient)
 
-    if kwargs.get("transparency") is not None and hasattr(shape, "FillTransparence"):
+    if kwargs.get("transparency") is not None:
         _try(failed_props, "transparency", lambda: shape.setPropertyValue("FillTransparence", int(kwargs["transparency"])))
 
     # Line Color
@@ -1104,7 +1119,7 @@ def _apply_shape_properties(
             _try(failed_props, "line_color", _apply_line_color)
 
     # Line Width
-    if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):
+    if kwargs.get("line_width") is not None:
         _try(failed_props, "line_width", lambda: shape.setPropertyValue("LineWidth", int(kwargs["line_width"])))
 
     # Line Style (explicit line_style always applies; line_color / line_width only
@@ -1119,8 +1134,10 @@ def _apply_shape_properties(
             shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", target_line_style))
 
         _try(failed_props, "line_style", _apply_line_style)
+    elif explicit_line_style is not None:
+        failed_props.append("line_style")
 
-    if kwargs.get("line_transparency") is not None and hasattr(shape, "LineTransparence"):
+    if kwargs.get("line_transparency") is not None:
         _try(failed_props, "line_transparency", lambda: shape.setPropertyValue("LineTransparence", int(kwargs["line_transparency"])))
 
     # Line Start / End arrowheads
@@ -1478,6 +1495,11 @@ class UpsertShape(_AnyDocumentShapeTool):
             return _execute_upsert_shape(ctx, **kwargs)
 
 
+# The property holding each fill style's own data. LibreOffice clears it when FillStyle changes
+# (CleanupFillProperties, svx/source/sdr/properties/properties.cxx), so Undo writes it back
+# after FillStyle. Not FILL_STYLE_PROPS: that table also decides what shape cloning copies,
+# and it leaves pictures out.
+_FILL_DATA_PROPS = {"gradient": "FillGradient", "hatch": "FillHatch", "bitmap": "FillBitmap"}
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fill_style", ("FillStyle",)),
     ("gradient", ("FillGradient", "FillStyle")),
@@ -1522,13 +1544,18 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
             add(*names)
+    if "FillStyle" in props:
+        fill_data = _FILL_DATA_PROPS.get(fill_style_kind(_read_undo_prop(shape, "FillStyle")))
+        if fill_data is not None:
+            add(fill_data)
     if kwargs.get("corner_radius") is not None:
         add("CustomShapeGeometry" if custom_shape_geometry(shape).get("Type") in ("rectangle", "round-rectangle") else "CornerRadius")
     if "flip_h" in kwargs or "flip_v" in kwargs:
         add("CustomShapeGeometry")
     if any(k in kwargs for k in (*_GEOM_EDIT_KEYS, "text")):
         if _is_point_shape(shape.getShapeType()) and any(k in kwargs for k in _GEOM_EDIT_KEYS):
-            add("PolyPolygon")
+            # The angle goes before the points, because writing it turns them.
+            add("RotateAngle", "PolyPolygon")
         # Writing Transformation back re-routes no connector, and in Writer it leaves the anchor
         # offsets where they were, so the box goes through XShape. A turn moves the box, so the
         # angle is written first.
@@ -1584,6 +1611,11 @@ def _record_shape_edit_undo(
                 continue
         elif prop == "LineComplexColor":
             if not _complex_color_changed(old, new, "LineColor" in changed_names):
+                continue
+        elif prop == "FillBitmap":
+            # Each read is a new object that compares unequal. The picture is lost only when
+            # FillStyle changes, so FillStyle decides.
+            if "FillStyle" not in changed_names:
                 continue
         elif new == old:
             continue
@@ -1827,7 +1859,7 @@ def _run_upsert_shape(
             result["custom_shape_engine"] = _ENHANCED_CUSTOM_SHAPE_ENGINE
             result["geometry_applied"] = True
         if failed_props:
-            result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+            result["warnings"] = [_failed_props_warning(shape, failed_props)]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
@@ -1926,27 +1958,32 @@ def _run_upsert_shape(
             ):
                 before_text = snapshot_edit_text(shape)
 
-        if "points" in kwargs:
-            _write_points(shape, kwargs["points"], doc=ctx.doc)
-        cur_size = shape.getSize() if has_size else None
-        target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
-        target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
-        target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
-        target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
-        if has_size and not is_line:
-            box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
-        else:
-            box_x, box_y = target_x, target_y
-
-        if has_size:
-            if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+        # Writer records some position, size, angle and point writes as undo steps of its own.
+        # Run beside the step recorded below, they move the shape again or drop Redo, so the
+        # geometry writes of an edit are locked out. Text-box text is not locked: only Writer
+        # records it.
+        with UndoLock(ctx.doc):
+            if "points" in kwargs:
+                _write_points(shape, kwargs["points"], doc=ctx.doc)
+            cur_size = shape.getSize() if has_size else None
+            target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
+            target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
+            target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
+            target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
+            if has_size and not is_line:
+                box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
             else:
-                if has_pos or box_x != target_x or box_y != target_y:
-                    shape.setPosition(Point(box_x, box_y))
-                shape.setSize(Size(target_w, target_h))
-        elif has_pos:
-            shape.setPosition(Point(box_x, box_y))
+                box_x, box_y = target_x, target_y
+
+            if has_size:
+                if is_line:
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                else:
+                    if has_pos or box_x != target_x or box_y != target_y:
+                        shape.setPosition(Point(box_x, box_y))
+                    shape.setSize(Size(target_w, target_h))
+            elif has_pos:
+                shape.setPosition(Point(box_x, box_y))
 
         writer = is_writer(ctx.doc)
         tb_frame = (
@@ -1965,16 +2002,17 @@ def _run_upsert_shape(
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
             taken_names.add(new_name)
-        if "text" in kwargs and has_size:
-            if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
-            else:
-                shape.setSize(Size(target_w, target_h))
-        if turned is not None:
-            g = shape_geometry(shape)
-            if g is not None:
-                _shift(shape, box_x - g["x"], box_y - g["y"])
-        _apply_rotation(shape, kwargs, failed_props)
+        with UndoLock(ctx.doc):
+            if "text" in kwargs and has_size:
+                if is_line:
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                else:
+                    shape.setSize(Size(target_w, target_h))
+            if turned is not None:
+                g = shape_geometry(shape)
+                if g is not None:
+                    _shift(shape, box_x - g["x"], box_y - g["y"])
+            _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
             new_slot = _apply_z(shape, kwargs["z"])
@@ -1999,7 +2037,7 @@ def _run_upsert_shape(
         if bbox is not None:
             result["bbox"] = bbox
         if failed_props:
-            result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+            result["warnings"] = [_failed_props_warning(shape, failed_props)]
         if removed_tb_pictures:
             result["warnings"] = result.get("warnings", []) + [
                 _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
@@ -2099,7 +2137,7 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
         "page": actual_idx,
     }
     if failed_props:
-        res["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+        res["warnings"] = [_failed_props_warning(shape, failed_props)]
     flag_untracked(res, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
     inserted.append(shape)
     return res
@@ -2128,6 +2166,30 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     if collection is None:
         raise RuntimeError("ShapeCollection service returned None")
     return collection
+
+
+def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
+    """Refuse to group or ungroup Writer shapes that are, or hold at any depth, a Word text box.
+
+    LibreOffice's undo step for grouping (SwUndoDrawGroup / SwUndoDrawUnGroup,
+    sw/source/core/undo/undraw.cxx) keeps the old shape formats, which still list the boxes'
+    hidden TextFrames. Dropping the step deletes those frames while the document uses them, so
+    LibreOffice crashes when the undo list is next emptied or the document closed (seen on 26.8.3).
+    Locking the undo manager does not avoid it.
+    """
+    boxes = [
+        f"{shape_name(box)} ({address})"
+        for addr, shape in addressed
+        for address, box, _frame in shape_text_boxes(int(addr), shape)
+    ]
+    if not boxes:
+        return None
+    return make_tool_error(
+        f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
+        "so move, align or edit the shapes one by one instead.",
+        code="INVALID_PARAM",
+        **details,
+    )
 
 
 class GroupShapes(_AnyDocumentShapeTool):
@@ -2214,6 +2276,9 @@ class GroupShapes(_AnyDocumentShapeTool):
                 parameter="indices",
             )
         if is_writer(ctx.doc):
+            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
+            if refusal is not None:
+                return refusal
             # A group takes one anchor, so members from other places would move there: a body shape
             # would repeat on every page, or a header shape would leave all pages but one.
             lookup = WriterHeaderFooterLookup(ctx.doc)
@@ -3046,7 +3111,7 @@ class UngroupShape(_AnyDocumentShapeTool):
             addr, shape, parent, err_res = _lookup_ref(page, kwargs["name"], by_name=True)
         if err_res is not None:
             return err_res
-        assert shape is not None and parent is not None
+        assert addr is not None and shape is not None and parent is not None
         if not uno_same(parent, page):
             return self._tool_error(
                 f"Cannot ungroup {addr}: only top-level groups can be ungrouped.",
@@ -3055,6 +3120,10 @@ class UngroupShape(_AnyDocumentShapeTool):
         if not is_group(shape):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
+        if is_writer(ctx.doc):
+            refusal = _group_crash_refusal("ungroup", [(addr, shape)])
+            if refusal is not None:
+                return refusal
         names = [_child_name(child) for _idx, child in iter_children(shape)]
         page.ungroup(shape)
         return {"status": "ok", "page": actual_idx, "names": names}

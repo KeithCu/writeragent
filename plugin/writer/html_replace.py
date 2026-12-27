@@ -365,26 +365,30 @@ def replace_single_range_with_content(
         # flag turns that opaque failure into a clear, actionable message below.
         in_table_cell = uno_read(lambda: text_obj.createTextCursorByRange(text_range.getStart()).getPropertyValue("TextTable") is not None, False)
 
-        # Preserve the target paragraph style for INLINE replacements. The StarWriter
-        # HTML import resets the paragraph to a default body style, silently demoting
-        # headings (e.g. "Heading 3" -> "Text body"). Inline content (including inline
-        # math unless html_import_styles.content_is_block is True — one token import would wrap it in <p>
-        # and split the host paragraph) is inserted without jumping to the document end
-        # so we can reapply the original paragraph style across the inserted range.
+        # Preserve the target paragraph format (style, direct layout, and list) for INLINE
+        # replacements. The StarWriter HTML import resets the paragraph to a default body style
+        # (demoting headings like "Heading 3" -> "Text body") and can drop direct paragraph
+        # properties such as keep-with-next when replacing the whole paragraph. Inline content
+        # (including inline math unless html_import_styles.content_is_block is True — one token
+        # import would wrap it in <p> and split the host paragraph) is inserted without jumping
+        # to the document end so we can restore the original format on the host paragraph.
         inline_preserve = not (
             html_import_styles.content_has_block_markup(prepared)
             or (html_fragment_contains_mixed_math(prepared) and html_import_styles.content_is_block(prepared))
         )
-        saved_style = None
+        saved_fmt = None
         if inline_preserve:
-            saved_style = uno_read(lambda: text_obj.createTextCursorByRange(text_range.getStart()).getPropertyValue("ParaStyleName"), None)
+            saved_fmt = uno_read(
+                lambda: html_import.paragraph_format(text_obj.createTextCursorByRange(text_range.getStart())),
+                None,
+            )
 
         cursor = text_obj.createTextCursorByRange(text_range)
 
         # setString on a host cell wipes nested TextTables — same refuse as table_set_cell.
         raise_if_range_hosts_nested_table(text_range)
 
-        if saved_style is not None:
+        if saved_fmt is not None:
             recording = record_changes.is_recording_changes(model)
             saved_bms = bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
@@ -420,9 +424,8 @@ def replace_single_range_with_content(
             # Insert the inline fragment RAW (do not route through ensure_html_linebreaks:
             # it does not recognise <span> as HTML and would wrap it in <p>, creating an
             # extra body paragraph). html_import.insert_raw_inline_html leaves cursor after the import,
-            # so anchor (parked at the insert point) can end up after it too; [anchor, cursor]
-            # still lies in the host paragraph, and apply_paragraph_style_preserving_direct_char
-            # expands to whole paragraphs.
+            # so anchor (parked at the insert point) can end up after it too; both still lie in
+            # the host paragraph, which restore_paragraph_format restores.
             start_anchor = insert_start_anchor(text_obj, cursor)
             with html_import.IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 missing_pictures = html_import.insert_raw_inline_html(model, text_obj, cursor, prepped.html)
@@ -442,20 +445,19 @@ def replace_single_range_with_content(
                 bookmark_ranges=prepped.bookmarks.ranges,
                 normalize_nbsp="\xa0" in prepped.html,
             )
-            # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
+            # Restore the saved paragraph format (style, direct layout, and list).
             # Skip it while Track Changes is recording: the recorded deletion above leaves the old text in
-            # place as a tracked DELETE, and re-applying a paragraph style across [anchor, cursor]
+            # place as a tracked DELETE, and re-applying a paragraph style across the paragraph
             # spans that struck text, converting its DELETE redline into a FORMAT redline -- so
             # accepting the change would keep BOTH the old and new text. The inline import does not
             # demote the style here, so skipping the restore keeps a clean Delete + Insert pair.
             if not recording:
-                def restore_style() -> None:
+                def restore_format() -> None:
                     restore = text_obj.createTextCursorByRange(anchor.getStart())
-                    restore.gotoRange(cursor.getEnd(), True)
-                    apply_paragraph_style_preserving_direct_char(model, restore, saved_style)
+                    html_import.restore_paragraph_format(model, restore, saved_fmt)
 
-                best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
-            # Run after restore_style so a style write cannot reset a centred display-math paragraph.
+                best_effort(restore_format, "replace_single_range_with_content: could not restore paragraph format")
+            # Run after restore_format so a style write cannot reset a centred display-math paragraph.
             math_entries = html_import.place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if kept_fields is not None:
                 field_restore.restore_flattened_fields(
@@ -484,8 +486,9 @@ def replace_single_range_with_content(
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
         if inline_preserve:
-            # Reached only if ParaStyleName could not be read; carry hosts so this fallback
+            # Reached only if paragraph_format could not be read; carry hosts so this fallback
             # behaves like a normal partial plan for both host-property restore and break checks.
+            log.debug("replace_single_range_with_content: paragraph_format could not be read; using block fallback")
             plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
         else:
             plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
