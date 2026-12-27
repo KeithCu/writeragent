@@ -169,7 +169,7 @@ def test_collect_status_picks_newest_matching_jobs() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "/workflows/crosshair-deep.yml/runs" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": runs["crosshair-deep.yml"]}
         if "/workflows/pr-ci.yml/runs" in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -278,7 +278,7 @@ def test_main_writes_index_and_never_embeds_token(tmp_path: Path, monkeypatch: p
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {
                 "workflow_runs": [
                     {
@@ -461,6 +461,15 @@ def test_collect_status_uses_cached_hints_and_stops_early() -> None:
                 "run_id": 33788378302,
             },
             {
+                "suite": "Typecheck & Packaging",
+                "os": "ubuntu-26.04",
+                "conclusion": "success",
+                "sha": "85f7a76",
+                "when": "2026-09-03T15:20:00Z",
+                "run_url": "url",
+                "run_id": 33788378302,
+            },
+            {
                 "suite": "Mock LLM Sidebar",
                 "os": "ubuntu-26.04",
                 "conclusion": "success",
@@ -504,7 +513,7 @@ def test_collect_status_uses_cached_hints_and_stops_early() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -556,7 +565,7 @@ def test_collect_status_supersedes_cached_hint_when_newer_run_exists() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -589,7 +598,7 @@ def test_collect_status_skips_pr_runs_when_ubuntu_typecheck_resolved() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -635,7 +644,7 @@ def test_collect_status_ignores_cancelled_job_and_shows_previous_green_job() -> 
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -690,7 +699,7 @@ def test_collect_status_ignores_cancelled_job_and_shows_previous_green_job() -> 
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs_all_cancelled["pr-ci.yml"]}
@@ -760,7 +769,7 @@ def test_collect_status_release_verify_beats_older_pr_ci_windows() -> None:
     }
 
     def fetch(url: str) -> dict[str, Any]:
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": runs["crosshair-deep.yml"]}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -803,7 +812,7 @@ def test_collect_status_pr_ci_beats_older_release_verify_windows() -> None:
     }
 
     def fetch(url: str) -> dict[str, Any]:
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": runs["crosshair-deep.yml"]}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -860,7 +869,7 @@ def test_collect_status_re_evaluates_in_progress_cached_hint() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}
@@ -915,7 +924,7 @@ def test_collect_status_re_evaluates_on_higher_run_attempt() -> None:
         empty_rv = _release_verify_runs_empty(url)
         if empty_rv is not None:
             return empty_rv
-        if "crosshair-deep.yml" in url:
+        if "crosshair-deep.yml" in url or "nightly-uno.yml" in url:
             return {"workflow_runs": []}
         if "pr-ci.yml" in url and "/jobs" not in url:
             return {"workflow_runs": runs["pr-ci.yml"]}

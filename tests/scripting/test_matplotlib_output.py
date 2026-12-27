@@ -202,6 +202,7 @@ def test_capture_open_figures_closes_when_render_raises(monkeypatch):
     assert closed["n"] == 1
 
 
+@pytest.mark.nightly
 def test_non_plot_cell_does_not_import_matplotlib():
     """A non-plot cell must not pay the matplotlib import (font cache costs seconds)."""
     import subprocess

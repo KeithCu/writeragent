@@ -296,6 +296,7 @@ def test_worker_crash_mid_request_retries_and_recovers(tmp_path, monkeypatch):
         mgr._terminate_worker()
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(sys.platform != "linux", reason="SIGKILL idle-death check is Linux-only")
 def test_idle_worker_sigkill_recovers_on_next_execute(monkeypatch):
     """Killing an idle real worker with SIGKILL respawns a fresh worker on the next execute."""
@@ -373,6 +374,7 @@ def test_worker_child_hung_zero_bytes_times_out_without_replay(tmp_path: Any, mo
     finally:
         mgr._terminate_worker()
 
+@pytest.mark.nightly
 def test_worker_child_hung_partial_frame_times_out_without_replay(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """A live child that writes a partial frame and hangs times out without replay."""
     counter_file = tmp_path / 'counter.txt'
@@ -395,6 +397,7 @@ def test_worker_child_hung_partial_frame_times_out_without_replay(tmp_path: Any,
     finally:
         mgr._terminate_worker()
 
+@pytest.mark.nightly
 def test_terminate_worker_kills_grandchild(tmp_path, monkeypatch):
     """Timeout/crash cleanup must kill descendants (joblib/loky, DataLoader), not only the worker."""
     child = tmp_path / 'tree_worker.py'
@@ -1081,6 +1084,7 @@ class TestLiveWorkerReuse:
         r3 = mgr.execute(ExecRequest(code='result = prev', timeout_sec=10))
         assert r3['status'] == 'error'
 
+    @pytest.mark.nightly
     def test_warm_execute_uses_configured_timeout_only(self, warmed_worker_manager, monkeypatch: pytest.MonkeyPatch):
         """After priming, execute reads exec_started and the result at the configured timeout."""
         from plugin.scripting.config_limits import HOST_IPC_READ_GRACE_SEC
@@ -1308,6 +1312,7 @@ def test_maybe_dispatch_ppt_master_skips_when_module_missing(monkeypatch):
     monkeypatch.setattr(builtins, '__import__', fake_import)
     assert _maybe_dispatch_intermediate_response({'status': 'ok', 'result': 2}, stdin_write=MagicMock(), caller='ppt_master_venv') is False
 
+@pytest.mark.nightly
 def test_shared_session_persists_after_soft_timeout():
     """Soft in-process timeout must return an error without terminating the worker or shared session."""
     import plugin.scripting.venv_worker as vw
@@ -1328,6 +1333,7 @@ def test_shared_session_persists_after_soft_timeout():
     finally:
         mgr._terminate_worker()
 
+@pytest.mark.nightly
 def test_init_and_cell_share_one_timeout_without_killing_worker():
     """Init and the cell share one timeout budget so the worker is not killed by host read."""
     import plugin.scripting.venv_worker as vw
@@ -1364,6 +1370,7 @@ def test_venv_worker_error_codes_and_context():
         mgr._terminate_worker()
 
 
+@pytest.mark.nightly
 def test_venv_worker_blocked_statements_include_line_and_traceback():
     """Blocked AST statements fail pre-execution with VENV_EXEC_ERROR, line, and <sandbox> traceback."""
     mgr = PythonWorkerManager(sys.executable, {'PATH': os.environ.get('PATH', '')})
@@ -1796,6 +1803,7 @@ def test_unknown_frame_does_not_extend_heartbeat_deadline():
             mgr._read_response_with_heartbeats(io.BytesIO(), 0.25, 0.25, None)
     assert time.monotonic() - started < 10.0
 
+@pytest.mark.nightly
 def test_pool_key_change_retires_old_warm_child(monkeypatch: pytest.MonkeyPatch) -> None:
     """A new venv path retires the old warm child before the replacement can spawn."""
     monkeypatch.setattr(venv_worker_module, 'wrap_command_for_sandbox', lambda cmd, **_kwargs: cmd)
@@ -2440,6 +2448,7 @@ def test_io_session_popen_runs_on_supervisor_spawner_thread(monkeypatch: pytest.
         mgr._terminate_worker()
         shutdown_venv_workers_for_tests()
 
+@pytest.mark.nightly
 def test_caller_thread_exit_does_not_pdeathsig_the_worker() -> None:
     from plugin.scripting.sandbox import detect_sandbox
     if sys.platform != 'linux' or detect_sandbox() == 'flatpak':
@@ -2773,6 +2782,7 @@ def test_get_worker_manager_user_venv_ignores_lo_wrapper_and_drops_overrides(
         assert dropped not in mgr.env
 
 
+@pytest.mark.nightly
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell wrapper launch")
 def test_get_worker_manager_spawns_via_program_python_wrapper(tmp_path, monkeypatch):
     real_python = sys.executable

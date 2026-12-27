@@ -636,6 +636,7 @@ class TestHttpBlobForward:
 
 
 class TestFormulaPoolWire:
+    @pytest.mark.nightly
     def test_json_forward_does_not_host_pack(self) -> None:
         # 40×30 = 1200 cells (above compute pickle min_cells=1000) but under
         # DEAL_MAX_SHAPE_DIM so materialize_inputs' argument-list pre still holds.
@@ -672,6 +673,7 @@ class TestFormulaPoolWire:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_execute_returns_result_json_bytes(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
         try:
@@ -702,6 +704,7 @@ class TestFormulaPoolWire:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_lone_surrogate_keeps_the_python_error(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
         try:
@@ -821,6 +824,7 @@ class TestPeelAndMultipartAgree:
 
 
 class TestHttpLargeRoundTrip:
+    @pytest.mark.nightly
     @pytest.mark.parametrize("use_multipart", [False, True], ids=["json", "multipart"])
     def test_large_data_in_out_no_host_pack_or_result_dumps(self, use_multipart: bool) -> None:
         rows, cols = 25, 40

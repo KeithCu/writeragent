@@ -77,6 +77,11 @@ jobs:
           # step limit so uno_parallel.py can still print the worker logs.
           WRITERAGENT_UNO_TEST_TIMEOUT=180 timeout -k 60 57m make test-uno-nightly
 
+      - name: Run nightly unit tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: make pytest PYTEST_WORKERS=4 PYTEST_TIER=nightly
+
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}
         run: |
@@ -85,6 +90,14 @@ jobs:
           ps -ef > "$WRITERAGENT_CI_DEBUG_DIR/processes.txt" || true
           echo "=== harper-ls / soffice.bin ==="
           grep -E 'harper-ls|soffice(\.bin)?' "$WRITERAGENT_CI_DEBUG_DIR/processes.txt" || echo "(none)"
+
+      - name: Upload UNO worker logs on failure or cancel
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: uno-worker-logs-nightly-${{ github.run_id }}
+          path: /tmp/writeragent-test-uno-logs-*
+          if-no-files-found: ignore
 
       - name: Upload CI debug artifacts
         if: ${{ always() && inputs.ci_debug == true }}

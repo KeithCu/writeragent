@@ -15,7 +15,6 @@ import random
 import struct
 import sys
 import tempfile
-import threading
 import time
 import zlib
 from collections import Counter
@@ -26,8 +25,7 @@ from typing import Any, Literal, TypeVar
 from unittest.mock import patch
 
 import uno
-import unohelper
-from com.sun.star.awt import Point, Size, XCallback
+from com.sun.star.awt import Point, Size
 from com.sun.star.beans import UnknownPropertyException
 
 from plugin.calc.charts import is_chart_clsid
@@ -35,7 +33,6 @@ from plugin.draw import comments as _draw_comments
 from plugin.draw.bridge import DrawBridge, notes_text, set_notes_text
 from plugin.draw.layouts import apply_slide_layout, layout_id
 from plugin.framework.blocking_wait import automatic_gc_suspended
-from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import create_property_value, enum_has_more, uno_same
 from plugin.tests.testing_utils import (
     _DRAW_FAMILY_PRE_CLOSE_SETTLE_S,
@@ -48,6 +45,7 @@ from plugin.tests.testing_utils import (
 )
 from tests.edit_checks.core import Action, App, Call
 from tests.edit_checks.saved_files import check_saved_file, new_file_problems
+from tests.harness.vcl_main import run_on_vcl_main as _run_on_vcl_main
 from tests.writer.roundtrip import (
     ACCENT1_RGB,
     ACCENT2_RGB,
@@ -60,55 +58,6 @@ from tests.writer.roundtrip import (
 ImpressSnap = dict[str, Any]
 ShapePath = tuple[int, ...]
 _T = TypeVar("_T")
-
-# True when these checks run inside soffice (inproc_worker), already on the VCL main thread.
-_on_vcl_main = False
-
-
-def set_on_vcl_main() -> None:
-    """Make :func:`_run_on_vcl_main` call directly; posting to the current thread and waiting never returns."""
-    global _on_vcl_main
-    _on_vcl_main = True
-
-
-class _VclCallback(unohelper.Base, XCallback):
-    def __init__(self, fn: Callable[[], _T]) -> None:
-        self._fn = fn
-        self.done = threading.Event()
-        self.result: Any = None
-        self.exc: BaseException | None = None
-
-    def notify(self, _data: Any) -> None:
-        try:
-            self.result = self._fn()
-        except BaseException as exc:
-            self.exc = exc
-        finally:
-            self.done.set()
-
-
-def _run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
-    """Run *fn* on LibreOffice's VCL main thread (holding SolarMutex) via AsyncCallback.
-
-    SdGenericDrawPage::createAndInsertAnnotation (sd/source/ui/unoidl/unopage.cxx:2530),
-    SdGenericDrawPage::removeAnnotation (unopage.cxx:2540), and sd::Annotation setters
-    (sd/source/core/annotations/Annotation.cxx:169-236) omit SolarMutexGuard while firing
-    OnAnnotationInserted/Changed/Removed -> AnnotationManagerImpl::UpdateTags
-    (sd/source/ui/annotations/annotationmanager.cxx:950-1036). Calling them directly from
-    a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
-    heap under repeated rebuilds.
-    """
-    if _on_vcl_main:
-        return fn()
-    cb = _VclCallback(fn)
-    raw_ctx = unwrap_uno(ctx)
-    poster = raw_ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", raw_ctx)
-    poster.addCallback(cb, None)
-    assert cb.done.wait(timeout=30.0), "AsyncCallback did not fire within 30s"
-    if cb.exc is not None:
-        raise cb.exc
-    return cb.result
-
 
 @contextmanager
 def guard_page_comment_mutations(ctx: Any) -> Iterator[None]:

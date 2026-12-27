@@ -46,9 +46,10 @@ def _prepare_office(ctx: Any) -> None:
         return
     # In-function imports: see _MainThreadCall.notify.
     import plugin.testing_runner as tr
-    from tests.edit_checks import impress, run
+    from tests.edit_checks import run
+    from tests.harness.vcl_main import set_on_vcl_main
 
-    impress.set_on_vcl_main()
+    set_on_vcl_main()
     run.disable_review_mode()
     tr._rebootstrap_ctx(ctx)
     _office_is_prepared = True

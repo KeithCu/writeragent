@@ -834,7 +834,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
     assert any(
-        'timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=2 TIER=pr' in cmd
+        'timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
         and "WRITERAGENT_UNO_TEST_TIMEOUT" not in cmd
         and 'make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"' in cmd
         for cmd in run_steps
@@ -852,7 +852,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
 
 
 def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> None:
-    """Every PR-tier suite runs exactly once across all 3 shards and 2 workers per shard."""
+    """Every PR-tier suite runs exactly once across all 3 shards and 4 workers per shard."""
     repo_root = Path(__file__).resolve().parents[2]
     all_pr = tr.discover_uno_files(repo_root, tier="pr")
     assert all_pr
@@ -866,8 +866,8 @@ def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> No
     seen: list[str] = []
     for shard in range(1, tr.UNO_SHARD_COUNT + 1):
         shard_files = tr.discover_uno_files(repo_root, tier="pr", shard=shard)
-        chunks = tr.pack_uno_subset(shard_files, workers=2)
-        assert len(chunks) == 2
+        chunks = tr.pack_uno_subset(shard_files, workers=4)
+        assert len(chunks) == 4
         assert all(chunks)
         for chunk in chunks:
             seen.extend(chunk)
@@ -1040,6 +1040,18 @@ def test_nightly_mark_lengthens_the_watchdog() -> None:
     marked = tr.native_test(nightly=True)(lambda: None)
     assert tr._native_test_timeout_sec(marked._timeout_sec) > tr._NATIVE_TEST_TIMEOUT_SEC
     assert tr.native_test(nightly=True, timeout=300)(lambda: None)._timeout_sec == 300
+
+
+def test_next_suite_waits_for_a_setting_the_last_one_restored(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "writeragent.json"
+    config.write_text("{}", encoding="utf-8")
+    waits: list[float] = []
+    monkeypatch.setattr(tr, "throwaway_writeragent_json", lambda: config)
+    monkeypatch.setattr(tr, "time", types.SimpleNamespace(time=lambda: 1000.0, sleep=waits.append))
+    for changed_at in (999.0, 900.0):
+        os.utime(config, (changed_at, changed_at))
+        tr._wait_out_config_cache()
+    assert waits == [pytest.approx(1.1), 0.0]
 
 
 def test_slow_pr_tier_test_gets_a_ci_warning(

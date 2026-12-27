@@ -171,6 +171,7 @@ def test_daily_series_infers_weekly_season_not_monthly():
     assert result["metrics"].get("seasonal_periods", 7) == 7
 
 
+@pytest.mark.nightly
 def test_weekly_series_stays_trend_only():
     # 30 weeks is not two years, so a seasonal model must not run.
     dates = pd.date_range("2024-01-07", periods=30, freq="W")
@@ -300,6 +301,7 @@ def test_calc_serial_dates_are_not_1970():
     assert not any("season" in f.lower() and "could not be inferred" in f.lower() for f in flags)
 
 
+@pytest.mark.nightly
 def test_year_integers_forecast_the_next_year():
     frame = pd.DataFrame({"Year": list(range(2000, 2024)), "Value": [float(i) for i in range(24)]})
     result = forecast_time_series(frame, date_col="Year", periods=3)
@@ -344,6 +346,7 @@ def test_periods_over_50_returns_every_row():
     assert table["total_rows"] == 100
 
 
+@pytest.mark.nightly
 def test_explicit_season_too_short_is_flagged():
     frame = pd.DataFrame({"Date": pd.date_range("2024-01-01", periods=20, freq="D"), "Value": [float(i) for i in range(20)]})
     result = forecast_time_series(frame, periods=3, model="auto", seasonal_periods=12)
@@ -525,6 +528,7 @@ def test_prepare_does_not_mutate_caller_metadata():
     assert "Aggregated 1 duplicate date rows by mean" in res["flags"]
 
 
+@pytest.mark.nightly
 def test_known_nonseasonal_frequency_is_named():
     _require_statsmodels_installed()
 
@@ -573,6 +577,7 @@ def test_known_nonseasonal_frequency_is_named():
     assert not any("has no seasonal period to infer" in flag for flag in res_no_freq["flags"])
 
 
+@pytest.mark.nightly
 def test_cycle_threshold_follows_min_decompose_cycles(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(venv_forecast, "_MIN_DECOMPOSE_CYCLES", 3)
     frame = pd.DataFrame({
@@ -742,6 +747,7 @@ def test_moving_average_ignores_seasonal_periods():
     assert flags.index(ign_flag) < flags.index(no_int_flag)
 
 
+@pytest.mark.nightly
 def test_arima_ignores_seasonal_periods():
     _require_statsmodels_installed()
     frame = pd.DataFrame({

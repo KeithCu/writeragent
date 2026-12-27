@@ -1072,7 +1072,7 @@ _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 # test is marked where it is defined: ``@native_test(nightly=True)``.
 NIGHTLY_UNO_PATHS = frozenset({"tests/edit_checks"})
 
-_NIGHTLY_MARK_RE = re.compile(r"\bnightly=True\b")
+_NIGHTLY_MARK_RE = re.compile(r"\bnightly\s*=")
 
 
 def is_nightly_uno_file(rel_path: str) -> bool:
@@ -1732,6 +1732,7 @@ def _rebootstrap_ctx(ctx: Any) -> None:
 
         from plugin.app import bootstrap
         from plugin.writer import review_view_attachment
+        from tests.harness.vcl_main import run_unguarded_draw_helpers_on_vcl_main
         from tests.testing_utils import reinstall_office_hooks_for_tests
 
         # The extension installed in the office runs the review view hooks in-process. A second
@@ -1742,6 +1743,7 @@ def _rebootstrap_ctx(ctx: Any) -> None:
         # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
         # listeners, re-install every office-scoped hook against the new office context.
         reinstall_office_hooks_for_tests(ctx)
+        run_unguarded_draw_helpers_on_vcl_main()
 
 
 def _open_keeper(ctx: Any) -> Any:
@@ -1963,6 +1965,17 @@ def _freeze_imported_objects() -> None:
     gc.unfreeze()
     gc.collect()
     gc.freeze()
+
+
+def _wait_out_config_cache() -> None:
+    """Let soffice see the settings the previous suite put back.
+
+    soffice caches writeragent.json for 2 s. A suite that restores a setting on its way out
+    would otherwise leave the old value to whichever suite this worker runs next.
+    """
+    path = throwaway_writeragent_json()
+    if path is not None and path.exists():
+        time.sleep(min(2.1, max(0.0, path.stat().st_mtime + 2.1 - time.time())))
 
 
 def _call_with_ctx(fn: Any, ctx: Any) -> None:
@@ -2461,6 +2474,7 @@ def run_all_tests(ctx: Any) -> str:
                         sys.modules[sys_module_name] = test_module
                         spec.loader.exec_module(test_module)
                         _freeze_imported_objects()
+                        _wait_out_config_cache()
 
                         # Menu-only facade (e.g. calc ``test_calc_uno``): aggregates other UNO
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not

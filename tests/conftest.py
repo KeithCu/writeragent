@@ -1119,7 +1119,10 @@ def _rewrite_own_slice_of_tests(session: pytest.Session) -> None:
         cache_dir = rewrite.get_cache_dir(path)
         pyc = cache_dir / (path.stem + rewrite.PYC_TAIL)
         if rewrite._read_pyc(path, pyc) is None and rewrite.try_makedirs(cache_dir):
-            source_stat, code = rewrite._rewrite_test(path, session.config)
+            try:
+                source_stat, code = rewrite._rewrite_test(path, session.config)
+            except SyntaxError:
+                continue  # collecting the file reports it
             rewrite._write_pyc(state, code, source_stat, pyc)
 
 

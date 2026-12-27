@@ -19,6 +19,7 @@ from plugin.framework.uno_context import enum_has_more, get_desktop, supports_se
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.html_export import _visible_portions as html_visible_portions
+from tests.harness.vcl_main import run_on_vcl_main
 from tests.writer.doc_builders import accept_all_changes, find_first, insert_named_table, reset_body
 from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -67,7 +68,7 @@ def test_has_more_elements_returns_python_bool(ctx):
         enum = page.createAnnotationEnumeration()
         assert enum is not None
         _assert_bool_row(enum, False)
-        page.createAndInsertAnnotation()
+        run_on_vcl_main(ctx, page.createAndInsertAnnotation)
         fresh_enum = page.createAnnotationEnumeration()
         _assert_bool_row(fresh_enum, True)
         fresh_enum.nextElement()

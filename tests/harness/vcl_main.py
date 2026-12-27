@@ -1,0 +1,107 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu (modifications and relicensing)
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run a UNO call of a native test on LibreOffice's VCL main thread.
+
+A UNO call from the runner arrives on a URP worker thread. A few Draw/Impress methods change the
+document there without taking SolarMutex and race the main thread:
+
+- table rows and columns: ``TableModel::insertRows`` (svx/source/table/tablemodel.cxx) posts
+  ``ViewOverlayManager::UpdateTags`` (sd/source/ui/view/ViewShellBase.cxx). When the main thread
+  runs the event before the post returns its id, the view keeps the id of a freed event, and
+  closing the document cancels that one: soffice aborts, or fails later on a corrupted heap. The
+  busier the machine, the more often.
+- comments: see ``run_on_vcl_main``.
+
+In the extension these calls already run on the main thread.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import threading
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+import unohelper
+from com.sun.star.awt import XCallback
+
+from plugin.framework.thread_guard import unwrap_uno
+from plugin.framework.uno_context import get_ctx
+
+_T = TypeVar("_T")
+
+# True when the checks run inside soffice (inproc_worker), already on the VCL main thread.
+_on_vcl_main = False
+_inside = threading.local()
+
+# Not plugin.draw.bridge._replace_annotations: an undo replays it while soffice holds SolarMutex
+# for the undo call, so the main thread would never get to the callback.
+_UNGUARDED_DRAW_HELPERS = (
+    ("plugin.draw.tables", "_ensure_table_dims"),
+    ("plugin.draw.tables", "edit_table_band"),
+    ("plugin.draw.comments", "_run_page_comment_mutation"),
+)
+
+
+def set_on_vcl_main() -> None:
+    """Make :func:`run_on_vcl_main` call directly; posting to the current thread and waiting never returns."""
+    global _on_vcl_main
+    _on_vcl_main = True
+
+
+class _VclCallback(unohelper.Base, XCallback):
+    def __init__(self, fn: Callable[[], _T]) -> None:
+        self._fn = fn
+        self.done = threading.Event()
+        self.result: Any = None
+        self.exc: BaseException | None = None
+
+    def notify(self, aData: Any) -> None:
+        _inside.active = True
+        try:
+            self.result = self._fn()
+        except BaseException as exc:
+            self.exc = exc
+        finally:
+            _inside.active = False
+            self.done.set()
+
+
+def run_on_vcl_main(ctx: Any, fn: Callable[[], _T]) -> _T:
+    """Run *fn* on LibreOffice's VCL main thread (holding SolarMutex) via AsyncCallback.
+
+    SdGenericDrawPage::createAndInsertAnnotation (sd/source/ui/unoidl/unopage.cxx:2530),
+    SdGenericDrawPage::removeAnnotation (unopage.cxx:2540), and sd::Annotation setters
+    (sd/source/core/annotations/Annotation.cxx:169-236) omit SolarMutexGuard while firing
+    OnAnnotationInserted/Changed/Removed -> AnnotationManagerImpl::UpdateTags
+    (sd/source/ui/annotations/annotationmanager.cxx:950-1036). Calling them directly from
+    a URP worker thread races the VCL main thread's posted UpdateTagsHdl and corrupts the
+    heap under repeated rebuilds.
+    """
+    if _on_vcl_main or getattr(_inside, "active", False):
+        return fn()
+    cb = _VclCallback(fn)
+    raw_ctx = unwrap_uno(ctx)
+    poster = raw_ctx.getServiceManager().createInstanceWithContext("com.sun.star.awt.AsyncCallback", raw_ctx)
+    poster.addCallback(cb, None)
+    assert cb.done.wait(timeout=30.0), "AsyncCallback did not fire within 30s"
+    if cb.exc is not None:
+        raise cb.exc
+    return cb.result
+
+
+def run_unguarded_draw_helpers_on_vcl_main() -> None:
+    """Send the plugin helpers around the unguarded methods through :func:`run_on_vcl_main` for the whole run."""
+    for module_name, name in _UNGUARDED_DRAW_HELPERS:
+        module = importlib.import_module(module_name)
+        helper = getattr(module, name)
+        if hasattr(helper, "__wrapped__"):
+            continue  # already done for the office before a recycle
+
+        def _on_main(*args: Any, _helper: Callable[..., Any] = helper, **kwargs: Any) -> Any:
+            return run_on_vcl_main(get_ctx(), lambda: _helper(*args, **kwargs))
+
+        setattr(module, name, functools.wraps(helper)(_on_main))

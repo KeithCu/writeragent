@@ -29,6 +29,7 @@ A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
 marked one by one fails in PR CI until it is listed there.
 
 Local runs (`make test-bot`, `uno-probe.sh`, `make test-uno-full`) ignore the tier and run both.
+Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.
 
 **The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on
 the run's summary page. (Runners vary by about 2x, so the limit is above 3 seconds.) One that
@@ -36,8 +37,12 @@ takes over 30 seconds fails.
 
 ## Unit tests
 
-Pytest tests have no nightly tier: PR CI runs all of them, on six workers. Keep a new one under a
-second.
+Keep a new pytest test under a second. PR CI runs them on six workers.
+
+Mark a slower one `@pytest.mark.nightly` when it covers code that hardly changes and quicker tests
+of the same code stay in PR CI. That is mostly tests that start a real Python worker or wait for a
+real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
+`make pytest PYTEST_TIER=nightly` runs only the marked ones, as the nightly workflow does.
 
 - Wait on an event or a condition, not on `time.sleep` or a real timeout.
 - End a mocked response body: `response.read = io.BytesIO(raw).read`. A mock that returns the same
@@ -48,7 +53,7 @@ second.
 
 | Job | What it runs |
 |---|---|
-| `Test & Typecheck (<os>)` | unit tests (`make pytest`) |
+| `Test & Typecheck (<os>)` | PR-tier unit tests (`make pytest PYTEST_TIER=pr`), Excel to Python round trip |
 | `Typecheck & Packaging (<os>)` | `make typecheck` with every checker, the LibrePy and LibreHarper packages, script integration tests |
 | `UNO Shard N/3 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
 
