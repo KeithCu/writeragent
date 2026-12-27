@@ -1136,15 +1136,14 @@ Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(time
 
 PR CI runs the PR-tier UNO set as three parallel `UNO Shard N/3 (<os>)` jobs
 (`test-uno-shard` in `.github/workflows/pr-ci.yml`). On Ubuntu (`runner.os == 'Linux'`),
-each shard runs 4 isolated LibreOffice workers, one per CPU, through
-`make test-uno-shard SHARD=N WORKERS=4 TIER=pr`
-(`scripts/uno_parallel.py --shard N --workers 4 --tier pr`) with the default
-30 s per-test watchdog. On the same runner, 4 workers take about a third less time
-than 2 and a tenth to a sixth less than 3, with the CPUs about 75% busy (2 workers: 50%)
-and 12 of the 16 GB of memory free. A busy runner makes soffice races show up;
+each shard runs 3 isolated LibreOffice workers through
+`make test-uno-shard SHARD=N WORKERS=3 TIER=pr`
+(`scripts/uno_parallel.py --shard N --workers 3 --tier pr`) with the default
+30 s per-test watchdog. The runner has 4 CPUs. A fourth worker saves only about 20 s per
+shard and keeps the CPUs busier, which makes soffice races show up;
 see [Methods without SolarMutex](#methods-without-solarmutex). The parent process
 discovers shard `N`'s files with `discover_uno_files(..., tier="pr", shard=N)`
-(`plugin/testing_runner.py`), packs only those files into 4 duration-balanced
+(`plugin/testing_runner.py`), packs only those files into 3 duration-balanced
 chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
 absolute file paths so `@native_test(nightly=True)` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
