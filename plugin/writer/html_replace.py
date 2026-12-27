@@ -359,6 +359,10 @@ def replace_single_range_with_content(
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
+        guarded = _guard_whole_text_para(model, text_obj, text_range)
+        guard: Any | None = None
+        if guarded is not None:
+            text_range, guard = guarded
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -471,6 +475,8 @@ def replace_single_range_with_content(
                 extend_recorded_bookmarks(
                     model, text_obj, extend_bms, start_anchor, cursor, markers=placed.markers
                 )
+            if guard is not None:
+                _drop_guard_paragraph(model, text_obj, guard)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return write_report.WriteReport(
@@ -499,7 +505,7 @@ def replace_single_range_with_content(
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
-            return html_block_replace.import_block_range_replace(
+            rep = html_block_replace.import_block_range_replace(
                 model,
                 ctx,
                 text_range,
@@ -508,6 +514,9 @@ def replace_single_range_with_content(
                 plan,
                 break_error_code=break_error_code,
             )
+            if guard is not None:
+                _drop_guard_paragraph(model, text_obj, guard)
+            return rep
         except Exception as e:
             reraise_if_disposed(e)
             if isinstance(e, ToolExecutionError) and e.code in (
@@ -635,9 +644,40 @@ def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
     return guard
 
 
+def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[Any, Any] | None:
+    """Add a trailing guard paragraph when *text_range* spans all of a single-paragraph *text_obj*.
+
+    Deleting from start to end of a section takes its ``AT_PARAGRAPH`` frames and shapes
+    with it (``IsSelectFrameAnchoredAtPara``, ``sw/source/core/undo/undobj.cxx``). Inserting a
+    trailing paragraph shifts ``IsAtEndOfSection2`` off the deleted paragraph until
+    ``_drop_guard_paragraph`` removes the guard after import. Returns ``(para_range, guard)``
+    because inserting at ``text_obj.getEnd()`` expands *text_range* past the break.
+    """
+    if (
+        record_changes.is_recording_changes(model)
+        or not html_import.within_one_paragraph(text_range)
+        or text_obj.compareRegionStarts(text_range.getStart(), text_obj.getStart()) != 0
+        or text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0
+        or not any(
+            shape.getPropertyValue("AnchorType").value == "AT_PARAGRAPH"
+            and uno_same(anchor.getText(), text_obj)
+            for shape, anchor in region_shapes(model, text_obj)[0]
+        )
+    ):
+        return None
+    text_obj.insertControlCharacter(text_obj.getEnd(), PARAGRAPH_BREAK, False)
+    guard = text_obj.createTextCursorByRange(text_obj.getEnd())
+    para = text_obj.createTextCursorByRange(text_obj.getStart())
+    para.gotoEndOfParagraph(True)
+    return para, guard
+
+
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
     """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` added."""
     paras = list(iter_elements(text_obj.createEnumeration()))
+    # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
+    if len(paras) >= 2 and supports_service(paras[-2], "com.sun.star.text.TextTable"):
+        return
     # Nothing was imported: deleting the break would then cover the whole text and take the
     # shapes. A break at the start leaves them all behind it, so that paragraph can go instead.
     empty = len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras)
