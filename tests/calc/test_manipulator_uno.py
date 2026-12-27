@@ -27,9 +27,9 @@ from plugin.scripting.python_runner import insert_result_into_calc
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
-    skip_if_py_worker_unavailable,
     with_native_doc,
 )
+from tests.harness.uno_profile_config import repo_venv_in_profile
 
 
 @native_test
@@ -604,11 +604,11 @@ def test_sort_range_coerces_nested_then_by_strings_uno(ctx, doc):
 
 
 @native_test
+@repo_venv_in_profile()
 @with_native_doc("calc")
 def test_py_code_over_one_literal_is_split_on_write(ctx, doc):
     try:
         sheet = doc.getCurrentController().getActiveSheet()
-        skip_if_py_worker_unavailable(doc, sheet, col=25)
         sheet.getCellByPosition(0, 0).setValue(7)
         code = "pad = '" + "x" * 1100 + "'\nresult = data * 6"
         assert utf16_units(code) > MAX_LITERAL_UNITS

@@ -7,21 +7,20 @@
 Imports via ``import_ipynb_to_writer`` (same engine as File → Open).
 
 A sandbox ``Forbidden access to dunder attribute`` / ``__version__`` deny is a
-hard failure (PR 453 treated that as a clean error). A worker
-``ModuleNotFoundError`` for numpy is allowed when the venv has no NumPy.
+hard failure (PR 453 treated that as a clean error).
 """
 
 from __future__ import annotations
 
 import logging
 import sys
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import current_office, native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 from tests.notebook.notebook_uno_helpers import (
     anchor_paragraph_string as _anchor_paragraph_string,
     draw_control_names as _draw_control_names,
@@ -208,6 +207,7 @@ def test_debug_menu_import_html_img_and_markdown_link(ctx, doc):
 
 
 @native_test
+@repo_venv_in_profile()
 @with_native_doc("writer", hidden=not current_office().options.show_window)
 def test_debug_menu_import_and_run_small_numpy_notebook(ctx, doc):
     assert _SMALL_IPYNB.is_file(), f"missing fixture {_SMALL_IPYNB}"
@@ -341,10 +341,6 @@ def _debug_menu_import_and_run(ctx, doc) -> None:
             f"cell {cell.index} still denied __version__ (must not be the outcome): "
             f"status={result.status!r} message={result.message!r} output={out!r}"
         )
-        if result.status == "error" and "numpy" in blob.lower() and (
-            "ModuleNotFoundError" in blob or "No module named" in blob or "ImportError" in blob
-        ):
-            raise unittest.SkipTest(f"worker venv has no numpy: {result.message}")
         assert result.status == "ok", (
             f"cell {cell.index} expected ok; "
             f"status={result.status!r} message={result.message!r} output={out!r}"
