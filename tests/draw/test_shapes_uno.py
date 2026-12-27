@@ -42,10 +42,9 @@ from plugin.draw.shapes import (
 from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
-from plugin.framework.uno_context import enum_has_more
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.testing_runner import native_test
-from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
+from tests.draw.draw_tool_helpers import settled_shape, settled_shapes, settled_text
 from tests.testing_utils import TestingFactory, close_draw_family_doc, logo_32_path, png_bytes, settle_after_draw_family_close, with_native_doc
 
 
@@ -808,12 +807,9 @@ def _svg_corner_distance(ctx, shape) -> float:
 
 def _iter_paragraphs_and_portions(shape):
     """Yield (paragraph, portion) pairs for all text in a shape."""
-    para_enum = shape.getText().createEnumeration()
-    while enum_has_more(para_enum):
-        para = para_enum.nextElement()
-        port_enum = para.createEnumeration()
-        while enum_has_more(port_enum):
-            yield para, port_enum.nextElement()
+    for para, portions in settled_text(shape.getText()):
+        for portion in portions:
+            yield para, portion
 
 
 @native_test
@@ -3481,9 +3477,7 @@ def test_shape_format_and_text_edit_undo_redo_uno(ctx, doc):
 
     def _run_fmt() -> tuple[str, float, float, int]:
         s = settled_shape(page, shape_idx)
-        penum = s.createEnumeration()
-        para = penum.nextElement()
-        port = para.createEnumeration().nextElement()
+        port = settled_text(s)[0][1][0]
         return (
             port.getString(),
             float(port.getPropertyValue("CharHeight")),
@@ -3690,11 +3684,8 @@ def test_text_color_edit_undo_restores_theme_color_uno(ctx, doc):
 
         def _themes():
             runs = []
-            para_enum = shape.createEnumeration()
-            while enum_has_more(para_enum):
-                por_enum = para_enum.nextElement().createEnumeration()
-                while enum_has_more(por_enum):
-                    por = por_enum.nextElement()
+            for _para, portions in settled_text(shape):
+                for por in portions:
                     if por.getString():
                         runs.append(por.getPropertyValue("CharColorTheme"))
             return shape.getPropertyValue("CharColorTheme"), runs
@@ -3910,12 +3901,8 @@ def test_shape_text_color_skips_writer_textbox_runs_and_redlines_uno(ctx, doc):
     assert res.get("status") == "ok", res
 
     runs = []
-    para_enum = text.createEnumeration()
-    while enum_has_more(para_enum):
-        para = para_enum.nextElement()
-        por_enum = para.createEnumeration()
-        while enum_has_more(por_enum):
-            por = por_enum.nextElement()
+    for _para, portions in settled_text(text):
+        for por in portions:
             runs.append((por.getString(), por.getPropertyValue("CharColor")))
     assert ("red", 0xFF0000) in runs, runs
     assert ("green", 0x00FF00) in runs, runs
@@ -3960,12 +3947,8 @@ def test_shape_character_properties_apply_to_existing_runs_uno(ctx, doc):
     assert res.get("status") == "ok", res
 
     runs = []
-    para_enum = text.createEnumeration()
-    while enum_has_more(para_enum):
-        para = para_enum.nextElement()
-        por_enum = para.createEnumeration()
-        while enum_has_more(por_enum):
-            por = por_enum.nextElement()
+    for _para, portions in settled_text(text):
+        for por in portions:
             if por.getString():
                 props = ("CharColor", "CharHeight", "CharWeight", "CharFontName", "CharPosture")
                 runs.append((por.getString(), *(por.getPropertyValue(p) for p in props)))

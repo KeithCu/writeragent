@@ -18,6 +18,7 @@ from plugin.tests.testing_utils import (
     note_windows_html_paste_leftover,
     with_native_doc,
 )
+from tests.draw.draw_tool_helpers import settled_text
 from com.sun.star.awt import FontWeight
 from com.sun.star.frame import DispatchResultState
 
@@ -272,13 +273,7 @@ def test_paste_formatting_does_not_reach_the_next_paste_uno(ctx, doc):
 
 
 def _cell_portions(cell) -> list:
-    portions = []
-    paragraphs = cell.getText().createEnumeration()
-    while enum_has_more(paragraphs):
-        runs = paragraphs.nextElement().createEnumeration()
-        while enum_has_more(runs):
-            portions.append(runs.nextElement())
-    return portions
+    return [portion for _para, portions in settled_text(cell.getText()) for portion in portions]
 
 
 def _look(portion) -> tuple:

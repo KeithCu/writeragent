@@ -10,6 +10,7 @@ import json
 import time
 from typing import Any
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.tests.testing_utils import TestingFactory
 
 
@@ -36,6 +37,19 @@ def settled_shapes(page: Any) -> list[Any]:
     """
     time.sleep(0.05)
     return [page.getByIndex(i) for i in range(int(page.getCount()))]
+
+
+def settled_text(text: Any) -> list[tuple[Any, list[Any]]]:
+    """Wait for async URP releases, then return each paragraph of a shape's or cell's *text* with its portions, all held.
+
+    SvxUnoTextContentEnumeration and SvxUnoTextRangeEnumeration (editeng/source/uno/unotext2.cxx)
+    look through the text's live ranges, and a range leaves that list only in its destructor, which a
+    release runs on another URP thread without SolarMutex. Creating an enumeration while an earlier
+    paragraph or portion is being released can hand out the freed object: it lacks its interfaces, or
+    soffice aborts on a corrupted heap. So no proxy is dropped until all are read.
+    """
+    time.sleep(0.05)
+    return [(para, list(iter_elements(para.createEnumeration()))) for para in list(iter_elements(text.createEnumeration()))]
 
 
 def exec_tool(doc: Any, ctx: Any, name: str, args: dict[str, Any], *, doc_type: str = "impress") -> Any:

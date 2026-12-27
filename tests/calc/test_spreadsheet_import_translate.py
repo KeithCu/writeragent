@@ -579,7 +579,7 @@ _DB_CRIT_SINGLE = [["Tree", "Height"], ["Apple", ">15"]]
         pytest.param("=CONCAT(A1:B1)", [["foo", "bar"]], "foobar", id="concat"),
         pytest.param("=LEFT(A1;2)", "hello", "he", id="left"),
         pytest.param("=LEN(A1)", "hello", 5, id="len"),
-        pytest.param("=TODAY()", [], dt.date.today().toordinal() - 693594, id="today"),
+        pytest.param("=TODAY()", [], lambda val: val == dt.date.today().toordinal() - 693594, id="today"),  # the run may cross midnight
         pytest.param("=STDEV(A1:A10)", [1.0, 2.0, 3.0], pytest.approx(1.0, abs=1e-9), id="stdev"),
         pytest.param("=VLOOKUP(A1;B1:C10;2;0)", [2, [[1, 10], [2, 20]]], 20, id="vlookup"),
         # IFERROR(A1;...) of a bare reference stays native; a computed NaN still reaches it.

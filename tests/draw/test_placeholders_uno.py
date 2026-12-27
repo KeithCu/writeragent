@@ -18,7 +18,7 @@ import uno
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool, settled_shapes
+from tests.draw.draw_tool_helpers import exec_tool, settled_shapes, settled_text
 
 
 @native_test
@@ -185,15 +185,11 @@ def test_placeholder_set_text_rich_undo_redo_uno(ctx, doc):
 
     def _inspect() -> list[tuple[Any, Any, list[tuple[str, str, float, float, str, float, float, int, int, str | None]]]]:
         out = []
-        penum = body.createEnumeration()
-        while enum_has_more(penum):
-            para = penum.nextElement()
+        for para, portions in settled_text(body):
             is_num = bool(para.getPropertyValue("NumberingIsNumber"))
             level = para.getPropertyValue("NumberingLevel")
             runs = []
-            renum = para.createEnumeration()
-            while enum_has_more(renum):
-                port = renum.nextElement()
+            for port in portions:
                 ptype = port.getPropertyValue("TextPortionType")
                 url = port.getPropertyValue("TextField").getPropertyValue("URL") if ptype == "TextField" else None
                 runs.append((
