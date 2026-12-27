@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from com.sun.star.awt import Point, Size
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.draw.bridge import DrawBridge
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -172,3 +173,76 @@ def test_slide_add_page0_undo_after_unrecorded_insert_keeps_first_slide_uno(ctx:
     assert pages.getCount() == 3
     assert pages.getByIndex(1).Name == "Orig"
     assert _marked_pages(doc) == [1]
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_slide_duplicate_keeps_shape_names_in_one_undo_step_uno(ctx: Any, doc: Any) -> None:
+    """LibreOffice renames "Box1" to "Box 1" on the duplicated slide."""
+    page = doc.getDrawPages().getByIndex(0)
+    for name in ("Box1", "Box3"):
+        shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page.add(shape)
+        shape.Name = name
+
+    def names(index: int) -> list[str]:
+        slide = doc.getDrawPages().getByIndex(index)
+        return [slide.getByIndex(i).Name for i in range(slide.getCount())]
+
+    before = names(0)
+    um = doc.getUndoManager()
+    um.clear()
+    res = exec_tool(doc, ctx, "slide_duplicate", {"page": 0})
+    assert res.get("status") == "ok", res
+    assert names(1) == before
+    assert names(0) == before
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    um.undo()
+    assert doc.getDrawPages().getCount() == 1
+    assert names(0) == before
+
+
+def _duplicate_slide_with_pictures(ctx: Any, doc: Any) -> None:
+    """Duplicate a slide holding a rectangle and two pictures, and check every name."""
+    page = doc.getDrawPages().getByIndex(0)
+    # The rectangle comes first: LibreOffice keeps a picture's name after a differently named shape.
+    for service, name in (("RectangleShape", "Box1"), ("GraphicObjectShape", "Picture 1"), ("GraphicObjectShape", "Logo")):
+        shape = doc.createInstance(f"com.sun.star.drawing.{service}")
+        page.add(shape)
+        shape.Name = name
+    doc.getUndoManager().clear()
+
+    res = exec_tool(doc, ctx, "slide_duplicate", {"page": 0})
+    assert res.get("status") == "ok", res
+
+    def named(index: int) -> list[str]:
+        slide = doc.getDrawPages().getByIndex(index)
+        # The default slide's two placeholders come first and have no name.
+        return [slide.getByIndex(i).Name for i in range(2, slide.getCount())]
+
+    source, copy = named(0), named(1)
+    assert source == ["Box1", "Picture 1", "Logo"], (source, copy)
+    assert copy[0] == "Box1", (source, copy)
+    pictures = source[1:] + copy[1:]
+    assert all(pictures) and len(set(pictures)) == len(pictures), (source, copy)
+    for name in ("Picture 1", "Logo"):
+        info = exec_tool(doc, ctx, "image_get_info", {"name": name})
+        assert info.get("status") == "ok", info
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_slide_duplicate_gives_pictures_unique_names_uno(ctx: Any, doc: Any) -> None:
+    _duplicate_slide_with_pictures(ctx, doc)
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    doc.getUndoManager().undo()
+    assert doc.getDrawPages().getCount() == 1
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_slide_duplicate_fallback_gives_pictures_unique_names_uno(ctx: Any, doc: Any) -> None:
+    with patch.object(DrawBridge, "duplicate_slide_with_undo", return_value=None):
+        _duplicate_slide_with_pictures(ctx, doc)

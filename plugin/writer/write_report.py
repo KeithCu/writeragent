@@ -149,7 +149,8 @@ class WriteReport:
     "(formatting preserved)" for ``kept`` and the matching loss warning for ``flattened``,
     ``remapped``, and ``reset``. ``deleted_notes`` names each footnote or endnote the write
     deleted (``edit_locks.note_label``, read before the delete); all_matches lists them in the
-    order the matches were written (last match first). ``removed_shapes`` names the watermarks,
+    order the matches were written (last match first, but touching matches in document
+    order). ``removed_shapes`` names the watermarks,
     frames and shapes a blank header or footer write removed, and ``moved_shapes`` those a
     header or footer write kept but anchored to a different paragraph. ``missing_pictures``
     holds the addresses of picture files an ``<img>`` pointed at that could not be loaded. all_matches merges one report per match

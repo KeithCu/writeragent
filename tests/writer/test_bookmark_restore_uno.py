@@ -1150,19 +1150,12 @@ def test_recorded_all_matches_touching_in_one_bookmark_uno(ctx: Any, doc: Any) -
                 assert doc.getBookmarks().hasByName("_Ref300"), (content, resolve.__name__)
                 got_body = body_texts(text)
                 got_bm = doc.getBookmarks().getByName("_Ref300").getAnchor().getString()
-                if content == "Beta" and resolve is accept_all_changes:
-                    # XFAIL [3711]: plain recorded all_matches over two touching matches in one bookmark drops one "Beta".
-                    if got_body == ["Intro clause.", exp_val, f"See: {exp_val}"] and got_bm == exp_val:
-                        raise AssertionError("XPASS [3711]: plain touching all_matches in one bookmark now keeps both matches")
-                    assert got_body == ["Intro clause.", "Beta", "See: Beta"], got_body
-                    assert got_bm == "Beta", got_bm
-                else:
-                    assert got_body == ["Intro clause.", exp_val, f"See: {exp_val}"], (
-                        content,
-                        resolve.__name__,
-                        got_body,
-                    )
-                    assert got_bm == exp_val, (content, resolve.__name__, got_bm)
+                assert got_body == ["Intro clause.", exp_val, f"See: {exp_val}"], (
+                    content,
+                    resolve.__name__,
+                    got_body,
+                )
+                assert got_bm == exp_val, (content, resolve.__name__, got_bm)
 
 
 @native_test

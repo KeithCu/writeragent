@@ -19,12 +19,13 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 from typing import TYPE_CHECKING, Any
 
 import uno
 
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, is_disposal, make_tool_ok
 from plugin.framework.i18n import _
@@ -44,6 +45,7 @@ from plugin.calc.calc_utils import (
 )
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
+from plugin.draw.tree import restore_shape_names, shape_names
 
 log = logging.getLogger(__name__)
 
@@ -647,6 +649,19 @@ def _format_report_items(items: list[str]) -> str:
     return shown
 
 
+def _renamed_charts(old_names: tuple[str, ...], sheet: Any) -> dict[str, dict[str, str]]:
+    """``renamed_charts`` for a tool result: chart names on *sheet* that differ from *old_names*, in order.
+
+    LibreOffice names the charts of a moved or copied sheet ``Object N``: each OLE object on a
+    page put back or cloned reconnects (``SdrPage::SetInserted``, ``svx/source/svdraw/svdpage.cxx``)
+    and enters the container under a new name (``SdrOle2Obj::Connect_Impl``,
+    ``svx/source/svdraw/svdoole2.cxx``). ``setName`` on a chart has no effect, so the caller is
+    told the new names instead.
+    """
+    renamed = {old: new for old, new in zip(old_names, sheet.getCharts().getElementNames()) if old != new}
+    return {"renamed_charts": renamed} if renamed else {}
+
+
 class SheetCopy(ToolCalcSheetBase):
     """Copy a sheet to a new tab."""
 
@@ -679,16 +694,22 @@ class SheetCopy(ToolCalcSheetBase):
 
         # ScTableSheetsObj::copyByName (sc/source/ui/unoobj/docuno.cxx:4277) calls MoveTable
         # and RenameTable separately, pushing two undo actions unless grouped.
+        charts = sheets.getByName(source).getCharts().getElementNames()
         with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
             sheets.copyByName(source, new_name, position)
-            unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), sheets.getByName(new_name))
+            copy = sheets.getByName(new_name)
+            unfixed, unchecked = _restore_copied_sheet_refs(doc, sheets.getByName(source), copy)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         msg = f"Sheet '{source}' copied to '{new_name}'."
         if unfixed:
             msg += f" Could not adjust shifted references in: {_format_report_items(unfixed)}."
         if unchecked:
             msg += f" Could not check formula thresholds in: {_format_report_items(unchecked)} (UNO does not expose them)."
-        return make_tool_ok(message=msg)
+        renamed = _renamed_charts(charts, copy)
+        if renamed:
+            # The keys are the source's names, which the source keeps.
+            msg += f" Charts on '{new_name}' are named as in renamed_charts."
+        return make_tool_ok(message=msg, **renamed)
 
 
 class SheetMove(ToolCalcSheetBase):
@@ -719,9 +740,25 @@ class SheetMove(ToolCalcSheetBase):
         if position < 0 or position >= count:
             return self._tool_error(f"Position {position} is out of range (0..{count - 1}).", code="INVALID_PARAM")
 
-        sheets.moveByName(sheet_name, position)
+        sheet = sheets.getByName(sheet_name)
+        names = shape_names(sheet.getDrawPage())
+        charts = sheet.getCharts().getElementNames()
+        old_position = sheet.getRangeAddress().Sheet
+
+        def move_to(target: int) -> None:
+            with UndoLock(doc):
+                sheets.moveByName(sheet_name, target)
+            # moveByName can switch undo recording back on, so the restore takes its own lock.
+            with UndoLock(doc):
+                restore_shape_names(sheets.getByName(sheet_name).getDrawPage(), names)
+
+        # The move is not recorded natively: LibreOffice records its own shape rename before the
+        # move, and undoing that rename after the move records a new step, which clears Redo.
+        if position != old_position:
+            move_to(position)
+            add_undo_action(doc.getUndoManager(), _("WriterAgent: Move sheet"), partial(move_to, old_position), partial(move_to, position))
         log.info("Sheet '%s' moved to position %d.", sheet_name, position)
-        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.")
+        return make_tool_ok(message=f"Sheet '{sheet_name}' moved to position {position}.", **_renamed_charts(charts, sheets.getByName(sheet_name)))
 
 
 class SheetHide(ToolCalcSheetBase):

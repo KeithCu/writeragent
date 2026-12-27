@@ -14,7 +14,7 @@ from com.sun.star.awt import Rectangle
 from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 
 
 @native_test
@@ -145,6 +145,83 @@ def test_delete_sheet_referenced_by_internal_sheet_requires_confirm_uno(ctx, doc
     assert refused.get("status") == "error" and refused.get("code") == "REFS_WOULD_BREAK", refused
     assert "_Data.A1" in refused.get("details", {}).get("broken_cells", []), refused
     assert sheets.hasByName("Src")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_move_and_copy_report_chart_names_and_keep_shape_names_uno(ctx, doc):
+    """LibreOffice renames the charts of a moved or copied sheet, and a shape whose name another sheet also uses."""
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    sheet = sheets.getByName("Sheet1")
+    sheet.getCellRangeByName("A1:B3").setDataArray((("k", "v"), ("a", 1), ("b", 2)))
+    address = sheet.getCellRangeByName("A1:B3").getRangeAddress()
+    for name in ("Ch", "Ch2"):
+        sheet.getCharts().addNewByName(name, Rectangle(1000, 1000, 5000, 3000), (address,), True, True)
+    for page_sheet in (sheet, sheets.getByName("Other")):
+        shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        page_sheet.getDrawPage().add(shape)
+        shape.Name = "Box3"
+
+    def shape_names_of(name):
+        page = sheets.getByName(name).getDrawPage()
+        return [page.getByIndex(i).Name for i in range(page.getCount())]
+
+    def chart_names_of(name):
+        return list(sheets.getByName(name).getCharts().getElementNames())
+
+    before = shape_names_of("Sheet1")
+    um = doc.getUndoManager()
+    um.clear()
+    moved = _execute_calc_tool(doc, ctx, "sheet_move", {"sheet": "Sheet1", "position": 1})
+    assert moved.get("status") == "ok", moved
+    moved_names = chart_names_of("Sheet1")
+    assert moved["renamed_charts"] == dict(zip(["Ch", "Ch2"], moved_names)), moved
+    assert shape_names_of("Sheet1") == before
+    assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+
+    copied = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Sheet1", "new_name": "Copy"})
+    assert copied.get("status") == "ok", copied
+    assert copied["renamed_charts"] == dict(zip(moved_names, chart_names_of("Copy"))), copied
+    # LibreOffice's own copy keeps shape names, which is why sheet_copy has no restore.
+    assert shape_names_of("Copy") == before
+
+
+@native_test
+def test_sheet_move_undo_keeps_redo_with_reused_shape_name_uno(ctx):
+    """LibreOffice renames "Box3" during the move because Other also uses it.
+
+    The workbook is visible: a hidden one skips the native move on Undo.
+    """
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    doc = desktop.loadComponentFromURL("private:factory/scalc", "_blank", 0, ())
+    try:
+        doc.getCurrentController().getFrame().activate()
+        sheets = doc.getSheets()
+        sheets.insertNewByName("Other", 1)
+        for name in ("Sheet1", "Other"):
+            shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+            sheets.getByName(name).getDrawPage().add(shape)
+            shape.Name = "Box3"
+
+        def state():
+            return (list(sheets.getElementNames()), sheets.getByName("Sheet1").getDrawPage().getByIndex(0).Name)
+
+        um = doc.getUndoManager()
+        um.clear()
+        moved = _execute_calc_tool(doc, ctx, "sheet_move", {"sheet": "Sheet1", "position": 1})
+        assert moved.get("status") == "ok", moved
+
+        um.undo()
+        assert state() == (["Sheet1", "Other"], "Box3")
+        assert undo_titles(doc) == ()
+        assert um.isRedoPossible()
+
+        um.redo()
+        assert state() == (["Other", "Sheet1"], "Box3")
+        assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
+    finally:
+        TestingFactory.close_doc(doc)
 
 
 @native_test
