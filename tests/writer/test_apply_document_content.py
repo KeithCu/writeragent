@@ -13,6 +13,7 @@ from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer import html_insert, html_replace, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
+from plugin.writer.shape_text_search import replace_text_in_shape
 from plugin.tests.testing_utils import DisposedException
 from tests.writer.search_fakes import SampleFakeDoc, sample_apply_replace
 
@@ -951,8 +952,7 @@ def test_shape_edit_all_matches_reports_skipped_shapes():
     def _replace_one_shape(shape, old, new, **kwargs):
         if shape is s2:
             return 0
-        from plugin.writer.shape_text_search import replace_text_in_shape as _real
-        return _real(shape, old, new, **kwargs)
+        return replace_text_in_shape(shape, old, new, **kwargs)
 
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
          patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 1), (s2, 1)]), \

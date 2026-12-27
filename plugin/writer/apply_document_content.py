@@ -917,7 +917,7 @@ class ApplyDocumentContent(ToolBase):
             "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
             "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor. Which end_anchor occurrence ends the range is described on start_anchor."},
             "all_matches": {"type": "boolean", "default": False, "description": "Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content."},
-            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
+            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). When only floating shapes match and review mode is off, it counts matches across those shapes. Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
             "position": enum_param(
                 ["replace", "before", "after"],
                 "For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it).",
@@ -1078,20 +1078,14 @@ class ApplyDocumentContent(ToolBase):
         # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
         # Both fall through to the delegation response naming the matching shape.
         if matches and not params.track_reviewable:
-            targets: list[tuple[Any, int]] = []
             if params.all_matches:
                 targets = [(shape, 0) for shape, _count in matches]
             else:
-                total_matches = sum(count for _shape, count in matches)
+                hits = [(shape, i) for shape, count in matches for i in range(count)]
                 wanted = 0 if params.occurrence is None else params.occurrence
-                if wanted >= total_matches:
-                    return self._occurrence_oor(wanted, total_matches)
-                offset = wanted
-                for shape, count in matches:
-                    if offset < count:
-                        targets = [(shape, offset)]
-                        break
-                    offset -= count
+                if wanted >= len(hits):
+                    return self._occurrence_oor(wanted, len(hits))
+                targets = [hits[wanted]]
             first_name = shape_text_search.shape_display_name(targets[0][0])
             what = (
                 f"the edit in drawing shape '{first_name}'"

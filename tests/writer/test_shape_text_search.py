@@ -305,6 +305,14 @@ def test_matching_draw_shapes_returns_all_shapes_with_counts():
     assert matching_draw_shapes(doc, "   ", case_sensitive=False) == []
 
 
+def test_matching_draw_shapes_keeps_edge_spaces():
+    s1 = _FakeShape("the cat, other", name="Box1")
+    s2 = _FakeShape("the dog, the pig", name="Box2")
+    doc = _FakeDocWithShapes([s1, s2])
+    assert matching_draw_shapes(doc, "the ", case_sensitive=False) == [(s1, 1), (s2, 2)]
+    assert drawing_shape_containing(doc, "other ") == "Box1"
+
+
 def test_replace_text_in_shape_all_matches_nbsp_does_not_leak():
     shape, get_buf = _fake_shape_text("aold and old")
     # Processed last to first: the second "old" follows a space (so leading \xa0 becomes " "),

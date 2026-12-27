@@ -798,9 +798,7 @@ def test_anchor_shape_miss_does_not_replace_text_in_shape(monkeypatch):
     import plugin.writer.apply_document_content as apply_mod
 
     monkeypatch.setattr(search_find, "find_anchor_span", lambda doc, s, e, **k: (None, "start", search_normalize.MatchMode(True, False)))
-    mock_shape = MagicMock()
-    monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda doc, text, **k: mock_shape)
-    monkeypatch.setattr(shape_text_search, "shape_display_name", lambda shape: "MyBox")
+    monkeypatch.setattr(shape_text_search, "drawing_shape_containing", lambda doc, text, **k: "MyBox")
     replace_shape_called = False
 
     def _replace_shape(*args, **kwargs):

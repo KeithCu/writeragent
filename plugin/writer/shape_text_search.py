@@ -338,31 +338,14 @@ def matching_draw_shapes(
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
 ) -> list[tuple[Any, int]]:
     """Return ``(shape, match_count)`` for every floating draw shape matching *search_string*."""
-    pattern = search_string.strip()
-    if not pattern:
+    if not search_string.strip():
         return []
     out: list[tuple[Any, int]] = []
     for shape, text in iter_floating_shape_texts(doc):
-        count = len(shape_text_hits(text, pattern, use_regex, case_sensitive))
+        count = len(shape_text_hits(text, search_string, use_regex, case_sensitive))
         if count:
             out.append((shape, count))
     return out
-
-
-def drawing_shape_object_containing(
-    doc: Any,
-    search_string: str,
-    *,
-    use_regex: bool = False,
-    case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-) -> Any | None:
-    pattern = search_string.strip()
-    if not pattern:
-        return None
-    for shape, text in iter_floating_shape_texts(doc):
-        if shape_text_hits(text, pattern, use_regex, case_sensitive):
-            return shape
-    return None
 
 
 def drawing_shape_containing(
@@ -372,11 +355,12 @@ def drawing_shape_containing(
     use_regex: bool = False,
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
 ) -> str | None:
-    shape = drawing_shape_object_containing(
-        doc, search_string, use_regex=use_regex, case_sensitive=case_sensitive)
-    if shape is None:
+    matches = matching_draw_shapes(
+        doc, search_string.strip(), use_regex=use_regex, case_sensitive=case_sensitive
+    )
+    if not matches:
         return None
-    return shape_display_name(shape)
+    return shape_display_name(matches[0][0])
 
 
 def _preview_matches(hits: Iterator[tuple[str, str, str]], limit: int) -> list[dict[str, Any]]:
