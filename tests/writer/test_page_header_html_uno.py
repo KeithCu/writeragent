@@ -3600,3 +3600,9 @@ def test_header_table_align_left_right_keeps_table_uno(ctx, doc):
         assert doc.getTextFrames().getCount() == 1, align
         assert _set(doc, ctx, "header", "")["status"] == "ok"
         assert doc.getTextTables().getCount() == 0
+
+    res = _set(doc, ctx, "header", '<p>Intro</p><table align="left"><tr><td>A</td></tr></table>')
+    assert res["status"] == "ok", res
+    assert _region_text(doc, "header").getString() == "Intro\n"
+    assert doc.getTextTables().getCount() == 1
+    assert doc.getTextFrames().getCount() == 1

@@ -858,7 +858,7 @@ def test_apply_table_look_full_grid_vs_partial_borders() -> None:
     ("prev_text", "prev_at_para", "last_at_para", "should_delete"),
     [
         ("", True, False, False),
-        ("Intro", False, True, False),
+        ("Intro", False, True, True),
         ("Intro", True, False, True),
         ("", False, False, True),
     ],
@@ -866,7 +866,7 @@ def test_apply_table_look_full_grid_vs_partial_borders() -> None:
 def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
     prev_text: str, prev_at_para: bool, last_at_para: bool, should_delete: bool
 ) -> None:
-    """Trailing empty paragraph cleanup skips deleting FLY_AT_PARA frames on prev (when empty) or last."""
+    """Trailing empty paragraph cleanup skips the delete only when two empty paragraphs are the whole text."""
 
     def _make_para(content: str, at_para: bool) -> MagicMock:
         para = MagicMock()
@@ -882,6 +882,7 @@ def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
     text.getString.return_value = ""
     text.createEnumeration.side_effect = lambda: FakeUnoEnum([prev, last])
     del_cursor = MagicMock()
+    del_cursor.isCollapsed.return_value = not prev_text
     text.createTextCursorByRange.return_value = del_cursor
 
     with (
@@ -897,8 +898,6 @@ def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
         html_replace.replace_xtext_with_html(text, "<p>x</p>", model=_undo_model())
 
     if should_delete:
-        text.createTextCursorByRange.assert_called_once_with(prev)
         del_cursor.setString.assert_called_once_with("")
     else:
-        text.createTextCursorByRange.assert_not_called()
         del_cursor.setString.assert_not_called()
