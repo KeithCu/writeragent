@@ -81,3 +81,65 @@ def test_insert_math_names_shape(ctx, doc):
     assert name1 and name2 and name1 != name2, f"math shape names: data1={data1!r} data2={data2!r}"
     assert actual1 == name1, f"first math shape name: actual={actual1!r} expected={name1!r}"
     assert actual2 == name2, f"second math shape name: actual={actual2!r} expected={name2!r}"
+
+
+def _check_insert_math_undo_redo(ctx, doc, doc_type):
+    from plugin.app import get_tools
+    from plugin.framework.tool import ToolContext
+    from plugin.tests.testing_utils import mark_windows_math_ole_doc
+
+    um = doc.getUndoManager()
+    page = doc.getDrawPages().getByIndex(0)
+    count_before = page.getCount()
+    titles_before = tuple(um.getAllUndoActionTitles() or ())
+
+    tctx = ToolContext(doc, ctx, doc_type, get_tools().services, "test", active_page_index=0)
+    res = get_tools().execute("math_insert", tctx, formula_type="latex", formula=r"\frac{x+1}{y}", page=0, x=1500, y=1500)
+    data = res if isinstance(res, dict) else json.loads(res)
+    assert data.get("status") == "ok", data
+
+    titles_after = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles_after) == len(titles_before) + 1, f"{doc_type} undo stack: before={titles_before!r} after={titles_after!r}"
+
+    shape = settled_shape(page, data["index"])
+    count_after = page.getCount()
+    formula_before = str(shape.Model.Formula or "")
+    size_before = shape.getSize()
+    name_before = shape.Name
+    assert count_after == count_before + 1
+    assert name_before == data["name"]
+    shape = None
+
+    um.undo()
+    count_undone = page.getCount()
+    assert count_undone == count_before, f"{doc_type} undo did not remove formula: got={count_undone} expected={count_before}"
+
+    um.redo()
+    count_redone = page.getCount()
+    restored = settled_shape(page, data["index"])
+    formula_after = str(restored.Model.Formula or "")
+    size_after = restored.getSize()
+    name_after = restored.Name
+
+    mark_windows_math_ole_doc(doc)
+    restored = None
+    page = None
+
+    assert count_redone == count_after, f"{doc_type} redo did not restore formula: got={count_redone} expected={count_after}"
+    assert formula_after == formula_before, f"{doc_type} formula mismatch: got={formula_after!r} expected={formula_before!r}"
+    assert (size_after.Width, size_after.Height) == (size_before.Width, size_before.Height), (
+        f"{doc_type} size mismatch: got={(size_after.Width, size_after.Height)} expected={(size_before.Width, size_before.Height)}"
+    )
+    assert name_after == name_before, f"{doc_type} name mismatch: got={name_after!r} expected={name_before!r}"
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_insert_math_undo_redo_draw(ctx, doc):
+    _check_insert_math_undo_redo(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_insert_math_undo_redo_impress(ctx, doc):
+    _check_insert_math_undo_redo(ctx, doc, "impress")
