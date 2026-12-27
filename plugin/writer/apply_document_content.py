@@ -62,7 +62,7 @@ from plugin.writer.table_redlines import (
     refuse_edit_over_pending_insertion,
     refuse_foreign_leading_tables,
 )
-from plugin.writer.table_grid import TableFormulaRefresh, is_table_cell
+from plugin.writer.table_grid import CellValueBackup, TableFormulaRefresh, is_table_cell
 from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
@@ -275,9 +275,8 @@ def build_search_replace_response(
     else:
         msg = f"Replaced {replaced_count} occurrence(s)."
     res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
-    if use_preserve:
-        outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
-        write_report.apply_formatting_outcome(res, outcome, claim_preserved=True)
+    outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
+    write_report.apply_formatting_outcome(res, outcome, claim_preserved=use_preserve)
     return res
 
 
@@ -420,14 +419,15 @@ _ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
 def _reset_value_cell(
     session: EditReviewSession,
     doc: Any,
+    uno_ctx: Any,
     cell: Any,
+    backup: CellValueBackup,
     report: write_report.WriteReport,
     *,
-    use_preserve: bool,
     original: str,
     plain: str,
 ) -> None:
-    """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
+    """Keep a matching VALUE cell's format and number, or reset the cell to plain text."""
     # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
     blockers = edit_locks.plain_text_blockers(
         doc, cell, include_paragraph_anchored=False
@@ -440,16 +440,19 @@ def _reset_value_cell(
             f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
             code="RICH_CONTENT_NOT_SUPPORTED",
         )
-    # The in-place replace runs first to preserve run formatting where possible;
-    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) then clears
-    # RES_BOXATR_VALUE and RES_BOXATR_FORMULA so .odt reload does not revert to the old
-    # number or formula, at the cost of flattening runs inside the cell.
-    session.record_mutation(
-        lambda: cell.setString(cell.getString()),
+    # SwXCell::setValue calls sw_setString(rCell, "", true), which deletes AT_PARAGRAPH objects;
+    # keep those cells on the setString path.
+    allow_value = backup.cell_type == "VALUE" and not edit_locks.plain_text_blockers(
+        doc, cell, include_paragraph_anchored=True
+    )
+    kept_value = session.record_mutation(
+        lambda: backup.write(
+            uno_ctx, str(uno_read(lambda: cell.getString(), "")), allow_value=allow_value, split_undo=True
+        ),
         original_preview=original,
         proposed_preview=plain,
     )
-    if use_preserve:
+    if not kept_value:
         report.note_formatting(write_report.FORMATTING_RESET)
 
 
@@ -685,20 +688,26 @@ def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
     return refused
 
 
-def _maybe_reset_selection_value_cell(doc: Any, cell: Any) -> bool:
-    """Reset a VALUE/FORMULA cell to plain text after an unrecorded text change (see ``_reset_value_cell``).
+def _maybe_reset_selection_value_cell(
+    doc: Any, uno_ctx: Any, cell: Any, backup: CellValueBackup
+) -> bool:
+    """Update a VALUE cell in its own format or reset a VALUE/FORMULA cell to plain text.
 
-    Skips without refusing when recording, not a value/formula cell, or blocked by objects or
-    pending tracked changes. Returns True when the cell was reset.
+    Skips without refusing when recording or blocked by objects or pending tracked changes.
+    Returns True when the cell was reset to plain text.
     """
-    if is_recording_changes(doc) or not edit_locks.is_value_or_formula_cell(cell):
+    if is_recording_changes(doc):
         return False
     if edit_locks.plain_text_blockers(doc, cell, include_paragraph_anchored=False):
         return False
     if _cell_untracked_refusal(doc, cell) is not None:
         return False
-    cell.setString(cell.getString())
-    return True
+    allow_value = backup.cell_type == "VALUE" and not edit_locks.plain_text_blockers(
+        doc, cell, include_paragraph_anchored=True
+    )
+    return not backup.write(
+        uno_ctx, str(uno_read(lambda: cell.getString(), "")), allow_value=allow_value, split_undo=True
+    )
 
 
 def _edit_selection(
@@ -794,11 +803,17 @@ def _edit_selection(
         # record_mutation's one undo step holds the selection clear and the import,
         # and a failed import rolls both back.
         def mutate() -> write_report.WriteReport:
-            before_cell_text = sel_text.getString() if in_cell and sel_text is not None else None
+            backup = (
+                CellValueBackup.capture(ctx.doc, sel_text)
+                if in_cell and sel_text is not None and not is_recording_changes(ctx.doc)
+                else None
+            )
             with TableFormulaRefresh(ctx.doc) as refresh:
                 if in_cell:
                     raise_if_range_hosts_nested_table(rng)
                     refresh.before_write()
+                    if backup is not None:
+                        backup.record_undo()
                 rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
@@ -807,8 +822,9 @@ def _edit_selection(
                 if (
                     in_cell
                     and sel_text is not None
-                    and sel_text.getString() != before_cell_text
-                    and _maybe_reset_selection_value_cell(ctx.doc, sel_text)
+                    and backup is not None
+                    and backup.text_changed(sel_text)
+                    and _maybe_reset_selection_value_cell(ctx.doc, ctx.ctx, sel_text, backup)
                 ):
                     rep.note_formatting(write_report.FORMATTING_RESET)
                 return rep
@@ -1175,7 +1191,7 @@ class ApplyDocumentContent(ToolBase):
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
-                       value_cells: list[Any] | None = None,
+                       value_cells: list[tuple[Any, CellValueBackup]] | None = None,
                        refresh: TableFormulaRefresh | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
@@ -1213,8 +1229,8 @@ class ApplyDocumentContent(ToolBase):
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
             in_cell = is_table_cell(cell)
-            is_value_cell = cell is not None and edit_locks.is_value_or_formula_cell(cell)
-            if cell is not None and is_value_cell:
+            backup = CellValueBackup.capture(doc, cell) if in_cell and cell is not None else None
+            if cell is not None and backup is not None:
                 cell_name = uno_read(lambda: cell.CellName, "")
                 label = f"Cell {cell_name}" if cell_name else "This cell"
                 recording = is_recording_changes(doc)
@@ -1260,18 +1276,29 @@ class ApplyDocumentContent(ToolBase):
                 if refresh is not None
                 else TableFormulaRefresh(doc)
             ) as cell_refresh:
+                def _before_cell_write(ranges: Any = None) -> None:
+                    cell_refresh.before_write(ranges)
+                    if backup is None:
+                        return
+                    if batch and value_cells is not None:
+                        if not any(uno_same(c, cell) for c, _b in value_cells):
+                            backup.record_undo()
+                            value_cells.append((cell, backup))
+                    else:
+                        backup.record_undo()
+
                 if use_preserve:
                     fmt = record_preserve_replace(
                         session, doc, found, content, track_reviewable,
                         old_text=old_text,
-                        before_write=cell_refresh.before_write if in_cell else None,
+                        before_write=_before_cell_write if in_cell else None,
                         deleted_notes=report.deleted_notes,
                     )
                     report.note_formatting(fmt)
                 else:
                     if in_cell:
                         raise_if_range_hosts_nested_table(found)
-                        cell_refresh.before_write()
+                        _before_cell_write()
                     # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
                     session.record_mutation(
                         replace_html,
@@ -1279,22 +1306,23 @@ class ApplyDocumentContent(ToolBase):
                 # Writer extends Word's styled leading space over words inserted after it; see clear_note_number_style_on_words.
                 if in_note and not had_styled_note_words:
                     edit_locks.clear_note_number_style_on_words(doc, cell)
-                if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
-                    if batch:
-                        # Reset once per cell after the loop: setString rewrites the whole cell and
-                        # would collapse the remaining match ranges in it.
-                        if value_cells is not None and not any(uno_same(c, cell) for c in value_cells):
-                            value_cells.append(cell)
-                    else:
-                        _reset_value_cell(
-                            session,
-                            doc,
-                            cell,
-                            report,
-                            use_preserve=use_preserve,
-                            original=original,
-                            plain=plain,
-                        )
+                if (
+                    cell is not None
+                    and backup is not None
+                    and fmt != write_report.FORMATTING_UNCHANGED
+                    and not batch
+                    and backup.text_changed(cell)
+                ):
+                    _reset_value_cell(
+                        session,
+                        doc,
+                        ctx.ctx,
+                        cell,
+                        backup,
+                        report,
+                        original=original,
+                        plain=plain,
+                    )
             reports = (
                 restore_links(doc, anchor, snapshot, plain, override)
                 if needs_fix and snapshot is not None
@@ -1929,7 +1957,7 @@ class ApplyDocumentContent(ToolBase):
             nonlocal count, tracked_delete
             with session:
                 grow_block = params.grows_block_over_edge_space
-                value_cells: list[Any] = []
+                value_cells: list[tuple[Any, CellValueBackup]] = []
                 with TableFormulaRefresh(doc) as refresh:
                     for found in _replace_all_order(doc, ranges):
                         if doomed_names and table_and_name(found)[1] in doomed_names:
@@ -1947,16 +1975,18 @@ class ApplyDocumentContent(ToolBase):
                             refresh=refresh)
                         link_reports.extend(reports)
                         count += 1
-                    for cell in value_cells:
-                        _reset_value_cell(
-                            session,
-                            doc,
-                            cell,
-                            report,
-                            use_preserve=params.use_preserve,
-                            original=cell.getString(),
-                            plain=params.plain,
-                        )
+                    for cell, backup in value_cells:
+                        if backup.text_changed(cell):
+                            _reset_value_cell(
+                                session,
+                                doc,
+                                ctx.ctx,
+                                cell,
+                                backup,
+                                report,
+                                original=backup.before_text,
+                                plain=params.plain,
+                            )
                 if doomed:
                     tracked_delete = record_table_deletions(session, doc, ctx, doomed)
                 # The same content goes into every match, so a match cannot reorder headings without repeating their titles.

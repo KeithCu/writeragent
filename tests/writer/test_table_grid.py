@@ -10,6 +10,7 @@ import pytest
 
 from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
+    CellValueBackup,
     TableFormulaRefresh,
     _column_band_cells,
     _range_excludes_inserted_band,
@@ -17,6 +18,7 @@ from plugin.writer.table_grid import (
     band_insert_formula_notes,
     has_refreshable_table_formula,
     is_table_cell,
+    parse_cell_number,
     refresh_table_formulas,
     _table_geom,
     rewrite_formula_for_band_delete,
@@ -413,3 +415,72 @@ def test_band_insert_formula_notes_skips_running_total() -> None:
     ):
         notes = band_insert_formula_notes(None, below, "T", "row", 5)
     assert notes and "B6" in notes[0] and "B2:B5" in notes[0]
+
+
+def _make_formatter_ctx(converted: dict[tuple[int, str], float], formatted: dict[tuple[int, float], str]) -> MagicMock:
+    from com.sun.star.util import NotNumericException
+
+    formatter = MagicMock()
+
+    def _to_num(key: int, text: str) -> float:
+        if (key, text) not in converted:
+            raise NotNumericException()
+        return converted[(key, text)]
+
+    formatter.convertStringToNumber.side_effect = _to_num
+    formatter.convertNumberToString.side_effect = lambda key, val: formatted[(key, val)]
+    uno_ctx = MagicMock()
+    uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = formatter
+    return uno_ctx
+
+
+def test_parse_cell_number_requires_exact_roundtrip() -> None:
+    """parse_cell_number accepts exact round-trips and rejects rounding, rescaling, currency swaps, and blanks."""
+    uno_ctx = _make_formatter_ctx(
+        {
+            (101, "USD 1,300.00"): 1300.0,
+            (101, "$1,300.00"): 1300.0,
+            (102, "15"): 15.0,
+            (102, "15%"): 0.15,
+            (103, "77.5"): 77.5,
+        },
+        {
+            (101, 1300.0): "USD 1,300.00",
+            (102, 15.0): "1500%",
+            (102, 0.15): "15%",
+            (103, 77.5): "78",
+        },
+    )
+    doc = MagicMock()
+    assert parse_cell_number(doc, uno_ctx, 101, "USD 1,300.00") == 1300.0
+    assert parse_cell_number(doc, uno_ctx, 101, "$1,300.00") is None
+    assert parse_cell_number(doc, uno_ctx, 102, "15") is None
+    assert parse_cell_number(doc, uno_ctx, 102, "15%") == 0.15
+    assert parse_cell_number(doc, uno_ctx, 103, "77.5") is None
+    assert parse_cell_number(doc, uno_ctx, 101, "") is None
+    assert parse_cell_number(doc, uno_ctx, -1, "USD 1,300.00") is None
+    assert parse_cell_number(doc, uno_ctx, 101, "TBD") is None
+
+
+def test_cell_value_backup_skips_restore_when_not_applied() -> None:
+    """A split-undo backup whose text never changed leaves the cell untouched on Undo."""
+    cell = MagicMock()
+    cell.getType.return_value = SimpleNamespace(value="FORMULA")
+    cell.getPropertyValue.return_value = 100
+    cell.getFormula.return_value = "sum <B2:B3>"
+    cell.getString.return_value = "60"
+    um = MagicMock()
+    um.isLocked.return_value = False
+    actions: list[object] = []
+    um.addUndoAction.side_effect = actions.append
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+    doc.getPropertyValue.return_value = False
+    doc.getTextTables.return_value.getByName.return_value.getCellByName.return_value = cell
+
+    backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="B4")
+    assert backup is not None
+    backup.record_undo()
+    assert len(actions) == 1
+    actions[0].undo()  # type: ignore[union-attr]
+    cell.setFormula.assert_not_called()

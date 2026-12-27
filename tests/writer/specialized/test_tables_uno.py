@@ -1820,6 +1820,16 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
     assert a3.getFormula() == ""
     assert write_report.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
 
+    um = doc.getUndoManager()
+    um.undo()
+    assert a3.getType().value == "FORMULA"
+    assert a3.getFormula() == "sum <A1:A2>"
+    assert a3.getString() == "350"
+    um.redo()
+    assert a3.getType().value == "TEXT"
+    assert a3.getFormula() == ""
+    assert a3.getString() == "999"
+
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
 
@@ -4609,6 +4619,109 @@ def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, d
     res_plain = ApplyDocumentContent().execute(tool_ctx, target="selection", content="!")
     assert res_plain["status"] == "ok", res_plain
     assert write_report.CELL_RESET_WARNING not in res_plain["message"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_currency_value_keeps_format_and_formula_html_uno(ctx, doc):
+    """Currency VALUE cells keep their NumberFormat and total across table_set_cell, search, selection, .odt reload, and Undo/Redo; HTML on a formula cell preserves it when text is unchanged and warns + undoes when text changes."""
+    from com.sun.star.lang import Locale
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    nf = doc.getNumberFormats()
+    loc = Locale("en", "US", "")
+    fmt = '"USD "#,##0.00'
+    key = nf.queryKey(fmt, loc, False)
+    if key == -1:
+        key = nf.addNew(fmt, loc)
+
+    tbl = insert_named_table(doc, "Budget", 4, 2, {"A1": "Item", "B1": "Amount", "A2": "A", "A3": "B", "A4": "Total"})
+    b2, b3, b4 = tbl.getCellByName("B2"), tbl.getCellByName("B3"), tbl.getCellByName("B4")
+    for cell, val in ((b2, 1200.0), (b3, 300.0)):
+        cell.setPropertyValue("NumberFormat", key)
+        cell.setValue(val)
+    b4.setPropertyValue("NumberFormat", key)
+    b4.setFormula("sum <B2:B3>")
+    assert b4.getString() == "USD 1,500.00"
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    # 1. table_set_cell keeps NumberFormat, updates total, persists in .odt, and Undo/Redo restore cleanly.
+    res_set = TableSetCell().execute_safe(tool_ctx, name="Budget", cell="B2", text="USD 1,300.00")
+    assert res_set["status"] == "ok", res_set
+    assert write_report.CELL_RESET_WARNING.strip() not in res_set.get("warnings", []), res_set
+    assert b2.getType().value == "VALUE"
+    assert b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
+        odt_tbl = odt_doc.getTextTables().getByName("Budget")
+        assert odt_tbl.getCellByName("B2").getType().value == "VALUE"
+        assert odt_tbl.getCellByName("B2").getString() == "USD 1,300.00"
+        assert odt_tbl.getCellByName("B4").getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b2.getPropertyValue("NumberFormat") == key
+    assert b4.getString() == "USD 1,500.00"
+    um.redo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+
+    # 2. apply_content(target='search') partial replace keeps NumberFormat and total.
+    res_search = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1,200.00", content="1,300.00"
+    )
+    assert res_search["status"] == "ok", res_search
+    assert write_report.CELL_RESET_WARNING not in res_search["message"], res_search
+    assert b2.getType().value == "VALUE" and b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b4.getString() == "USD 1,500.00"
+
+    # 3. apply_content(target='selection') keeps NumberFormat and total.
+    vc = doc.getCurrentController().getViewCursor()
+    cur = b2.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    vc.gotoRange(cur.getStart(), False)
+    vc.gotoRange(cur.getEnd(), True)
+    res_sel = ApplyDocumentContent().execute(tool_ctx, target="selection", content="USD 1,300.00")
+    assert res_sel["status"] == "ok", res_sel
+    assert write_report.CELL_RESET_WARNING not in res_sel["message"], res_sel
+    assert b2.getType().value == "VALUE" and b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b4.getString() == "USD 1,500.00"
+
+    # 4. HTML search edit on a formula cell: same text preserves formula; changed text warns and Undo restores formula.
+    tbl_f = insert_named_table(doc, "HtmlFml", 3, 1)
+    tbl_f.getCellByName("A1").setValue(20)
+    tbl_f.getCellByName("A2").setValue(40)
+    a3 = tbl_f.getCellByName("A3")
+    a3.setFormula("sum <A1:A2>")
+    res_keep = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="60", content="<b>60</b>"
+    )
+    assert res_keep["status"] == "ok", res_keep
+    assert write_report.CELL_RESET_WARNING not in res_keep["message"], res_keep
+    assert a3.getType().value == "FORMULA" and a3.getFormula() == "sum <A1:A2>"
+
+    res_chg = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="60", content="<b>65</b>"
+    )
+    assert res_chg["status"] == "ok", res_chg
+    assert write_report.CELL_RESET_WARNING in res_chg["message"], res_chg
+    assert a3.getType().value == "TEXT" and a3.getFormula() == ""
+    assert a3.getString() == "65"
+    um.undo()
+    assert a3.getType().value == "FORMULA" and a3.getFormula() == "sum <A1:A2>"
+    assert a3.getString() == "60"
 
 
 @native_test
