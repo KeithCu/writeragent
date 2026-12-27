@@ -947,8 +947,9 @@ def _fill_color_paints_line(shape: Any) -> bool:
 
 
 def _text_box_objects(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
-    """``(object_names, has_struck)`` for a Writer text box, including its tables and objects in cells.
+    """``(names, has_struck)`` for a Writer text box: every object anchored in its text or its table cells, then its top-level tables.
 
+    ``region_shapes`` lists anchored objects only, so the tables come from the box's own enumeration.
     *has_struck* is True when an anchored object is left out of the names because its deletion is pending.
     """
     tb_text = tb_frame.getText()
@@ -971,10 +972,12 @@ def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
 def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
     """Replace the text of a Writer text box without deleting tables or anchored objects in it.
 
-    ``setString`` on the whole box removes tables and inline or paragraph-anchored objects
-    (pictures, charts, embedded objects, nested frames, and drawing shapes), so the new text
-    goes into the first non-blank run, or the last run of blanks when no run has visible text,
-    keeping that run's formatting, and every other run is cleared.
+    ``setString`` on the whole box removes its tables (``SwXText::setString``,
+    sw/source/core/unocore/unotext.cxx, adds a paragraph at each end so the selection covers them)
+    and the objects anchored in its text (pictures, charts, embedded objects, nested frames and
+    drawing shapes; ``DelFlyInRange``, sw/source/core/doc/docedt.cxx), so the new text goes into
+    the first non-blank run, or the last run of blanks when no run has visible text, keeping that
+    run's formatting, and every other run is cleared.
     """
     tb_text = tb_frame.getText()
     # A text box can also hold a table, which has no portions of its own.

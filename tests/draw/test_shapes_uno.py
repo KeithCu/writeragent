@@ -4883,12 +4883,13 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_writer_text_box_edit_keeps_table_without_picture_uno(ctx, doc):
     """Editing text on a Writer text box holding only a table keeps the table and warns about cell text."""
-    _shape, text = _writer_caption_box(doc, "Old caption")
+    shape, text = _writer_caption_box(doc, "Old caption")
     cell = _append_table(doc, text).getCellByName("A1")
     cell.setString("cell text")
 
     _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
 
+    assert "New words" in shape.getString()
     assert doc.getTextTables().getCount() == 1
     assert cell.getString() == "cell text"
 
