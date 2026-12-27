@@ -29,6 +29,7 @@ from plugin.draw.shapes import (
     _ENHANCED_CUSTOM_SHAPE_ENGINE,
     _apply_shape_properties,
     _clamp_shape_text_autogrow,
+    _failed_props_warning,
     _try_writer_anchor_shape_before_add,
     _try_writer_invalidate_and_pump,
 )
@@ -2978,3 +2979,54 @@ def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
     frame.getPosition.assert_not_called()
+
+
+def test_apply_shape_properties_reports_unsupported_props_and_ignores_empty_text():
+    class _BareShape:
+        def getShapeType(self) -> str:
+            return "com.sun.star.drawing.GroupShape"
+
+    shape = _BareShape()
+    assert _apply_shape_properties(shape, {"text": ""}) == []
+    assert _apply_shape_properties(shape, {"text": None}) == []
+    failed = _apply_shape_properties(
+        shape,
+        {
+            "text": "hello",
+            "fill_style": "solid",
+            "gradient": ["#ff0000", "#0000ff"],
+            "transparency": 50,
+            "line_width": 100,
+            "line_style": "solid",
+            "line_transparency": 25,
+        },
+    )
+    assert failed == ["text", "fill_style", "gradient", "transparency", "line_width", "line_style", "line_transparency"]
+
+    # line_width alone must not invent a line_style failure on a shape without LineStyle.
+    assert _apply_shape_properties(shape, {"line_width": 100}) == ["line_width"]
+
+
+def test_failed_props_warning_adds_table_and_group_hints():
+    table = SimpleNamespace(getShapeType=lambda: "com.sun.star.drawing.TableShape")
+    group = SimpleNamespace(getShapeType=lambda: "com.sun.star.drawing.GroupShape")
+    rect = SimpleNamespace(getShapeType=lambda: "com.sun.star.drawing.RectangleShape")
+
+    table_text = _failed_props_warning(table, ["text", "gradient"])
+    assert "text" in table_text
+    assert "gradient" in table_text
+    assert "table_set_cell" in table_text
+
+    table_no_text = _failed_props_warning(table, ["gradient"])
+    assert table_no_text == "Failed to apply properties: gradient"
+
+    group_text = _failed_props_warning(group, ["text", "transparency"])
+    assert "text" in group_text
+    assert "transparency" in group_text
+    assert "index (such as 2.0) or name" in group_text
+
+    group_grad = _failed_props_warning(group, ["gradient"])
+    assert "gradient" in group_grad
+    assert "index (such as 2.0) or name" in group_grad
+
+    assert _failed_props_warning(rect, ["fill_color"]) == "Failed to apply properties: fill_color"

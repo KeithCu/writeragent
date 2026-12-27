@@ -60,6 +60,7 @@ from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
 from .bridge import DrawBridge, page_box, page_size, printable_size, shape_has_text, shape_text
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
+from .tables import is_table_shape
 from .tree import (
     custom_geometry_is_empty,
     custom_shape_geometry,
@@ -662,9 +663,8 @@ def _apply_rotation(
     # edits still write 0 so callers can clear an existing rotation.
     if angle is None or (is_create and angle == 0):
         return
-    if hasattr(shape, "RotateAngle"):
-        origin = kwargs.get("rotation_origin") or "center"
-        _try(failed_props, "rotation_angle", lambda: _rotate(shape, angle, origin))
+    origin = kwargs.get("rotation_origin") or "center"
+    _try(failed_props, "rotation_angle", lambda: _rotate(shape, angle, origin))
 
 
 def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str | None) -> dict[str, Any] | None:
@@ -876,6 +876,16 @@ def _try(failed: list[str], name: str, fn: Any) -> None:
         failed.append(name)
 
 
+def _failed_props_warning(shape: Any, failed_props: list[str]) -> str:
+    """Format the warning for properties that could not be applied to *shape*."""
+    msg = f"Failed to apply properties: {', '.join(failed_props)}"
+    if "text" in failed_props and is_table_shape(shape):
+        msg += "; use table_set_cell to edit table cells"
+    elif is_group(shape):
+        msg += "; edit the shapes inside the group by their own index (such as 2.0) or name"
+    return msg
+
+
 def _fill_color_paints_line(shape: Any) -> bool:
     """True when ``fill_color`` sets the line colour: lines and open polylines have no area to fill."""
     return "LineShape" in shape.getShapeType()
@@ -1002,6 +1012,8 @@ def _apply_shape_properties(
                 set_shape_string(shape, text_str)
 
         _try(failed_props, "text", _apply_text)
+    elif kwargs.get("text") not in (None, ""):
+        failed_props.append("text")
 
     stripped_name = _wanted_name(kwargs)
     if stripped_name and hasattr(shape, "Name"):
@@ -1043,9 +1055,11 @@ def _apply_shape_properties(
                 shape.setPropertyValue("FillStyle", _drawing_enum("FillStyle", "SOLID"))
 
         _try(failed_props, "fill_style", _apply_fill_style)
+    elif kwargs.get("fill_style"):
+        failed_props.append("fill_style")
 
     # Gradient fill
-    if kwargs.get("gradient") is not None and hasattr(shape, "FillGradient"):
+    if kwargs.get("gradient") is not None:
         raw_stops = kwargs["gradient"]
         parsed_stops = [parse_color_to_uno_int(c) for c in raw_stops]
         if len(parsed_stops) < 2 or any(c is None for c in parsed_stops):
@@ -1087,7 +1101,7 @@ def _apply_shape_properties(
 
             _try(failed_props, "gradient", _apply_gradient)
 
-    if kwargs.get("transparency") is not None and hasattr(shape, "FillTransparence"):
+    if kwargs.get("transparency") is not None:
         _try(failed_props, "transparency", lambda: shape.setPropertyValue("FillTransparence", int(kwargs["transparency"])))
 
     # Line Color
@@ -1104,7 +1118,7 @@ def _apply_shape_properties(
             _try(failed_props, "line_color", _apply_line_color)
 
     # Line Width
-    if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):
+    if kwargs.get("line_width") is not None:
         _try(failed_props, "line_width", lambda: shape.setPropertyValue("LineWidth", int(kwargs["line_width"])))
 
     # Line Style (explicit line_style always applies; line_color / line_width only
@@ -1119,8 +1133,10 @@ def _apply_shape_properties(
             shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", target_line_style))
 
         _try(failed_props, "line_style", _apply_line_style)
+    elif explicit_line_style is not None:
+        failed_props.append("line_style")
 
-    if kwargs.get("line_transparency") is not None and hasattr(shape, "LineTransparence"):
+    if kwargs.get("line_transparency") is not None:
         _try(failed_props, "line_transparency", lambda: shape.setPropertyValue("LineTransparence", int(kwargs["line_transparency"])))
 
     # Line Start / End arrowheads
@@ -1827,7 +1843,7 @@ def _run_upsert_shape(
             result["custom_shape_engine"] = _ENHANCED_CUSTOM_SHAPE_ENGINE
             result["geometry_applied"] = True
         if failed_props:
-            result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+            result["warnings"] = [_failed_props_warning(shape, failed_props)]
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
@@ -1999,7 +2015,7 @@ def _run_upsert_shape(
         if bbox is not None:
             result["bbox"] = bbox
         if failed_props:
-            result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+            result["warnings"] = [_failed_props_warning(shape, failed_props)]
         if removed_tb_pictures:
             result["warnings"] = result.get("warnings", []) + [
                 _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
@@ -2099,7 +2115,7 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
         "page": actual_idx,
     }
     if failed_props:
-        res["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
+        res["warnings"] = [_failed_props_warning(shape, failed_props)]
     flag_untracked(res, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
     inserted.append(shape)
     return res
