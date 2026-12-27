@@ -20,7 +20,6 @@ import logging
 import threading
 from dataclasses import dataclass
 from functools import partial
-from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Any, Literal, cast
 import uno
 import unohelper
@@ -379,74 +378,65 @@ def write_object_value(target: Any, name: str, value: Any) -> None:
         target.setPropertyValue(name, value)
 
 
-def _resolve_target(target: Any) -> Any | None:
-    # Match function/method/partial rather than bare callable() because callable
-    # test doubles would return a child double instead of themselves.
-    return uno_read(target, None) if isinstance(target, (FunctionType, MethodType, partial)) else target
-
-
-def _write_values(values: tuple[tuple[Any, str, Any], ...], after_write: Callable[[], Any]) -> None:
+def _write_values(
+    values: tuple[tuple[Any, Callable[[], Any | None] | None, str, Any], ...],
+    after_write: Callable[[], Any],
+) -> None:
     resolved: dict[int, Any | None] = {}
-    for target, name, value in values:
-        tid = id(target)
-        if tid not in resolved:
-            resolved[tid] = _resolve_target(target)
-        obj = resolved[tid]
-        if obj is None:
-            continue
+    for held, find, name, value in values:
+        if find is None:
+            target = held
+        else:
+            fid = id(find)
+            if fid not in resolved:
+                resolved[fid] = uno_read(find, None)
+            target = resolved[fid]
+            if target is None:
+                continue
         # An object the user has deleted by hand must not stop the others from being restored.
-        best_effort(partial(write_object_value, obj, name, value), "undo: could not restore %s" % name)
+        best_effort(partial(write_object_value, target, name, value), "undo: could not restore %s" % name)
     after_write()
 
 
 def edit_with_property_undo(
     doc: Any,
     title: str,
-    targets: Sequence[tuple[Any, Sequence[str]]],
+    targets: Sequence[tuple[Any, Sequence[str]] | tuple[Any, Sequence[str], Callable[[], Any | None] | None]],
     edit: Callable[[], Any],
     *,
     after_write: Callable[[], Any] = _noop,
 ) -> Any:
     """Run *edit* and add one undo entry restoring what changed on *targets*.
 
-    *targets* pairs each object (or a function/method/``partial`` that finds the live
-    object, or returns ``None``) with the names to watch: property names, or
-    ``Position`` and ``Size`` for a shape. Undo and Redo resolve any finder target when
-    they run, skip targets that resolve to ``None``, write only the values that changed
-    in the order given, then call *after_write*. Adds nothing when *edit* raises,
-    nothing changed, or *doc* has no unlocked undo manager.
+    *targets* pairs each object with the names to watch (property names, or
+    ``Position`` and ``Size`` for a shape) and an optional third finder callable.
+    Before and after values are always read from the held object. Undo and Redo
+    call the finder (when given), skip targets that resolve to ``None``, write
+    only the values that changed in the order given, then call *after_write*.
+    Adds nothing when *edit* raises, nothing changed, or *doc* has no unlocked
+    undo manager.
     """
     um = unlocked_undo_manager(doc)
     if um is None:
         return edit()
-    resolved_before: dict[int, Any | None] = {}
-    keys: list[tuple[Any | None, Any, str]] = []
-    for target, names in targets:
-        tid = id(target)
-        if tid not in resolved_before:
-            resolved_before[tid] = _resolve_target(target)
-        obj = resolved_before[tid]
+    keys: list[tuple[Any, Callable[[], Any | None] | None, str]] = []
+    for entry in targets:
+        obj, names = entry[0], entry[1]
+        find = entry[2] if len(entry) == 3 else None
         for name in names:
-            keys.append((obj, target, name))
-    before = [MISSING_PROP if obj is None else read_object_value(obj, name) for obj, _target, name in keys]
+            keys.append((obj, find, name))
+    before = [read_object_value(obj, name) for obj, _find, name in keys]
     result = edit()
-    resolved_after: dict[int, Any | None] = {}
-    undo_values: list[tuple[Any, str, Any]] = []
-    redo_values: list[tuple[Any, str, Any]] = []
-    for (_obj_before, target, name), old in zip(keys, before):
+    undo_values: list[tuple[Any, Callable[[], Any | None] | None, str, Any]] = []
+    redo_values: list[tuple[Any, Callable[[], Any | None] | None, str, Any]] = []
+    for (obj, find, name), old in zip(keys, before):
         if old is MISSING_PROP:
-            continue
-        tid = id(target)
-        if tid not in resolved_after:
-            resolved_after[tid] = _resolve_target(target)
-        obj = resolved_after[tid]
-        if obj is None:
             continue
         new = read_object_value(obj, name)
         if new is MISSING_PROP or new == old:
             continue
-        undo_values.append((target, name, old))
-        redo_values.append((target, name, new))
+        undo_values.append((obj, find, name, old))
+        redo_values.append((obj, find, name, new))
     if undo_values:
         undo = partial(_write_values, tuple(undo_values), after_write)
         add_undo_action(um, title, undo, partial(_write_values, tuple(redo_values), after_write))

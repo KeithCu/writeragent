@@ -1332,7 +1332,7 @@ def test_edit_with_property_undo_resolves_finder_target_on_undo_and_redo() -> No
     def find_live() -> _FakePropTarget:
         return holder["obj"]
 
-    edit_with_property_undo(doc, "Props", [(find_live, ("A",))], lambda: original.setPropertyValue("A", 2))
+    edit_with_property_undo(doc, "Props", [(original, ("A",), find_live)], lambda: original.setPropertyValue("A", 2))
     action = um.addUndoAction.call_args.args[0]
 
     recreated = _FakePropTarget({"A": 2})
@@ -1368,7 +1368,7 @@ def test_edit_with_property_undo_skips_missing_finder_target_and_restores_others
         edit_with_property_undo(
             doc,
             "Props",
-            [(lambda: first_live, ("A",)), (lambda: second, ("B",))],
+            [(first, ("A",), lambda: first_live), (second, ("B",), lambda: second)],
             edit,
             after_write=after_write,
         )
@@ -1383,21 +1383,18 @@ def test_edit_with_property_undo_skips_missing_finder_target_and_restores_others
     after_write.assert_called_once_with()
 
 
-def test_edit_with_property_undo_finder_none_adds_nothing() -> None:
+def test_edit_with_property_undo_reads_held_object_when_finder_returns_none() -> None:
     original = _FakePropTarget({"A": 1})
-    live: _FakePropTarget | None = original
     um = MagicMock()
     um.isLocked.return_value = False
+    um.getParent.return_value = None
     doc = MagicMock()
     doc.getUndoManager.return_value = um
 
-    edit_with_property_undo(doc, "Props", [(lambda: None, ("A",))], lambda: original.setPropertyValue("A", 2))
-    um.addUndoAction.assert_not_called()
+    edit_with_property_undo(doc, "Props", [(original, ("A",), lambda: None)], lambda: original.setPropertyValue("A", 2))
+    um.addUndoAction.assert_called_once()
+    action = um.addUndoAction.call_args.args[0]
 
-    def delete_during_edit() -> None:
-        nonlocal live
-        original.setPropertyValue("A", 3)
-        live = None
-
-    edit_with_property_undo(doc, "Props", [(lambda: live, ("A",))], delete_during_edit)
-    um.addUndoAction.assert_not_called()
+    original.writes.clear()
+    action.undo()
+    assert original.writes == []

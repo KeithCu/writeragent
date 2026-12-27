@@ -18,14 +18,13 @@
 
 import base64
 import contextlib
-from functools import partial
 import hashlib
 import logging
 import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
@@ -36,8 +35,11 @@ from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_ins
 from plugin.doc.text_helpers import clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import execute_dispatch, get_ctx
+from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_same
 from plugin.writer.record_changes import insert_recorded_content, is_recording_changes, record_changes
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -745,18 +747,24 @@ def _insert_image_to_drawpage(
     return image
 
 
-def picture_undo_target(model: Any, graphic: Any, name: str | None = None) -> Any:
-    """Return a target for ``edit_with_property_undo`` that survives delete-and-undo in Writer.
+def picture_undo_target(model: Any, graphic: Any, name: str | None = None) -> "Callable[[], Any | None] | None":
+    """Return a finder for ``edit_with_property_undo`` that survives delete-and-undo in Writer.
 
-    Writer's Undo of a deleted picture creates a new object, so a Writer picture is looked up
-    by name (across both ``GraphicObjects`` and draw-page pictures) when Undo or Redo runs.
+    Writer records no undo step for a picture rename, so Undo and Redo keep using
+    *graphic* while it is still in the document and fall back to looking it up by name
+    (across both ``GraphicObjects`` and draw-page pictures) only after delete-and-undo
+    recreates it as a new object.
     """
     if not visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
-        return graphic
+        return None
     pic_name = name if name is not None else str(uno_read(lambda: graphic.getName(), "") or "")
-    if not pic_name:
-        return graphic
-    return partial(visual_helpers.get_graphic_object_by_name, model, pic_name, doc_type="writer")
+
+    def _find() -> Any | None:
+        if any(uno_same(entry[1], graphic) for entry in visual_helpers.list_graphic_objects(model, doc_type="writer")):
+            return graphic
+        return visual_helpers.get_graphic_object_by_name(model, pic_name, doc_type="writer") if pic_name else None
+
+    return _find
 
 
 def picture_undo_names(model: Any, *, new_graphic: bool) -> tuple[str, ...]:
@@ -817,9 +825,9 @@ def replace_graphic_source(
         return True
 
     title_text = _("WriterAgent: Replace image")
-    target = picture_undo_target(model, graphic)
+    finder = picture_undo_target(model, graphic)
     with WriterCompoundUndo(model, title_text):
-        return edit_with_property_undo(model, title_text, [(target, picture_undo_names(model, new_graphic=True))], _replace)
+        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, new_graphic=True), finder)], _replace)
 
 
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager

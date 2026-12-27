@@ -253,13 +253,7 @@ _UPRIGHT_SLACK = 10
 def _writer_connector_finder(doc: Any, conn: Any) -> Callable[[], Any | None]:
     """Return a finder for a Writer connector so Undo/Redo survive delete-and-undo."""
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    addr: int | str = 0
-    if not str(uno_read(lambda: conn.Name, "") or "").strip():
-        for candidate_addr, candidate, _parent in iter_shape_addresses(page):
-            if uno_same(candidate, conn):
-                addr = candidate_addr
-                break
-    return partial(resolve_live_shape, doc, capture_shape_ref(page, 0, conn, addr))
+    return partial(resolve_live_shape, doc, capture_shape_ref(page, 0, conn, 0))
 
 
 def _resync_live_connector(doc: Any, find_conn: Callable[[], Any | None]) -> None:
@@ -302,7 +296,7 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
                 edit_with_property_undo(
                     doc,
                     _("Edit shape"),
-                    [(find_conn, (prop,))],
+                    [(conn, (prop,), find_conn)],
                     partial(conn.setPropertyValue, prop, limit_twips),
                     after_write=partial(_resync_live_connector, doc, find_conn),
                 )
@@ -365,7 +359,7 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: 
         edit_with_property_undo(
             doc,
             _("Edit shape"),
-            [(find_conn, ("EdgeKind",))],
+            [(conn, ("EdgeKind",), find_conn)],
             partial(conn.setPropertyValue, "EdgeKind", line),
             after_write=partial(_resync_live_connector, doc, find_conn),
         )
@@ -2408,28 +2402,29 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
 
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
-        page_ref = capture_page_ref(page, actual_idx)
-        finders = [
-            partial(resolve_live_shape, ctx.doc, capture_shape_ref(page, actual_idx, shape, addr))
-            for shape, addr in zip(shapes, resolved_indices)
-        ]
+        if is_writer(ctx.doc):
+            page_ref = capture_page_ref(page, actual_idx)
+            finders = [
+                partial(resolve_live_shape, ctx.doc, capture_shape_ref(page, actual_idx, shape, addr))
+                for shape, addr in zip(shapes, resolved_indices)
+            ]
 
-        def _after_arrange() -> None:
-            if not is_writer(ctx.doc):
-                return
-            live = [found for finder in finders if (found := uno_read(finder, None)) is not None]
-            live_page = resolve_live_page(ctx.doc, page_ref)
-            if live and live_page is not None:
-                _resync_writer_connectors_for(ctx.doc, live_page, live, restyle=False)
+            def _after_arrange() -> None:
+                live = [found for finder in finders if (found := uno_read(finder, None)) is not None]
+                live_page = resolve_live_page(ctx.doc, page_ref)
+                if live and live_page is not None:
+                    _resync_writer_connectors_for(ctx.doc, live_page, live, restyle=False)
 
-        edit_with_property_undo(
-            ctx.doc,
-            title,
-            [(finder, ("Position",)) for finder in finders],
-            move,
-            after_write=_after_arrange,
-        )
-        _resync_writer_connectors_for(ctx.doc, page, shapes)
+            edit_with_property_undo(
+                ctx.doc,
+                title,
+                [(shape, ("Position",), finder) for shape, finder in zip(shapes, finders)],
+                move,
+                after_write=_after_arrange,
+            )
+            _resync_writer_connectors_for(ctx.doc, page, shapes)
+        else:
+            edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move)
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
         res["warnings"] = [_OUTSIDE_PAGE_WARNING]

@@ -18,6 +18,7 @@ import uno
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
 from com.sun.star.drawing import Hatch
+from com.sun.star.text import GraphicCrop
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
@@ -987,3 +988,118 @@ def test_writer_connector_spacing_undo_after_delete_uno(ctx, doc):
     assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == 283
     um.redo()
     assert _writer_shape(doc, conn_name).getPropertyValue("EdgeNode1HorzDist") == clamped
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_image_crop_undo_after_rename_uno(ctx, doc):
+    """Renaming a cropped Writer picture (even giving its old name to another) still undoes on the edited picture."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        path = _picture(directory, "a.png", 40, 20)
+        name_a = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+        name_b = _call(ctx, doc, "writer", "image_insert", {"path": path, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+    pic_a = doc.getGraphicObjects().getByName(name_a)
+    pic_b = doc.getGraphicObjects().getByName(name_b)
+    _call(ctx, doc, "writer", "image_set_properties", {"name": name_b, "crop_left_mm": 8})
+    crop_b = pic_b.getPropertyValue("GraphicCrop").Left
+    assert crop_b > 0
+
+    um.clear()
+    _call(ctx, doc, "writer", "image_set_properties", {"name": name_a, "crop_left_mm": 5})
+    assert pic_a.getPropertyValue("GraphicCrop").Left > 0
+    pic_a.setName("Logo")
+    pic_b.setName(name_a)
+
+    um.undo()
+    assert doc.getGraphicObjects().getByName("Logo").getPropertyValue("GraphicCrop").Left == 0
+    assert doc.getGraphicObjects().getByName(name_a).getPropertyValue("GraphicCrop").Left == crop_b
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_duplicate_draw_picture_replace_undo_uno(ctx, doc):
+    """Replacing one of two same-named cropped Writer draw-page pictures still records and undoes the crop."""
+    from plugin.writer.images.image_tools import replace_graphic_source
+
+    with tempfile.TemporaryDirectory() as directory:
+        path_a = _picture(directory, "a.png", 40, 20)
+        path_b = _picture(directory, "b.png", 30, 30)
+        fly = _call(ctx, doc, "writer", "image_insert", {"path": path_a, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+        graphic = doc.getGraphicObjects().getByName(fly).getPropertyValue("Graphic")
+        page = doc.getDrawPage()
+        pics = []
+        for _idx in range(2):
+            pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+            pic.Name = "Picture 1"
+            pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            pic.setPropertyValue("Graphic", graphic)
+            crop = GraphicCrop()
+            crop.Left = 500
+            pic.setPropertyValue("GraphicCrop", crop)
+            page.add(pic)
+            pics.append(pic)
+
+        um = doc.getUndoManager()
+        um.clear()
+        assert replace_graphic_source(ctx, doc, pics[0], path_b) is True
+        assert pics[0].getPropertyValue("GraphicCrop").Left == 0
+        assert undo_titles(doc)
+        while undo_titles(doc):
+            um.undo()
+        assert pics[0].getPropertyValue("GraphicCrop").Left == 500
+        assert pics[1].getPropertyValue("GraphicCrop").Left == 500
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_shape_align_undo_after_sheet_delete_uno(ctx, doc):
+    """Calc keeps held objects so Undo restores shape positions even after sheet delete renames a shape."""
+    _call(ctx, doc, "calc", "shape_upsert", {"action": "create", "name": "Shape1", "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 2000, "height": 1500})
+    _call(ctx, doc, "calc", "shape_upsert", {"action": "create", "name": "Shape2", "shape_type": "rectangle", "x": 9000, "y": 2000, "width": 2000, "height": 1500})
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Other", 1)
+    first_sheet = sheets.getByIndex(0)
+    first_name = first_sheet.Name
+    page = first_sheet.getDrawPage()
+    before_x = [page.getByIndex(i).getPosition().X for i in range(page.getCount())]
+    assert before_x[0] != before_x[1]
+
+    um = doc.getUndoManager()
+    um.clear()
+    _call(ctx, doc, "calc", "shape_align", {"indices": ["Shape1", "Shape2"], "alignment": "left"})
+    assert len({page.getByIndex(i).getPosition().X for i in range(page.getCount())}) == 1
+    sheets.removeByName(first_name)
+
+    um.undo()
+    while undo_titles(doc):
+        um.undo()
+    restored_page = sheets.getByIndex(0).getDrawPage()
+    after_x = [restored_page.getByIndex(i).getPosition().X for i in range(restored_page.getCount())]
+    assert sorted(after_x) == sorted(before_x)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_form_control_resize_rename_undo_after_delete_uno(ctx, doc):
+    """Resizing and renaming a Writer form control still undoes after deleting and restoring it."""
+    _call(ctx, doc, "writer", "form_create_control", {"control": "button", "name": "c1", "label": "go"})
+    page = doc.getDrawPage()
+    orig_w = page.getByIndex(0).getSize().Width
+    um = doc.getUndoManager()
+    um.clear()
+
+    _call(ctx, doc, "writer", "form_edit_control", {"index": 0, "name": "c2", "width": 6000, "height": 1500})
+    edited_w = page.getByIndex(0).getSize().Width
+    assert page.getByIndex(0).Name == "c2"
+    assert edited_w != orig_w
+
+    _call(ctx, doc, "writer", "form_delete_control", {"index": 0})
+    um.undo()
+    assert page.getByIndex(0).Name == "c2"
+    assert page.getByIndex(0).getSize().Width == edited_w
+
+    while undo_titles(doc):
+        um.undo()
+    assert page.getByIndex(0).Name == "c1"
+    assert page.getByIndex(0).getSize().Width == orig_w
