@@ -2323,6 +2323,87 @@ def test_structure_mutate_refuses_range_past_sheet_end_even_when_protected() -> 
     sheet.getRows.return_value.removeByIndex.assert_not_called()
 
 
+def test_structure_mutate_names_crossing_array_formula() -> None:
+    from com.sun.star.uno import RuntimeException
+
+    def _sheet_with_arrays(
+        used_end: tuple[int, int],
+        formula_addrs: tuple[Any, ...],
+        blocks: dict[tuple[int, int], Any],
+    ) -> tuple[MagicMock, CellManipulator]:
+        sheet = MagicMock()
+        sheet.getName.return_value = "Sheet1"
+        sheet.isProtected.return_value = False
+        sheet.getRows.return_value.getCount.return_value = 1048576
+        sheet.getColumns.return_value.getCount.return_value = 16384
+        sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
+        sheet.getRows.return_value.removeByIndex.side_effect = RuntimeException()
+        sheet.getColumns.return_value.insertByIndex.side_effect = RuntimeException()
+        sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+            EndColumn=used_end[0], EndRow=used_end[1]
+        )
+        sheet.getCellRangeByPosition.return_value.queryContentCells.return_value.getRangeAddresses.return_value = (
+            formula_addrs
+        )
+        manipulator = CellManipulator(MagicMock())
+        manipulator._array_block = lambda _s, c, r: blocks.get((c, r))  # type: ignore[method-assign]
+        return sheet, manipulator
+
+    # Row insert crossing B2:B5 ignores contained 1-row array A3:A3 and names B2:B5.
+    contained = SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=0, EndRow=2)
+    crossing_row = SimpleNamespace(StartColumn=1, StartRow=1, EndColumn=1, EndRow=4)
+    sheet, manip = _sheet_with_arrays(
+        (2, 4),
+        (SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=1, EndRow=2),),
+        {(0, 2): contained, (1, 2): crossing_row},
+    )
+    with pytest.raises(CalcError) as ins_row:
+        manip.insert_structure("rows", 3, count=1, sheet=sheet)
+    assert ins_row.value.code == "INVALID_PARAM"
+    assert "insert rows" in str(ins_row.value)
+    assert "B3" in str(ins_row.value)
+    assert "B2:B5" in str(ins_row.value)
+
+    with pytest.raises(CalcError) as del_row:
+        manip._structure_mutate("rows", 3, 1, insert=False, sheet=sheet)
+    assert del_row.value.code == "INVALID_PARAM"
+    assert "delete rows" in str(del_row.value)
+    assert "B2:B5" in str(del_row.value)
+
+    # Column insert crossing D2:F4 names D2:F4.
+    crossing_col = SimpleNamespace(StartColumn=3, StartRow=1, EndColumn=5, EndRow=3)
+    sheet_c, manip_c = _sheet_with_arrays(
+        (5, 3),
+        (SimpleNamespace(StartColumn=4, StartRow=1, EndColumn=4, EndRow=3),),
+        {(4, 1): crossing_col, (4, 2): crossing_col, (4, 3): crossing_col},
+    )
+    with pytest.raises(CalcError) as ins_col:
+        manip_c.insert_structure("columns", "E", count=1, sheet=sheet_c)
+    assert ins_col.value.code == "INVALID_PARAM"
+    assert "insert columns" in str(ins_col.value)
+    assert "E2" in str(ins_col.value)
+    assert "D2:F4" in str(ins_col.value)
+
+    # Only a contained array -> no conflict blamed, original RuntimeException propagates.
+    sheet_ok, manip_ok = _sheet_with_arrays(
+        (0, 2),
+        (SimpleNamespace(StartColumn=0, StartRow=2, EndColumn=0, EndRow=2),),
+        {(0, 2): contained},
+    )
+    with pytest.raises(RuntimeException):
+        manip_ok.insert_structure("rows", 3, count=1, sheet=sheet_ok)
+
+    # Disposal during the probe propagates instead of being swallowed.
+    class _Disposed(RuntimeException):
+        pass
+
+    _Disposed.__name__ = "DisposedException"
+    sheet_disp, manip_disp = _sheet_with_arrays((0, 0), (), {})
+    sheet_disp.createCursor.side_effect = _Disposed()
+    with pytest.raises(_Disposed):
+        manip_disp.insert_structure("rows", 3, count=1, sheet=sheet_disp)
+
+
 def test_array_formula_unchanged_and_braced_input_refusal() -> None:
     from plugin.calc.manipulator import _apostrophe_only_dropped, _cell_unchanged
 

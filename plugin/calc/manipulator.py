@@ -1573,19 +1573,20 @@ class CellManipulator:
 
     # ── Internal helpers ───────────────────────────────────────────────
 
-    def _raise_if_intersects_array(
+    def _intersecting_array(
         self,
         sheet: Any,
         start_col: int,
         start_row: int,
-        end_col: int,
-        end_row: int,
+        end_col: int | None,
+        end_row: int | None,
         allow_contained: bool = False,
         *,
         changed: set[tuple[int, int]] | None = None,
-    ) -> None:
-        """Raise CalcError if the range intersects an array formula.
+    ) -> tuple[str, str] | None:
+        """Return ``(cell_name, array_range)`` if the range intersects an array formula, else None.
 
+        Passing ``None`` for *end_col* or *end_row* extends that bound to the end of the used area.
         When *allow_contained* is True, an array formula completely inside the range is allowed
         (e.g. clearing or replacing a large block). When *changed* is given, only cells in
         *changed* are probed and an array is allowed only when every cell of the array is in
@@ -1595,10 +1596,11 @@ class CellManipulator:
         cursor.gotoEndOfUsedArea(False)
         used = cursor.getRangeAddress()
 
-        c1, r1 = min(end_col, used.EndColumn), min(end_row, used.EndRow)
+        c1 = used.EndColumn if end_col is None else min(end_col, used.EndColumn)
+        r1 = used.EndRow if end_row is None else min(end_row, used.EndRow)
 
         if start_col > c1 or start_row > r1:
-            return
+            return None
 
         # Only formula cells can belong to an array, so probe just those instead of every cell: a big clear stays cheap.
         formula_ranges = sheet.getCellRangeByPosition(start_col, start_row, c1, r1).queryContentCells(CELL_FLAG_FORMULA)
@@ -1629,9 +1631,9 @@ class CellManipulator:
                         allowed = (
                             allow_contained
                             and ec0 >= start_col
-                            and ec1 <= end_col
+                            and ec1 <= c1
                             and er0 >= start_row
-                            and er1 <= end_row
+                            and er1 <= r1
                         )
                     if allowed:
                         covered.update(
@@ -1641,9 +1643,27 @@ class CellManipulator:
                         )
                         continue
 
-                    cell_name = format_address(c, r)
-                    arr_name = format_range(ec0, er0, ec1, er1)
-                    raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.", code="INVALID_PARAM")
+                    return format_address(c, r), format_range(ec0, er0, ec1, er1)
+        return None
+
+    def _raise_if_intersects_array(
+        self,
+        sheet: Any,
+        start_col: int,
+        start_row: int,
+        end_col: int,
+        end_row: int,
+        allow_contained: bool = False,
+        *,
+        changed: set[tuple[int, int]] | None = None,
+    ) -> None:
+        """Raise CalcError if the range intersects an array formula."""
+        hit = self._intersecting_array(
+            sheet, start_col, start_row, end_col, end_row, allow_contained=allow_contained, changed=changed
+        )
+        if hit is not None:
+            cell_name, arr_name = hit
+            raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.", code="INVALID_PARAM")
 
     def _apply_borders(self, obj: Any, mode: str, color: int) -> None:
         """Apply or clear borders on a cell or range using ``TableBorder2``."""
@@ -3134,6 +3154,31 @@ class CellManipulator:
                     f"{'inserting' if insert else 'deleting'} {structure_type} here. "
                     "Ask the user before unprotecting it with sheet_protect.",
                     code="CELLS_PROTECTED",
+                ) from exc
+            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:372) rejects
+            # partial array-formula bands on unprotected sheets too, and ScTableRowsObj /
+            # ScTableColumnsObj turn that refusal into an empty RuntimeException.
+            try:
+                if structure_type == "rows":
+                    hit = self._intersecting_array(
+                        target, 0, resolved_index, None, resolved_index + count - 1, allow_contained=True
+                    )
+                else:
+                    hit = self._intersecting_array(
+                        target, resolved_index, 0, resolved_index + count - 1, None, allow_contained=True
+                    )
+            except Exception as probe_exc:
+                if is_disposal(probe_exc):
+                    raise
+                log.debug("array-formula intersection probe failed on %s", name, exc_info=True)
+                hit = None
+            if hit is not None:
+                cell_name, arr_name = hit
+                action = "insert" if insert else "delete"
+                raise CalcError(
+                    f"Cannot {action} {structure_type} starting at {kind} {where} on sheet {name}: "
+                    f"{cell_name} is part of array formula {arr_name}.",
+                    code="INVALID_PARAM",
                 ) from exc
             raise
         verb = "inserted starting at" if insert else "deleted starting from"
