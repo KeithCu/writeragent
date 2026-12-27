@@ -81,6 +81,7 @@ from .tree import (
 
 from .shape_clone import fill_style_kind
 from .undo_helpers import (
+    capture_page_ref,
     capture_shape_ref,
     resolve_live_page,
     resolve_live_shape,
@@ -92,7 +93,7 @@ from .undo_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from plugin.framework.tool import ToolContext
 
 log = logging.getLogger(__name__)
@@ -249,6 +250,25 @@ _CONNECTOR_SHAPE_TYPE = "com.sun.star.drawing.ConnectorShape"
 _UPRIGHT_SLACK = 10
 
 
+def _writer_connector_finder(doc: Any, conn: Any) -> Callable[[], Any | None]:
+    """Return a finder for a Writer connector so Undo/Redo survive delete-and-undo."""
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    addr: int | str = 0
+    if not str(uno_read(lambda: conn.Name, "") or "").strip():
+        # A connector whose name was cleared can only be found by its address.
+        for candidate_addr, candidate, _parent in iter_shape_addresses(page):
+            if uno_same(candidate, conn):
+                addr = candidate_addr
+                break
+    return partial(resolve_live_shape, doc, capture_shape_ref(page, 0, conn, addr))
+
+
+def _resync_live_connector(doc: Any, find_conn: Callable[[], Any | None]) -> None:
+    conn = uno_read(find_conn, None)
+    if conn is not None:
+        _sync_writer_connector(doc, conn, restyle=False)
+
+
 def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end_shape: Any) -> None:
     """Shrink Writer's 5 mm connector node margin when the gap between shapes is narrower.
 
@@ -267,6 +287,7 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
     e_fr = end_shape.getPropertyValue("FrameRect")
     h_gap = max(int(e_fr.X) - (int(s_fr.X) + int(s_fr.Width)), int(s_fr.X) - (int(e_fr.X) + int(e_fr.Width)))
     v_gap = max(int(e_fr.Y) - (int(s_fr.Y) + int(s_fr.Height)), int(s_fr.Y) - (int(e_fr.Y) + int(e_fr.Height)))
+    find_conn: Callable[[], Any | None] | None = None
     for gap, props in (
         (h_gap, ("EdgeNode1HorzDist", "EdgeNode2HorzDist")),
         (v_gap, ("EdgeNode1VertDist", "EdgeNode2VertDist")),
@@ -277,12 +298,14 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
         limit_twips = int(gap * 1440 / 2540) // 3
         for prop in props:
             if int(conn.getPropertyValue(prop)) > limit_twips:
+                if find_conn is None:
+                    find_conn = _writer_connector_finder(doc, conn)
                 edit_with_property_undo(
                     doc,
                     _("Edit shape"),
-                    [(conn, (prop,))],
+                    [(conn, (prop,), find_conn)],
                     partial(conn.setPropertyValue, prop, limit_twips),
-                    after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
+                    after_write=partial(_resync_live_connector, doc, find_conn),
                 )
 
 
@@ -339,12 +362,13 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: 
     # bends, so LINE looks the same; CURVE and LINES routes can differ and keep their kind.
     if restyle and conn.getPropertyValue("EdgeKind") == _drawing_enum("ConnectorType", "STANDARD") and _runs_upright(conn):
         line = _drawing_enum("ConnectorType", "LINE")
+        find_conn = _writer_connector_finder(doc, conn)
         edit_with_property_undo(
             doc,
             _("Edit shape"),
-            [(conn, ("EdgeKind",))],
+            [(conn, ("EdgeKind",), find_conn)],
             partial(conn.setPropertyValue, "EdgeKind", line),
-            after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
+            after_write=partial(_resync_live_connector, doc, find_conn),
         )
         conn.getPropertyValue("BoundRect")
     poly = conn.getPropertyValue("PolyPolygonBezier")
@@ -1593,8 +1617,9 @@ def _record_shape_edit_undo(
 
     Separate from ``edit_with_property_undo`` because a shape edit also restores rich text,
     compares complex colours that never compare equal, and writes geometry (points, angle,
-    size, position) after the text. It looks the shape up by page, name and address when it
-    runs, so a shape deleted since the edit, or one that lost its name, is not written to.
+    size, position) after the text. It uses the edited shape while it is on the page, and
+    looks it up by name or address after a delete and undo, so a shape deleted since the
+    edit is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
     changed_names: set[str] = set()
@@ -2412,9 +2437,29 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
 
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
-        resync = partial(_resync_writer_connectors_for, ctx.doc, page, shapes)
-        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, restyle=False))
-        resync()
+        if is_writer(ctx.doc):
+            page_ref = capture_page_ref(page, actual_idx)
+            finders = [
+                partial(resolve_live_shape, ctx.doc, capture_shape_ref(page, actual_idx, shape, addr))
+                for shape, addr in zip(shapes, resolved_indices)
+            ]
+
+            def _after_arrange() -> None:
+                live = [found for finder in finders if (found := uno_read(finder, None)) is not None]
+                live_page = resolve_live_page(ctx.doc, page_ref)
+                if live and live_page is not None:
+                    _resync_writer_connectors_for(ctx.doc, live_page, live, restyle=False)
+
+            edit_with_property_undo(
+                ctx.doc,
+                title,
+                [(shape, ("Position",), finder) for shape, finder in zip(shapes, finders)],
+                move,
+                after_write=_after_arrange,
+            )
+            _resync_writer_connectors_for(ctx.doc, page, shapes)
+        else:
+            edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move)
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
         res["warnings"] = [_OUTSIDE_PAGE_WARNING]

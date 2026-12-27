@@ -56,6 +56,7 @@ class PageRef:
 @dataclass(frozen=True)
 class ShapeRef:
     page: PageRef
+    shape: Any
     name: str
     name_ordinal: int | None
     name_count: int
@@ -104,13 +105,12 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
     name_ordinal: int | None = None
     name_count = 0
     type_ordinal: int | None = None
-    if name:
-        for _a, candidate, _parent in iter_shape_addresses(page):
-            if _exact_shape_name(candidate) == name:
-                if uno_same(candidate, shape):
-                    name_ordinal = name_count
-                name_count += 1
-    elif stype.startswith(_PLACEHOLDER_PREFIX):
+    for _a, candidate, _parent in iter_shape_addresses(page):
+        if _exact_shape_name(candidate) == name:
+            if uno_same(candidate, shape):
+                name_ordinal = name_count
+            name_count += 1
+    if not name and stype.startswith(_PLACEHOLDER_PREFIX):
         seen = 0
         for _a, candidate, _parent in iter_shape_addresses(page):
             if uno_same(candidate, shape):
@@ -120,6 +120,7 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
                 seen += 1
     return ShapeRef(
         page=capture_page_ref(page, page_index),
+        shape=shape,
         name=name,
         name_ordinal=name_ordinal,
         name_count=name_count,
@@ -130,18 +131,28 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
 
 
 def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
-    """Re-locate a shape on its slide by name+ordinal (or placeholder ordinal / address).
+    """Return the captured shape while it is still on its slide, or re-locate it.
 
-    Returns None when the slide or shape no longer exists, or when the number of
-    same-named shapes on the slide changed, so Undo/Redo never touches a deleted
-    or unrelated ``SdrObject``.
+    The captured shape is checked first because LibreOffice records no undo step
+    when a group member is deleted, so addresses and same-name counts can shift
+    while the captured shape is still there. Otherwise looks up a named shape by
+    name and ordinal, an unnamed placeholder by its position among placeholders
+    of its type (without a count check), or another unnamed shape by address,
+    returning None when the slide or shape no longer exists or when the number
+    of shapes with that name (or with no name) changed so Undo/Redo does not
+    write to a deleted or unrelated ``SdrObject``.
     """
     page = resolve_live_page(doc, ref.page)
     if page is None:
         return None
 
+    shapes = [c for _addr, c, _parent in iter_shape_addresses(page)]
+    if any(uno_same(c, ref.shape) for c in shapes):
+        return ref.shape
+
+    matches = [c for c in shapes if _exact_shape_name(c) == ref.name]
+
     if ref.name:
-        matches = [c for _addr, c, _parent in iter_shape_addresses(page) if _exact_shape_name(c) == ref.name]
         if len(matches) != ref.name_count or ref.name_ordinal is None or ref.name_ordinal >= len(matches):
             return None
         candidate = matches[ref.name_ordinal]
@@ -156,6 +167,9 @@ def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
                 if seen == ref.type_ordinal:
                     return candidate
                 seen += 1
+        return None
+
+    if len(matches) != ref.name_count:
         return None
 
     _idx, shape, _parent, err = find_shape_on_page(page, index=ref.addr)

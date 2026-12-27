@@ -448,8 +448,8 @@ def _read_table(shape: Any) -> dict[str, Any]:
     return {"rows": nrows, "cols": ncols, "cells": cells, "merged": merged}
 
 
-def _read_chart(shape: Any) -> dict[str, Any] | None:
-    chart_doc = shape.Model
+def read_chart(chart_doc: Any) -> dict[str, Any] | None:
+    """Plain data of a chart document: diagram type, titles and data."""
     if chart_doc is None:
         return None
     diagram = chart_doc.getDiagram()
@@ -476,7 +476,8 @@ def _read_chart(shape: Any) -> dict[str, Any] | None:
     }
 
 
-def _read_picture(shape: Any) -> dict[str, Any] | None:
+def read_picture(shape: Any) -> dict[str, Any] | None:
+    """Pixel size and pixel hash of the picture in *shape*, or None without one."""
     graphic = shape.getPropertyValue("Graphic")
     if graphic is None:
         return None
@@ -584,9 +585,9 @@ def _build_shape_dict(
     elif short_type == "TableShape":
         entry["table"] = _read_table(shape)
     elif short_type == "GraphicObjectShape":
-        entry["picture"] = _read_picture(shape)
+        entry["picture"] = read_picture(shape)
     elif is_chart_clsid(prop_map["CLSID"]):
-        entry["chart"] = _read_chart(shape)
+        entry["chart"] = read_chart(shape.Model)
     else:
         if short_type == "ConnectorShape":
             entry["connector"] = {
@@ -1632,8 +1633,8 @@ DRAW_APP: App[ImpressSnap, ImpressAllowed] = App(
 # --- Basic documents --------------------------------------------------------
 
 
-def _tiny_png_bytes(width: int = 12, height: int = 8) -> bytes:
-    """Deterministic RGB PNG for the basic Impress document's picture shape."""
+def tiny_png_bytes(width: int = 12, height: int = 8) -> bytes:
+    """Deterministic RGB PNG of the given pixel size."""
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
@@ -1824,7 +1825,7 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     s2.Name = "Visuals"
     fd, png_path = tempfile.mkstemp(suffix=".png")
     try:
-        os.write(fd, _tiny_png_bytes(12, 8))
+        os.write(fd, tiny_png_bytes(12, 8))
         os.close(fd)
         gp = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
         graphic = gp.queryGraphic((create_property_value("URL", uno.systemPathToFileUrl(png_path)),))

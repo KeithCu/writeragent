@@ -28,7 +28,7 @@ from functools import partial
 import json
 import logging
 import re
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -45,14 +45,19 @@ from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page, remove_shapes
 from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, page_shape_names, readable_control_type
+# Cycle: undo_helpers imports plugin.writer, which imports this module, so its names are read when used.
+from plugin.draw import undo_helpers
 from plugin.framework.config import get_api_config, get_config
-from plugin.framework.doc_type import is_calc, is_draw
+from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
 from plugin.framework.html_stripper import HTML_TAG_RE
 from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import main
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger("writeragent.writer.forms")
 
@@ -991,7 +996,7 @@ class FormEditControl(ToolWriterFormBase):
     }
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
-        _unused_dp, idx, shape, err = _resolve_form_page_and_control(ctx.doc, kwargs)
+        dp, idx, shape, err = _resolve_form_page_and_control(ctx.doc, kwargs)
         if err:
             return err
 
@@ -1037,6 +1042,8 @@ class FormEditControl(ToolWriterFormBase):
             coerced_state = None
 
         is_radio = ctrl_type == "radio"
+        writer = is_writer(ctx.doc)
+        captured_ref: list[Any] = []
 
         def mutate() -> None:
             rename_to = kwargs.get("new_name")
@@ -1077,9 +1084,19 @@ class FormEditControl(ToolWriterFormBase):
                 sz = shape.getSize()
                 shape.setSize(Size(kwargs.get("width", sz.Width), kwargs.get("height", sz.Height)))
 
+            if writer:
+                # Capture after any rename above: LibreOffice records the rename before
+                # this undo entry, so the control has its new name when Undo or Redo runs.
+                captured_ref[:] = [undo_helpers.capture_shape_ref(dp, 0, shape, idx)]
+
+        def _find_live_control() -> Any | None:
+            return undo_helpers.resolve_live_shape(ctx.doc, captured_ref[0]) if captured_ref else None
+
         # Writer and Calc record control property changes themselves; Draw and Impress do not,
         # and no app records a new place or size.
-        targets: list[tuple[Any, tuple[str, ...]]] = [(shape, ("Position", "Size"))]
+        targets: list[tuple[Any, tuple[str, ...]] | tuple[Any, tuple[str, ...], "Callable[[], Any | None]"]] = (
+            [(shape, ("Position", "Size"), _find_live_control)] if writer else [(shape, ("Position", "Size"))]
+        )
         if is_draw(ctx.doc):
             targets += [(shape, ("Name",)), (model, ("Name", "Label", "Date", "Text", "State", "StringItemList", "SelectedItems"))]
         title = _("WriterAgent: Edit form control")

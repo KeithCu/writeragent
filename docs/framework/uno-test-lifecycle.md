@@ -1200,8 +1200,11 @@ or interrupt, and dumped on Ctrl-C / `SIGTERM`). `make test-bot` launches
 parallel `uno-probe.sh` processes without locking; `make test-uno` launches
 parallel `LO_PYTHON -m plugin.testing_runner` workers, reaps stale dead-PID
 worker dirs at startup, and cleans up only LibreOffice processes and temp
-directories belonging to each worker (`lo_kill.office_pids_under`). Per-test
-timeouts stay unchanged, and a non-zero exit in any worker fails the whole run.
+directories belonging to each worker (`lo_kill.office_pids_under`). `make test-bot`
+sets a 240 s per-test watchdog floor (`WRITERAGENT_UNO_TEST_TIMEOUT`) and a
+worker timeout of at least 900 s (scaling by 25 s/file), and a timed-out
+parallel worker prints its timed-out tests, in-flight tests, and unfinished
+files. A non-zero exit in any worker fails the whole run.
 
 ## 2026-11 Windows skip experiment (TSLOP-WIN)
 
