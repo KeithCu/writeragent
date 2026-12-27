@@ -839,8 +839,12 @@ def heading_renames(
     return renames, lost
 
 
-def _linked_ranges(doc: Any) -> list[Any]:
-    """One range per hyperlink and paragraph, in every text of *doc* (cells, frames, notes, headers)."""
+def linked_ranges(doc: Any) -> list[Any]:
+    """One range per hyperlink and paragraph, in every text of *doc* that has a visible layout frame.
+
+    ``findAll`` skips paragraphs without one (``GetNode``, ``sw/source/core/crsr/pam.cxx:1045-1051``,
+    ``1087-1093``), such as hidden headers/footers, unused page styles, and text under a folded heading.
+    """
     search = doc.createSearchDescriptor()
     search.ValueSearch = False  # search for the presence of HyperLinkURL, not a value
     attr = create_property_value(_URL, None)
@@ -906,7 +910,7 @@ def retarget_outline_links(
     edits: list[tuple[Any, Any, str, bool]] = []
     prev_para: Any = None
     # Every run is chosen before the first write: the writes add tracked changes that *spans* does not have.
-    for linked in _linked_ranges(doc):
+    for linked in linked_ranges(doc):
         text = linked.getText()
         # findAll returns one range per link, in document order, and the walk below covers the whole
         # paragraph. Walking a paragraph twice would retype its runs twice.
