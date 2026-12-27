@@ -76,6 +76,8 @@ _WORKER_MAX_TASKS = 50
 _QUIET_INTERVAL_SEC = 10.0
 _QUIET_LIMIT_SEC = 20.0
 _IDLE_WAIT_SEC = 10.0
+# Longer than the server's 10 s header and 30 s body read limits (compute_service/wsgi_server.py),
+# so connections left by the rough clients are closed before the idle snapshot.
 _ROUGH_IDLE_WAIT_SEC = 35.0
 _ROUGH_PROBE_COUNT = 8
 _ROUGH_PROBE_LIMIT_SEC = 10.0
