@@ -147,9 +147,9 @@ def _check_stt_eligibility() -> _SttEligibility:
     )
 
 
-def _format_transcription_error(err: Exception) -> str:
+def format_transcription_error(err: Exception) -> str:
     """Format the sidebar banner for a failed transcription."""
-    return "\n" + _("[Transcription error: {0}]").format(str(err)) + "\n"
+    return _("[Transcription error: {0}]").format(str(err))
 
 
 class PanelVoiceController:
@@ -502,7 +502,7 @@ class PanelVoiceController:
                 transcript_text = run_blocking_in_thread(self._panel.ctx, _call)
             except Exception as e:
                 log.exception("Transcription error in transcribe_audio")
-                self._panel._append_response(_format_transcription_error(e))
+                self._panel._append_response("\n%s\n" % format_transcription_error(e))
                 raise
             if is_cancelled(cancel_scope):
                 log.info("Speech-to-text finished after Stop; preserving transcript for query box")
@@ -548,7 +548,7 @@ class PanelVoiceController:
 
     def _record_stt_error(self, e: Exception, query_text: str, *, append_ui: bool) -> None:
         if append_ui:
-            self._panel._append_response(_format_transcription_error(e))
+            self._panel._append_response("\n%s\n" % format_transcription_error(e))
         if isinstance(e, NetworkError):
             log.exception("NetworkError during STT fallback")
         else:

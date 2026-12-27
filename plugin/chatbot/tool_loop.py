@@ -53,6 +53,7 @@ from plugin.framework.client.model_fetcher import (
     set_native_vision_support,
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
+from plugin.chatbot.panel_voice import format_transcription_error
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
@@ -313,7 +314,7 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     if result.error is not None or not (transcript or "").strip():
         if result.error is not None:
             log.warning("STT fallback after native-audio error failed", exc_info=result.error)
-            banner_text = _("[Transcription error: {0}]").format(str(result.error))
+            banner_text = format_transcription_error(result.error)
             outcome: SendOutcome | None = "error"
         else:
             # Empty STT must not spawn a blank chat POST.
@@ -340,24 +341,17 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
     # try_native_audio_stt_fallback already appended an open assistant status row,
     # so the turn's user row is no longer messages[-1].
-    target = (
-        next((m for m in reversed(turn_session.messages) if m.get("role") == "user"), None)
-        if turn.stored_user_row()
-        else None
+    user_row = next(m for m in reversed(turn_session.messages) if m.get("role") == "user")
+    # Only the sound was refused, so any attached picture still belongs to the question.
+    content = user_row["content"]
+    image_parts = (
+        [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
+        if isinstance(content, list)
+        else []
     )
-    if target is not None:
-        # Only the sound was refused, so any attached picture still belongs to the question.
-        content = target["content"]
-        image_parts = (
-            [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
-            if isinstance(content, list)
-            else []
-        )
-        target["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
-        if turn_session.db:
-            turn_session.db.update_last_user_content(target["content"])
-    else:
-        turn_session.add_user_message(combined)
+    user_row["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
+    if turn_session.db:
+        turn_session.db.update_last_user_content(user_row["content"])
     turn.active_query_text = combined
     host._tool_calling.spawn_llm_worker(
         retry_q,
