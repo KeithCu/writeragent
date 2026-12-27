@@ -239,3 +239,64 @@ def test_form_edit_stores_and_clears_date(ctx, doc):
     assert res["status"] == "ok", res
     assert model.Date is None
     assert "date" not in res, res
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_fill_draw_fields_undo_redo(ctx, doc):
+    page = doc.getDrawPages().getByIndex(0)
+    created_text = _exec_tool(doc, ctx, "shape_upsert", {
+        "action": "create",
+        "shape_type": "text",
+        "x": 500, "y": 1000, "width": 5000, "height": 800,
+        "text": "old text",
+        "name": "fld_text",
+        "page": 0,
+    })
+    assert created_text["status"] == "ok", created_text
+    text_shape = settled_shape(page, created_text["index"])
+
+    created_check = _exec_tool(doc, ctx, "form_create_control", {
+        "control": "checkbox",
+        "name": "fld_check",
+        "label": "Agree",
+    })
+    assert created_check["status"] == "ok", created_check
+    edited_check = _exec_tool(doc, ctx, "form_edit_control", {"name": "fld_check", "state": 1})
+    assert edited_check["status"] == "ok", edited_check
+    check_model = settled_shape(page, page.getCount() - 1).Control
+
+    created_input = _exec_tool(doc, ctx, "form_create_control", {
+        "control": "text",
+        "name": "fld_input",
+    })
+    assert created_input["status"] == "ok", created_input
+    edited_input = _exec_tool(doc, ctx, "form_edit_control", {"name": "fld_input", "text": "old input"})
+    assert edited_input["status"] == "ok", edited_input
+    input_model = settled_shape(page, page.getCount() - 1).Control
+
+    um = doc.getUndoManager()
+    titles_before = tuple(um.getAllUndoActionTitles() or ())
+
+    res = _exec_tool(doc, ctx, "shape_fill_fields", {
+        "page": 0,
+        "fields": [
+            {"name": "fld_text", "value": "new text"},
+            {"name": "no_such_field", "value": "x"},
+            {"name": "fld_check", "value": 0},
+            {"name": "fld_input", "value": "new input"},
+        ],
+    })
+    assert res["status"] == "partial", res
+    assert res["ok_count"] == 3, res
+    assert res["fail_count"] == 1, res
+
+    titles_after = tuple(um.getAllUndoActionTitles() or ())
+    assert len(titles_after) == len(titles_before) + 1, f"before={titles_before!r} after={titles_after!r}"
+    assert (text_shape.getString(), check_model.State, input_model.Text) == ("new text", 0, "new input")
+
+    um.undo()
+    assert (text_shape.getString(), check_model.State, input_model.Text) == ("old text", 1, "old input")
+
+    um.redo()
+    assert (text_shape.getString(), check_model.State, input_model.Text) == ("new text", 0, "new input")

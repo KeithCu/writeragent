@@ -22,13 +22,17 @@ PDF/AcroForm widgets are out of scope.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from plugin.doc.compound_undo import WriterCompoundUndo, edit_with_property_undo
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from plugin.draw.bridge import DrawBridge, shape_has_text
 from plugin.draw.shapes import set_shape_string
 from plugin.draw.tree import build_shape_tree, coerce_control_state, find_shape_on_page, is_control_shape_type
+from plugin.draw.undo_helpers import edit_text_with_undo
 from plugin.framework.errors import is_disposal, uno_read
+from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -148,19 +152,29 @@ def _text_value(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def apply_fill_value(shape: Any, value: Any) -> tuple[bool, str]:
+def _write_prop(doc: Any, model: Any, prop: str, value: Any, ok: str, fail: str) -> tuple[bool, str]:
+    write = partial(_write, lambda: setattr(model, prop, value), ok, fail)
+    if doc is None:
+        return write()
+    return edit_with_property_undo(doc, _("WriterAgent: Fill field"), [(model, (prop,))], write)
+
+
+def apply_fill_value(shape: Any, value: Any, *, doc: Any = None) -> tuple[bool, str]:
     """Write *value* onto a paper-form shape or ControlShape model."""
     shape_type = uno_read(lambda: shape.getShapeType(), "")
 
     if is_control_shape_type(shape_type):
-        return _apply_control_value(shape, value)
+        return _apply_control_value(shape, value, doc=doc)
 
     if shape_has_text(shape):
-        return _write(lambda: set_shape_string(shape, _text_value(value)), "set text", "setString failed: %s")
+        write = partial(_write, lambda: set_shape_string(shape, _text_value(value)), "set text", "setString failed: %s")
+        if doc is None:
+            return write()
+        return edit_text_with_undo(doc, _("WriterAgent: Fill field"), lambda: shape, write)
     return False, "Shape cannot hold text."
 
 
-def _apply_control_value(shape: Any, value: Any) -> tuple[bool, str]:
+def _apply_control_value(shape: Any, value: Any, *, doc: Any = None) -> tuple[bool, str]:
     try:
         model = shape.Control
     except Exception as exc:
@@ -174,10 +188,10 @@ def _apply_control_value(shape: Any, value: Any) -> tuple[bool, str]:
         state = coerce_control_state(value)
         if state is None:
             return False, "Could not interpret %r as a checkbox/radio State." % value
-        return _write(lambda: setattr(model, "State", state), "set state", "Setting State failed: %s")
+        return _write_prop(doc, model, "State", state, "set state", "Setting State failed: %s")
 
     if hasattr(model, "Text"):
-        return _write(lambda: setattr(model, "Text", _text_value(value)), "set text", "Setting Text failed: %s")
+        return _write_prop(doc, model, "Text", _text_value(value), "set text", "Setting Text failed: %s")
 
     # PyUNO never exposes setString on a Draw/Impress ControlShape (SvxShapeControl::getTypes,
     # svx/source/unodraw/unoshap2.cxx:509), so there is no shape-text fallback.
@@ -242,52 +256,53 @@ class FillDrawFields(ToolDrawShapeBase):
 
         tree = build_shape_tree(page)
         results: list[dict[str, Any]] = []
-        for i, raw in enumerate(fields):
-            if not isinstance(raw, dict):
-                results.append({"ok": False, "error": "Field %s is not an object." % i})
-                continue
-            if "value" not in raw:
-                results.append({"ok": False, "error": "Field %s has no 'value' (use null to clear a text box)." % i})
-                continue
-            node, err = resolve_field_node(
-                tree,
-                name=raw.get("name"),
-                index=raw.get("index"),
-                path_index=raw.get("path_index"),
-                label_hint=raw.get("label_hint"),
-            )
-            if err:
-                results.append({
-                    "ok": False,
-                    "error": err,
-                    "name": raw.get("name"),
-                    "index": raw.get("index"),
-                    "path_index": raw.get("path_index"),
-                    "label_hint": raw.get("label_hint"),
-                })
-                continue
-            assert node is not None
-            shape, find_err = _locate_shape(page, node)
-            if find_err:
-                results.append({
-                    "ok": False,
-                    "error": find_err,
-                    "name": node.get("name"),
-                    "index": node.get("index"),
-                })
-                continue
-            assert shape is not None
-            applied, detail = apply_fill_value(shape, raw["value"])
-            entry: dict[str, Any] = {"ok": applied, "name": node.get("name") or "", "detail": detail}
-            if node.get("index") is not None:
-                entry["index"] = node["index"]
-            if node.get("path_index") is not None:
-                entry["path_index"] = node["path_index"]
-            if node.get("label_hint"):
-                entry["label_hint"] = node["label_hint"]
-            if not applied:
-                entry["error"] = detail
-            results.append(entry)
+        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Fill fields")):
+            for i, raw in enumerate(fields):
+                if not isinstance(raw, dict):
+                    results.append({"ok": False, "error": "Field %s is not an object." % i})
+                    continue
+                if "value" not in raw:
+                    results.append({"ok": False, "error": "Field %s has no 'value' (use null to clear a text box)." % i})
+                    continue
+                node, err = resolve_field_node(
+                    tree,
+                    name=raw.get("name"),
+                    index=raw.get("index"),
+                    path_index=raw.get("path_index"),
+                    label_hint=raw.get("label_hint"),
+                )
+                if err:
+                    results.append({
+                        "ok": False,
+                        "error": err,
+                        "name": raw.get("name"),
+                        "index": raw.get("index"),
+                        "path_index": raw.get("path_index"),
+                        "label_hint": raw.get("label_hint"),
+                    })
+                    continue
+                assert node is not None
+                shape, find_err = _locate_shape(page, node)
+                if find_err:
+                    results.append({
+                        "ok": False,
+                        "error": find_err,
+                        "name": node.get("name"),
+                        "index": node.get("index"),
+                    })
+                    continue
+                assert shape is not None
+                applied, detail = apply_fill_value(shape, raw["value"], doc=ctx.doc)
+                entry: dict[str, Any] = {"ok": applied, "name": node.get("name") or "", "detail": detail}
+                if node.get("index") is not None:
+                    entry["index"] = node["index"]
+                if node.get("path_index") is not None:
+                    entry["path_index"] = node["path_index"]
+                if node.get("label_hint"):
+                    entry["label_hint"] = node["label_hint"]
+                if not applied:
+                    entry["error"] = detail
+                results.append(entry)
 
         ok_count = sum(1 for r in results if r["ok"])
         status = "ok" if ok_count == len(fields) else ("partial" if ok_count else "error")
