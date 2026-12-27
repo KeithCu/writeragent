@@ -191,6 +191,37 @@ def test_kill_stops_descendants_on_posix(tmp_path: Path) -> None:
         parent.wait(timeout=10)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_reaches_every_pid_when_one_is_not_permitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another user's office (``--all``) raises, but none of our own stays suspended in SIGSTOP."""
+    last_signal: dict[int, int] = {}
+
+    def fake_kill(pid: int, sig: int) -> None:
+        if pid == 10:
+            raise PermissionError(1, "Operation not permitted")
+        last_signal[pid] = sig
+
+    monkeypatch.setattr(os, "kill", fake_kill)
+    with pytest.raises(PermissionError):
+        lo_kill.kill([9, 11, 10])
+    assert last_signal == {9: signal.SIGKILL, 11: signal.SIGKILL}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_stops_parents_before_scanning_for_children(monkeypatch: pytest.MonkeyPatch) -> None:
+    """oosplash must be suspended during the child scan, or it can fork a new soffice.bin that the scan misses."""
+    last_signal: dict[int, int] = {}
+
+    def fake_children(pids: list[int]) -> list[int]:
+        assert [last_signal.get(pid) for pid in pids] == [signal.SIGSTOP] * len(pids)
+        return [12]
+
+    monkeypatch.setattr(os, "kill", last_signal.__setitem__)
+    monkeypatch.setattr(lo_kill, "_office_children", fake_children)
+    lo_kill.kill([10, 11])
+    assert last_signal == dict.fromkeys([10, 11, 12], signal.SIGKILL)
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(lo_paths.find("soffice") is None, reason="LibreOffice not installed")
 def test_kills_real_headless_office(tmp_path: Path) -> None:

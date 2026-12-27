@@ -96,11 +96,17 @@ def _office_children(pids: list[int]) -> list[int]:
 
 
 def _signal(pids: Iterable[int], sig: signal.Signals) -> None:
+    """Signal every pid; a PermissionError (another user's office) is raised only after the last one."""
+    denied: PermissionError | None = None
     for pid in pids:
         try:
             os.kill(pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError as exc:
+            denied = exc
+    if denied is not None:
+        raise denied
 
 
 def kill(pids: list[int]) -> None:
