@@ -15,7 +15,7 @@ from plugin.calc.python import editor as ed
 from plugin.calc.python.editor import apply_cell_save, confirm_unsaved_cell_edit, format_cell_a1
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.scripting.editor_ipc import target_from_load, target_identity_key
-from tests.doc_stubs import CalcDocStub
+from tests.doc_stubs import CalcDocStub, set_stub_locked
 
 
 def test_confirm_unsaved_cell_edit_maps_yes_no_cancel():
@@ -471,3 +471,111 @@ def test_save_without_rewrite_omits_code_and_binding():
     assert result["ok"] is True
     assert "code" not in result
     assert "data_binding" not in result
+
+
+def test_apply_cell_save_refuses_readonly_workbook():
+    doc = CalcDocStub()
+    doc.isReadonly = lambda: True
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setFormula('=PY("old")')
+    parts = PyFormula.parse(cell.getFormula())
+    with patch("plugin.calc.python.editor.WriterCompoundUndo") as undo_cls:
+        result = apply_cell_save(
+            doc,
+            cell,
+            parsed_parts=parts,
+            new_code="new",
+            save_as_plain=False,
+            data_binding_text="",
+        )
+    assert result["type"] == "error"
+    assert "read-only" in result["message"].lower()
+    assert cell.getFormula() == '=PY("old")'
+    undo_cls.assert_not_called()
+    assert doc.calculate_all_count == 0
+
+
+def test_apply_cell_save_refuses_protected_cell():
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.isProtected = lambda: True
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setFormula('=PY("old")')
+    set_stub_locked(cell, True)
+    parts = PyFormula.parse(cell.getFormula())
+    with patch("plugin.calc.python.editor.WriterCompoundUndo") as undo_cls:
+        result = apply_cell_save(
+            doc,
+            cell,
+            parsed_parts=parts,
+            new_code="new",
+            save_as_plain=False,
+            data_binding_text="",
+        )
+    assert result["type"] == "error"
+    assert "protected" in result["message"].lower()
+    assert cell.getFormula() == '=PY("old")'
+    undo_cls.assert_not_called()
+    assert doc.calculate_all_count == 0
+
+
+def test_apply_cell_save_follow_checks_formula_cell_only_when_data_args_change():
+    doc, code_cell, formula_cell, parts = _setup_follow_doc("=PY($A$1; B1)", code="old")
+    doc.getSheets().getByIndex(0).isProtected = lambda: True
+    set_stub_locked(code_cell, False)
+    set_stub_locked(formula_cell, True)
+
+    # Changing data args writes the locked formula cell and must be refused.
+    with patch("plugin.calc.python.editor.WriterCompoundUndo") as undo_cls:
+        refused = apply_cell_save(
+            doc,
+            formula_cell,
+            parsed_parts=parts,
+            new_code="new",
+            save_as_plain=True,
+            data_binding_text="C1",
+            code_cell=code_cell,
+            code_ref=parts.code,
+        )
+    assert refused["type"] == "error"
+    assert "protected" in refused["message"].lower()
+    assert code_cell.getString() == "old"
+    assert formula_cell.getFormula() == "=PY($A$1; B1)"
+    undo_cls.assert_not_called()
+    assert doc.calculate_all_count == 0
+
+    # Code-only save leaves the locked formula cell alone and succeeds.
+    saved = apply_cell_save(
+        doc,
+        formula_cell,
+        parsed_parts=parts,
+        new_code="updated",
+        save_as_plain=True,
+        data_binding_text="B1",
+        code_cell=code_cell,
+        code_ref=parts.code,
+    )
+    assert saved["ok"] is True
+    assert code_cell.getString() == "updated"
+    assert formula_cell.getFormula() == "=PY($A$1; B1)"
+
+
+def test_apply_cell_save_follow_skips_locked_unchanged_code_cell():
+    doc, code_cell, formula_cell, parts = _setup_follow_doc("=PY($A$1; B1)", code="result = 1")
+    doc.getSheets().getByIndex(0).isProtected = lambda: True
+    set_stub_locked(code_cell, True)
+    set_stub_locked(formula_cell, False)
+
+    saved = apply_cell_save(
+        doc,
+        formula_cell,
+        parsed_parts=parts,
+        new_code="result = 1",
+        save_as_plain=True,
+        data_binding_text="C1",
+        code_cell=code_cell,
+        code_ref=parts.code,
+    )
+    assert saved["ok"] is True
+    assert code_cell.getString() == "result = 1"
+    assert formula_cell.getFormula() == "=PY($A$1;C1)"
