@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import uno
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
@@ -314,3 +315,23 @@ def test_skipped_index_count_stops_on_single_hit_first_pass_uno(ctx: Any, doc: A
     assert hit is not None
     assert enclosing_index(hit) is None
     assert mode.skipped_index_matches == 1, mode
+
+
+@native_test
+@with_native_doc("writer")
+def test_whole_paragraph_with_a_field_beats_other_case_elsewhere_uno(ctx: Any, doc: Any) -> None:
+    body = doc.getText()
+    cur = body.createTextCursor()
+    body.insertString(cur, "PART ", False)
+    field = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+    field.setPropertyValue("NumberingType", uno.getConstantByName("com.sun.star.style.NumberingType.ARABIC"))
+    field.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    body.insertTextContent(cur, field, False)
+    body.insertControlCharacter(cur, uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK"), False)
+    body.insertString(cur, "Part 10 of the Act sets the rules.", False)
+
+    args = {"target": "search", "old_content": "PART 1", "content": "PART 2"}
+    result = TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")
+
+    assert result["code"] == "OBJECT_IN_REPLACE_RANGE", result
+    assert body.getString().endswith("Part 10 of the Act sets the rules.")

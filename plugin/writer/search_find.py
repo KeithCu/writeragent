@@ -680,7 +680,8 @@ def find_literal_ranges(
     copied from get_content such as ``R&amp;D`` or ``&lt;u&gt;``) and with NFC/NFD
     decomposition alternations. Overlapping or repeated hits keep only the leftmost.
     When every literal pass misses, a needle equal to a whole body paragraph's visible
-    text matches that paragraph. On a total miss, returns ([], modes[-1]).
+    text matches that paragraph; when a looser pass hits, an exact whole body paragraph
+    still wins. On a total miss, returns ([], modes[-1]).
     """
     deletions = TrackedDeletions(doc)
     last_mode = match_modes(search_string, case_sensitive)[-1]
@@ -693,6 +694,15 @@ def find_literal_ranges(
                 hits_iter = filter(keep, hits_iter)
             hits = list(islice(_skip_overlapping(hits_iter), limit))
             if hits:
+                if mode is not modes[0]:
+                    # LibreOffice search can't see across a field, so an exact paragraph beats a looser hit elsewhere.
+                    exact, exact_mode = _whole_paragraph_ranges(
+                        doc, candidate, True, deletions, limit=limit, keep=keep
+                    )
+                    if exact_mode is not None and exact_mode.case_sensitive and not exact_mode.folded:
+                        return exact, MatchMode(
+                            exact_mode.case_sensitive, exact_mode.folded, decoded_entities=is_decoded
+                        )
                 return hits, MatchMode(mode.case_sensitive, mode.folded, decoded_entities=is_decoded)
     hits, whole_mode = _whole_paragraph_ranges(
         doc, search_string, case_sensitive, deletions, limit=limit, keep=keep
@@ -980,8 +990,9 @@ def find_anchor_span(
     to a later occurrence; when both anchors match the exact same span, the search advances to
     the next occurrence after ``start.getEnd()``. An end anchor ending strictly inside *start*
     returns ``'overlap'``. When every literal pass misses *end_string*, an end anchor equal to
-    a whole body paragraph's visible text matches that paragraph. An end anchor whose only
-    whole-paragraph match is the start's own span moves on to the next match mode. If *occurrence*
+    a whole body paragraph's visible text matches that paragraph; when a looser pass hits, an
+    exact whole body paragraph still wins. An end anchor whose only whole-paragraph match is
+    the start's own span moves on to the next match mode. If *occurrence*
     is out of range, ``OccurrenceOutOfRange`` propagates.
     Returns ``(cursor, None, mode)`` or ``(None, 'start' | 'end' | 'different_text' | 'overlap', mode)``.
     """
@@ -998,6 +1009,11 @@ def find_anchor_span(
         return None, "start", start_mode
 
     deletions = TrackedDeletions(doc)
+    body = doc.getText()
+
+    def _not_start(hit: Any) -> bool:
+        return not (body.compareRegionStarts(hit, start) == 0 and body.compareRegionEnds(hit, start) == 0)
+
     saw_different_text = False
     last_end = match_modes(end_string, case_sensitive)[-1]
     last_decoded = False
@@ -1011,6 +1027,21 @@ def find_anchor_span(
             )
             cursor, kind = pick_end_after_start(start, ends)
             if cursor is not None or kind == "overlap":
+                if mode is not end_modes[0]:
+                    # LibreOffice search can't see across a field, so an exact paragraph beats a looser hit elsewhere.
+                    exact_ends, exact_mode = _whole_paragraph_ranges(
+                        doc,
+                        candidate,
+                        True,
+                        deletions,
+                        limit=MAX_SEARCH_REPLACEMENTS,
+                        after=start.getStart(),
+                        keep=_not_start,
+                    )
+                    if exact_mode is not None and exact_mode.case_sensitive and not exact_mode.folded:
+                        exact_cursor, exact_kind = pick_end_after_start(start, exact_ends)
+                        if exact_cursor is not None or exact_kind == "overlap":
+                            cursor, kind, mode = exact_cursor, exact_kind, exact_mode
                 combined = MatchMode(
                     start_mode.case_sensitive and mode.case_sensitive,
                     start_mode.folded or mode.folded,
@@ -1020,7 +1051,6 @@ def find_anchor_span(
             if kind == "different_text":
                 saw_different_text = True
 
-    body = doc.getText()
     whole_ends, end_mode = _whole_paragraph_ranges(
         doc,
         end_string,
@@ -1028,9 +1058,7 @@ def find_anchor_span(
         deletions,
         limit=MAX_SEARCH_REPLACEMENTS,
         after=start.getStart(),
-        keep=lambda hit: not (
-            body.compareRegionStarts(hit, start) == 0 and body.compareRegionEnds(hit, start) == 0
-        ),
+        keep=_not_start,
     )
     if end_mode is not None:
         cursor, kind = pick_end_after_start(start, whole_ends)
