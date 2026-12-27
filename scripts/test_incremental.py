@@ -18,21 +18,30 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
   ``tool_loop.py``, not ``tool.py``). A package ``__init__.py`` matches only
   the exact package test (``test_<pkg>.py`` or ``test_<pkg>_uno.py``), not
   ``test_<pkg>_*`` submodules.
+- Changed non-``test_`` helper ``.py`` modules under ``tests/`` (excluding
+  ``__init__.py``, ``conftest.py``, ``tests/semgrep/``, and probe copies)
+  select eligible test files that import or reference them (including
+  ``plugin.tests.*``, relative imports, dotted string references, and
+  transitive helper imports), plus tests under any subdirectory
+  ``conftest.py`` that imports an affected helper in pytest mode. Helpers with
+  no referencing tests select nothing extra (leaving broad verification to CI).
 - Changed non-Python files (fixtures, prompts, YAML) select the test files whose
   text contains the file's name, unless the name is one many files share
   (``module.yaml``, ``README.md``...).
-- Selection is deliberately limited to changed tests and name-matched tests;
-  importers and modules that only mention the changed file are left to CI's
-  full run.
+- Non-test production module selection is limited to changed tests and
+  name-matched tests; production importers are left to CI's full run.
 - Exits with ``EXIT_FALLBACK_FULL`` (10) when uncommitted changes touch
-  ``pyproject.toml``, ``Makefile``, any ``conftest.py``, or any shared test
-  helper under ``tests/`` so the ``Makefile`` can fall back to the full target.
+  ``pyproject.toml``, ``Makefile``, any ``conftest.py``, or any helper under
+  ``tests/`` imported (directly or transitively) by ``tests/conftest.py`` so
+  the ``Makefile`` can fall back to the full target.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -90,26 +99,196 @@ def _is_eligible_uno_file(rel: str) -> bool:
     return name.startswith("test_") and name.endswith("_uno.py")
 
 
-def find_full_fallback_trigger(changed: Iterable[str]) -> tuple[str, str] | None:
+_DOTTED_TEST_REF_RE = re.compile(r"\b(?:plugin\.)?(tests(?:\.[A-Za-z_][A-Za-z0-9_]*)+)")
+
+
+def _is_test_helper_file(rel: str) -> bool:
+    """Return True if ``rel`` is a non-test Python helper module under ``tests/``."""
+    if not rel.startswith("tests/") or not rel.endswith(".py"):
+        return False
+    if rel.startswith("tests/semgrep/") or rel.startswith(f"tests/{PROBE_DIR_PREFIX}"):
+        return False
+    name = Path(rel).name
+    return (
+        name not in {"__init__.py", "conftest.py"}
+        and not name.startswith("test_")
+        and not name.endswith("_uno.py")
+    )
+
+
+def _helper_rel_to_module(rel: str) -> str:
+    """Convert ``tests/a/b.py`` to ``tests.a.b``."""
+    return rel[:-3].replace("/", ".")
+
+
+def _normalize_test_module(name: str) -> str:
+    """Normalize ``plugin.tests.*`` module paths to ``tests.*``."""
+    if name == "plugin.tests" or name.startswith("plugin.tests."):
+        return name[len("plugin.") :]
+    return name
+
+
+def _matches_target_module(dotted: str, target_modules: frozenset[str]) -> bool:
+    """True if ``dotted`` equals or sits beneath any module in ``target_modules``."""
+    cand = dotted
+    while True:
+        if cand in target_modules:
+            return True
+        dot = cand.rfind(".")
+        if dot == -1:
+            return False
+        cand = cand[:dot]
+
+
+def _resolve_import_from_base(file_rel: str, node: ast.ImportFrom) -> str | None:
+    """Return the normalized ``tests.*`` base module for an ``ImportFrom`` node."""
+    if node.level > 0:
+        parts = list(Path(file_rel).parent.parts)
+        drop = node.level - 1
+        if drop > len(parts):
+            return None
+        base_parts = parts[: len(parts) - drop]
+        if node.module:
+            base_parts.extend(node.module.split("."))
+        base = ".".join(base_parts)
+    else:
+        if not node.module:
+            return None
+        base = _normalize_test_module(node.module)
+    if base == "tests" or base.startswith("tests."):
+        return base
+    return None
+
+
+def _text_references_modules(
+    file_rel: str,
+    text: str,
+    target_modules: frozenset[str],
+    stem_re: re.Pattern[str],
+) -> bool:
+    """True if Python source *text* imports or references any module in *target_modules*."""
+    if not stem_re.search(text):
+        return False
+    try:
+        tree = ast.parse(text, filename=file_rel)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = _normalize_test_module(alias.name)
+                if _matches_target_module(name, target_modules):
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            base = _resolve_import_from_base(file_rel, node)
+            if base is None:
+                continue
+            if _matches_target_module(base, target_modules):
+                return True
+            for alias in node.names:
+                if alias.name != "*" and _matches_target_module(f"{base}.{alias.name}", target_modules):
+                    return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "tests." in node.value:
+            for match in _DOTTED_TEST_REF_RE.finditer(node.value):
+                if _matches_target_module(match.group(1), target_modules):
+                    return True
+    return False
+
+
+def _file_references_modules(
+    path: Path,
+    file_rel: str,
+    target_modules: frozenset[str],
+    stem_re: re.Pattern[str],
+) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return _text_references_modules(file_rel, text, target_modules, stem_re)
+
+
+def _stem_pattern(helper_rels: Iterable[str]) -> re.Pattern[str]:
+    """Compile a word-boundary regex matching any helper module stem."""
+    stems = sorted({Path(rel).stem for rel in helper_rels})
+    return re.compile(r"\b(?:" + "|".join(re.escape(stem) for stem in stems) + r")\b")
+
+
+def _collect_helper_texts(repo_root: Path) -> dict[str, str]:
+    """Return ``{rel_path: source_text}`` for all helper ``.py`` files under ``tests/``."""
+    tests_dir = repo_root / "tests"
+    if not tests_dir.is_dir():
+        return {}
+    texts: dict[str, str] = {}
+    for path in tests_dir.rglob("*.py"):
+        if not path.is_file():
+            continue
+        rel = _normalize_rel_path(path.relative_to(repo_root).as_posix())
+        if not _is_test_helper_file(rel):
+            continue
+        try:
+            texts[rel] = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return texts
+
+
+def _expand_test_helpers(
+    seed_helpers: Iterable[str],
+    helper_texts: dict[str, str],
+) -> set[str]:
+    """Return the transitive closure of helper files under ``tests/`` depending on *seed_helpers*."""
+    affected = set(seed_helpers)
+    frontier = set(affected)
+    while frontier:
+        target_modules = frozenset(_helper_rel_to_module(rel) for rel in frontier)
+        stem_re = _stem_pattern(frontier)
+        nxt: set[str] = set()
+        for rel, text in helper_texts.items():
+            if rel in affected:
+                continue
+            if _text_references_modules(rel, text, target_modules, stem_re):
+                nxt.add(rel)
+        affected.update(nxt)
+        frontier = nxt
+    return affected
+
+
+def find_full_fallback_trigger(
+    changed: Iterable[str],
+    repo_root: Path = REPO_ROOT,
+) -> tuple[str, str] | None:
     """Return ``(reason, rel_path)`` if a change requires a full pytest run."""
+    changed_helpers: list[str] = []
     for raw in changed:
         rel = _normalize_rel_path(raw)
         if not rel:
             continue
         if rel in _FULL_RUN_CONFIGS:
             return ("config", rel)
-        name = Path(rel).name
-        if name == "conftest.py":
+        if Path(rel).name == "conftest.py":
             return ("conftest", rel)
-        if (
-            rel.startswith("tests/")
-            and rel.endswith(".py")
-            and not rel.startswith("tests/semgrep/")
-            and name != "__init__.py"
-            and not name.startswith("test_")
-            and not name.endswith("_uno.py")
-        ):
-            return ("shared test helper", rel)
+        if _is_test_helper_file(rel):
+            changed_helpers.append(rel)
+
+    root_conftest = repo_root / "tests" / "conftest.py"
+    if changed_helpers and root_conftest.is_file():
+        try:
+            conftest_text = root_conftest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            conftest_text = ""
+        if conftest_text:
+            helper_texts = _collect_helper_texts(repo_root)
+            for helper_rel in changed_helpers:
+                affected = _expand_test_helpers([helper_rel], helper_texts)
+                target_modules = frozenset(_helper_rel_to_module(rel) for rel in affected)
+                if _text_references_modules(
+                    "tests/conftest.py",
+                    conftest_text,
+                    target_modules,
+                    _stem_pattern(affected),
+                ):
+                    return ("conftest helper", helper_rel)
     return None
 
 
@@ -229,14 +408,25 @@ def _git_stdout(repo_root: Path, args: list[str]) -> str | None:
 
 
 def merge_base(repo_root: Path, refs: tuple[str, ...] = _BASE_REFS) -> str | None:
-    """Return the merge-base of HEAD and the first existing base ref."""
+    """Return the most recent merge-base of HEAD across existing base refs.
+
+    Picking the descendant merge-base avoids pulling in unrelated master changes
+    when ``origin/master`` is stale relative to a newer local ``master`` that
+    was merged into the branch.
+    """
+    best: str | None = None
     for ref in refs:
         if _git_stdout(repo_root, ["rev-parse", "--verify", ref]) is None:
             continue
         base = _git_stdout(repo_root, ["merge-base", "HEAD", ref])
-        if base:
-            return base
-    return None
+        if not base:
+            continue
+        if best is None:
+            best = base
+            continue
+        if _git_stdout(repo_root, ["merge-base", "--is-ancestor", best, base]) is not None:
+            best = base
+    return best
 
 
 def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
@@ -309,6 +499,8 @@ def _select_test_files(
     all_test_files: list[str],
     is_eligible: Callable[[str], bool],
     suffix: str,
+    *,
+    include_conftest_users: bool = False,
 ) -> list[str]:
     """Map changed files to sorted, existing test files."""
     by_name: dict[str, list[str]] = {}
@@ -318,6 +510,7 @@ def _select_test_files(
     selected: set[str] = set()
     changed_non_test_py: list[str] = []
     changed_data_names: list[str] = []
+    changed_helpers: list[str] = []
     for raw in changed:
         rel = _normalize_rel_path(raw)
         if not rel or not (repo_root / rel).is_file():
@@ -330,6 +523,8 @@ def _select_test_files(
         if rel.startswith("tests/"):
             if is_eligible(rel):
                 selected.add(rel)
+            elif _is_test_helper_file(rel):
+                changed_helpers.append(rel)
             continue
         changed_non_test_py.append(rel)
 
@@ -338,6 +533,27 @@ def _select_test_files(
     if changed_non_test_py:
         existing_stems = _collect_module_stems(repo_root)
         selected.update(_stem_matches(changed_non_test_py, by_name, suffix, existing_stems))
+    if changed_helpers:
+        helper_texts = _collect_helper_texts(repo_root)
+        affected_helpers = _expand_test_helpers(changed_helpers, helper_texts)
+        target_modules = frozenset(_helper_rel_to_module(rel) for rel in affected_helpers)
+        stem_re = _stem_pattern(affected_helpers)
+        for test_rel in all_test_files:
+            if test_rel in selected:
+                continue
+            if _file_references_modules(repo_root / test_rel, test_rel, target_modules, stem_re):
+                selected.add(test_rel)
+        if include_conftest_users:
+            tests_dir = repo_root / "tests"
+            for conftest_path in tests_dir.rglob("conftest.py"):
+                conftest_rel = _normalize_rel_path(conftest_path.relative_to(repo_root).as_posix())
+                if conftest_rel == "tests/conftest.py":
+                    continue
+                if _file_references_modules(conftest_path, conftest_rel, target_modules, stem_re):
+                    prefix = f"{Path(conftest_rel).parent.as_posix()}/"
+                    for test_rel in all_test_files:
+                        if test_rel.startswith(prefix):
+                            selected.add(test_rel)
 
     return sorted(selected)
 
@@ -353,6 +569,7 @@ def select_pytest_files(
         _collect_pytest_files(repo_root),
         _is_eligible_pytest_file,
         ".py",
+        include_conftest_users=True,
     )
 
 
@@ -400,7 +617,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
 
     # Check only uncommitted changes for full-suite triggers so a committed
     # conftest/Makefile change does not force full runs on later commits.
-    fallback = find_full_fallback_trigger(uncommitted)
+    fallback = find_full_fallback_trigger(uncommitted, repo_root=repo_root)
     if fallback is not None:
         reason, rel = fallback
         print(

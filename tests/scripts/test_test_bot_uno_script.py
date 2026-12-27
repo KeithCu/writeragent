@@ -146,28 +146,29 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     probe.chmod(0o755)
     monkeypatch.setenv("UNO_PROBE", str(probe))
 
-    assert tbu._probe_timeout_seconds(6) == 600
-    assert tbu._probe_timeout_seconds(25) == 625
+    assert tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC == 240
+    assert tbu._probe_timeout_seconds(6) == 900
+    assert tbu._probe_timeout_seconds(37) == 925
 
     monkeypatch.setenv("FAKE_PROBE_RC", "124")
     assert tbu.main([], repo_root=tmp_path) == 124
-    assert "timed out after 600s (exit 124)" in capsys.readouterr().err
+    assert "timed out after 900s (exit 124)" in capsys.readouterr().err
 
     monkeypatch.setenv("FAKE_PROBE_RC", "75")
     assert tbu.main([], repo_root=tmp_path) == 75
     assert "worker 1/1 failed (exit 75)" in capsys.readouterr().err
 
-    monkeypatch.setenv("UNO_PROBE_TIMEOUT", "900")
-    monkeypatch.setenv("WRITERAGENT_UNO_TEST_TIMEOUT", "240")
+    monkeypatch.setenv("UNO_PROBE_TIMEOUT", "1200")
+    monkeypatch.setenv("WRITERAGENT_UNO_TEST_TIMEOUT", "300")
     monkeypatch.setenv("FAKE_PROBE_RC", "0")
     assert tbu.main([], repo_root=tmp_path) == 0
 
     rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 3
-    assert rows[0]["args"][:2] == ["--timeout", "600"]
-    assert rows[0]["per_test_timeout"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
+    assert rows[0]["args"][:2] == ["--timeout", "900"]
+    assert rows[0]["per_test_timeout"] == "240"
     assert "--timeout" not in rows[2]["args"]
-    assert rows[2]["per_test_timeout"] == "240"
+    assert rows[2]["per_test_timeout"] == "300"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
@@ -222,8 +223,8 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(sync_dir.glob("*.json"))]
     assert len(rows) == 3
     for row in rows:
-        assert row["args"][:2] == ["--timeout", "600"]
-        assert row["per_test_timeout"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
+        assert row["args"][:2] == ["--timeout", "900"]
+        assert row["per_test_timeout"] == "240"
     file_counts = sorted(len(row["args"]) - 2 for row in rows)
     assert file_counts == [2, 3, 3]
     seen_files = sorted(arg for row in rows for arg in row["args"][2:])
@@ -238,7 +239,7 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     assert tbu.main([], repo_root=tmp_path) == 124
     captured = capsys.readouterr()
     assert "failing on test_f2_uno.py" in captured.out
-    assert "timed out after 600s (exit 124)" in captured.err
+    assert "timed out after 900s (exit 124)" in captured.err
     assert "tests/writer/test_f2_uno.py" in captured.err
     log_lines = [line for line in captured.err.splitlines() if " log: " in line]
     assert len(log_lines) == 1

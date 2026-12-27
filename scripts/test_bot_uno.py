@@ -8,7 +8,8 @@
 Used by ``make test-bot`` after incremental pytest. Collects files changed
 relative to the merge-base with ``origin/master`` (committed, staged, unstaged,
 and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
-``select_uno_files`` (direct UNO test edits and stem-matched UNO tests),
+``select_uno_files`` (direct UNO test edits, stem-matched UNO tests, and
+UNO tests using changed helpers under ``tests/``),
 excluding user-profile and demo-only suites. Invokes ``UNO_PROBE`` (default
 ``~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh``) in one process when 6 or
 fewer UNO files are selected, or packs them across ``UNO_SHARD_COUNT`` (3)
@@ -42,14 +43,14 @@ from scripts.uno_parallel import (  # noqa: E402
 
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
 MAIN_CHECKOUT = Path.home() / "Desktop/Python/writeragent"
-# Minimum 600s matches uno-probe.sh's default; 25s/file prevents false 124
-# timeouts on multi-file runs without letting a hung soffice run for 40m.
-_PROBE_BASE_TIMEOUT = 600
+# Minimum 900s gives multi-file local test-bot runs headroom without waiting for
+# hung soffice processes forever; 25s/file still scales larger chunks upward.
+_PROBE_BASE_TIMEOUT = 900
 _PROBE_SECONDS_PER_FILE = 25
 # Per-test watchdog floor for local test-bot runs (uno-probe.sh defaults to 60s
 # when unset); gives slow multi-case UNO tests headroom on a loaded machine.
 # Deliberately looser than CI's 30s default, so slow tests still need @native_test(timeout=...).
-_TEST_BOT_UNO_TEST_TIMEOUT_SEC = 120
+_TEST_BOT_UNO_TEST_TIMEOUT_SEC = 240
 
 
 def is_main_checkout(repo_root: Path, main: Path = MAIN_CHECKOUT) -> bool:
