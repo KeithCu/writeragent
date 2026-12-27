@@ -448,11 +448,25 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
             merged_pairs.append((self.start, self.end))
             return True
 
+    invoked: list[tuple[Any, str, Any]] = []
+    monkeypatch.setattr(rc, "uno_any", lambda type_name, val: (type_name, val))
+    monkeypatch.setattr(rc.uno, "invoke", lambda target, method, args: invoked.append((target, method, args)))
+
     dest_table = MagicMock()
-    dest_table.getPropertyValue.return_value = 10000
+    dest_table.getPropertyValue.side_effect = lambda p: 10000 if p == "TableColumnRelativeSum" else ()
     dest_table.createCursorByCellName.side_effect = _FakeCursor
     rc._apply_table_merges(dest_table, 2, n_grid_cols, x_grid, rel_sum, merges)
     assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
+    # TableColumnSeparators must be sent via uno.invoke as a typed sequence, not a plain tuple.
+    dest_table.setPropertyValue.assert_not_called()
+    assert len(invoked) == 1
+    target, method, args = invoked[0]
+    assert target is dest_table
+    assert method == "setPropertyValue"
+    prop_name, (uno_type, seps) = args
+    assert prop_name == "TableColumnSeparators"
+    assert uno_type == "[]com.sun.star.text.TableColumnSeparator"
+    assert [(s.Position, s.IsVisible) for s in seps] == [(3333, True), (6666, True)]
 
 
 def test_xref_href_matches_full_read_and_odf2xhtml_id_encoding(monkeypatch):
