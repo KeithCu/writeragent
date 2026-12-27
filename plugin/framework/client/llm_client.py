@@ -49,10 +49,16 @@ import uuid
 from typing import TYPE_CHECKING, Any, Callable, NoReturn, cast
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .base_provider_shim import BaseProviderShim
 
 # LiteLLM: streaming_handler.py ~L198 safety_checker(), issue #5158
 REPEATED_STREAMING_CHUNK_LIMIT = 20
+# After finish_reason or [DONE], only optional tail lines (usage, [DONE],
+# final chunk marker) remain. Bound that wait so a stalled or broken tail
+# keeps the completed reply instead of timing out or retrying.
+STREAM_TAIL_TIMEOUT_SEC = 5.0
 
 from .response_normalizers import normalize_message_content, prepare_chat_messages, strip_leaked_chat_template_control_tokens
 
@@ -82,6 +88,7 @@ from .errors import (
 from .http_security import log_target, public_target, redact_secrets, secrets_from_target
 from .http_transport import LlmHttpTransport, parse_strict_json
 from .request_controls import (
+    CONNECTION_ERRORS,
     RetryBudget,
     StreamOverload,
     request_model_from_body,
@@ -762,9 +769,11 @@ class LlmClient:
             # Set only when the SSE loop finishes without an error or Stop.
             # The finally block drains solely in that case.
             clean_finish = False
+            tail_broken = False
             try:
                 # Use a flag to stop logical processing but keep reading to exhaust the stream
                 content_finished = False
+                tail_timeout_set = False
                 # LiteLLM: streaming_handler.py ~L198 safety_checker(), issue #5158
                 last_contents: collections.deque[str] = collections.deque(maxlen=REPEATED_STREAMING_CHUNK_LIMIT)
                 think_tag_splitter = ThinkTagStreamSplitter()
@@ -776,7 +785,25 @@ class LlmClient:
                 last_usage_obj: dict[str, Any] | None = None
                 last_diagnostics: Any = None
 
-                for payload in iterate_sse(response):
+                def _iter_payloads() -> Iterator[str]:
+                    nonlocal tail_timeout_set, tail_broken
+                    sse_iter = iterate_sse(response)
+                    while True:
+                        if not tail_timeout_set and (content_finished or last_finish_reason):
+                            tail_timeout_set = True
+                            self._transport.set_socket_timeout(STREAM_TAIL_TIMEOUT_SEC)
+                        try:
+                            yield next(sse_iter)
+                        except StopIteration:
+                            return
+                        except CONNECTION_ERRORS as exc:
+                            if not (content_finished or last_finish_reason):
+                                raise
+                            log.debug("streaming_loop: ignoring tail error after completion: %s", exc)
+                            tail_broken = True
+                            return
+
+                for payload in _iter_payloads():
                     if payload == "[DONE]":
                         log.info("streaming_loop: [DONE] received")
                         content_finished = True
@@ -1010,15 +1037,17 @@ class LlmClient:
                 # only after a clean finish so the keep-alive socket can be
                 # reused. Every other exit closes. Stop still skips the
                 # drain (B13).
-                if clean_finish:
+                if clean_finish and not tail_broken:
                     try:
                         remaining = response.read()
                         if remaining:
                             log.debug("Consumed extra %d bytes after loop", len(remaining))
                     except Exception:
                         log.debug("stream trailing read failed", exc_info=True)
-                    # Honor Connection: close so we don't try to reuse when the server closed.
-                    self._close_if_connection_close(response)
+                        self.close_connection()
+                    else:
+                        # Honor Connection: close so we don't try to reuse when the server closed.
+                        self._close_if_connection_close(response)
                 else:
                     self.close_connection()
             if slot["pending"] is not None:
@@ -1052,6 +1081,9 @@ class LlmClient:
                 return "stop"
             raise
         except Exception as e:
+            if not isinstance(e, WriterAgentException) and not is_disposal(e) and self._stop_latched(active):
+                log.debug("streaming_loop: Stop requested during %s", type(e).__name__)
+                return "stop"
             _raise_unexpected(e, path, "streaming_loop: Unexpected error")
         finally:
             self._release_request_scope(cancel)
