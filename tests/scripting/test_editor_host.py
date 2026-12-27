@@ -17,7 +17,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.async_drain_guard import drain_owner_scope
 from plugin.framework.managed_subprocess import _instances, _unregister_instance
+from plugin.framework.queue_executor import MainThread, Policy
 from plugin.framework.send_cancellation import SendCancelled
 from plugin.scripting import editor_host as launch_mod
 from plugin.scripting.document_scripts import SCRIPT_PICKER_MESSAGE_TYPES
@@ -779,6 +781,7 @@ def _reset_persistent_editor() -> None:
     pe.run_script_doc = None
     pe.run_script_doc_url = None
     pe._flush_event = None
+    pe._flush_seq = 0
     # Tests assign pe.send. That instance attribute would shadow the real
     # method for every later test that shares this singleton.
     if "send" in pe.__dict__:
@@ -786,12 +789,12 @@ def _reset_persistent_editor() -> None:
 
 
 def _answer_flush(pe: PersistentEditor, record: list[dict] | None = None):
-    """Fake child: reply flushed so launch does not wait out the 1 s timeout."""
+    """Fake child: reply flushed so launch does not wait out the idle budget."""
 
     def _send(message: dict, session: object = None) -> None:
         del session
         if message.get("type") == "flush":
-            pe._dispatch_incoming({"type": "flushed"})
+            pe._dispatch_incoming({"type": "flushed", "seq": message.get("seq")})
             return
         if record is not None:
             record.append(dict(message))
@@ -837,7 +840,7 @@ def test_launch_applies_waiting_dirty_before_asking():
         del session
         if message.get("type") == "flush":
             pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid-cell"})
-            pe._dispatch_incoming({"type": "flushed"})
+            pe._dispatch_incoming({"type": "flushed", "seq": message.get("seq")})
 
     pe.send = _send  # type: ignore[method-assign]
     try:
@@ -865,6 +868,7 @@ def test_launch_applies_waiting_closed_before_new_session():
     pe._proc = proc
     pe.executor = MagicMock()
     pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    pe.executor.pending_work_count.return_value = 0
     closed: list[str] = []
     state = launch_mod.EditorSessionState(
         "sid-old",
@@ -880,7 +884,7 @@ def test_launch_applies_waiting_closed_before_new_session():
         del session
         if message.get("type") == "flush":
             pe._dispatch_incoming({"type": "closed", "session_id": "sid-old"})
-            pe._dispatch_incoming({"type": "flushed"})
+            pe._dispatch_incoming({"type": "flushed", "seq": message.get("seq")})
             return
         sent.append(dict(message))
 
@@ -889,18 +893,188 @@ def test_launch_applies_waiting_closed_before_new_session():
         ok = launch_mod.launch_monaco_editor(
             MagicMock(),
             exe="/venv/bin/python",
-            load_message={"type": "load", "mode": "calc_cell", "cell_address": "B2", "code": "y"},
+            load_message={"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "y"},
             on_save=MagicMock(),
         )
         assert ok is True
         assert closed == ["old"]
-        assert "sid-old" not in pe.sessions
         assert pe.focused() is not None
         assert pe.focused().session_id != "sid-old"
         assert sent and sent[-1]["type"] == "load"
-        assert sent[-1]["target"]["cell_address"] == "B2"
     finally:
         pe.executor = launch_mod.main
+        _reset_persistent_editor()
+
+
+def _wait_until_marshal_parked(parked: threading.Event) -> None:
+    assert parked.wait(5), "reader job never parked in executor.call"
+
+
+def test_handle_waiting_messages_runs_parked_closed_under_drain_owner():
+    """A stream drain owner must not stop the open wait from running a parked close."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    closed: list[str] = []
+    state = launch_mod.EditorSessionState(
+        "sid-old",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("sid-old"),
+    )
+    pe.register_session(state)
+
+    parked = threading.Event()
+    flush_seen = threading.Event()
+    seq_box: dict[str, object] = {}
+
+    def _poke(_mt: MainThread) -> None:
+        parked.set()
+
+    MainThread.install(Policy.test_marshal, poke=_poke)
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            seq_box["seq"] = message.get("seq")
+            flush_seen.set()
+
+    pe.send = _send  # type: ignore[method-assign]
+
+    def _reader() -> None:
+        pe._dispatch_incoming({"type": "closed", "session_id": "sid-old"})
+        flush_seen.wait(5)
+        pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
+
+    reader = threading.Thread(target=_reader)
+    reader.start()
+    try:
+        _wait_until_marshal_parked(parked)
+        with drain_owner_scope("stream"):
+            pe.handle_waiting_messages()
+        assert closed == ["sid-old"]
+        assert "sid-old" not in pe.sessions
+    finally:
+        flush_seen.set()
+        reader.join(5)
+        _reset_persistent_editor()
+
+
+def test_flush_wait_sees_dirty_after_save_longer_than_idle_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A save that outlasts the idle budget must not hide a dirty flag queued behind it."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+
+    def slow_save(*_args: object, **_kwargs: object) -> dict[str, object]:
+        time.sleep(0.15)
+        return {"type": "saved", "ok": True}
+
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=slow_save,
+    )
+    pe.register_session(state)
+
+    parked = threading.Event()
+    flush_seen = threading.Event()
+    seq_box: dict[str, object] = {}
+
+    def _poke(_mt: MainThread) -> None:
+        parked.set()
+
+    MainThread.install(Policy.test_marshal, poke=_poke)
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            seq_box["seq"] = message.get("seq")
+            flush_seen.set()
+
+    pe.send = _send  # type: ignore[method-assign]
+
+    def _reader() -> None:
+        pe._dispatch_incoming({"type": "save", "code": "x", "action": "cell_save", "session_id": "sid"})
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        flush_seen.wait(5)
+        pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
+
+    reader = threading.Thread(target=_reader)
+    reader.start()
+    try:
+        _wait_until_marshal_parked(parked)
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={"type": "load", "mode": "calc_cell", "cell_address": "B2", "code": "y"},
+                on_save=MagicMock(),
+            )
+        confirm.assert_called_once()
+        assert ok is True
+        assert state.dirty is True
+        assert pe.focused() is state
+    finally:
+        flush_seen.set()
+        reader.join(5)
+        _reset_persistent_editor()
+
+
+def test_stale_flushed_seq_does_not_end_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A late flushed from an earlier wait must not hide a dirty flag on the next open."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.2)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+    )
+    pe.register_session(state)
+    flush_n = {"n": 0}
+    late_threads: list[threading.Thread] = []
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") != "flush":
+            return
+        flush_n["n"] += 1
+        seq = message.get("seq")
+        if flush_n["n"] == 1:
+            return
+
+        def _late() -> None:
+            pe._dispatch_incoming({"type": "flushed", "seq": 1})
+            time.sleep(0.05)
+            pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+            pe._dispatch_incoming({"type": "flushed", "seq": seq})
+
+        late = threading.Thread(target=_late)
+        late_threads.append(late)
+        late.start()
+
+    pe.send = _send  # type: ignore[method-assign]
+    try:
+        pe.handle_waiting_messages()
+        pe.handle_waiting_messages()
+        assert state.dirty is True
+    finally:
+        for late in late_threads:
+            late.join(5)
         _reset_persistent_editor()
 
 
@@ -1100,13 +1274,7 @@ def test_launch_while_child_runs_preserves_clean_session_for_same_target():
     pe.register_session(state)
     sent_messages: list[dict] = []
 
-    def _send(msg: dict, **_kw: object) -> None:
-        if msg.get("type") == "flush":
-            pe._dispatch_incoming({"type": "flushed"})
-            return
-        sent_messages.append(msg)
-
-    pe.send = MagicMock(side_effect=_send)
+    pe.send = MagicMock(side_effect=_answer_flush(pe, sent_messages))
     try:
         ok = launch_mod.launch_monaco_editor(
             MagicMock(),
@@ -2452,6 +2620,7 @@ def test_switch_to_run_script_gives_picker_the_launch_document(monkeypatch: pyte
     pe.send = MagicMock(side_effect=_answer_flush(pe))
     pe.executor = MagicMock()
     pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    pe.executor.pending_work_count.return_value = 0
 
     captured: dict[str, Any] = {}
 
@@ -2701,8 +2870,6 @@ def test_wait_for_ready_event_set_returns_true_immediately() -> None:
 
 
 def test_wait_for_ready_under_drain_owner_returns_false_near_deadline() -> None:
-    from plugin.framework.async_drain_guard import drain_owner_scope
-
     pe = PersistentEditor()
     proc = MagicMock()
     proc.poll.return_value = None

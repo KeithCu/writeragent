@@ -162,7 +162,7 @@ def test_run_python_dialog_cancel_keeps_dirty_cell_and_skips_native():
     def _send(message: dict, session: object = None) -> None:
         del session
         if message.get("type") == "flush":
-            pe._dispatch_incoming({"type": "flushed"})
+            pe._dispatch_incoming({"type": "flushed", "seq": message.get("seq")})
 
     pe.send = _send  # type: ignore[method-assign]
     try:

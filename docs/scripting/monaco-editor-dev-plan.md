@@ -54,8 +54,8 @@ Same framing as [`worker_harness.py`](../../plugin/scripting/venv/worker_harness
 | `dirty` | child → LO | Unsaved-edit flag for that session. |
 | `ask_unsaved` | child → LO | Picker asks Save / Don't save / Cancel for the named script; the host answers `unsaved_choice`. |
 | `closed` | child → LO | Tear down **that** `session_id`. (The child's reader also stops on a parent `closed`; the host does not send one.) |
-| `flush` | LO → child | Asks the pipe reader to reply `flushed` after every message the window already sent. The host waits for that reply (pumping, 1 s at most) before it opens another buffer. |
-| `flushed` | child → LO | Pipe-reader reply to `flush`. Not queued for the page. |
+| `flush` | LO → child | Asks the pipe reader to reply `flushed` with the same `seq` after every message the window already sent. The host waits for that reply (draining the UI work queue, 1 s of idle at most) before it opens another buffer. |
+| `flushed` | child → LO | Pipe-reader reply to `flush`, echoing `seq`. Not queued for the page. The host ignores a `flushed` whose `seq` is not the wait in progress. |
 | `scripts_list` / `request_scripts` / `save_script` / … | either | Run Python Script picker; stamp the envelope like any other session message. A requested `save_script` carries `requested: true`; when a queued `load` follows, `scripts_list` carries `load_follows: true`. |
 | `script_stored` | LO → child | Name and code of the script a Run stored, sent before the run starts so switching scripts keeps the edit; it answers no Save or Delete. |
 

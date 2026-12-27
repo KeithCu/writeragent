@@ -48,6 +48,7 @@
     }
     var api = uiApi();
     if (api && api.sessionId) {
+      // The shell polls the first load before setupInterception wraps poll_messages.
       return api.sessionId() || "";
     }
     return "";

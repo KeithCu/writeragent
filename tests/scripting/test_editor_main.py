@@ -461,6 +461,27 @@ def test_notify_stop_run_writes_stamped_stop_run(monkeypatch):
     ]
 
 
+def test_reader_flush_replies_flushed_and_does_not_queue(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+
+    buf = io.BytesIO()
+    write_message(buf, {"type": "load", "session_id": "b", "mode": "calc_cell", "target": {"cell_address": "B2"}})
+    write_message(buf, {"type": "flush", "session_id": "b", "seq": 7})
+    buf.seek(0)
+    em._pipe_reader_loop(buf)
+
+    items = []
+    while True:
+        try:
+            items.append(em._ui_queue.get_nowait())
+        except queue.Empty:
+            break
+    assert [(msg["type"], msg.get("seq"), msg.get("session_id")) for msg in written] == [("flushed", 7, "b")]
+    assert [item["type"] for item in items] == ["load"]
+
+
 def test_notify_dirty_keeps_child_session_after_later_load(monkeypatch):
     _reset_state()
     written: list[dict[str, Any]] = []
@@ -500,3 +521,20 @@ def test_notify_cancel_ignores_stale_session_and_closes_current(monkeypatch):
     assert written[0]["type"] == "closed"
     assert written[0]["session_id"] == "b"
     mock_window.hide.assert_called()
+
+    _reset_state()
+    written.clear()
+    mock_window.reset_mock()
+    em.session.window = mock_window
+    em.session.load({"session_id": "b", "mode": "calc_cell", "target": {"cell_address": "B2"}})
+    real_closed = em.session.closed
+
+    def closed_after_load(expected_id: str = "") -> dict[str, Any] | None:
+        em.session.load({"session_id": "c", "mode": "calc_cell", "target": {"cell_address": "C3"}})
+        return real_closed(expected_id)
+
+    em.session.closed = closed_after_load  # type: ignore[method-assign]
+    api.notify_cancel("b")
+    assert written == []
+    mock_window.hide.assert_not_called()
+    assert em.session.session_id == "c"

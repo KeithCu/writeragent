@@ -174,9 +174,15 @@ class EditorSession:
             self._remember_locked(msg)
             self.closed_for = None
 
-    def closed(self) -> dict[str, Any] | None:
-        """Return stamped closed message payload if not already closed for current session."""
+    def closed(self, expected_id: str = "") -> dict[str, Any] | None:
+        """Return stamped closed message payload if not already closed for current session.
+
+        When *expected_id* is set, a load that replaced the session under this
+        lock leaves the newer id alone and returns None.
+        """
         with self.lock:
+            if expected_id and expected_id != self.session_id:
+                return None
             if self.closed_for == self.session_id:
                 return None
             self.closed_for = self.session_id
@@ -297,7 +303,7 @@ def _pipe_reader_loop(stdin: IO[bytes]) -> None:
             if kind == "flush":
                 # Reply on this pipe so flushed sits behind every message the
                 # window already sent; the host waits for it before opening.
-                _write_parent({"type": "flushed"})
+                _write_parent({"type": "flushed", "seq": msg.get("seq")})
             elif kind in PARENT_TO_CHILD_TYPES:
                 if kind == "load":
                     session.load(msg)
@@ -496,11 +502,17 @@ class EditorApi:
 
     def notify_cancel(self, session_id: str = "") -> None:
         # A Close click for a buffer the pipe reader has already replaced must
-        # not hide the window or end the newer session.
-        if session_id and session_id != session.session_id:
+        # not hide the window or end the newer session. The id check lives
+        # inside closed() so a load cannot land between the check and the stamp.
+        payload = session.closed(session_id)
+        if payload is None:
             return
         log.info("editor_main: notify_cancel called; hiding window")
-        _send_closed_once()
+        try:
+            _emit(payload)
+            log.info("editor_main: sent closed")
+        except Exception:
+            log.debug("editor_main: closed write failed", exc_info=True)
         with contextlib.suppress(Exception):
             if session.window is not None:
                 session.window.hide()
