@@ -55,6 +55,7 @@ Same framing as [`worker_harness.py`](../../plugin/scripting/venv/worker_harness
 | `ask_unsaved` | child → LO | Picker asks Save / Don't save / Cancel for the named script; the host answers `unsaved_choice`. |
 | `closed` | child → LO | Tear down **that** `session_id`. (The child's reader also stops on a parent `closed`; the host does not send one.) |
 | `scripts_list` / `request_scripts` / `save_script` / … | either | Run Python Script picker; stamp the envelope like any other session message. A requested `save_script` carries `requested: true`; when a queued `load` follows, `scripts_list` carries `load_follows: true`. |
+| `script_stored` | LO → child | Name and code of the script a Run stored, sent before the run starts so switching scripts keeps the edit; it answers no Save or Delete. |
 
 ### Session envelope
 
@@ -690,7 +691,7 @@ The architecture challenge (unaddressed pipe, one `on_save`, process-global dirt
 | Script Categories | Named scripts only: **My Scripts** (JSON `saved_python_scripts`), **This Document** (document UserDefinedProperties), and Built-in Helpers (Vision/Viz/Text/Symbolic). No unnamed scratchpad. |
 | Initial load | `load.code` and `load.selected_script_name` from [`resolve_run_script_selection()`](../../plugin/scripting/document_scripts.py) (`last_python_script_name_*` → script body). `scripts_list` repeats `selected_script_name`; JS syncs the dropdown without overwriting editor text on first populate. |
 | Picker selection persist | User changes dropdown → `select_script` IPC → `set_config(last_python_script_name_*)` (same as native XDL `_ScriptSelectListener`). |
-| Switch script | `onDropdownChange` loads from `scriptIndex[name].code` (from `scripts_list.sections`). |
+| Switch script | `onDropdownChange` loads from `scriptIndex[name].code` (from `scripts_list.sections`, updated in place by `script_stored` after a Run stores a script). |
 | Save | Intercepted in `scripts_manager.js` → `save_script` IPC (user or document origin; `requested: true` during `request_save`, which locks the editor until `load_follows` + `load` or a plain `scripts_list`/error). |
 | New | Saved first (`save_script` IPC with the starter template); the editor switches to the new script only when `scripts_list` confirms it (and the active script and buffer are unchanged); a failure leaves script and text unchanged. |
 | Delete | Intercepted in `scripts_manager.js` → `delete_script` IPC (user or document origin) after confirmation. |
