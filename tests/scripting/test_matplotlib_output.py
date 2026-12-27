@@ -202,8 +202,8 @@ def test_capture_open_figures_closes_when_render_raises(monkeypatch):
     assert closed["n"] == 1
 
 
-def test_non_plot_cell_does_not_import_matplotlib():
-    """A non-plot cell must not pay the matplotlib import (font cache costs seconds)."""
+def test_cell_does_not_import_libraries_it_does_not_name():
+    """A plain cell must not pay for sympy, scipy.stats or matplotlib (font cache costs seconds)."""
     import subprocess
     import sys
     from pathlib import Path
@@ -217,7 +217,9 @@ def test_non_plot_cell_does_not_import_matplotlib():
         "res = run_sandboxed_code(SandboxRequest(code='result = 6 * 7', timeout_sec=10))\n"
         "assert res.get('status') == 'ok', res\n"
         "assert res.get('result') == 42, res\n"
-        "assert 'matplotlib' not in sys.modules\n"
+        "assert not {'matplotlib', 'sympy', 'scipy.stats'} & set(sys.modules)\n"
+        "res = run_sandboxed_code(SandboxRequest(code='result = int(sp.prime(3))', timeout_sec=10))\n"
+        "assert res.get('result') == 5, res\n"
         "res = run_sandboxed_code(SandboxRequest(code='plt.plot([1, 2])', timeout_sec=10))\n"
         "assert res.get('status') == 'ok', res\n"
         "assert 'matplotlib.pyplot' in sys.modules\n"

@@ -1036,6 +1036,19 @@ def test_cold_execute_warms_with_separate_timeout():
     finally:
         shutdown_venv_workers_for_tests()
 
+def test_prime_names_every_slow_auto_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sandbox loads only the auto-imports a cell names, so a prime that misses one leaves it on the user's clock."""
+    from plugin.framework.constants import auto_imports
+
+    mgr = PythonWorkerManager.get(sys.executable, {'PATH': '/usr/bin:/bin'})
+    codes: list[str] = []
+    monkeypatch.setattr(mgr, '_execute_ipc_unlocked', lambda req, leased: codes.append(req.code) or {'status': 'ok'})
+    monkeypatch.setattr(mgr, '_primed', False)
+    assert mgr._ensure_warmed_unlocked(MagicMock(), None) is None
+    third_party = {stmt.split()[-1] for name, stmt in auto_imports().items() if name.partition('.')[0] not in sys.stdlib_module_names}
+    # pyplot stays lazy: its first import builds the font cache.
+    assert third_party - {'plt'} <= set(codes[0].split())
+
 @patch('plugin.scripting.venv_worker.get_config', return_value='')
 @patch('plugin.scripting.venv_worker.resolve_libreoffice_python', return_value=sys.executable)
 def test_warm_venv_worker_resolves_and_warms(mock_lo_python, mock_cfg):

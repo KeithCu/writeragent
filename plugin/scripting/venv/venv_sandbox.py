@@ -708,9 +708,9 @@ def inject_auto_imports(executor: SandboxExecutor, code: str) -> None:
         # A name an earlier cell left in the reused executor stays as it is.
         if alias in executor.state:
             continue
-        # pyplot costs seconds (font cache) on first import. Bind plt only when
-        # the code names it or pyplot is already loaded.
-        if module_name == "matplotlib.pyplot" and alias not in code and module_name not in sys.modules:
+        # A first import costs up to seconds (scipy.stats, sympy, pyplot's font cache). Bind
+        # the alias only when the code names it or the module is already loaded.
+        if alias not in code and module_name not in sys.modules:
             continue
         mod = optional_import.optional_module(module_name)
         if mod is not None:

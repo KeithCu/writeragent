@@ -560,8 +560,9 @@ class PythonWorkerManager:
         """Prime auto-imports once per warm-child generation. Returns error dict or None."""
         if self._primed and self._primed_generation == leased.generation and self._is_worker_alive():
             return None
+        # Naming the aliases loads their modules here instead of on the user's clock.
         prime = self._execute_ipc_unlocked(
-            ExecRequest(code="result = None", timeout_sec=WARM_WORKER_TIMEOUT_SEC, cancel=cancel),
+            ExecRequest(code="result = None  # np pd sp st calc", timeout_sec=WARM_WORKER_TIMEOUT_SEC, cancel=cancel),
             leased=leased,
         )
         if isinstance(prime, RetryWithNewLease):
