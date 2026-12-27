@@ -59,11 +59,13 @@ from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     FakeCallRecord,
     FakeWorker,
+    simulated_service,
+)
+from tests.harness.order_runs import (
     OrderFailure,
     OrderRun,
     planted,
     run_orders,
-    simulated_service,
 )
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 

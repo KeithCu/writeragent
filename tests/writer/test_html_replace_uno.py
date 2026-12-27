@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import uno  # noqa: F401
+from com.sun.star.awt import Size
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
@@ -25,6 +27,8 @@ from plugin.writer.html_replace import (
     replace_single_range_with_content,
     replace_xtext_with_html,
 )
+from plugin.writer.page import PageSetHeaderFooterText
+from plugin.writer.range_copy import shape_name
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
@@ -835,3 +839,86 @@ def test_inline_replace_selected_paragraph_no_blank_line_uno(ctx: Any, doc: Any)
         )
         runs = _portion_runs(after[para_idx])
         assert any(t == "x" and url == "https://example.com/" for t, _w, _pos, url in runs), f"{label}: {runs}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_text_search_replace_keeps_header_text_boxes_uno(ctx: Any, doc: Any) -> None:
+    """Replacing the lone paragraph of a header keeps its AT_PARAGRAPH text box, frame, logo, and pictures."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+    undo_mgr = doc.getUndoManager()
+
+    def _add_pic(text_obj: Any, where: Any, anchor_type: Any, name: str) -> None:
+        pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        pic.GraphicURL = uno.systemPathToFileUrl(logo_32_path())
+        pic.AnchorType = anchor_type
+        text_obj.insertTextContent(where, pic, False)
+        pic.setName(name)
+
+    def _dp_names() -> list[str]:
+        dp = doc.getDrawPage()
+        return sorted(shape_name(dp.getByIndex(i)) for i in range(dp.getCount()))
+
+    def _seed(kind: str) -> None:
+        PageSetHeaderFooterText().execute(tctx, style="Standard", region="header", content="")
+        header.setString("HeaderTok")
+        if kind == "frame":
+            frame = doc.createInstance("com.sun.star.text.TextFrame")
+            frame.AnchorType = AT_PARAGRAPH
+            frame.Width, frame.Height = 4000, 2000
+            header.insertTextContent(header.getStart(), frame, False)
+            frame.setName("HeaderBox")
+            frame.getText().setString("Box text")
+            _add_pic(frame.getText(), frame.getText().getEnd(), AS_CHARACTER, "BoxPic")
+        elif kind == "textbox":
+            shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+            shape.AnchorType = AT_PARAGRAPH
+            shape.setSize(Size(4000, 2000))
+            header.insertTextContent(header.getStart(), shape, False)
+            shape.setName("HeaderTB")
+            shape.setPropertyValue("TextBox", True)
+            tb_text = shape.getPropertyValue("TextBoxContent").getText()
+            tb_text.setString("TB text")
+            _add_pic(tb_text, tb_text.getEnd(), AS_CHARACTER, "TBPic")
+        else:
+            _add_pic(header, header.getStart(), AT_PARAGRAPH, "HeaderLogo")
+
+    cases = (
+        ("frame", "<p>NewHdr</p>", "NewHdr"),
+        ("frame", "<b>NewHdr</b>", "NewHdr"),
+        ("frame", "<p></p>", ""),
+        ("textbox", "<p>NewHdr</p>", "NewHdr"),
+        ("textbox", "<b>NewHdr</b>", "NewHdr"),
+        ("logo", "<p>NewHdr</p>", "NewHdr"),
+    )
+    for kind, content, expected_text in cases:
+        _seed(kind)
+        before_frames = tuple(doc.getTextFrames().getElementNames())
+        before_dp = _dp_names()
+        res = apply_tool.execute(tctx, target="search", old_content="HeaderTok", content=content)
+        assert res.get("status") == "ok", (kind, content, res)
+        assert header.getString() == expected_text, (kind, content, repr(header.getString()))
+        assert tuple(doc.getTextFrames().getElementNames()) == before_frames, (kind, content)
+        assert _dp_names() == before_dp, (kind, content, before_dp, _dp_names())
+        undo_mgr.undo()
+        assert header.getString() == "HeaderTok", (kind, content, "undo")
+        assert tuple(doc.getTextFrames().getElementNames()) == before_frames, (kind, content, "undo frames")
+        assert _dp_names() == before_dp, (kind, content, "undo dp")
+        undo_mgr.redo()
+        assert header.getString() == expected_text, (kind, content, "redo")
+        assert tuple(doc.getTextFrames().getElementNames()) == before_frames, (kind, content, "redo frames")
+        assert _dp_names() == before_dp, (kind, content, "redo dp")
+
+    # A table replacing the lone paragraph also leaves no lost frame and no extra trailing paragraph.
+    _seed("frame")
+    res = apply_tool.execute(
+        tctx, target="search", old_content="HeaderTok", content="<table><tr><td>A</td></tr></table>"
+    )
+    assert res.get("status") == "ok", res
+    assert tuple(doc.getTextFrames().getElementNames()) == ("HeaderBox",)
+    assert _dp_names() == ["BoxPic", "HeaderBox"]
+    assert len(list(iter_elements(header.createEnumeration()))) == 2

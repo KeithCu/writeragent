@@ -3128,3 +3128,34 @@ def test_failed_props_warning_adds_table_and_group_hints():
     assert "index (such as 2.0) or name" in group_grad
 
     assert _failed_props_warning(rect, ["fill_color"]) == "Failed to apply properties: fill_color"
+
+
+def test_text_box_objects_includes_non_picture_shapes_and_tables():
+    from plugin.draw.shapes import _text_box_objects
+
+    def _named(name: str, service: str) -> MagicMock:
+        obj = MagicMock()
+        obj.getName.return_value = name
+        obj.supportsService.side_effect = lambda s: s == service
+        return obj
+
+    chart = _named("Chart1", "com.sun.star.text.TextEmbeddedObject")
+    frame = _named("Frame1", "com.sun.star.text.TextFrame")
+    rect = _named("Rect1", "com.sun.star.drawing.RectangleShape")
+    table = _named("Table1", "com.sun.star.text.TextTable")
+    para = _named("", "com.sun.star.text.Paragraph")
+
+    remaining = [para, table]
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = lambda: bool(remaining)
+    enum.nextElement.side_effect = lambda: remaining.pop(0)
+    tb_text = MagicMock()
+    tb_text.createEnumeration.return_value = enum
+    tb_frame = MagicMock()
+    tb_frame.getText.return_value = tb_text
+
+    with patch("plugin.draw.shapes.region_shapes", return_value=([(chart, None), (frame, None), (rect, None)], True)):
+        names, struck = _text_box_objects(MagicMock(), tb_frame)
+
+    assert names == ["Chart1", "Frame1", "Rect1", "Table1"]
+    assert struck is True

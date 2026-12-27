@@ -2119,6 +2119,21 @@ def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
     assert undo_titles(doc) == ()
     assert res_props.get("warning") == expected_warning, res_props
 
+    # Setting an equal value skips the write, preserves undo, and does not warn.
+    body.insertString(body.getEnd(), "edit_eq ", False)
+    before_eq = undo_titles(doc)
+    assert before_eq
+    res_eq = PageSetStyleProperties().execute(tctx, style=name, left_margin_mm=25)
+    assert res_eq["status"] == "ok", res_eq
+    assert res_eq["updated"] == [], res_eq
+    assert undo_titles(doc) == before_eq
+    assert "warning" not in res_eq, res_eq
+
+    # Setting header_height_mm while the header is off refuses and preserves undo.
+    res_hdr_off = PageSetStyleProperties().execute(tctx, style=name, header_height_mm=25)
+    assert res_hdr_off["status"] == "error", res_hdr_off
+    assert undo_titles(doc) == before_eq
+
     # No-op page_set_style_properties preserves undo and does not warn.
     body.insertString(body.getEnd(), "edit_noop ", False)
     before_noop = undo_titles(doc)

@@ -45,11 +45,10 @@ def test_run_python_dialog_uses_monaco_when_available():
             with patch.object(pr, "is_writer", return_value=True):
                 with patch.object(pr, "is_calc", return_value=False):
                     with patch.object(pr, "is_draw", return_value=False):
-                        with patch.object(pr, "get_config", return_value="print('hi')"):
-                            with patch.object(pr, "monaco_editor_available", return_value=("/venv/bin/python", True)):
-                                with patch.object(pr, "_run_python_monaco", return_value=True) as mock_monaco:
-                                    with patch.object(pr, "show_python_input_dialog") as mock_native:
-                                        pr.run_python_dialog()
+                        with patch.object(pr, "monaco_editor_available", return_value=("/venv/bin/python", True)):
+                            with patch.object(pr, "_run_python_monaco", return_value=True) as mock_monaco:
+                                with patch.object(pr, "show_python_input_dialog") as mock_native:
+                                    pr.run_python_dialog()
 
     mock_monaco.assert_called_once()
     assert "import writeragent as wa" in mock_monaco.call_args.kwargs["initial_code"]
@@ -66,13 +65,12 @@ def test_run_python_dialog_falls_back_to_native_dialog():
             with patch.object(pr, "is_writer", return_value=True):
                 with patch.object(pr, "is_calc", return_value=False):
                     with patch.object(pr, "is_draw", return_value=False):
-                        with patch.object(pr, "get_config", return_value="x = 1"):
-                            with patch.object(pr, "monaco_editor_available", return_value=(None, False)):
-                                with patch.object(pr, "_run_python_monaco") as mock_monaco:
-                                    with patch.object(pr, "show_python_input_dialog") as mock_native:
-                                        with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
-                                            with patch.object(pr, "start_native_script_run") as mock_execute:
-                                                pr.run_python_dialog()
+                        with patch.object(pr, "monaco_editor_available", return_value=(None, False)):
+                            with patch.object(pr, "_run_python_monaco") as mock_monaco:
+                                with patch.object(pr, "show_python_input_dialog") as mock_native:
+                                    with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
+                                        with patch.object(pr, "start_native_script_run") as mock_execute:
+                                            pr.run_python_dialog()
 
     mock_monaco.assert_not_called()
     mock_native.assert_called_once()
@@ -273,52 +271,51 @@ def test_run_python_monaco_on_save_persists_and_executes():
     with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         with patch("plugin.scripting.document_scripts.save_user_script", return_value=None) as mock_save:
             with patch.object(pr, "start_native_script_run") as mock_execute:
-                with patch.object(pr, "get_config", return_value="Prime Numbers"):
-                    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={"Prime Numbers": "print(1)"}):
-                        ok = pr._run_python_monaco(
-                            ctx,
-                            doc,
-                            initial_code="result = 1",
-                            selected_script_name="Prime Numbers",
-                            exe="/venv/bin/python",
-                        )
+                with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={"Prime Numbers": "print(1)"}):
+                    ok = pr._run_python_monaco(
+                        ctx,
+                        doc,
+                        initial_code="result = 1",
+                        selected_script_name="Prime Numbers",
+                        exe="/venv/bin/python",
+                    )
 
-                        assert ok is True
-                        load = captured["load_message"]
-                        assert load["mode"] == "run_script"
-                        assert load["selected_script_name"] == "Prime Numbers"
-                        assert load["run_label"] is not None
-                        assert load["save_label"] is not None
-                        assert load["close_label"] is not None
-                        assert load["show_plain_text"] is False
-                        assert load["show_data_binding"] is False
-                        from plugin.scripting.editor_ui_strings import enrich_monaco_load_message
+                    assert ok is True
+                    load = captured["load_message"]
+                    assert load["mode"] == "run_script"
+                    assert load["selected_script_name"] == "Prime Numbers"
+                    assert load["run_label"] is not None
+                    assert load["save_label"] is not None
+                    assert load["close_label"] is not None
+                    assert load["show_plain_text"] is False
+                    assert load["show_data_binding"] is False
+                    from plugin.scripting.editor_ui_strings import enrich_monaco_load_message
 
-                        enriched = enrich_monaco_load_message(load)
-                        assert enriched["save_as_plain"] is False
-                        assert enriched["ui"]["script_label"]
+                    enriched = enrich_monaco_load_message(load)
+                    assert enriched["save_as_plain"] is False
+                    assert enriched["ui"]["script_label"]
 
-                        response = captured["on_save"]("result = 2", False, "A1:B2", "run")
-                        assert response.stored_name == "Prime Numbers"
-                        mock_save.assert_called_with("Prime Numbers", "result = 2")
-                        mock_execute.assert_not_called()
-                        busy = captured["on_save"]("result = 9", False, None, "run")
-                        assert busy["type"] == "error"
-                        assert "already running" in busy["message"]
-                        # The refused Run must not write the library or start another venv.
-                        mock_save.assert_called_once_with("Prime Numbers", "result = 2")
+                    response = captured["on_save"]("result = 2", False, "A1:B2", "run", script_name="Prime Numbers")
+                    assert response.stored_name == "Prime Numbers"
+                    mock_save.assert_called_with("Prime Numbers", "result = 2")
+                    mock_execute.assert_not_called()
+                    busy = captured["on_save"]("result = 9", False, None, "run", script_name="Prime Numbers")
+                    assert busy["type"] == "error"
+                    assert "already running" in busy["message"]
+                    # The refused Run must not write the library or start another venv.
+                    mock_save.assert_called_once_with("Prime Numbers", "result = 2")
 
-                        save_response = captured["on_save"]("result = 3", False, None, "save")
-                        assert save_response == {"type": "saved", "ok": True, "status_ok_text": "Script saved."}
-                        mock_save.assert_called_with("Prime Numbers", "result = 3")
+                    save_response = captured["on_save"]("result = 3", False, None, "save", script_name="Prime Numbers")
+                    assert save_response == {"type": "saved", "ok": True, "status_ok_text": "Script saved."}
+                    mock_save.assert_called_with("Prime Numbers", "result = 3")
 
-                        payload, mock_run = _complete_monaco_run(
-                            response, {"ok": True, "status_ok_text": "done"}
-                        )
-                        assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
-                        assert mock_run.call_args.args[2] == "result = 2"
-                        assert mock_run.call_args.kwargs["data_range"] == "A1:B2"
-                        mock_execute.assert_not_called()
+                    payload, mock_run = _complete_monaco_run(
+                        response, {"ok": True, "status_ok_text": "done"}
+                    )
+                    assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
+                    assert mock_run.call_args.args[2] == "result = 2"
+                    assert mock_run.call_args.kwargs["data_range"] == "A1:B2"
+                    mock_execute.assert_not_called()
 
 
 def test_run_python_monaco_reopen_refuses_second_run():
@@ -343,58 +340,57 @@ def test_run_python_monaco_reopen_refuses_second_run():
     ):
         with patch("plugin.scripting.document_scripts.save_user_script", return_value=None):
             with patch.object(pr, "start_native_script_run") as mock_execute:
-                with patch.object(pr, "get_config", return_value="Prime Numbers"):
-                    with patch(
-                        "plugin.scripting.document_scripts.get_user_scripts",
-                        return_value={"Prime Numbers": "print(1)"},
-                    ):
-                        with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch1):
-                            ok1 = pr._run_python_monaco(
-                                ctx,
-                                doc,
-                                initial_code="result = 1",
-                                selected_script_name="Prime Numbers",
-                                exe="/venv/bin/python",
-                            )
-                        assert ok1 is True
-                        on_save1 = captured1["on_save"]
+                with patch(
+                    "plugin.scripting.document_scripts.get_user_scripts",
+                    return_value={"Prime Numbers": "print(1)"},
+                ):
+                    with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch1):
+                        ok1 = pr._run_python_monaco(
+                            ctx,
+                            doc,
+                            initial_code="result = 1",
+                            selected_script_name="Prime Numbers",
+                            exe="/venv/bin/python",
+                        )
+                    assert ok1 is True
+                    on_save1 = captured1["on_save"]
 
-                        with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch2):
-                            ok2 = pr._run_python_monaco(
-                                ctx,
-                                doc,
-                                initial_code="result = 1",
-                                selected_script_name="Prime Numbers",
-                                exe="/venv/bin/python",
-                            )
-                        assert ok2 is True
-                        on_save2 = captured2["on_save"]
+                    with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch2):
+                        ok2 = pr._run_python_monaco(
+                            ctx,
+                            doc,
+                            initial_code="result = 1",
+                            selected_script_name="Prime Numbers",
+                            exe="/venv/bin/python",
+                        )
+                    assert ok2 is True
+                    on_save2 = captured2["on_save"]
 
-                        # First closure, action "run", returns a DeferredEditorResult and must not call execute_and_insert_result
-                        res1 = on_save1("result = 2", False, None, "run")
-                        assert isinstance(res1, DeferredEditorResult)
-                        mock_execute.assert_not_called()
-                        # The run flag and the editor session's target hold the same document key.
-                        assert pr._monaco_run_in_flight == {captured1["load_message"]["doc_uid"]}
+                    # First closure, action "run", returns a DeferredEditorResult and must not call execute_and_insert_result
+                    res1 = on_save1("result = 2", False, None, "run", script_name="Prime Numbers")
+                    assert isinstance(res1, DeferredEditorResult)
+                    mock_execute.assert_not_called()
+                    # The run flag and the editor session's target hold the same document key.
+                    assert pr._monaco_run_in_flight == {captured1["load_message"]["doc_uid"]}
 
-                        # Second closure, action "run", returns error frame and must not call start_native_script_run again
-                        with patch.object(pr, "start_native_script_run") as mock_run:
-                            busy = on_save2("result = 3", False, None, "run")
-                            assert busy["type"] == "error"
-                            assert "already running" in busy["message"]
-                            mock_run.assert_not_called()
+                    # Second closure, action "run", returns error frame and must not call start_native_script_run again
+                    with patch.object(pr, "start_native_script_run") as mock_run:
+                        busy = on_save2("result = 3", False, None, "run", script_name="Prime Numbers")
+                        assert busy["type"] == "error"
+                        assert "already running" in busy["message"]
+                        mock_run.assert_not_called()
 
-                        # Second closure, action "save", still returns the saved frame
-                        save_response = on_save2("result = 4", False, None, "save")
-                        assert save_response == {"type": "saved", "ok": True, "status_ok_text": "Script saved."}
+                    # Second closure, action "save", still returns the saved frame
+                    save_response = on_save2("result = 4", False, None, "save", script_name="Prime Numbers")
+                    assert save_response == {"type": "saved", "ok": True, "status_ok_text": "Script saved."}
 
-                        # Complete the first deferred result via _complete_monaco_run helper
-                        payload, _ = _complete_monaco_run(res1, {"ok": True, "status_ok_text": "done"})
-                        assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
+                    # Complete the first deferred result via _complete_monaco_run helper
+                    payload, _ = _complete_monaco_run(res1, {"ok": True, "status_ok_text": "done"})
+                    assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
 
-                        # Then the second closure's "run" returns a DeferredEditorResult again
-                        res2 = on_save2("result = 5", False, None, "run")
-                        assert isinstance(res2, DeferredEditorResult)
+                    # Then the second closure's "run" returns a DeferredEditorResult again
+                    res2 = on_save2("result = 5", False, None, "run", script_name="Prime Numbers")
+                    assert isinstance(res2, DeferredEditorResult)
 
 
 def test_same_script_in_two_untitled_documents_gets_different_target_keys(monkeypatch):
@@ -439,35 +435,34 @@ def test_run_python_monaco_other_document_can_run():
         pr, "get_runtime_uid", side_effect=_get_uid
     ):
         with patch("plugin.scripting.document_scripts.save_user_script", return_value=None):
-            with patch.object(pr, "get_config", return_value="Prime Numbers"):
-                with patch(
-                    "plugin.scripting.document_scripts.get_user_scripts",
-                    return_value={"Prime Numbers": "print(1)"},
-                ):
-                    with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch_a):
-                        pr._run_python_monaco(
-                            ctx,
-                            doc_a,
-                            initial_code="result = 1",
-                            selected_script_name="Prime Numbers",
-                            exe="/venv/bin/python",
-                        )
-                    with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch_b):
-                        pr._run_python_monaco(
-                            ctx,
-                            doc_b,
-                            initial_code="result = 1",
-                            selected_script_name="Prime Numbers",
-                            exe="/venv/bin/python",
-                        )
+            with patch(
+                "plugin.scripting.document_scripts.get_user_scripts",
+                return_value={"Prime Numbers": "print(1)"},
+            ):
+                with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch_a):
+                    pr._run_python_monaco(
+                        ctx,
+                        doc_a,
+                        initial_code="result = 1",
+                        selected_script_name="Prime Numbers",
+                        exe="/venv/bin/python",
+                    )
+                with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch_b):
+                    pr._run_python_monaco(
+                        ctx,
+                        doc_b,
+                        initial_code="result = 1",
+                        selected_script_name="Prime Numbers",
+                        exe="/venv/bin/python",
+                    )
 
-                    # Start a Run on doc A (do not complete it)
-                    res_a = captured_a["on_save"]("result = 2", False, None, "run")
-                    assert isinstance(res_a, DeferredEditorResult)
+                # Start a Run on doc A (do not complete it)
+                res_a = captured_a["on_save"]("result = 2", False, None, "run", script_name="Prime Numbers")
+                assert isinstance(res_a, DeferredEditorResult)
 
-                    # Doc B's on_save(..., "run") returns a DeferredEditorResult, not the already-running error
-                    res_b = captured_b["on_save"]("result = 3", False, None, "run")
-                    assert isinstance(res_b, DeferredEditorResult)
+                # Doc B's on_save(..., "run") returns a DeferredEditorResult, not the already-running error
+                res_b = captured_b["on_save"]("result = 3", False, None, "run", script_name="Prime Numbers")
+                assert isinstance(res_b, DeferredEditorResult)
 
 
 @pytest.mark.parametrize("empty_name", ["", "   "])
@@ -484,30 +479,29 @@ def test_run_python_monaco_empty_name_save_errors_run_still_starts(empty_name):
 
     with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         with patch("plugin.scripting.python_runner.save_selected_script") as mock_save_selected:
-            with patch.object(pr, "get_config", return_value=empty_name):
-                ok = pr._run_python_monaco(
-                    ctx,
-                    doc,
-                    initial_code="result = 1",
-                    selected_script_name="",
-                    exe="/venv/bin/python",
-                )
-                assert ok is True
+            ok = pr._run_python_monaco(
+                ctx,
+                doc,
+                initial_code="result = 1",
+                selected_script_name="",
+                exe="/venv/bin/python",
+            )
+            assert ok is True
 
-                save_res = captured["on_save"]("result = 2", False, None, "save")
-                assert save_res == {
-                    "type": "error",
-                    "message": "No script is selected. Use New or Save As to keep this code.",
-                }
-                mock_save_selected.assert_not_called()
+            save_res = captured["on_save"]("result = 2", False, None, "save", script_name=empty_name)
+            assert save_res == {
+                "type": "error",
+                "message": "No script is selected. Use New or Save As to keep this code.",
+            }
+            mock_save_selected.assert_not_called()
 
-                run_res = captured["on_save"]("result = 3", False, None, "run")
-                payload, mock_run = _complete_monaco_run(
-                    run_res, {"ok": True, "status_ok_text": "done"}
-                )
-                assert payload == {"type": "saved", "ok": True, "persisted": False, "status_ok_text": "done", "markers": []}
-                assert mock_run.call_args.args[2] == "result = 3"
-                mock_save_selected.assert_not_called()
+            run_res = captured["on_save"]("result = 3", False, None, "run", script_name=empty_name)
+            payload, mock_run = _complete_monaco_run(
+                run_res, {"ok": True, "status_ok_text": "done"}
+            )
+            assert payload == {"type": "saved", "ok": True, "persisted": False, "status_ok_text": "done", "markers": []}
+            assert mock_run.call_args.args[2] == "result = 3"
+            mock_save_selected.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -532,17 +526,16 @@ def test_run_python_monaco_on_save_does_not_upsert_unknown_user_name(return_valu
         with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
             with patch("plugin.scripting.document_scripts.save_document_script") as mock_doc_save:
                 with patch.object(pr, "start_native_script_run", return_value={"ok": True}):
-                    with patch.object(pr, "get_config", return_value=return_value):
-                        with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-                            with patch("plugin.scripting.document_scripts._load_document_script_map", return_value=({"Regional": "old"}, None)):
-                                pr._run_python_monaco(
-                                    ctx,
-                                    doc,
-                                    initial_code="old",
-                                    selected_script_name=selected_script_name,
-                                    exe="/venv/bin/python",
-                                )
-                                captured["on_save"](value, False, None, "save")
+                    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+                        with patch("plugin.scripting.document_scripts._load_document_script_map", return_value=({"Regional": "old"}, None)):
+                            pr._run_python_monaco(
+                                ctx,
+                                doc,
+                                initial_code="old",
+                                selected_script_name=selected_script_name,
+                                exe="/venv/bin/python",
+                            )
+                            captured["on_save"](value, False, None, "save", script_name=return_value)
 
     mock_save.assert_not_called()
     mock_doc_save.assert_called_once_with(doc, "Regional", value_2)
@@ -560,17 +553,16 @@ def test_run_python_monaco_on_save_errors_when_script_was_deleted():
     with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
             with patch("plugin.scripting.document_scripts.save_document_script") as mock_doc_save:
-                with patch.object(pr, "get_config", return_value="Gone"):
-                    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-                        with patch("plugin.scripting.document_scripts._load_document_script_map", return_value=({}, None)):
-                            pr._run_python_monaco(
-                                ctx,
-                                doc,
-                                initial_code="old",
-                                selected_script_name="Gone",
-                                exe="/venv/bin/python",
-                            )
-                            response = captured["on_save"]("new", False, None, "save")
+                with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+                    with patch("plugin.scripting.document_scripts._load_document_script_map", return_value=({}, None)):
+                        pr._run_python_monaco(
+                            ctx,
+                            doc,
+                            initial_code="old",
+                            selected_script_name="Gone",
+                            exe="/venv/bin/python",
+                        )
+                        response = captured["on_save"]("new", False, None, "save", script_name="Gone")
 
     mock_save.assert_not_called()
     mock_doc_save.assert_not_called()
@@ -592,17 +584,16 @@ def test_run_python_monaco_on_save_builtin_still_runs():
     with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
             with patch.object(pr, "start_native_script_run") as mock_execute:
-                with patch.object(pr, "get_config", return_value="[Vision] extract_text"):
-                    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-                        with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
-                            pr._run_python_monaco(
-                                ctx,
-                                doc,
-                                initial_code="# wa_vision extract_text",
-                                selected_script_name="[Vision] extract_text",
-                                exe="/venv/bin/python",
-                            )
-                            response = captured["on_save"]("print(1)", False, None, "run")
+                with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+                    with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
+                        pr._run_python_monaco(
+                            ctx,
+                            doc,
+                            initial_code="# wa_vision extract_text",
+                            selected_script_name="[Vision] extract_text",
+                            exe="/venv/bin/python",
+                        )
+                        response = captured["on_save"]("print(1)", False, None, "run", script_name="[Vision] extract_text")
 
     mock_save.assert_not_called()
     mock_execute.assert_not_called()
@@ -931,7 +922,7 @@ def test_save_script_on_builtin_template():
                         )
 
                         on_save = mock_launch.call_args.kwargs["on_save"]
-                        res = on_save(code="print(1)", _save_as_plain=False, action="save")
+                        res = on_save(code="print(1)", _save_as_plain=False, action="save", script_name="[Vision] extract_text")
 
     assert res["type"] == "error"
     assert res["message"]
@@ -948,7 +939,6 @@ def test_save_sample_in_place_monaco(tmp_path):
         patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
         patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(tmp_path)),
         patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
-        patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
     ):
         pr._run_python_monaco(
             ctx=ctx,
@@ -958,7 +948,7 @@ def test_save_sample_in_place_monaco(tmp_path):
             exe="/venv/bin/python",
         )
         on_save = mock_launch.call_args.kwargs["on_save"]
-        res = on_save(code="edited = 2", _save_as_plain=False, action="save")
+        res = on_save(code="edited = 2", _save_as_plain=False, action="save", script_name="[Samples] LowPolySunset")
 
     assert res["type"] == "saved"
     assert res["ok"] is True
@@ -976,7 +966,6 @@ def test_run_python_monaco_unchanged_sample_runs_on_readonly_install():
         patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
         patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
         patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
-        patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
         patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")),
     ):
         pr._run_python_monaco(
@@ -987,7 +976,7 @@ def test_run_python_monaco_unchanged_sample_runs_on_readonly_install():
             exe="/venv/bin/python",
         )
         on_save = mock_launch.call_args.kwargs["on_save"]
-        response = on_save(code=sunset_code.rstrip(), _save_as_plain=False, action="run")
+        response = on_save(code=sunset_code.rstrip(), _save_as_plain=False, action="run", script_name="[Samples] LowPolySunset")
 
     payload, mock_run = _complete_monaco_run(response, {"ok": True, "status_ok_text": "done"})
     assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
@@ -1002,17 +991,16 @@ def test_run_python_monaco_on_save_reports_save_user_script_failure():
         with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
             with patch("plugin.scripting.document_scripts.save_user_script", return_value="Permission denied"):
                 with patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch:
-                    with patch.object(pr, "get_config", return_value="My Script"):
-                        pr._run_python_monaco(
-                            ctx=ctx,
-                            doc=doc,
-                            initial_code="print(1)",
-                            selected_script_name="My Script",
-                            exe="/venv/bin/python",
-                        )
+                    pr._run_python_monaco(
+                        ctx=ctx,
+                        doc=doc,
+                        initial_code="print(1)",
+                        selected_script_name="My Script",
+                        exe="/venv/bin/python",
+                    )
 
-                        on_save = mock_launch.call_args.kwargs["on_save"]
-                        res = on_save(code="print(2)", _save_as_plain=False, action="save")
+                    on_save = mock_launch.call_args.kwargs["on_save"]
+                    res = on_save(code="print(2)", _save_as_plain=False, action="save", script_name="My Script")
 
     assert res["type"] == "error"
     assert "Permission denied" in res["message"]
@@ -1065,15 +1053,12 @@ def test_run_python_monaco_run_result_has_stop_that_cancels_the_scope():
         captured["on_save"] = on_save
         return True
 
-    with (
-        patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
-        patch.object(pr, "get_config", return_value=""),
-    ):
+    with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         assert pr._run_python_monaco(
             ctx, doc, initial_code="x = 1", selected_script_name="", exe="/venv/bin/python"
         ) is True
 
-        result = captured["on_save"]("x = 1", False, None, "run")
+        result = captured["on_save"]("x = 1", False, None, "run", script_name="")
         assert isinstance(result, DeferredEditorResult)
         assert callable(result.stop)
 
@@ -1118,7 +1103,6 @@ def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
 
     with (
         patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
-        patch.object(pr, "get_config", side_effect=lambda k: "[Doc] Report" if "last_python_script_name" in k else {}),
         patch("plugin.scripting.document_scripts.get_document_property", return_value='{"version": 1, "scripts": {"Report": "old = 1"}}'),
         patch("plugin.scripting.document_scripts.set_document_property") as mock_set_prop,
     ):
@@ -1129,13 +1113,13 @@ def test_run_python_monaco_refuses_stale_doc_script_save_after_save_as():
         # Simulate File -> Save As changing the document URL.
         doc.getURL.return_value = "file:///tmp/renamed.ods"
         # Unchanged Run skips writing and still starts execution.
-        run_res = captured["on_save"]("old = 1", False, None, "run")
+        run_res = captured["on_save"]("old = 1", False, None, "run", script_name="[Doc] Report")
         assert isinstance(run_res, DeferredEditorResult)
         mock_set_prop.assert_not_called()
         _complete_monaco_run(run_res, {"ok": True, "status_ok_text": "done"})
 
         # Editing the code (save or run) refuses to write to the new URL.
-        save_res = captured["on_save"]("new = 2", False, None, "save")
+        save_res = captured["on_save"]("new = 2", False, None, "save", script_name="[Doc] Report")
         assert save_res == {"type": "error", "message": stale_document_message()}
         mock_set_prop.assert_not_called()
 
@@ -1151,14 +1135,13 @@ def test_run_python_monaco_missing_sample_keeps_buffer_dirty(tmp_path):
 
     with (
         patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
-        patch.object(pr, "get_config", side_effect=lambda k: "[Samples] Penguin E-Bike" if "last_python_script_name" in k else {}),
         patch("plugin.scripting.sample_scripts._SAMPLES_DIR", tmp_path / "gone"),
     ):
         assert pr._run_python_monaco(
             ctx, doc, initial_code="x = 1", selected_script_name="[Samples] Penguin E-Bike", exe="/venv/bin/python"
         ) is True
 
-        res = captured["on_save"]("edited = 2", False, None, "run")
+        res = captured["on_save"]("edited = 2", False, None, "run", script_name="[Samples] Penguin E-Bike")
         assert isinstance(res, DeferredEditorResult)
         assert res.stored_name == ""
         payload, _ = _complete_monaco_run(res, {"ok": True, "status_ok_text": "done"})
@@ -1188,7 +1171,6 @@ def test_run_python_monaco_stale_doc_run_keeps_config_and_user_scripts() -> None
     with (
         patch.object(cfg, "get_config", _get),
         patch.object(cfg, "save", lambda d, *_a, **_k: store.update(d)),
-        patch.object(pr, "get_config", _get),
         patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.WRITER),
         patch("plugin.scripting.sample_scripts.get_document_type", side_effect=lambda d: DocumentType.WRITER if d is not None else None),
         patch.object(pr, "launch_monaco_editor", side_effect=lambda _c, **k: captured.update(k) or True),
@@ -1214,7 +1196,57 @@ def test_run_python_monaco_stale_doc_run_keeps_config_and_user_scripts() -> None
         ):
             for _idx in (1, 2):
                 sent.clear()
-                pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "A CODE", "action": "run"})
+                pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "A CODE", "action": "run", "script_name": "[Doc] a"})
                 assert [m["type"] for m in sent] == ["script_stored", "saved"]
                 assert store["last_python_script_name_writer"] == "[Doc] a"
                 assert store["saved_python_scripts"] == {"mine": "MINE - precious"}
+
+
+def test_run_python_monaco_uses_message_script_name_over_config() -> None:
+    """A Run carrying script_name stores that script or skips storing when empty."""
+    doc = MagicMock()
+    doc.RuntimeUID = "u-msg-name"
+    store: dict[str, object] = {
+        "saved_python_scripts": {"a": "a0", "c": "c0"},
+        "last_python_script_name_writer": "c",
+    }
+    captured: dict = {}
+
+    def _get(k: str, *_a: object) -> object:
+        return store.get(k, "")
+
+    with (
+        patch.object(cfg, "get_config", _get),
+        patch.object(cfg, "save", lambda d, *_a, **_k: store.update(d)),
+        patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.WRITER),
+        patch("plugin.scripting.sample_scripts.get_document_type", side_effect=lambda d: DocumentType.WRITER if d is not None else None),
+        patch.object(pr, "launch_monaco_editor", side_effect=lambda _c, **k: captured.update(k) or True),
+        patch.object(
+            pr,
+            "start_native_script_run",
+            side_effect=lambda *_a, **k: k["on_complete"]({"ok": True, "status_ok_text": "done"}),
+        ),
+    ):
+        assert pr._run_python_monaco(
+            MagicMock(), doc, initial_code="a0", selected_script_name="a", exe="/venv/bin/python"
+        ) is True
+
+        pe = eh.PersistentEditor()
+        pe.executor = MagicMock()
+        pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+        sent: list[dict[str, object]] = []
+        pe.send = lambda msg, session=None: sent.append(dict(msg))  # type: ignore[method-assign]
+        pe.register_session(eh.EditorSessionState("s", "run_script", {"script_name": "a"}, on_save=captured["on_save"]))
+
+        pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "a1", "action": "run", "script_name": "a"})
+        assert store["saved_python_scripts"] == {"a": "a1", "c": "c0"}
+        assert sent[0]["type"] == "script_stored"
+        assert sent[0]["name"] == "a"
+        assert sent[1]["type"] == "saved"
+        assert sent[1].get("persisted") is not False
+
+        sent.clear()
+        pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "scratch", "action": "run", "script_name": ""})
+        assert store["saved_python_scripts"] == {"a": "a1", "c": "c0"}
+        assert [m["type"] for m in sent] == ["saved"]
+        assert sent[0]["persisted"] is False

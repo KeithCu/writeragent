@@ -62,7 +62,9 @@ def _parse_cim(text: str) -> list[tuple[int, str, list[str]]]:
 
 def _processes() -> list[tuple[int, str, list[str]]]:
     if sys.platform == "win32":
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", _CIM_SCRIPT], capture_output=True, text=True, check=True).stdout
+        # PowerShell writes redirected output in the console code page, while text=True decodes
+        # with the ANSI code page; replace undecodable bytes in non-ASCII command lines.
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", _CIM_SCRIPT], capture_output=True, text=True, errors="replace", check=True).stdout
         return _parse_cim(out)
     return _parse_ps(subprocess.run(_PS_ARGS, capture_output=True, text=True, check=True).stdout)
 
@@ -137,7 +139,14 @@ def main(argv: list[str]) -> int:
     which.add_argument("--all", action="store_true", help="every LibreOffice process, whatever its profile")
     args = parser.parse_args(argv)
     pids = office_pids(None if args.all else profile_url(args.profile))
-    kill(pids)
+    try:
+        kill(pids)
+    except PermissionError:
+        # make targets must go on when another user has an office open.
+        if not args.all:
+            raise
+        print("[OK] Another user's LibreOffice process is still running.")
+        return 0
     print("[OK] Killed %d LibreOffice process(es)%s" % (len(pids), (": " + " ".join(map(str, pids))) if pids else "."))
     return 0
 

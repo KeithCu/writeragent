@@ -362,7 +362,6 @@ def test_commit_form_batch_rollback_failed_returns_owner_payload(monkeypatch):
         "this form creation",
         "Could not create the form fields; the change was rolled back",
         None,
-        record_inserts=False,
     )
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
@@ -819,6 +818,59 @@ def test_draw_form_generate_interleaved_text_shares_cursor(monkeypatch):
     # Next Y = 1200 + 1000 + 400 = 2600 for control shape
     assert len(control_shapes) == 1
     assert control_shapes[0].setPosition.call_args[0][0].Y == 2600
+
+
+def test_calc_form_generate_records_shape_inserts_without_warning(monkeypatch):
+    from plugin.writer.specialized import forms
+
+    dp = MagicMock()
+    dp.getCount.return_value = 0
+
+    cell = MagicMock()
+    cell.getType.return_value = SimpleNamespace(value="VALUE")
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    controller = MagicMock()
+    controller.ActiveSheet = sheet
+    controller.getSelection.return_value = MagicMock(
+        getRangeAddress=lambda: SimpleNamespace(StartColumn=0, StartRow=0)
+    )
+
+    doc = MagicMock()
+    mgr = _undo_mgr(doc)
+    doc.getCurrentController.return_value = controller
+    doc.getDrawPages.return_value = MagicMock(getCount=lambda: 0)
+
+    created_shapes = []
+
+    def fake_create_instance(service):
+        inst = MagicMock()
+        if service == "com.sun.star.drawing.ControlShape":
+            created_shapes.append(inst)
+        return inst
+
+    doc.createInstance.side_effect = fake_create_instance
+
+    recorded_shapes = []
+    monkeypatch.setattr(
+        forms,
+        "add_shape_insert_undo",
+        lambda um, title, shape: recorded_shapes.append((um, title, shape)),
+    )
+    monkeypatch.setattr(forms, "is_calc", lambda d: True)
+    monkeypatch.setattr(forms, "is_draw", lambda d: False)
+    monkeypatch.setattr(forms, "_resolve_form_page", lambda d, p: dp)
+
+    tool = FormGenerate()
+    res = tool._process_form_content(
+        SimpleNamespace(doc=doc, ctx=MagicMock()),
+        "<p>Total</p>{FIELD:control='text',name='nm1'}",
+    )
+    assert res["status"] == "ok"
+    assert "warnings" not in res
+    assert len(created_shapes) == 1
+    assert recorded_shapes == [(mgr, "WriterAgent: Form Generate", created_shapes[0])]
+    cell.setString.assert_not_called()
 
 
 def test_form_list_controls_handles_failing_shape(monkeypatch):

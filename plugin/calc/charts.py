@@ -370,6 +370,31 @@ CHART_SERVICE_MAP = {
     "bubble": "com.sun.star.chart.BubbleDiagram",
 }
 
+# LibreOffice accepts Dim3D, Stacked and Percent on every diagram, but draws stock and bubble
+# empty in 3D and sums y values on a stacked scatter
+# (CandleStickChart::createShapes, chart2/source/view/charttypes/CandleStickChart.cxx:76;
+# Diagram::setStackMode, chart2/source/model/main/Diagram.cxx).
+_KEPT_DIAGRAM_FLAGS: dict[str, tuple[str, frozenset[str]]] = {
+    "is_3d": ("Dim3D", frozenset({"bar", "column", "line", "area", "pie", "donut", "scatter"})),
+    "stacked": ("Stacked", frozenset({"bar", "column", "line", "area", "net"})),
+    "percent": ("Percent", frozenset({"bar", "column", "line", "area", "net"})),
+}
+
+
+def _kept_diagram_flags(old_diagram: Any, chart_type: str, kwargs: dict[str, Any]) -> dict[str, bool]:
+    """Return enabled flags from *old_diagram* that *chart_type* supports and *kwargs* leaves unset."""
+    kept = {
+        key: True
+        for key, (prop, supported) in _KEPT_DIAGRAM_FLAGS.items()
+        if chart_type in supported and kwargs.get(key) is None and getattr(old_diagram, prop) is True
+    }
+    # Stacked and Percent share one StackMode in LibreOffice (WrappedStackingProperty,
+    # chart2/source/controller/chartapiwrapper/DiagramWrapper.cxx), and _apply_chart_styling
+    # writes Percent after Stacked, so an explicit stacked=True must drop kept percent.
+    if kwargs.get("stacked") is True:
+        kept.pop("percent", None)
+    return kept
+
 
 def _axis_title_shape_string(shape: Any, value: str | None) -> str | None:
     """Read or write axis title text on a diagram title shape (ChartAxis*Supplier).
@@ -1676,6 +1701,7 @@ def _edit_chart(
 
         chart_type = kwargs.get("chart_type")
         if chart_type:
+            kwargs = {**kwargs, **_kept_diagram_flags(chart_doc.getDiagram(), chart_type, kwargs)}
             chart_doc.setDiagram(chart_doc.createInstance(CHART_SERVICE_MAP[chart_type]))
 
         warnings.extend(_apply_chart_styling(chart_doc, **kwargs))

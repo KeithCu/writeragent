@@ -54,7 +54,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tests.compute_service import test_event_pairs, test_pass_orders, test_pool_orders
 from tests.harness.compute_events import EVENTS, exclusion_reason
-from tests.harness.compute_sim import OrderFailure, OrderRun, planted, run_orders
+from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
 from tests.harness.thread_scheduler import random_chooser
 
 SCENARIO_EVENT_PAIRS = "event pairs"

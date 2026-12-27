@@ -1573,19 +1573,20 @@ class CellManipulator:
 
     # ── Internal helpers ───────────────────────────────────────────────
 
-    def _raise_if_intersects_array(
+    def _intersecting_array(
         self,
         sheet: Any,
         start_col: int,
         start_row: int,
-        end_col: int,
-        end_row: int,
+        end_col: int | None,
+        end_row: int | None,
         allow_contained: bool = False,
         *,
         changed: set[tuple[int, int]] | None = None,
-    ) -> None:
-        """Raise CalcError if the range intersects an array formula.
+    ) -> tuple[str, str] | None:
+        """Return ``(cell_name, array_range)`` if the range intersects an array formula, else None.
 
+        Passing ``None`` for *end_col* or *end_row* extends that bound to the end of the used area.
         When *allow_contained* is True, an array formula completely inside the range is allowed
         (e.g. clearing or replacing a large block). When *changed* is given, only cells in
         *changed* are probed and an array is allowed only when every cell of the array is in
@@ -1595,20 +1596,25 @@ class CellManipulator:
         cursor.gotoEndOfUsedArea(False)
         used = cursor.getRangeAddress()
 
-        c1, r1 = min(end_col, used.EndColumn), min(end_row, used.EndRow)
+        c1 = used.EndColumn if end_col is None else min(end_col, used.EndColumn)
+        r1 = used.EndRow if end_row is None else min(end_row, used.EndRow)
 
         if start_col > c1 or start_row > r1:
-            return
+            return None
 
         # Only formula cells can belong to an array, so probe just those instead of every cell: a big clear stays cheap.
         formula_ranges = sheet.getCellRangeByPosition(start_col, start_row, c1, r1).queryContentCells(CELL_FLAG_FORMULA)
         covered: set[tuple[int, int]] = set()
         for fa in formula_ranges.getRangeAddresses():
+            texts = sheet.getCellRangeByPosition(fa.StartColumn, fa.StartRow, fa.EndColumn, fa.EndRow).getFormulaArray()
             for r in range(fa.StartRow, fa.EndRow + 1):
+                row_texts = texts[r - fa.StartRow]
                 for c in range(fa.StartColumn, fa.EndColumn + 1):
                     if changed is not None and (c, r) not in changed:
                         continue
                     if (c, r) in covered:
+                        continue
+                    if not row_texts[c - fa.StartColumn].startswith("{="):
                         continue
                     existing = self._array_block(sheet, c, r)
                     if not existing:
@@ -1629,9 +1635,9 @@ class CellManipulator:
                         allowed = (
                             allow_contained
                             and ec0 >= start_col
-                            and ec1 <= end_col
+                            and ec1 <= c1
                             and er0 >= start_row
-                            and er1 <= end_row
+                            and er1 <= r1
                         )
                     if allowed:
                         covered.update(
@@ -1641,9 +1647,27 @@ class CellManipulator:
                         )
                         continue
 
-                    cell_name = format_address(c, r)
-                    arr_name = format_range(ec0, er0, ec1, er1)
-                    raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.", code="INVALID_PARAM")
+                    return format_address(c, r), format_range(ec0, er0, ec1, er1)
+        return None
+
+    def _raise_if_intersects_array(
+        self,
+        sheet: Any,
+        start_col: int,
+        start_row: int,
+        end_col: int,
+        end_row: int,
+        allow_contained: bool = False,
+        *,
+        changed: set[tuple[int, int]] | None = None,
+    ) -> None:
+        """Raise CalcError if the range intersects an array formula."""
+        hit = self._intersecting_array(
+            sheet, start_col, start_row, end_col, end_row, allow_contained=allow_contained, changed=changed
+        )
+        if hit is not None:
+            cell_name, arr_name = hit
+            raise CalcError(f"{cell_name} is part of array {arr_name}; edit or clear the whole array.", code="INVALID_PARAM")
 
     def _apply_borders(self, obj: Any, mode: str, color: int) -> None:
         """Apply or clear borders on a cell or range using ``TableBorder2``."""
@@ -3125,15 +3149,39 @@ class CellManipulator:
         except RuntimeException as exc:
             if is_disposal(exc):
                 raise
-            # ScTableRowsObj/ScTableColumnsObj throw an empty RuntimeException when
-            # ScTable::IsEditActionAllowed (sc/source/core/data/table7.cxx:342) refuses
-            # a row or column edit on a protected sheet.
+            # ScTableRowsObj/ScTableColumnsObj turn ScTable::IsEditActionAllowed
+            # (sc/source/core/data/table7.cxx:342) refusals into an empty RuntimeException:
+            # protection rules, and partial array-formula bands on unprotected sheets or on
+            # protected sheets that allow inserts (:372, :388, :397).
+            start_col, start_row, end_col, end_row = (
+                (0, resolved_index, None, resolved_index + count - 1)
+                if structure_type == "rows"
+                else (resolved_index, 0, resolved_index + count - 1, None)
+            )
+            hit = self._intersecting_array(
+                target, start_col, start_row, end_col, end_row, allow_contained=True
+            )
             if target.isProtected():
-                raise CalcError(
+                msg = (
                     f"Sheet '{name}' is protected and does not allow "
                     f"{'inserting' if insert else 'deleting'} {structure_type} here. "
-                    "Ask the user before unprotecting it with sheet_protect.",
-                    code="CELLS_PROTECTED",
+                    "Ask the user before unprotecting it with sheet_protect."
+                )
+                if hit is not None:
+                    cell_name, arr_name = hit
+                    msg += (
+                        f" {cell_name} is also part of array formula {arr_name}, "
+                        "so this edit would still be refused after unprotecting."
+                    )
+                raise CalcError(msg, code="CELLS_PROTECTED") from exc
+            if hit is not None:
+                cell_name, arr_name = hit
+                action = "insert" if insert else "delete"
+                raise CalcError(
+                    f"Cannot {action} {count} {kind}(s) starting at {kind} {where} on sheet {name}: "
+                    f"{cell_name} is part of array formula {arr_name}. "
+                    f"Choose a start where none of the {count} {kind}(s) overlap the array, or clear the whole array first.",
+                    code="INVALID_PARAM",
                 ) from exc
             raise
         verb = "inserted starting at" if insert else "deleted starting from"
