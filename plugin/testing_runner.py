@@ -84,8 +84,10 @@ class RunOptions:
 # that file: adding or deleting a test file never moves the others. A file the
 # JSON does not list gets the median recorded duration and joins the lightest
 # shard. The ``shard`` matrix of ``test-uno-shard`` in
-# ``.github/workflows/pr-ci.yml`` must list 1 .. UNO_SHARD_COUNT. Three workers
-# matches CI and fits memory under uno-probe's 4G MemoryMax per worker.
+# ``.github/workflows/pr-ci.yml`` must list 1 .. UNO_SHARD_COUNT. This is the
+# number of CI shards and the default local worker count (fitting memory under
+# uno-probe's 4G MemoryMax per worker); Ubuntu's workers per shard are set in
+# ``.github/workflows/pr-ci.yml``.
 UNO_SHARD_COUNT = 3
 _UNO_SHARD_DURATIONS_NAME = "uno_shard_durations.json"
 _uno_shard_durations_cache: dict[str, float] | None = None
@@ -290,13 +292,20 @@ def current_office() -> HarnessOffice:
     return _office
 
 
+_RUNNER_START_MONO = time.monotonic()
+
+
 def _progress(msg: str) -> None:
     """Print a line immediately so soffice aborts still name the last test.
 
     Always on: which test (``TEST call`` / ``TEST returned``), FAIL / SKIP /
-    end, and death attribution for the current test. Bootstrap, pid dumps,
+    end, and death attribution for the current test. ``SUITE `` and ``TEST ``
+    lines carry a ``t=<seconds>`` suffix since runner start so parallel worker
+    logs still record timing after buffered playback. Bootstrap, pid dumps,
     soak iters, and other non-test chatter go through ``_progress_verbose``.
     """
+    if msg.startswith(("SUITE ", "TEST ")):
+        msg = f"{msg} t={time.monotonic() - _RUNNER_START_MONO:.2f}"
     print(msg, file=sys.stderr, flush=True)
 
 
@@ -474,11 +483,15 @@ def _soffice_pids() -> str:
     if sys.platform == "win32":
         return _soffice_pids_win32()
 
+    # When this runner launched soffice (start_new_session=True), scope pgrep
+    # to that process group so sibling parallel workers do not flip pids_changed.
+    proc = _office.soffice_proc
+    group_args = ["-g", str(proc.pid)] if proc is not None else []
     pids: list[str] = []
     for name in ("soffice.bin", "soffice"):
         try:
             out = subprocess.check_output(
-                ["pgrep", "-x", name],
+                ["pgrep", *group_args, "-x", name],
                 timeout=2,
                 text=True,
                 stderr=subprocess.DEVNULL,
@@ -1104,6 +1117,18 @@ def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> l
 PROBE_DIR_PREFIX = "_wa_probe_"
 
 
+def _select_shard_paths(rel_paths: list[str], shard: int) -> list[str]:
+    """Return the subset of *rel_paths* assigned to 1-based *shard*.
+
+    Packs the full discovered set first so ``--shard N --tier pr`` assigns
+    the same files regardless of later name filters.
+    """
+    if not shard or not rel_paths:
+        return rel_paths
+    shard_of = _uno_shards_for(rel_paths)
+    return [path for path in rel_paths if shard_of[path] == shard]
+
+
 def discover_uno_files(
     repo_root: str | Path,
     *,
@@ -1114,9 +1139,10 @@ def discover_uno_files(
 ) -> list[str]:
     """Return sorted repo-relative POSIX paths for discovered ``test_*_uno.py`` suites.
 
-    Applies profile, demo, probe-dir, and *tier* filtering before shard
-    assignment so ``--shard N --tier pr`` produces the exact PR CI shard set
-    whether invoked from the runner directly or from ``scripts/uno_parallel.py``.
+    Applies profile, demo, probe-dir, and *tier* filtering, and optionally
+    restricts to *shard* via ``_select_shard_paths`` (``run_all_tests`` applies
+    ``_select_shard_paths`` after ``_expand_bare_test_filters`` so bare names
+    from other shards still report accurately).
     """
     root_str = str(repo_root)
     tests_root = os.path.join(root_str, "tests")
@@ -1151,11 +1177,7 @@ def discover_uno_files(
             if not _uno_file_in_tier(rel_path, tier):
                 continue
             rel_paths.append(rel_path)
-    if shard and rel_paths:
-        # Pack the full discovered set first so ``--shard N --tier pr`` matches CI.
-        shard_of = _uno_shards_for(rel_paths)
-        rel_paths = [path for path in rel_paths if shard_of[path] == shard]
-    return sorted(rel_paths)
+    return sorted(_select_shard_paths(rel_paths, shard))
 
 
 def _parse_cli_args(argv: Sequence[str]) -> list[str]:
@@ -2331,15 +2353,16 @@ def run_all_tests(ctx: Any) -> str:
                     options.filters = expanded
 
             if options.shard and test_candidates:
-                # Pack the full discovered set first so ``--shard N --tier pr`` plus a name
-                # filter matches the CI assignment, then apply filters.
-                shard_of = _uno_shards_for(
-                    [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates]
+                selected = set(
+                    _select_shard_paths(
+                        [os.path.relpath(path, repo_root).replace(os.sep, "/") for path in test_candidates],
+                        options.shard,
+                    )
                 )
                 test_candidates = [
                     path
                     for path in test_candidates
-                    if shard_of[os.path.relpath(path, repo_root).replace(os.sep, "/")] == options.shard
+                    if os.path.relpath(path, repo_root).replace(os.sep, "/") in selected
                 ]
             test_candidates = [
                 path for path in test_candidates if _module_matches_filters(path, options.filters)

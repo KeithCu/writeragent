@@ -1139,8 +1139,7 @@ chunks with `pack_uno_subset`, and passes `--tier pr` plus each worker's
 repo-relative file paths so `NIGHTLY_UNO_TESTS` exclusions still apply inside
 the worker. Each worker gets its own `TMPDIR`/`TEMP`/`TMP`, throwaway
 `UserInstallation` profile (seeded from the installed WriterAgent extension),
-random UNO pipe, and `WRITERAGENT_CI_DEBUG_DIR/worker-<i>` subdirectory when
-`WRITERAGENT_CI_DEBUG_DIR` is set. `MPLCONFIGDIR`, `MPLBACKEND`, and
+and random UNO pipe. `MPLCONFIGDIR`, `MPLBACKEND`, and
 `WRITERAGENT_ROUNDTRIP_FULL` are preserved. While waiting for all workers,
 `run_workers` prints completion lines immediately and emits a 30 s heartbeat
 showing the latest `SUITE`/`TEST` line per live worker; `report_worker_results`
@@ -1173,8 +1172,10 @@ runs (default `all` runs every discovered test):
 
 The weights are per-suite seconds, not whole-job times: every shard job has the
 same fixed cost (about 75 s of setup, a few seconds of soffice start), so it
-cancels out of the balance. Take them from the runner's `SUITE start` /
-`SUITE end` timestamps. A runner's speed swings by up to about 2x between jobs
+cancels out of the balance. Each `SUITE ` and `TEST ` line printed by the
+runner ends with ` t=<seconds>` (monotonic seconds since runner start), so
+suite durations are the difference between consecutive `SUITE start` values
+within the same worker even after buffered playback. A runner's speed swings by up to about 2x between jobs
 that run the same files (one shard took 193 s of suite time in one run and
 331 s in the next), so average several runs, divide each job's times by that
 job's speed relative to the other jobs, and do not chase differences of 10% or
@@ -1189,7 +1190,8 @@ still pack closely, and `test_new_suite_file_does_not_move_recorded_files`
 checks that assignments stay put.
 
 Each shard keeps the runner's crash handling, so an soffice death skips
-the rest of that shard only.
+the rest of that worker's files only (on Ubuntu) or the rest of that shard
+(on macOS and Windows).
 
 There is no aggregate `UNO Tests` job. The UNO checks are the three
 `UNO Shard N/3 (<os>)` jobs, alongside `Test & Typecheck (<os>)`. A failed,

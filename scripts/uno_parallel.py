@@ -11,9 +11,8 @@ so suite discovery stays in the runner; CI shard runs (``--shard N --workers W
 --tier T``) discover shard ``N`` via ``discover_uno_files``, pack those files
 across ``W`` workers, and forward ``--tier T`` so individual test exclusions
 still apply. Each worker gets its own temporary directory
-(``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, optional
-``WRITERAGENT_CI_DEBUG_DIR/worker-<i>`` subdirectory, and random UNO pipe name;
-parallel workers write output to log files under a separate
+(``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, and random UNO
+pipe name; parallel workers write output to log files under a separate
 ``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean runs
 delete the log directory; failed or interrupted runs intentionally leave it on
 disk for the user to inspect.
@@ -51,7 +50,7 @@ UNO_PARALLEL_THRESHOLD = 6
 _HEARTBEAT_INTERVAL_SEC = 30.0
 _LOG_TAIL_READ_BYTES = 4096
 _FAILURE_LINE_RE = re.compile(
-    r"^(?:TEST end .+ FAIL |TIMEOUT |Error loading |SUITE (?:filter|discovery) miss|ERROR: LibreOffice UNO bootstrap failed)"
+    r"^(?:TEST end .+ FAIL |TIMEOUT |Error loading |SUITE (?:filter|discovery) miss|SUITE end .+ failed=[1-9]|ERROR: LibreOffice UNO bootstrap failed|ERROR: officehelper)"
 )
 
 
@@ -389,6 +388,10 @@ def report_worker_results(
                 print(f"{label}: {worker_tag} failures:", file=sys.stderr, flush=True)
                 for line in failure_lines:
                     print(f"  {line}", file=sys.stderr, flush=True)
+            else:
+                last_line = _last_progress_line(res.log_path)
+                if last_line:
+                    print(f"{label}: {worker_tag} last progress: {last_line}", file=sys.stderr, flush=True)
         if res.files:
             print(f"{label}: {worker_tag} files:", file=sys.stderr, flush=True)
             for rel in res.files:
@@ -461,21 +464,14 @@ def _make_lo_worker_spec(
     runner_args: list[str],
     files: list[str],
     target_label: str = "",
-    debug_subdir: str | None = None,
 ) -> WorkerSpec:
     worker_tmp = make_worker_tempdir(idx)
-    env = worker_tempdir_env(base_env, worker_tmp)
-    if debug_subdir and env.get("WRITERAGENT_CI_DEBUG_DIR"):
-        worker_debug_dir = Path(env["WRITERAGENT_CI_DEBUG_DIR"]) / debug_subdir
-        env["WRITERAGENT_CI_DEBUG_DIR"] = str(worker_debug_dir)
-        if env.get("WRITERAGENT_CI_DEBUG") == "1":
-            worker_debug_dir.mkdir(parents=True, exist_ok=True)
     cmd = [lo_python, "-u", "-m", "plugin.testing_runner", *runner_args]
     return WorkerSpec(
         index=idx,
         files=files,
         cmd=cmd,
-        env=env,
+        env=worker_tempdir_env(base_env, worker_tmp),
         cwd=repo_root,
         cleanup=lambda: cleanup_worker_tempdir(worker_tmp),
         target_label=target_label,
@@ -515,20 +511,22 @@ def run_lo_uno_files(
                         runner_args=[*tier_args, "--shard", str(idx)],
                         files=[],
                         target_label=f"--shard {idx}/{UNO_SHARD_COUNT}",
-                        debug_subdir=f"worker-{idx}" if UNO_SHARD_COUNT > 1 else None,
                     )
                 )
-        elif shard:
-            shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
-            if not shard_files:
-                print(
-                    f"error: no UNO test files discovered for shard {shard}/{UNO_SHARD_COUNT} (tier={tier})",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                return 1
-            worker_count = workers if workers > 0 else UNO_SHARD_COUNT
-            chunks = pack_uno_subset(shard_files, worker_count)
+        else:
+            if shard:
+                shard_files = discover_uno_files(repo_root, tier=tier, shard=shard)
+                if not shard_files:
+                    print(
+                        f"error: no UNO test files discovered for shard {shard}/{UNO_SHARD_COUNT} (tier={tier})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return 1
+                worker_count = workers if workers > 0 else UNO_SHARD_COUNT
+                chunks = pack_uno_subset(shard_files, worker_count)
+            else:
+                chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
             for idx, chunk in enumerate(chunks, start=1):
                 specs.append(
                     _make_lo_worker_spec(
@@ -538,22 +536,7 @@ def run_lo_uno_files(
                         repo_root=repo_root,
                         runner_args=[*tier_args, *chunk],
                         files=chunk,
-                        target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files",
-                        debug_subdir=f"worker-{idx}" if len(chunks) > 1 else None,
-                    )
-                )
-        else:
-            chunks = pack_uno_subset(items, workers) if workers > 0 else uno_worker_chunks(items)
-            for idx, chunk in enumerate(chunks, start=1):
-                specs.append(
-                    _make_lo_worker_spec(
-                        idx,
-                        lo_python=lo_python,
-                        base_env=base_env,
-                        repo_root=repo_root,
-                        runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
-                        files=chunk,
-                        debug_subdir=f"worker-{idx}" if len(chunks) > 1 else None,
+                        target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",
                     )
                 )
     except BaseException:

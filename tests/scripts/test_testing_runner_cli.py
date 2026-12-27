@@ -687,7 +687,7 @@ def test_run_module_suite_timeout_recycles_office_and_skips_rest_of_suite(monkey
     monkeypatch.setattr(tr, "_native_test_timeout_sec", lambda *_args: 0.2)
     monkeypatch.setattr(tr, "_NATIVE_TEST_KILL_GRACE_SEC", 5)
     monkeypatch.setattr(tr, "kill_process_tree", lambda _proc: killed.set())
-    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None, pid=123))
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     office.consume_recycle_request()
 
@@ -725,7 +725,7 @@ def test_run_module_suite_post_return_probe_timeout_recycles_office(monkeypatch)
     monkeypatch.setattr(tr, "_native_test_timeout_sec", lambda *_args: 0.2)
     monkeypatch.setattr(tr, "_NATIVE_TEST_KILL_GRACE_SEC", 5)
     monkeypatch.setattr(tr, "kill_process_tree", lambda _proc: killed.set())
-    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None, pid=123))
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     office.consume_recycle_request()
 

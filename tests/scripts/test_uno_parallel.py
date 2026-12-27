@@ -60,7 +60,7 @@ def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
 
     rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1
-    assert rows[0]["args"] == [str(tmp_path / rel) for rel in files]
+    assert rows[0]["args"] == files
     worker_tmp = Path(rows[0]["tmpdir"])
     assert rows[0]["temp"] == rows[0]["tmpdir"]
     assert rows[0]["tmp"] == rows[0]["tmpdir"]
@@ -120,7 +120,7 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     counts = sorted(len(row["args"]) for row in rows)
     assert counts == [2, 2, 3]
     seen_files = sorted(arg for row in rows for arg in row["args"])
-    assert seen_files == sorted(str(tmp_path / rel) for rel in files)
+    assert seen_files == sorted(files)
 
     out = capsys.readouterr().out
     assert "worker 1/3" in out
@@ -349,7 +349,6 @@ def test_main_shard_workers_partitions_pr_tier_and_isolates_env(
             "tmpdir": os.environ.get("TMPDIR"),
             "temp": os.environ.get("TEMP"),
             "tmp": os.environ.get("TMP"),
-            "debug_dir": os.environ.get("WRITERAGENT_CI_DEBUG_DIR"),
             "mpl_dir": os.environ.get("MPLCONFIGDIR"),
             "mpl_backend": os.environ.get("MPLBACKEND"),
             "roundtrip_full": os.environ.get("WRITERAGENT_ROUNDTRIP_FULL"),
@@ -357,10 +356,7 @@ def test_main_shard_workers_partitions_pr_tier_and_isolates_env(
         """,
     )
 
-    debug_root = tmp_path / "ci-debug"
     mpl_dir = tmp_path / "mpl"
-    monkeypatch.setenv("WRITERAGENT_CI_DEBUG", "1")
-    monkeypatch.setenv("WRITERAGENT_CI_DEBUG_DIR", str(debug_root))
     monkeypatch.setenv("MPLCONFIGDIR", str(mpl_dir))
     monkeypatch.setenv("MPLBACKEND", "Agg")
     monkeypatch.setenv("WRITERAGENT_ROUNDTRIP_FULL", "1")
@@ -385,9 +381,6 @@ def test_main_shard_workers_partitions_pr_tier_and_isolates_env(
         assert len(set(tmpdirs)) == 4
         assert set(killed_under) == set(tmpdirs)
         assert all(not path.exists() for path in tmpdirs)
-        debug_dirs = [Path(row["debug_dir"]) for row in rows]
-        assert len(set(debug_dirs)) == 4
-        assert all(d.parent == debug_root and d.is_dir() for d in debug_dirs)
         for row in rows:
             assert row["temp"] == row["tmpdir"]
             assert row["tmp"] == row["tmpdir"]
@@ -536,3 +529,37 @@ def test_main_shard_cli_validation(tmp_path: Path) -> None:
         up.main(["--lo-python", sys.executable, "--shard", "1", "--tier", "pr"], repo_root=tmp_path)
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    ("log_text", "expected_err"),
+    [
+        (
+            "SUITE start writer.test_x_uno t=0.10\nSUITE end writer.test_x_uno passed=0 failed=1 t=1.20\n",
+            "SUITE end writer.test_x_uno passed=0 failed=1 t=1.20",
+        ),
+        (
+            "SUITE start writer.test_y_uno t=0.10\nTEST call writer.test_y_uno.test_boom t=0.20\nFatal Python error: Segmentation fault\n",
+            "last progress: TEST call writer.test_y_uno.test_boom t=0.20",
+        ),
+        (
+            "ERROR: officehelper module is not available; run with LibreOffice's Python.\n",
+            "ERROR: officehelper module is not available",
+        ),
+        (
+            "TEST end writer.t.test_a FAIL AssertionError: x t=3.45\n",
+            "TEST end writer.t.test_a FAIL AssertionError: x t=3.45",
+        ),
+    ],
+)
+def test_report_worker_results_names_setup_crash_and_officehelper_failures(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    log_text: str,
+    expected_err: str,
+) -> None:
+    log_path = tmp_path / "worker-1.log"
+    log_path.write_text(log_text, encoding="utf-8")
+    res = up.WorkerResult(index=1, files=["tests/writer/test_x_uno.py"], returncode=1, log_path=log_path)
+    assert up.report_worker_results([res], label="test-uno") == 1
+    assert expected_err in capsys.readouterr().err

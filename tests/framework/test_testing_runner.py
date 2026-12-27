@@ -265,6 +265,8 @@ def test_collect_post_test_death_application_error() -> None:
 
 def test_collect_post_test_death_soffice_exit() -> None:
     class _DeadProc:
+        pid = 123
+
         def poll(self) -> int:
             return 1
 
@@ -623,6 +625,8 @@ def test_dead_office_still_probes_pids(monkeypatch) -> None:
     monkeypatch.setattr(tr, "_soffice_pids", counting_pids)
 
     class DeadProc:
+        pid = 123
+
         def poll(self):
             return 1
 
@@ -650,6 +654,42 @@ def test_soffice_pids_probe_passes_timeout(monkeypatch) -> None:
     assert tr._soffice_pids() == "-"
     assert len(recorded_calls) == 1
     assert recorded_calls[0].get("timeout") == 2
+
+
+def test_soffice_pids_scopes_pgrep_to_owned_office_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_cmds: list[list[str]] = []
+
+    def fake_check_output(cmd: list[str], **_kwargs: Any) -> str:
+        seen_cmds.append(list(cmd))
+        return "4242\n"
+
+    monkeypatch.setattr(tr.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(tr.sys, "platform", "linux")
+    monkeypatch.setattr(tr._office, "soffice_proc", None)
+    assert tr._soffice_pids() == "4242"
+    assert seen_cmds == [["pgrep", "-x", "soffice.bin"], ["pgrep", "-x", "soffice"]]
+
+    seen_cmds.clear()
+    monkeypatch.setattr(tr._office, "soffice_proc", types.SimpleNamespace(pid=9876))
+    assert tr._soffice_pids() == "4242"
+    assert seen_cmds == [
+        ["pgrep", "-g", "9876", "-x", "soffice.bin"],
+        ["pgrep", "-g", "9876", "-x", "soffice"],
+    ]
+
+
+def test_progress_appends_timestamp_only_to_suite_and_test_lines(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import re
+
+    tr._progress("SUITE start writer.sample_uno")
+    tr._progress("TEST call writer.sample_uno.test_ok")
+    tr._progress("BOOTSTRAP stripped venv dir")
+    lines = capsys.readouterr().err.splitlines()
+    assert re.fullmatch(r"SUITE start writer\.sample_uno t=\d+\.\d{2}", lines[0]), lines[0]
+    assert re.fullmatch(r"TEST call writer\.sample_uno\.test_ok t=\d+\.\d{2}", lines[1]), lines[1]
+    assert lines[2] == "BOOTSTRAP stripped venv dir"
 
 
 def test_typo_filter_fails_the_run(monkeypatch, tmp_path) -> None:
@@ -794,10 +834,20 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     assert "test-uno" not in jobs
     run_steps = [step.get("run", "") for step in shard_job["steps"]]
     assert any(
-        'make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
+        'timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr' in cmd
         and 'make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"' in cmd
         for cmd in run_steps
     )
+    upload_steps = [
+        step
+        for step in shard_job["steps"]
+        if step.get("with", {}).get("path") == "/tmp/writeragent-test-uno-logs-*"
+    ]
+    assert len(upload_steps) == 1
+    upload_step = upload_steps[0]
+    assert "(failure() || cancelled()) && runner.os == 'Linux'" in upload_step["if"]
+    assert upload_step["with"]["if-no-files-found"] == "ignore"
+    assert "shard${{ matrix.shard }}" in upload_step["with"]["name"]
 
 
 def test_discover_uno_files_partitions_pr_tier_across_shards_and_workers() -> None:
@@ -1466,7 +1516,7 @@ def test_office_abort_in_test_recycles_and_lists_rest_of_suite(monkeypatch, mode
     office.reset_death_signals(clear_proc=True)
     office.consume_recycle_request()
     monkeypatch.setattr(office, "urp_bridge_dead", False)
-    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None, pid=123))
     ran: list[str] = []
 
     try:

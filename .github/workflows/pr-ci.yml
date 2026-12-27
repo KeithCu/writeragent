@@ -374,7 +374,9 @@ jobs:
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
           if [ "${{ runner.os }}" = "Linux" ]; then
-            make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
+            # Actions signals only the step shell on timeout/cancel, so end before
+            # the 25m step limit to let uno_parallel.py dump worker log tails.
+            timeout -k 60 23m make test-uno-shard SHARD="${{ matrix.shard }}" WORKERS=4 TIER=pr
           else
             make test-uno-full FILTER="--shard ${{ matrix.shard }} --tier pr"
           fi
@@ -392,6 +394,14 @@ jobs:
           fi
           echo "=== harper-ls / soffice.bin ==="
           grep -E 'harper-ls|soffice(\.bin)?' "$dump" || echo "(none)"
+
+      - name: Upload UNO worker logs on failure or cancel
+        if: ${{ (failure() || cancelled()) && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: uno-worker-logs-${{ matrix.os }}-shard${{ matrix.shard }}-${{ github.run_id }}
+          path: /tmp/writeragent-test-uno-logs-*
+          if-no-files-found: ignore
 
       - name: Upload CI debug artifacts
         if: ${{ always() && inputs.ci_debug == true }}
