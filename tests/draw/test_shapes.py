@@ -263,6 +263,8 @@ def test_shape_group_uses_service_manager_not_document_factory() -> None:
     Writer and Calc documents run this same Draw ``execute``.
     """
     shapes = [MagicMock(), MagicMock()]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getByIndex.side_effect = lambda i, shapes=shapes: shapes[i]
     page.getCount.return_value = 2
@@ -579,6 +581,8 @@ def test_shape_upsert_creation_failure_keeps_draw_error_code():
 
 def test_shape_group_failure_propagates():
     shapes = [MagicMock(), MagicMock()]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getByIndex.side_effect = lambda i, shapes=shapes: shapes[i]
     page.getCount.return_value = 2
@@ -1747,6 +1751,8 @@ def test_shape_group_partial_count_adds_warning():
     s1 = MagicMock()
     s1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
     shapes = [s0, s1]
+    for shape in shapes:
+        shape.getPropertyValue.return_value = False  # not a Writer text box
     page = MagicMock()
     page.getCount.return_value = 2
     page.getByIndex.side_effect = lambda i: shapes[i]

@@ -4882,6 +4882,53 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+def _assert_text_box_refused(doc, res, boxes, undo_before, count):
+    """The call named every box, added no undo step and left the page's shapes as they were."""
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    for box in boxes:
+        assert box in res["message"], res
+    assert "one by one" in res["message"], res
+    assert undo_titles(doc) == undo_before
+    assert doc.getDrawPage().getCount() == count
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_refuses_text_box_uno(ctx, doc):
+    _writer_caption_box(doc, "Caption")
+    _anchored_rectangle(doc, doc.getText(), "Plain", 8000)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    undo_before = undo_titles(doc)
+
+    res = GroupShapes().execute(tctx, indices=["Plain", "CaptionBox"])
+
+    _assert_text_box_refused(doc, res, ["CaptionBox ("], undo_before, 2)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_refuse_grouped_text_boxes_uno(ctx, doc):
+    """Text boxes inside a group from a Word file are found, for both tools."""
+    from tests.writer.docx_objects_fixture import build_grouped_text_boxes
+
+    reloaded, docx_path = build_grouped_text_boxes(ctx, doc, anchor_type=AT_PARAGRAPH)
+    try:
+        _anchored_rectangle(reloaded, reloaded.getText(), "Plain", 12000)
+        tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
+        undo_before = undo_titles(reloaded)
+
+        res = GroupShapes().execute(tctx, indices=["Grp", "Plain"])
+        _assert_text_box_refused(reloaded, res, ["(0.0)", "(0.1)"], undo_before, 2)
+
+        res = UngroupShape().execute(tctx, name="Grp")
+        _assert_text_box_refused(reloaded, res, ["(0.0)", "(0.1)"], undo_before, 2)
+    finally:
+        close_scratch_document(reloaded)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
 def _shapes_in_places(doc, places):
     """Add one rectangle per ``(name, place)``; *place* is "body", "header" or "footer"."""
     style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")

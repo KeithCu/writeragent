@@ -95,6 +95,8 @@ Writer shapes must not use an as-character anchor (`XShapeGrouper` rejects those
 
 In Writer a group has one anchor, so `shape_group` requires all members to be in the body, or all in the same header or footer (`WriterHeaderFooterLookup`, the source of `shape_get_summary`'s `location`). Mixed places are refused (`INVALID_PARAM`) before anything changes, and the error names each shape and its place.
 
+In Writer, `shape_group` and `shape_ungroup` refuse (`INVALID_PARAM`) when a shape involved is, or holds at any depth, a Word text box (`TextBox=True`). LibreOffice's Undo does not handle the box's hidden text frame across grouping: it crashes, closing every open document, when the undo list is next emptied or the document closed. `shape_delete` is not affected. Move, align or edit such shapes one by one.
+
 `shape_group` returns the group's real page `index` (its topmost member's slot), read from `ZOrder`. Each shape may be passed once, whether by index or by Name; `shape_align` and `shape_distribute` enforce the same duplicate check. `FrameShape` members (Writer text frames, inline pictures, and embedded objects) are rejected before grouping (`INVALID_PARAM`), and `shape_group` reports the actual `group.getCount()` with a warning if hidden shapes or locked-layer shapes were left out. `shape_delete` in Writer refuses a group member that is or holds a text box (`TEXT_BOX_IN_GROUP`); deleting the whole group disposes its boxes' hidden frames and removes the group in one undo step. Deleting one group member records no undo step in any app, so the result always carries a `warning` saying so.
 
 ## Edit Selection (Draw and Impress)
