@@ -1117,7 +1117,8 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         "units='percent' (0-100 of the picture's width/height). crop_box and every highlight box use "
         "the same frame: the picture as it is now. The result is baked into the picture: the cut-away "
         "part is removed from the file and marks cannot drift. Afterwards the picture IS the region "
-        "(new width_px/height_px). Without crop_box or width_mm the frame keeps its size; "
+        "(new width_px/height_px). Without crop_box or width_mm the frame keeps its size unless a "
+        "negative crop padded it; "
         "otherwise it keeps its width (or width_mm) and scales height by the region's shape "
         "and any existing stretch. Give the image name and new size in your summary so the caller can view the result."
     )
