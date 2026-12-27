@@ -385,6 +385,7 @@ _FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECAS
 _FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
 _FODT_CASE_RE = re.compile(r'\bfo:(font-variant|text-transform)="([^"]*)"', re.IGNORECASE)
 _FODT_UNDERLINE_RE = re.compile(r'\bstyle:text-underline-(style|type|width)="([^"]*)"', re.IGNORECASE)
+_FODT_DISPLAY_RE = re.compile(r'\btext:display="([^"]*)"', re.IGNORECASE)
 # ODF underline style -> CSS text-decoration-style (xmloff/source/style/undlihdl.cxx:57-78).
 _UNDERLINE_STYLE_CSS = {
     "dotted": "dotted",
@@ -594,15 +595,19 @@ def _case_css(text_props: str) -> str:
     return "text-transform:none" if values else ""
 
 
-def _underline_kind_css(text_props: str) -> str:
-    """CSS for a non-plain underline style or width on a text-properties tag, or "".
+def _underline_kind_css(text_props: str) -> str | None:
+    """CSS for a non-plain underline on a text-properties tag, ``""`` for plain/none, or ``None`` if unset.
 
-    ``odf2xhtml`` (``style_mapping_css.xsl:222-239``) writes every non-``none`` underline as
-    plain ``text-decoration:underline``. ``style:text-underline-type="double"`` takes priority
-    over a bold width (``xmloff/source/style/undlihdl.cxx:302``).
+    Returning ``""`` instead of ``None`` for an explicit plain or ``none`` underline lets a child
+    character style stop inheriting a parent's double or bold underline while keeping nothing extra
+    in the emitted CSS. ``odf2xhtml`` (``style_mapping_css.xsl:222-239``) writes every non-``none``
+    underline as plain ``text-decoration:underline``. ``style:text-underline-type="double"`` takes
+    priority over a bold width (``xmloff/source/style/undlihdl.cxx:302``).
     """
     values = {name.lower(): _html.unescape(value).strip().lower() for name, value in _FODT_UNDERLINE_RE.findall(text_props)}
-    if not values or values.get("style") == "none":
+    if not values:
+        return None
+    if values.get("style") == "none":
         return ""
     parts: list[str] = []
     if values.get("type") == "double":
@@ -614,16 +619,26 @@ def _underline_kind_css(text_props: str) -> str:
     return "; ".join(parts)
 
 
+def _display_none_css(text_props: str) -> str:
+    """``display:none`` when a text-properties tag hides its paragraph, else ``""``."""
+    m = _FODT_DISPLAY_RE.search(text_props)
+    return "display:none" if m and _html.unescape(m[1]).strip().lower() == "none" else ""
+
+
 def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Return small-caps, letter-case, and non-plain underline-kind CSS for ``(text styles, automatic paragraph styles)``.
+    """Return small-caps, letter-case, non-plain underline-kind, and hidden-paragraph CSS for ``(text styles, automatic paragraph styles)``.
 
     ``odf2xhtml`` has no rule for ``fo:font-variant``, ``fo:text-transform``, or underline style,
-    type, and width (``style_mapping_css.xsl``), so the export's stylesheet never carries them.
+    type, and width (``style_mapping_css.xsl``), and drops paragraph-level ``text:display="none"``.
     Named paragraph styles are left out: ``data-lo-style`` brings theirs back.
     """
     # crosshair: off
     text = fodt if type(fodt) is str else ""
-    if _FODT_CASE_RE.search(text) is None and _FODT_UNDERLINE_RE.search(text) is None:
+    if (
+        _FODT_CASE_RE.search(text) is None
+        and _FODT_UNDERLINE_RE.search(text) is None
+        and _FODT_DISPLAY_RE.search(text) is None
+    ):
         return {}, {}
     own_case: dict[str, str] = {}
     own_underline: dict[str, str] = {}
@@ -634,7 +649,7 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
             parents[name] = parent
         if css := _case_css(text_props):
             own_case[name] = css
-        if css := _underline_kind_css(text_props):
+        if (css := _underline_kind_css(text_props)) is not None:
             own_underline[name] = css
         names.append(name)
     spans: dict[str, str] = {}
@@ -649,7 +664,11 @@ def parse_fodt_text_case(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
     paras: dict[str, str] = {}
     for is_auto, name, _parent, text_props in _fodt_text_props(text, "paragraph"):
         if is_auto:
-            css = "; ".join(p for p in (_case_css(text_props), _underline_kind_css(text_props)) if p)
+            css = "; ".join(
+                p
+                for p in (_case_css(text_props), _underline_kind_css(text_props), _display_none_css(text_props))
+                if p
+            )
             if css:
                 paras[name] = css
     return spans, paras

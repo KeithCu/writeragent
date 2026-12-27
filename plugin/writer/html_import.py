@@ -693,21 +693,53 @@ def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
 _AUTO_ESCAPEMENT = 14000
 
 
-def _restore_escapement(text_obj: Any, nonce: str, *, model: Any) -> None:
-    """Apply hidden text, underline kind, and raised/lowered size from ``[[WA-ESC:...]]`` tokens, then delete them."""
-    prefix = html_import_prep.escapement_token_prefix(nonce)
-    for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.ESCAPEMENT_TOKEN_RE, model=model):
+def _set_underline_on_underlined(cursor: Any, kind: int) -> None:
+    """Set ``CharUnderline`` to *kind* on the parts of *cursor* that the import left underlined."""
+    text_obj = cursor.getText()
+    targets: list[Any] = []
+    for para in iter_elements(enumerable_range(cursor).createEnumeration()):
+        if not supports_service(para, "com.sun.star.text.Paragraph"):
+            continue
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+                continue
+            if text_obj.compareRegionEnds(portion, cursor.getStart()) != -1:
+                continue
+            if text_obj.compareRegionStarts(portion, cursor.getEnd()) != 1:
+                continue
+            if not portion.getPropertyValue("CharUnderline"):
+                continue
+            start = cursor.getStart() if text_obj.compareRegionStarts(portion, cursor.getStart()) == 1 else portion.getStart()
+            end = cursor.getEnd() if text_obj.compareRegionEnds(portion, cursor.getEnd()) == -1 else portion.getEnd()
+            part = text_obj.createTextCursorByRange(start)
+            part.gotoRange(end, True)
+            targets.append(part)
+    for part in targets:
+        part.setPropertyValue("CharUnderline", kind)
+
+
+def _restore_dropped_css(text_obj: Any, nonce: str, *, model: Any) -> None:
+    """Restore hidden text, visibility, underline kind, and raised/lowered size from ``[[WA-ESC:...]]`` tokens, then delete them."""
+    prefix = html_import_prep.dropped_css_token_prefix(nonce)
+    pending: list[tuple[Any, str]] = []
+    for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.DROPPED_CSS_TOKEN_RE, model=model):
         cursor.setString("")
         go_left(cursor, int(m[3]), True)
-        for mark in m[2].split(","):
+        pending.append((cursor, m[2]))
+    # Apply last-to-first (outermost-to-innermost): nested tokens end after their inner ones,
+    # so reversing lets an inner span's plain underline, visibility, or kind override its container.
+    for cursor, marks in reversed(pending):
+        for mark in marks.split(","):
             if mark == "h":
                 cursor.setPropertyValue("CharHidden", True)
+            elif mark == "v":
+                cursor.setPropertyValue("CharHidden", False)
             elif mark.startswith("u"):
-                cursor.setPropertyValue("CharUnderline", int(mark[1:]))
+                _set_underline_on_underlined(cursor, int(mark[1:]))
             elif mark.startswith("e"):
                 height = cursor.getPropertyValue("CharEscapement")
                 if not height or cursor.getPropertyState("CharEscapement").value == "AMBIGUOUS_VALUE":
-                    log.warning("_restore_escapement: the raised text did not match its token")
+                    log.warning("_restore_dropped_css: the raised text did not match its token")
                     continue
                 cursor.setPropertyValue("CharEscapement", _AUTO_ESCAPEMENT if height > 0 else -_AUTO_ESCAPEMENT)
                 cursor.setPropertyValue("CharEscapementHeight", int(mark[1:]))
@@ -750,7 +782,7 @@ def finish_html_import(
     marked_empty: bool = False,
     marked_tabs: bool = False,
     marked_astral: bool = False,
-    marked_escapement: bool = False,
+    marked_dropped_css: bool = False,
     marked_fields: bool = False,
     bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
@@ -774,9 +806,9 @@ def finish_html_import(
         if bookmark_ranges
         else PlacedBookmarks([], {})
     )
-    if marked_escapement:
-        # After the bookmarks, whose tokens can stand between the raised text and its own.
-        _restore_escapement(text_obj, nonce, model=model)
+    if marked_dropped_css:
+        # After the bookmarks, whose tokens can stand between the marked text and its own.
+        _restore_dropped_css(text_obj, nonce, model=model)
     if normalize_nbsp:
         normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
     _raise_if_import_tokens_left(text_obj, nonce, model=model)
@@ -2070,7 +2102,7 @@ def insert_mixed_or_plain_html(
         marked_empty=prepped.marked_empty,
         marked_tabs=prepped.marked_tabs,
         marked_astral=prepped.marked_astral,
-        marked_escapement=prepped.marked_escapement,
+        marked_dropped_css=prepped.marked_dropped_css,
         marked_fields=prepped.marked_fields,
         bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
@@ -2319,7 +2351,7 @@ class PreparedImportHtml(NamedTuple):
     marked_empty: bool
     marked_tabs: bool
     marked_astral: bool
-    marked_escapement: bool
+    marked_dropped_css: bool
     marked_fields: bool
     bookmarks: html_import_prep.PreparedBookmarks
 
@@ -2375,7 +2407,7 @@ def prep_import_html(
         if math
         else html_import_styles.expand_prose_escapes(prepared)
     )
-    prepared, marked_escapement = html_import_prep.tag_superscripts(prepared, nonce)
+    prepared, marked_dropped_css = html_import_prep.tag_dropped_css(prepared, nonce)
     prepared, held_breaks = html_import_prep.hold_line_breaks(prepared, nonce)
     prepared, held_starts = html_import_prep.hold_run_starts(prepared, nonce)
     prepared, marked_tabs = html_import_prep.mark_inline_tabs(prepared, nonce)
@@ -2399,7 +2431,7 @@ def prep_import_html(
         marked_empty=marked_empty or held_breaks or held_starts,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
-        marked_escapement=marked_escapement,
+        marked_dropped_css=marked_dropped_css,
         marked_fields=marked_fields,
         bookmarks=prepared_bm,
     )

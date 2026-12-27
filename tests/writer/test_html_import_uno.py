@@ -8314,11 +8314,23 @@ def test_styled_link_with_bold_middle_stays_one_link_uno(ctx: Any, doc: Any) -> 
 def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     heading_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
     heading_style.setPropertyValue("ParaLeftMargin", 600)
+    heading_style.setPropertyValue("ParaFirstLineIndent", 1270)
     body = doc.getText()
     cursor = body.createTextCursor()
-    for words in ("See the reason today.", "PARTIES:", "Shown secret words."):
+    for words in (
+        "See the reason today.",
+        "PARTIES:",
+        "Shown secret words.",
+        "Thick none one two end.",
+        "Trail secret keep hidden end.",
+        "Top of Form",
+    ):
         body.insertString(cursor, words, False)
         body.insertControlCharacter(cursor, 0, False)  # PARAGRAPH_BREAK
+    body.insertString(cursor, "ARTICLE 1", False)
+    body.insertControlCharacter(cursor, 1, False)  # LINE_BREAK
+    body.insertString(cursor, "DEFINITIONS", False)
+    body.insertControlCharacter(cursor, 0, False)
 
     def words_at(paragraph, skip, length):
         found = body.createTextCursor()
@@ -8333,6 +8345,15 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     words_at(1, 0, 8).setPropertyValue("ParaStyleName", "Heading 1")
     words_at(1, 0, 8).setPropertyValue("CharUnderline", 12)  # BOLD
     words_at(2, 6, 6).setPropertyValue("CharHidden", True)
+    words_at(3, 0, 23).setPropertyValue("CharUnderline", 12)
+    words_at(3, 6, 4).setPropertyValue("CharUnderline", 0)
+    words_at(3, 11, 3).setPropertyValue("CharUnderline", 1)
+    words_at(3, 15, 3).setPropertyValue("CharUnderline", 2)
+    words_at(4, 6, 7).setPropertyValue("CharHidden", True)  # "secret "
+    words_at(4, 17, 7).setPropertyValue("CharHidden", True)  # " hidden"
+    words_at(5, 0, 11).setPropertyValue("CharHidden", True)
+    words_at(5, 4, 2).setPropertyValue("CharHidden", False)  # "of" visible
+    words_at(6, 0, 21).setPropertyValue("CharUnderline", 2)
 
     html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
     args = {"target": "full_document", "content": html}
@@ -8342,5 +8363,13 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
     assert words_at(0, 0, 7).getPropertyValue("CharUnderline") == 0
     assert words_at(1, 0, 8).getPropertyValue("CharUnderline") == 12, html
     assert words_at(1, 0, 8).getPropertyValue("ParaLeftMargin") == heading_style.getPropertyValue("ParaLeftMargin")
+    assert words_at(1, 0, 8).getPropertyValue("ParaFirstLineIndent") == heading_style.getPropertyValue("ParaFirstLineIndent")
     assert words_at(2, 6, 6).getPropertyValue("CharHidden") is True, html
     assert words_at(2, 0, 5).getPropertyValue("CharHidden") is False
+    for skip, length, expected in ((0, 6, 12), (6, 4, 0), (11, 3, 1), (15, 3, 2), (18, 5, 12)):
+        assert words_at(3, skip, length).getPropertyValue("CharUnderline") == expected, (skip, length, html)
+    for skip, length, expected in ((0, 6, False), (6, 7, True), (13, 4, False), (17, 7, True), (24, 5, False)):
+        assert words_at(4, skip, length).getPropertyValue("CharHidden") is expected, (skip, length, html)
+    for skip, length, expected in ((0, 4, True), (4, 2, False), (6, 5, True)):
+        assert words_at(5, skip, length).getPropertyValue("CharHidden") is expected, (skip, length, html)
+    assert words_at(6, 0, 21).getPropertyValue("CharUnderline") == 2, html
