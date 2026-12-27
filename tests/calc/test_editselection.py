@@ -202,7 +202,7 @@ def test_calc_edit_number_cell_stays_numeric():
 
     model, sheet = _model_for_data(((42,),))
     # Calc's getFormulaArray returns "42" for a number cell; the stub returns "".
-    sheet.getCellRangeByPosition = MagicMock(return_value=MagicMock(getFormulaArray=MagicMock(return_value=(("42",),))))
+    sheet.getCellRangeByPosition = MagicMock(return_value=MagicMock(getFormulaArray=MagicMock(return_value=(("42",),)), getSpreadsheet=MagicMock(return_value=sheet)))
     input_box = MagicMock(return_value=("change", "extra system"))
 
     def fake_run_stream(ctx, client, prompt, system_prompt, max_tokens, apply_chunk_fn, on_done_fn, on_error_fn, stop_checker=None, **_unused):
@@ -678,3 +678,85 @@ def test_calc_extend_translates_formula_via_to_api():
     assert mock_to_api.call_args[0][0] is model
     assert mock_to_api.call_args[0][1] == "=SUM(A1,B1)"
     assert sheet.getCellByPosition(0, 0).getFormula() == "=SUM(A1;B1)"
+
+
+def _lock_range(cell_range, locked: bool = True) -> None:
+    from types import SimpleNamespace
+
+    group = MagicMock()
+    group.getPropertyValue.return_value = SimpleNamespace(IsLocked=locked, IsHidden=False)
+    groups = MagicMock()
+    groups.getCount.return_value = 1
+    groups.getByIndex.return_value = group
+    cell_range.getUniqueCellFormatRanges = MagicMock(return_value=groups)
+
+
+def test_calc_edit_refuses_readonly_before_prompt():
+    from plugin.calc.editselection import do_calc_extend_edit
+
+    model, sheet = _model_for_data((("hello",),))
+    model.isReadonly = lambda: True
+
+    with patch("plugin.calc.editselection.prompt_for_edit_instructions") as prompt, \
+         patch("plugin.calc.editselection.create_validated_client") as make_client, \
+         patch("plugin.calc.editselection.stream_completion_tasks") as run, \
+         patch("plugin.calc.editselection.msgbox") as box:
+        do_calc_extend_edit(MagicMock(), model, is_edit=True)
+
+    prompt.assert_not_called()
+    make_client.assert_not_called()
+    run.assert_not_called()
+    box.assert_called_once()
+    assert "read-only" in box.call_args.args[2].lower()
+    assert sheet.getCellByPosition(0, 0).getString() == "hello"
+
+
+def test_calc_extend_refuses_protected_range_before_client():
+    from plugin.calc.editselection import do_calc_extend_edit
+
+    model, sheet = _model_for_data((("hello",),))
+    sheet.isProtected = lambda: True
+    locked_range = sheet.getCellRangeByPosition(0, 0, 0, 0)
+    _lock_range(locked_range, locked=True)
+    sheet.getCellRangeByPosition = MagicMock(return_value=locked_range)
+
+    with patch("plugin.calc.editselection.get_config", side_effect=_config), \
+         patch("plugin.calc.editselection.create_validated_client") as make_client, \
+         patch("plugin.calc.editselection.stream_completion_tasks") as run, \
+         patch("plugin.calc.editselection.msgbox") as box:
+        do_calc_extend_edit(MagicMock(), model, is_edit=False)
+
+    make_client.assert_not_called()
+    run.assert_not_called()
+    box.assert_called_once()
+    assert "protected" in box.call_args.args[2].lower()
+    assert sheet.getCellByPosition(0, 0).getString() == "hello"
+
+
+def test_calc_slash_edit_refuses_protected_range_via_sidebar():
+    from plugin.calc.editselection import do_calc_extend_edit
+
+    model, sheet = _model_for_data((("hello",),))
+    sheet.isProtected = lambda: True
+    locked_range = sheet.getCellRangeByPosition(0, 0, 0, 0)
+    _lock_range(locked_range, locked=True)
+    sheet.getCellRangeByPosition = MagicMock(return_value=locked_range)
+    sidebar_lines: list[str] = []
+
+    with patch("plugin.calc.editselection.get_config", side_effect=_config), \
+         patch("plugin.calc.editselection.create_validated_client") as make_client, \
+         patch("plugin.calc.editselection.stream_completion_tasks") as run, \
+         patch("plugin.calc.editselection.msgbox") as box:
+        do_calc_extend_edit(
+            MagicMock(),
+            model,
+            is_edit=True,
+            preset_instruction="proofread",
+            sidebar_notify=sidebar_lines.append,
+        )
+
+    make_client.assert_not_called()
+    run.assert_not_called()
+    box.assert_not_called()
+    assert len(sidebar_lines) == 1
+    assert "protected" in sidebar_lines[0].lower()

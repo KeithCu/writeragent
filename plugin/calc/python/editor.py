@@ -23,6 +23,7 @@ from typing import Any, TypeGuard
 
 from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA
+from plugin.calc.manipulator import check_editable, not_editable_user_text
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
 from plugin.calc.python.formula_edit import (
@@ -41,7 +42,7 @@ from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox, msgbox_with_
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc
-from plugin.framework.errors import best_effort, uno_read
+from plugin.framework.errors import CalcError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import guard_uno, main_thread_only
 from plugin.framework.uno_context import get_desktop, get_runtime_uid, product_display_name
@@ -240,6 +241,20 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
             # Every editor replaces its buffer and Data field with these so the next save starts from what is in the cell.
             refreshed = {"code": new_code, "data_binding": data_binding_text or ""}
     # Follow saves touch code and formula cells plus geometric recalc; compound undo groups one undo step.
+    # Check editability before opening WriterCompoundUndo so a refused save leaves no undo entry.
+    # In follow mode, formula_cell is only written when the data arguments change.
+    follow = is_follow(code_ref, code_cell, cell)
+    targets = [code_cell] if follow else [cell]
+    if follow and data_binding_text is not None and data_args_from_binding_text(parsed_parts, data_binding_text) != _existing_data_args(parsed_parts):
+        targets.append(cell)
+    try:
+        for target in targets:
+            check_editable(doc, cell_range=target)
+    except CalcError as exc:
+        msg = not_editable_user_text(exc)
+        if msg is not None:
+            return {"type": "error", "message": msg}
+        raise
     with WriterCompoundUndo(doc, _("WriterAgent: Save Python cell")):
         if is_follow(code_ref, code_cell, cell):
             result = _apply_followed_ref_save(cell, code_cell=code_cell, code_ref=code_ref, new_code=new_code, data_binding_text=data_binding_text, parsed_parts=parsed_parts)

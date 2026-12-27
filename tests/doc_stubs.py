@@ -421,6 +421,9 @@ class CalcSheetStub:
     def getName(self):
         return self._name
 
+    def isProtected(self):
+        return False
+
     def setName(self, name):
         self._name = str(name)
 
@@ -665,6 +668,9 @@ class CalcDocStub:
         if self._number_formats is None:
             self._number_formats = MagicMock(name="NumberFormats")
         self._null_date = _kwargs.get("null_date") or SimpleNamespace(Year=1899, Month=12, Day=30)
+
+    def isReadonly(self):
+        return False
 
     def supportsService(self, svc):
         return svc == "com.sun.star.sheet.SpreadsheetDocument"

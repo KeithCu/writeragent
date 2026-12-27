@@ -24,6 +24,7 @@ from typing import Any, Callable
 from plugin.calc.bridge import used_range_address
 from plugin.calc.calc_utils import FORMULA, TEXT
 from plugin.calc.formula_dialect import to_api
+from plugin.calc.manipulator import check_editable, not_editable_user_text
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
     ApplyChunkFn,
@@ -39,7 +40,7 @@ from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
-from plugin.framework.errors import format_error_message
+from plugin.framework.errors import CalcError, format_error_message
 from plugin.framework.i18n import _
 
 # Caps queued LLM tasks so a huge selection cannot queue minutes of requests.
@@ -102,6 +103,20 @@ def do_calc_extend_edit(
         else:
             msgbox(ctx, title, message)
 
+    def _is_editable(target_range: Any = None) -> bool:
+        try:
+            check_editable(model, cell_range=target_range)
+        except CalcError as exc:
+            msg = not_editable_user_text(exc)
+            if msg is not None:
+                _tell(msg)
+                return False
+            raise
+        return True
+
+    if not _is_editable():
+        return
+
     if is_edit:
         if preset_instruction is not None:
             user_input = preset_instruction
@@ -151,12 +166,15 @@ def do_calc_extend_edit(
         for col_abs, row_abs, cell_text in cells
     ]
 
-    if len(tasks) >= _MAX_CELLS:
-        msgbox(ctx, title, _("Only the first {0} non-empty cells are edited.").format(_MAX_CELLS))
-
     if not tasks:
         _tell(_("Formula cells are skipped.") if sidebar is not None and skipped_formula else _("Select one or more non-empty cells."))
         return
+
+    if not _is_editable(cell_range):
+        return
+
+    if len(tasks) >= _MAX_CELLS:
+        msgbox(ctx, title, _("Only the first {0} non-empty cells are edited.").format(_MAX_CELLS))
 
     client = create_validated_client(ctx, title)
     if client is None:
