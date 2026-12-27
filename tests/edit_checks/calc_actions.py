@@ -2030,7 +2030,6 @@ ALL_CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = CALC_ACTIONS + CALC_EX
 # Shared by the native UNO test and runner.py; any entry that starts passing fails until removed.
 CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
-    ("write_formatted_strings", "undo"): "write_range of '1,234'/'50%' over formatted cells leaves '@' number format after undo",
     ("insert_html_table", "save"): "insert_html table cells have empty CharFontName open while .ods reloads Liberation Sans and .xlsx reloads Arial",
     ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
     ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",

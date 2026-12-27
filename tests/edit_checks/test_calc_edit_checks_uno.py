@@ -75,7 +75,6 @@ _CALC_SAVE_ACTIONS = frozenset({
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
-    ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
     ("insert_html_table", "save"): tuple(
         f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
         for fmt in (".ods", ".xlsx")
