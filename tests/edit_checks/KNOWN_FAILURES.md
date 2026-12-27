@@ -1,6 +1,6 @@
 # Edit-check known failures (classified)
 
-Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`, as of commit `ca661b156` (Draw `save` rows probed at `ca661b156`).
+Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`, as of master commit `1ffeef01e`.
 
 Categories:
 - **Product bug**: WriterAgent behavior under `plugin/` to fix.
@@ -38,11 +38,11 @@ Markers:
 | `apply Text body to the whole document` | `undo` | LibreOffice / upstream | Same `NumberingLevel` non-undoable write path (`sw/source/core/unocore/unoobj.cxx:494`). |
 | `create a conditional paragraph style` | `undo` | Product bug | `StyleCreate.execute` (`plugin/writer/styles.py`) wraps `insertByName` + `ParaStyleConditions` in `UndoStepOrRollback` yet records three undo steps. |
 | `clone a page style with its headers` | `undo` | LibreOffice / upstream | `SwXPageStyle::SetPropertyValues_Impl` calls `DelAllUndoObj()` (`sw/source/core/unocore/unostyle.cxx:3176`, i64460), clearing the undo stack. |
-| `import styles and overwrite` | `undo` | LibreOffice / upstream | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`, `DoUndo(false)`); the `HyperLinkURL` loss and Heading 1 `CharColor` change on undo are not traced. |
-| `import only missing styles` | `undo` | LibreOffice / upstream | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); the `HyperLinkURL` loss on undo is not traced. |
+| `import styles and overwrite` | `undo` | LibreOffice / upstream | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`, `DoUndo(false)`); `StyleImport.execute` also holds `UndoLock` for this call and warns the user that undo does not revert the import; the `HyperLinkURL` loss and Heading 1 `CharColor` change on undo are not traced. |
+| `import only missing styles` | `undo` | LibreOffice / upstream | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); same `UndoLock` and warning from `StyleImport.execute`; the `HyperLinkURL` loss on undo is not traced. |
 | `import page styles` | `undo` | LibreOffice / upstream | `SwReader::Read` calls `DelAllUndoObj()` (`sw/source/filter/basflt/shellio.cxx:155`) when `load_page` is True, emptying the undo stack. |
-| `import frame styles` | `undo` | LibreOffice / upstream (not verified) | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); the recorded failure is only the `HyperLinkURL` loss on undo, which is not traced. |
-| `import list styles` | `undo` | LibreOffice / upstream (not verified) | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); the recorded failure is only the `HyperLinkURL` loss on undo, which is not traced. |
+| `import frame styles` | `undo` | LibreOffice / upstream (not verified) | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); same `UndoLock` and warning from `StyleImport.execute`; the recorded failure is only the `HyperLinkURL` loss on undo, which is not traced. |
+| `import list styles` | `undo` | LibreOffice / upstream (not verified) | Import is not undoable: `SwReader::Read` turns undo off (`sw/source/filter/basflt/shellio.cxx:163`); same `UndoLock` and warning from `StyleImport.execute`; the recorded failure is only the `HyperLinkURL` loss on undo, which is not traced. |
 | `set the page size` | `undo` | LibreOffice / upstream | Page-style write calls `DelAllUndoObj()` (`sw/source/core/unocore/unostyle.cxx:3176`, i64460). |
 | `set the page margins` | `undo` | LibreOffice / upstream | Page-style write calls `DelAllUndoObj()` (i64460). |
 | `switch a footer off` | `undo` | LibreOffice / upstream | Page-style write calls `DelAllUndoObj()` (i64460). |
@@ -56,8 +56,8 @@ Markers:
 | `change the watermark` | `undo` | LibreOffice / upstream | Same `DelAllUndoObj()` behavior on page-style write (i64460). |
 | `remove the watermark` | `undo` | LibreOffice / upstream | Same `DelAllUndoObj()` behavior on page-style write (i64460). |
 | `clean up heading bookmarks` | `undo` | Documented limit | By design: `cleanup_mcp_bookmarks` (`plugin/writer/specialized/bookmarks.py`) runs inside `_untracked`, which locks undo. |
-| `delete a comment thread by name` | `undo` | LibreOffice / upstream (not verified) | `CommentDelete.execute` (`plugin/writer/specialized/comments.py`) makes one plain `field.getAnchor().getText().removeTextContent(field)` call per comment inside `commit_or_rollback_mutation`; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
-| `delete comments by author` | `undo` | LibreOffice / upstream (not verified) | Same `removeTextContent` call inside `CommentDelete.execute` (`plugin/writer/specialized/comments.py`); the failing undo is LibreOffice's; LibreOffice function not yet identified. |
+| `delete a comment thread by name` | `undo` | LibreOffice / upstream (not verified) | `CommentDelete.execute` (`plugin/writer/specialized/comments.py`) makes one plain `field.getAnchor().getText().removeTextContent(field)` call per comment inside `commit_or_rollback_mutation`, which reaches `SwTextField::DeleteTextField` (`sw/source/core/txtnode/atrfld.cxx:766-777`); the failing undo is LibreOffice's, and why it changes the text the reply's parent marks is not traced. |
+| `delete comments by author` | `undo` | LibreOffice / upstream (not verified) | Same `removeTextContent` call inside `CommentDelete.execute` (`plugin/writer/specialized/comments.py`), reaching `SwTextField::DeleteTextField` (`sw/source/core/txtnode/atrfld.cxx:766-777`); the failing undo is LibreOffice's, and why it changes the text the reply's parent marks is not traced. |
 | `create a section over a selection` | `undo` | LibreOffice / upstream (not verified) | `SectionCreate.execute` (`plugin/writer/specialized/sections.py`) makes one plain `insertTextContent(cursor, section, True)` call inside `_commit`; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
 | `rewrite one paragraph` | `landed` | Documented limit | HTML carries RGB values only, so rewriting a paragraph from exported HTML converts a theme color into a fixed RGB color (see `docs/writer/html-style-model-plan.md`, "theme colours (post-1.0)"). |
 
@@ -100,7 +100,7 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | --- | --- | --- | --- | --- |
 | writer, calc, impress, draw (4) | `shape_create_connector` | `landed` | Product bug | `_execute_upsert_shape` (`plugin/draw/shapes.py`) sets `Position`/`Size` on a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving width/height zero (`svx/source/svdraw/svdoedge.cxx` `SdrEdgeObj::NbcSetSnapRect`). |
 | writer (1) | `shape_group` | `landed` | Product bug (cause not traced) | Writer `shape_group` does not leave the expected group/member state after grouping. |
-| writer (2) | `image_anchor`, `image_alignment` | `neighbours` | Product bug | Re-anchoring via `AnchorType` in `ImageSetProperties.execute` (`plugin/writer/images/images.py`) triggers a LibreOffice stacking reorder to the top; fix is restoring `ZOrder` in `ImageSetProperties.execute`. |
+| writer (2) | `image_anchor`, `image_alignment` | `neighbours` | Product bug | Re-anchoring via `AnchorType` in `ImageSetProperties.execute` (`plugin/writer/images/images.py`) triggers a LibreOffice stacking reorder to the top; LibreOffice function not yet identified; fix is restoring `ZOrder` in `ImageSetProperties.execute`. |
 | writer, calc, impress, draw (4) | `shape_many_fail` | `refused` | Product bug | `UpsertShapesMany.execute` (`plugin/draw/shapes.py`) forwards `res["code"]`, which is generic `TOOL_EXECUTION_ERROR` instead of a specific missing-shape code. |
 | writer (2) | `shape_edit_end_points`, `shape_edit_flip` | `undo` | Product bug | `_execute_upsert_shape` writes geometry under `UndoLock` and records its own undo step via `_record_shape_edit_undo` (`plugin/draw/shapes.py`), yet undo does not restore the prior state. |
 | writer (1) | `chart_delete` | `undo` | LibreOffice / upstream (not verified) | `WriterEmbeds.remove` (`plugin/calc/charts.py`) calls `dispose()` once; LibreOffice records the delete (`SwXFrame::dispose`, `sw/source/core/unocore/unoframe.cxx:2608-2634` -> `DocumentLayoutManager::DelLayoutFormat`, `sw/source/core/doc/DocumentLayoutManager.cxx:193-242`, or `DeleteAttributes` for as-character frames); what undo fails to restore is not traced. |
@@ -114,17 +114,17 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 
 ### `save` entries (78)
 
-#### Draw (5, `.odg` only — probed at HEAD)
+#### Draw (5, `.odg` only)
 
 `draw_save_snapshots` (`tests/edit_checks/impress.py`) saves `.odg` only. All 5 rows were run individually via `tests/edit_checks/run.py --app draw-objects --actions <action>`:
 
 | Action | Observed `[.odg]` diff | Category | One-line reason |
 | --- | --- | --- | --- |
-| `shape_edit_fill` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | `XMLComplexColorExport::doExport` (`xmloff/source/text/XMLComplexColorExport.cxx:39`) writes no complex-color element for `ThemeColorType::Unknown`, so `.odg` reload re-inherits the parent style's theme (see `_save_rule` in `tests/edit_checks/impress.py`). |
-| `shape_edit_outline` | `slides[1].shapes[7].outline.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`. |
-| `shape_many_mixed` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`. |
-| `shape_many_fail` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`. |
-| `shape_create_connector` | `slides[1].shapes: count delta open=+1 saved=0` | Product bug | Same cause as `shape_create_connector` `landed`: `_execute_upsert_shape` (`plugin/draw/shapes.py`) creates a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving zero geometry so `.odg` reload drops it. |
+| `shape_edit_fill` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | `XMLComplexColorExport::doExport` (`xmloff/source/text/XMLComplexColorExport.cxx:39`) writes no complex-color element for `ThemeColorType::Unknown`, so `.odg` reload re-inherits the parent style's theme. The allowance for this in `_save_rule` (`tests/edit_checks/impress.py`) does not apply: the edited shape is the text box `ObjText`, whose fill and outline are `NONE` before the edit (`TextProperties::ForceDefaultAttributes`, `svx/source/sdr/properties/textproperties.cxx`), so the saved-before snapshot has no `theme` for the rule to compare. |
+| `shape_edit_outline` | `slides[1].shapes[7].outline.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
+| `shape_many_mixed` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
+| `shape_many_fail` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
+| `shape_create_connector` | `slides[1].shapes: count delta open=+1 saved=0` | Product bug | Same cause as `shape_create_connector` `landed`: `_execute_upsert_shape` (`plugin/draw/shapes.py`) creates a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving zero geometry so ODF import drops it (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx:1913-1934`). |
 
 #### Writer, Calc, and Impress (73, deferred)
 
