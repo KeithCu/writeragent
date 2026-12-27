@@ -159,3 +159,15 @@ def test_check_lo_python_rejects_interpreter_without_officehelper(tmp_path: Path
     assert "cannot import officehelper" in combined
     assert "project .venv" in combined
     assert "-m plugin.testing_runner" not in combined
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
+    """sidebar-fuzz defaults to 5 minutes without changing compute-fuzz's 480-minute default."""
+    sidebar_out = _make_dry_run("sidebar-fuzz")
+    assert "sidebar_fuzz.py" in sidebar_out
+    assert '--minutes "5"' in sidebar_out
+
+    compute_out = _make_dry_run("compute-fuzz")
+    assert "fuzz_compute_service.py" in compute_out
+    assert '--minutes "480"' in compute_out

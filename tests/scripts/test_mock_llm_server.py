@@ -2096,3 +2096,67 @@ def test_image_delay_sleep(monkeypatch):
         with urlopen(req, timeout=5) as resp:
             assert resp.status == 200
         assert 1.25 in sleep_calls
+
+
+def test_sse_content_pieces_per_piece_delay_and_on_stream_end(monkeypatch):
+    sleep_calls: list[float] = []
+    stream_events: list[tuple[int, bool]] = []
+    monkeypatch.setattr("scripts.mock_llm_server.time.sleep", lambda s: sleep_calls.append(s))
+
+    def _hook(_payload: dict[str, Any], _cfg: MockLLMConfig) -> Completion:
+        return Completion(
+            reasoning_pieces=[("thinkW1.0.0 ", 0.01)],
+            content_pieces=[("tW1.0.0 ", 0.02), ("tW1.0.1 ", 0.05)],
+            tool_name="get_tree",
+            tool_args={"strategy": "heading_only"},
+            finish_reason="tool_calls",
+            on_stream_end=lambda written, completed: stream_events.append((written, completed)),
+        )
+
+    cfg = MockLLMConfig(delay_ms=0, decide_hook=_hook)
+    with _running_server(cfg) as base:
+        req = Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps({"model": MOCK_MODEL_ID, "stream": True, "messages": [{"role": "user", "content": "Q-W1"}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+
+    assert "thinkW1.0.0 " in raw
+    assert "tW1.0.0 " in raw
+    assert "tW1.0.1 " in raw
+    assert "get_tree" in raw
+    assert "data: [DONE]" in raw
+    assert sleep_calls[:3] == [0.01, 0.02, 0.05]
+    assert len(stream_events) == 1 and stream_events[0][1] is True
+
+
+def test_sse_hang_after_chunks_marks_stream_incomplete():
+    stream_events: list[tuple[int, bool]] = []
+
+    def _hook(_payload: dict[str, Any], _cfg: MockLLMConfig) -> Completion:
+        return Completion(
+            content_pieces=[("tW1.0.0 ", 0.0), ("tW1.0.1 ", 0.0), ("tW1.0.2 ", 0.0)],
+            hang=True,
+            hang_after_chunks=2,
+            on_stream_end=lambda written, completed: stream_events.append((written, completed)),
+        )
+
+    cfg = MockLLMConfig(delay_ms=0, decide_hook=_hook)
+    with _running_server(cfg) as base:
+        req = Request(
+            f"{base}/v1/chat/completions",
+            data=json.dumps({"model": MOCK_MODEL_ID, "stream": True, "messages": [{"role": "user", "content": "Q-W1"}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+
+    assert "tW1.0.0 " in raw
+    assert "tW1.0.1 " in raw
+    assert "tW1.0.2 " not in raw
+    assert "data: [DONE]" not in raw
+    assert stream_events == [(2, False)]

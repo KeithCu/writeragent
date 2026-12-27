@@ -305,6 +305,13 @@ class Completion:
     sse_quirk: str | None = None
     # Override openai_error_body message (Packet K overflow / process death).
     http_error_message: str | None = None
+    # Timed piece-by-piece SSE streaming: list of (text, delay_s) deltas.
+    content_pieces: list[tuple[str, float]] | None = None
+    reasoning_pieces: list[tuple[str, float]] | None = None
+    # Per-completion chunk cutoff when hang=True (None falls back to config.fail_after_chunks).
+    hang_after_chunks: int | None = None
+    # Optional hook invoked as on_stream_end(chunks_written, completed) when an SSE response finishes.
+    on_stream_end: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -1754,55 +1761,94 @@ def _iter_reasoning_chunks(completion: Completion, model: str) -> Iterator[dict[
             yield _chunk_obj(model, {"reasoning": " ".join(buf) + " "})
 
 
-def iter_sse_payloads(completion: Completion, model: str, chunk_chars: int = DEFAULT_CHUNK_CHARS) -> Any:
-    """Yield SSE JSON objects; caller writes ``data:`` lines and ``[DONE]``."""
-    yield from _iter_reasoning_chunks(completion, model)
+def iter_sse_timed_payloads(
+    completion: Completion, model: str, chunk_chars: int = DEFAULT_CHUNK_CHARS
+) -> Iterator[tuple[dict[str, Any], float | None]]:
+    """Yield ``(sse_chunk, delay_override_s)`` pairs for an SSE response.
+
+    ``delay_override_s`` is ``None`` when the caller should use the server's
+    configured ``delay_ms``; a float overrides the sleep after that chunk.
+    """
+    if completion.reasoning_pieces is not None:
+        for piece, delay_s in completion.reasoning_pieces:
+            yield _chunk_obj(model, {"reasoning": piece}), max(0.0, float(delay_s))
+    else:
+        for chunk in _iter_reasoning_chunks(completion, model):
+            yield chunk, None
+
+    if completion.content_pieces is not None:
+        for piece, delay_s in completion.content_pieces:
+            yield _chunk_obj(model, {"content": piece}), max(0.0, float(delay_s))
+
     calls = completion_tool_calls(completion)
     if calls:
         step = max(1, int(chunk_chars))
         for index, (name, args_dict) in enumerate(calls):
             call_id = "call_mock_" + uuid.uuid4().hex[:8]
             args = json.dumps(args_dict or {}, ensure_ascii=False)
-            yield _chunk_obj(
-                model,
-                {
-                    "tool_calls": [
-                        {
-                            "index": index,
-                            "id": call_id,
-                            "type": "function",
-                            "function": {"name": name, "arguments": ""},
-                        }
-                    ]
-                },
+            yield (
+                _chunk_obj(
+                    model,
+                    {
+                        "tool_calls": [
+                            {
+                                "index": index,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {"name": name, "arguments": ""},
+                            }
+                        ]
+                    },
+                ),
+                None,
             )
             for i in range(0, len(args), step):
-                yield _chunk_obj(
-                    model,
-                    {"tool_calls": [{"index": index, "function": {"arguments": args[i : i + step]}}]},
+                yield (
+                    _chunk_obj(
+                        model,
+                        {"tool_calls": [{"index": index, "function": {"arguments": args[i : i + step]}}]},
+                    ),
+                    None,
                 )
-        yield _chunk_obj(model, {}, finish_reason="tool_calls")
+        yield _chunk_obj(model, {}, finish_reason="tool_calls"), None
         return
+
+    if completion.content_pieces is not None:
+        yield _chunk_obj(model, {}, finish_reason=completion.finish_reason or "stop"), None
+        return
+
     text = completion.content or ""
     if completion.ramble_parts:
         for piece in text.split(" "):
-            yield _chunk_obj(model, {"content": piece + " "})
+            yield _chunk_obj(model, {"content": piece + " "}), None
     else:
         for word in text.split(" "):
             piece = word + " "
-            yield _chunk_obj(model, {"content": piece})
-    yield _chunk_obj(model, {}, finish_reason=completion.finish_reason or "stop")
+            yield _chunk_obj(model, {"content": piece}), None
+    yield _chunk_obj(model, {}, finish_reason=completion.finish_reason or "stop"), None
+
+
+def iter_sse_payloads(completion: Completion, model: str, chunk_chars: int = DEFAULT_CHUNK_CHARS) -> Any:
+    """Yield SSE JSON objects; caller writes ``data:`` lines and ``[DONE]``."""
+    for obj, _delay in iter_sse_timed_payloads(completion, model, chunk_chars=chunk_chars):
+        yield obj
 
 
 def sync_response_body(completion: Completion, model: str) -> dict[str, Any]:
-    message: dict[str, Any] = {"role": "assistant", "content": completion.content}
-    if completion.reasoning and completion.reasoning_mode != "think_tags":
+    content = completion.content
+    if content is None and completion.content_pieces is not None:
+        content = "".join(piece for piece, _delay in completion.content_pieces)
+    reasoning = completion.reasoning
+    if reasoning is None and completion.reasoning_pieces is not None:
+        reasoning = "".join(piece for piece, _delay in completion.reasoning_pieces)
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if reasoning and completion.reasoning_mode != "think_tags":
         if completion.reasoning_mode in {"reasoning_content", "details"}:
-            message["reasoning_content"] = completion.reasoning
+            message["reasoning_content"] = reasoning
         else:
-            message["reasoning"] = completion.reasoning
+            message["reasoning"] = reasoning
         if completion.reasoning_mode == "details":
-            message["reasoning_details"] = [{"type": "reasoning.text", "text": completion.reasoning}]
+            message["reasoning_details"] = [{"type": "reasoning.text", "text": reasoning}]
     calls = completion_tool_calls(completion)
     if calls:
         message["content"] = None
@@ -2115,43 +2161,59 @@ def make_handler_class(config: MockLLMConfig, turns: _TurnState | None = None) -
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             quirk = completion.sse_quirk
-            # F9 / F10: bad line first; then a normal stream so the client can recover.
-            if quirk == "malformed":
-                self.wfile.write(b"data: {not json}\n\n")
-                self.wfile.flush()
-            elif quirk == "truncated":
-                self.wfile.write(b"data: {\n\n")
-                self.wfile.flush()
-            comments = bool(config.sse_comments or completion.sse_comments)
-            event_ping = quirk == "event_ping"
-            max_chunks = int(config.fail_after_chunks) if hang else None
             written = 0
-            for obj in iter_sse_payloads(completion, model, chunk_chars=config.chunk_chars):
-                if comments:
-                    self.wfile.write(b": ping\n\n")
+            completed = False
+            try:
+                # F9 / F10: bad line first; then a normal stream so the client can recover.
+                if quirk == "malformed":
+                    self.wfile.write(b"data: {not json}\n\n")
                     self.wfile.flush()
-                if event_ping:
-                    # F18: named SSE events are ignored by iterate_sse (data: only).
-                    self.wfile.write(b"event: ping\ndata: ignored\n\n")
+                elif quirk == "truncated":
+                    self.wfile.write(b"data: {\n\n")
                     self.wfile.flush()
-                line = "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
-                self.wfile.write(line.encode("utf-8"))
-                self.wfile.flush()
-                written += 1
-                if max_chunks is not None and written >= max_chunks:
+                comments = bool(config.sse_comments or completion.sse_comments)
+                event_ping = quirk == "event_ping"
+                if hang:
+                    max_chunks: int | None = (
+                        int(completion.hang_after_chunks)
+                        if completion.hang_after_chunks is not None
+                        else int(config.fail_after_chunks)
+                    )
+                else:
+                    max_chunks = None
+                if max_chunks is not None and max_chunks <= 0:
                     self._drop_client_socket()
                     return
-                # Read the delay per chunk so a test that lowers delay_ms mid-stream
-                # speeds up the stream already running (T2 on slower macOS runners).
-                delay = response_delay_s(config, stream=True)
-                if delay:
-                    time.sleep(delay)
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-            if quirk == "two_dones":
-                # F11: second [DONE] must not start another drain terminal.
+                for obj, delay_override in iter_sse_timed_payloads(completion, model, chunk_chars=config.chunk_chars):
+                    if comments:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                    if event_ping:
+                        # F18: named SSE events are ignored by iterate_sse (data: only).
+                        self.wfile.write(b"event: ping\ndata: ignored\n\n")
+                        self.wfile.flush()
+                    line = "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+                    self.wfile.write(line.encode("utf-8"))
+                    self.wfile.flush()
+                    written += 1
+                    if max_chunks is not None and written >= max_chunks:
+                        self._drop_client_socket()
+                        return
+                    # Read the delay per chunk so a test that lowers delay_ms mid-stream
+                    # speeds up the stream already running (T2 on slower macOS runners).
+                    delay = response_delay_s(config, stream=True) if delay_override is None else delay_override
+                    if delay:
+                        time.sleep(delay)
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
+                if quirk == "two_dones":
+                    # F11: second [DONE] must not start another drain terminal.
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                completed = True
+            finally:
+                if callable(completion.on_stream_end):
+                    completion.on_stream_end(written, completed)
 
     return MockLLMHandler
 
