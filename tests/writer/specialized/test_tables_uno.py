@@ -4888,6 +4888,8 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert tbl.getCellByName("B4").getString() == "50"
     with reloaded_as_docx(ctx, doc) as docx_doc:
+        # LibreOffice imports a .docx TableFormula as 0 until idle jobs or refresh() evaluate it.
+        docx_doc.getTextFields().refresh()
         docx_tbl = docx_doc.getTextTables().getByIndex(0)
         assert docx_tbl.getCellByName("B4").getString() == "50"
 
@@ -4910,6 +4912,7 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
         word_um.redo()
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
         with reloaded_as_docx(ctx, word_doc) as saved:
+            saved.getTextFields().refresh()
             saved_tbl = saved.getTextTables().getByIndex(0)
             assert saved_tbl.getCellByName("B4").getString() == "50"
 
