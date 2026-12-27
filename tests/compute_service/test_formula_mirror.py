@@ -2380,3 +2380,210 @@ def test_pool_execute_exception_stops_pass_as_unrun() -> None:
         assert all(ec.INTERNAL_ERROR in r["error"] for r in res)
     finally:
         mirror.shutdown()
+
+
+@pytest.mark.parametrize("separate_move", [False, True])
+def test_deleted_row_leaves_no_changed_wait_for_moved_cell(separate_move: bool) -> None:
+    s_entered = threading.Event()
+    release_s = threading.Event()
+    first_s = True
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        nonlocal first_s
+        if kw["code"] == "s":
+            if first_s:
+                first_s = False
+            else:
+                s_entered.set()
+                release_s.wait(timeout=10.0)
+        return _ok_env(kw["code"])
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=30.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = f"deleted-row-wait-{int(separate_move)}"
+    # When the move arrives in a second sync (insert row at 0), row 0 (a) moves into deleted row 1.
+    d_dep = [0, 0, 0] if separate_move else [0, 2, 0]
+    try:
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "a"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "b1"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "s"},
+                    {"op": "set", "cell": [0, 3, 0], "code": "d", "waits_on": [d_dep], "seen": 0},
+                ],
+            },
+            session_id=sid,
+        )
+        res1_head, _ = _collect_until(app, sid, after=0, count=3, max_polls=4)
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "partial": True,
+                "ops": [{"op": "set", "cell": [0, 3, 0], "code": "d", "waits_on": [d_dep], "seen": res1_head[-1]["seq"]}],
+            },
+            session_id=sid,
+        )
+        res1_tail, last1 = _collect_until(app, sid, after=res1_head[-1]["seq"], count=1, until_idle=True, max_polls=4)
+        assert last1["running"] is False
+        after1 = res1_tail[-1]["seq"]
+
+        # Edit b and record that d has already seen all pass-1 results. Pass 2 runs a and b2
+        # (marking [0,1,0] changed at seq 6), then blocks inside s before reaching d.
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "partial": True,
+                "ops": [
+                    {"op": "set", "cell": [0, 1, 0], "code": "b2"},
+                    {"op": "set", "cell": [0, 3, 0], "code": "d", "waits_on": [d_dep], "seen": after1},
+                ],
+            },
+            session_id=sid,
+        )
+        assert s_entered.wait(timeout=5.0)
+        res2, _ = _collect_until(app, sid, after=after1, count=2, max_polls=4)
+        after2 = res2[-1]["seq"]
+        assert [(r["cell"], r["result"]) for r in res2] == [([0, 0, 0], "a"), ([0, 1, 0], "b2")]
+
+        if separate_move:
+            code, rep_del, _ = _post_json(
+                app,
+                "/v1/session/sync",
+                {"partial": True, "ops": [{"op": "delete", "cell": [0, 1, 0]}]},
+                session_id=sid,
+            )
+            assert code == 200 and rep_del["status"] == "ok"
+            code, rep_mov, _ = _post_json(
+                app,
+                "/v1/session/sync",
+                {
+                    "partial": True,
+                    "ops": [
+                        {"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]},
+                        {"op": "move", "from": [0, 2, 0], "to": [0, 3, 0]},
+                        {"op": "move", "from": [0, 3, 0], "to": [0, 4, 0]},
+                    ],
+                },
+                session_id=sid,
+            )
+            assert code == 200 and rep_mov["status"] == "ok"
+            expected_pass_id = rep_mov["pass_id"]
+            expected_cells = [[0, 1, 0], [0, 3, 0], [0, 4, 0]]
+        else:
+            code, rep_del, _ = _post_json(
+                app,
+                "/v1/session/sync",
+                {
+                    "partial": True,
+                    "ops": [
+                        {"op": "delete", "cell": [0, 1, 0]},
+                        {"op": "move", "from": [0, 2, 0], "to": [0, 1, 0]},
+                        {"op": "move", "from": [0, 3, 0], "to": [0, 2, 0]},
+                    ],
+                },
+                session_id=sid,
+            )
+            assert code == 200 and rep_del["status"] == "ok"
+            expected_pass_id = rep_del["pass_id"]
+            expected_cells = [[0, 0, 0], [0, 1, 0], [0, 2, 0]]
+
+        release_s.set()
+        # With cell_wait_sec=30.0 and at most 4 * 0.5s of polling, d fails immediately if it waits.
+        res3, last3 = _collect_until(app, sid, after=after2, count=3, until_idle=True, max_polls=4)
+        assert last3["running"] is False
+        assert [(r["pass_id"], r["cell"], r["result"]) for r in res3] == [
+            (expected_pass_id, expected_cells[0], "a"),
+            (expected_pass_id, expected_cells[1], "s"),
+            (expected_pass_id, expected_cells[2], "d"),
+        ]
+    finally:
+        release_s.set()
+        mirror.shutdown()
+
+
+def test_deleted_row_leaves_no_changed_in_last_pass() -> None:
+    pool = _FakePool(exec_fn=lambda **kw: _ok_env(kw["code"]))
+    settings = ComputeSettings(workers=1, cell_wait_sec=30.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "deleted-row-last-pass"
+    try:
+        # Row 0 (x) forward-reads row 2 (b).
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x", "data": "d0", "waits_on": [[0, 2, 0]], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": "a"},
+                    {"op": "set", "cell": [0, 2, 0], "code": "b1"},
+                ],
+            },
+            session_id=sid,
+        )
+        res1, last1 = _collect_until(app, sid, after=0, count=3, until_idle=True, max_polls=4)
+        assert last1["running"] is False
+        after1 = res1[-1]["seq"]
+
+        # Edit b so pass 2 finishes with [0,2,0] marked changed at after2.
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "partial": True,
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x", "data": "d0", "waits_on": [[0, 2, 0]], "seen": after1},
+                    {"op": "set", "cell": [0, 2, 0], "code": "b2"},
+                ],
+            },
+            session_id=sid,
+        )
+        res2, last2 = _collect_until(app, sid, after=after1, count=3, until_idle=True, max_polls=4)
+        assert last2["running"] is False
+        after2 = res2[-1]["seq"]
+
+        # Delete b and let pass 3 finish so last_pass becomes pass 3 (no [0,2,0] entry).
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {"partial": True, "ops": [{"op": "delete", "cell": [0, 2, 0]}]},
+            session_id=sid,
+        )
+        res3, last3 = _collect_until(app, sid, after=after2, count=2, until_idle=True, max_polls=4)
+        assert last3["running"] is False
+
+        # Move a from row 1 into deleted row 2 while idle (rekeys last_pass without starting a pass).
+        code, rep_mov, _ = _post_json(
+            app,
+            "/v1/session/sync",
+            {"partial": True, "ops": [{"op": "move", "from": [0, 1, 0], "to": [0, 2, 0]}]},
+            session_id=sid,
+        )
+        assert code == 200 and rep_mov["status"] == "ok" and rep_mov["started"] is False
+
+        # A data-only update on x with seen jumping past after2 must NOT be mistaken for settling
+        # against deleted b's stale changed marker in last_pass.
+        code, rep_upd, _ = _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "partial": True,
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x", "data": "d1", "waits_on": [[0, 2, 0]], "seen": after2},
+                ],
+            },
+            session_id=sid,
+        )
+        assert code == 200 and rep_upd["status"] == "ok" and rep_upd["started"] is True
+        _collect_until(app, sid, after=res3[-1]["seq"], count=2, until_idle=True, max_polls=4)
+    finally:
+        mirror.shutdown()

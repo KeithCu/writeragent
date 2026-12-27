@@ -252,16 +252,20 @@ def _stage_mirror(
     *,
     max_cells: int,
     max_bytes: int,
-) -> tuple[bool, dict[CellPos, MirrorCell], bool, dict[CellPos, CellPos], bool, dict[CellPos, MirrorCell]]:
+) -> tuple[bool, dict[CellPos, MirrorCell], bool, dict[CellPos, CellPos], bool, dict[CellPos, MirrorCell], set[CellPos], set[CellPos]]:
     """Stage ``req.cells`` and ``req.ops`` onto a copy without mutating *base_cells*."""
     pos_changed = False
+    deleted_pre: set[CellPos] = set()
+    deleted_post: set[CellPos] = set()
     if not req.partial:
         staged: dict[CellPos, MirrorCell] = {pos: MirrorCell() for pos in req.cells} if req.cells is not None else {}
+        deleted_pre.update(pos for pos in base_cells if pos not in staged)
     else:
         staged = {pos: replace(cell) for pos, cell in base_cells.items()}
         if req.cells is not None:
             wanted = set(req.cells)
             pos_changed = wanted != set(staged)
+            deleted_pre.update(pos for pos in staged if pos not in wanted)
             staged = {pos: staged.get(pos, MirrorCell()) for pos in req.cells}
 
     move_map: dict[CellPos, CellPos] = {op.src: op.dst for op in req.ops if isinstance(op, MoveCell)}
@@ -276,7 +280,7 @@ def _stage_mirror(
             moves_applied = True
             for src, dst in move_map.items():
                 if src not in staged or (dst in staged and dst not in move_map):
-                    return (False, staged, pos_changed, move_map, order_changed, pre_set_state)
+                    return (False, staged, pos_changed, move_map, order_changed, pre_set_state, deleted_pre, deleted_post)
             mapped = [move_map.get(pos, pos) for pos in sorted(staged)]
             order_changed = any(mapped[idx] >= mapped[idx + 1] for idx in range(len(mapped) - 1))
             moved = {src: staged.pop(src) for src in move_map}
@@ -294,9 +298,12 @@ def _stage_mirror(
                 pre_set_state = remapped
         elif isinstance(op, DeleteCell):
             if op.cell not in staged:
-                return (False, staged, pos_changed, move_map, order_changed, pre_set_state)
+                return (False, staged, pos_changed, move_map, order_changed, pre_set_state, deleted_pre, deleted_post)
             del staged[op.cell]
             pre_set_state.pop(op.cell, None)
+            # Track deletes on each side of the single MoveCell batch so a deleted cell's
+            # changed marker is dropped at the coordinate it actually held.
+            (deleted_post if moves_applied else deleted_pre).add(op.cell)
             pos_changed = True
         elif isinstance(op, SetCell):
             existing = staged.get(op.cell)
@@ -317,7 +324,7 @@ def _stage_mirror(
     if sum(_cell_bytes(cell) for cell in staged.values()) > max_bytes:
         raise MirrorTooLargeError(f"Session mirror exceeds max_mirror_bytes ({max_bytes} bytes).")
 
-    return (True, staged, pos_changed, move_map, order_changed, pre_set_state)
+    return (True, staged, pos_changed, move_map, order_changed, pre_set_state, deleted_pre, deleted_post)
 
 
 def _sync_reply(req_id: str | int | None, status: SyncStatus, *, pass_id: int | None, started: bool, missing: list[list[int]]) -> CellsSyncReply:
@@ -449,7 +456,7 @@ class GeometricSessionManager:
             if session is None:
                 if req.partial:
                     return _sync_reply(req.req_id, "unknown_session", pass_id=None, started=False, missing=[])
-                ok, staged, _added, _moves, _ord_chg, _pre = _stage_mirror({}, req, max_cells=self._settings.max_mirror_cells, max_bytes=self._settings.max_mirror_bytes)
+                ok, staged, _added, _moves, _ord_chg, _pre, _del_pre, _del_post = _stage_mirror({}, req, max_cells=self._settings.max_mirror_cells, max_bytes=self._settings.max_mirror_bytes)
                 if not ok:
                     return _sync_reply(req.req_id, "out_of_order", pass_id=None, started=False, missing=[])
                 new_session = _Session(
@@ -490,7 +497,7 @@ class GeometricSessionManager:
                         raise MirrorShutdownError("Compute service is shutting down.")
                     continue
                 session.last_poll = time.monotonic()
-                ok, staged, pos_changed, move_map, order_changed, pre_set_state = _stage_mirror(
+                ok, staged, pos_changed, move_map, order_changed, pre_set_state, deleted_pre, deleted_post = _stage_mirror(
                     session.cells, req, max_cells=self._settings.max_mirror_cells, max_bytes=self._settings.max_mirror_bytes
                 )
                 if not ok:
@@ -501,11 +508,17 @@ class GeometricSessionManager:
                 if req.reset or init_changed:
                     session.pending_reset = True
 
+                if deleted_pre or move_map or deleted_post:
+                    for pass_obj in (session.current, session.last_pass):
+                        if pass_obj is None:
+                            continue
+                        for pos in deleted_pre:
+                            pass_obj.changed.pop(pos, None)
+                        if move_map:
+                            _rekey_pass(pass_obj, move_map)
+                        for pos in deleted_post:
+                            pass_obj.changed.pop(pos, None)
                 if move_map:
-                    if session.current is not None:
-                        _rekey_pass(session.current, move_map)
-                    if session.last_pass is not None:
-                        _rekey_pass(session.last_pass, move_map)
                     # Entries are copied because a poll reply may still be serializing the old dicts.
                     rekeyed: deque[tuple[CellResult, bytes, int]] = deque()
                     for entry, raw, nbytes in session.results:
