@@ -141,13 +141,17 @@ def _wrap_html_fragment(html_content: str, extra_css: str | None = None) -> str:
     return '<!DOCTYPE html>\n<html>\n<head>\n%s\n</head>\n<body>\n%s\n</body>\n</html>' % (head, html_content)
 
 
-def ensure_html_linebreaks(content: str) -> str:
+def ensure_html_linebreaks(content: str, *, close_open_tail: bool = False) -> str:
     """Convert newlines to ``<br>``/``<p>`` when content is plain text
     and the active format is HTML, so LO's filter preserves them.
 
     Do not ``html.unescape`` here. Entry points normalize complete character
     references while keeping ``< > & " '`` escaped, and the StarWriter filter
     decodes entities itself so escaped markup stays literal text.
+
+    When *close_open_tail* is True (importing before text in the same
+    paragraph), append an empty ``<p></p>`` so the markup's last line does not
+    swallow the following paragraph.
     """
     if not content:
         return content
@@ -158,6 +162,16 @@ def ensure_html_linebreaks(content: str) -> str:
         content = strip_html_boilerplate(content)
     # A block tag or <br> means the content has its own paragraphs; wrapping it in <p> is invalid.
     if html_import_styles.LINEBREAK_MARKUP_RE.search(content):
+        # SwHTMLParser::Continue (sw/source/filter/html/swhtml.cxx:821-906) drops an empty
+        # trailing split node onto the following paragraph, keeping that paragraph intact; when
+        # content finishes with a non-zero content index (loose text or <br>), it instead
+        # overwrites the following paragraph's style and attrs and joins it onto the last line.
+        # Appending <p></p> closes any open last line and adds no paragraph when the content is
+        # already closed. It also gives a last line closed without spacing (such as loose text
+        # closed by </div>) the paragraph style's bottom spacing via SwHTMLParser::NewPara ->
+        # AddParSpace (swhtml.cxx:3969-3974, 2514-2539).
+        if close_open_tail:
+            content += "<p></p>"
         return _wrap_html_fragment(content)
 
     paras = html_import_styles.plain_paragraphs(content)
@@ -2174,7 +2188,7 @@ def insert_mixed_or_plain_html(
         model,
         text_obj,
         cursor,
-        ensure_html_linebreaks(clean),
+        ensure_html_linebreaks(clean, close_open_tail=not cursor.isEndOfParagraph()),
         start_anchor,
         post_walk=styled or exit_list,
         guard_leading_block=guard_leading_block,
