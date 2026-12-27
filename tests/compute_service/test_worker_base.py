@@ -866,6 +866,7 @@ def _delay_worker(tmp_path):
     return script
 
 
+@pytest.mark.nightly
 def test_read_timeout_kills_and_next_execute_respawns(tmp_path) -> None:
     """A clean read timeout kills the child. The next execute gets a new pid.
 

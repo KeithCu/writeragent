@@ -199,7 +199,8 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          make pytest PYTEST_WORKERS="${PYTEST_WORKERS:-6}"
+          # A manual run is the only one on macOS and Windows, so it keeps the nightly tier.
+          make pytest PYTEST_WORKERS="${PYTEST_WORKERS:-6}" PYTEST_TIER=${{ github.event_name == 'pull_request' && 'pr' || '' }}
           make excel-py-roundtrip
 
       - name: Dump leftover processes (CI debug)

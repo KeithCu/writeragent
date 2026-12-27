@@ -207,6 +207,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_sticky_session_affinity(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=4, default_timeout_sec=15))
         try:
@@ -239,6 +240,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_idle_death_drops_other_shared_sessions(self) -> None:
         """A dead idle process must not keep its session map after respawn."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -453,6 +455,7 @@ class TestFormulaPoolSupervisor:
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=False)
         assert proc.returncode == 0, proc.stderr
 
+    @pytest.mark.nightly
     def test_shared_and_isolated_exclusive_occupancy(self) -> None:
         """Isolated work does not run on the process that owns a shared session."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
@@ -477,6 +480,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_timeout_watchdog_kill(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=1))
         try:
@@ -502,6 +506,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_shared_hang_does_not_wedge_pool(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=1))
         try:
@@ -513,6 +518,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     @pytest.mark.skipif(sys.platform == "win32", reason="the in-child cell timeout uses signal.alarm; Windows falls back to the host kill")
     def test_shared_timeout_keeps_other_session(self) -> None:
         """A cell timeout must not SIGKILL the worker and drop other workbooks on it."""
@@ -543,6 +549,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_shared_sessions_do_not_cross(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
         try:
@@ -556,6 +563,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_recycled_worker_is_alive_after_release(self) -> None:
         """max_tasks kills the slot and leaves it dead. The next execute respawns it."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, worker_max_tasks=1))
@@ -607,6 +615,7 @@ class TestFormulaPoolSupervisor:
         shutdown_thread.join(timeout=5)
         assert not errors, f"IndexError raised during concurrent shutdown+sticky routing: {errors}"
 
+    @pytest.mark.nightly
     def test_shared_session_persists_across_max_tasks(self) -> None:
         """Shared session worker must NOT recycle at max_tasks, keeping state intact."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, worker_max_tasks=2))
@@ -644,6 +653,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_busy_worker_not_evicted_and_preserves_session(self) -> None:
         """A leased worker is absent from _idle, so _evict_idle_workers leaves it up.
         A subsequent sticky call reads variables set previously, with no session_reset.
@@ -673,6 +683,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_idle_worker_eviction_drops_multiple_sessions(self) -> None:
         """When an idle worker holding multiple sessions is evicted, all sessions are lost and report session_reset once."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, idle_worker_ttl_sec=3600.0))
@@ -714,6 +725,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reset_lease_failure_keeps_row(self) -> None:
         """A busy reset keeps the row and does not report session_reset on next call."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -739,6 +751,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reset_after_gate_wait_runs_with_fixed_action_budget(self) -> None:
         """Reset waiting on the session gate with under MIN_REQUEST_SEC left still resets the worker."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -769,6 +782,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reset_gate_and_lease_share_one_deadline(self) -> None:
         """Gate wait consumes part of the deadline so the worker lease only gets the remainder."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -840,6 +854,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reset_keeps_map_when_worker_reset_fails(self, caplog: pytest.LogCaptureFixture) -> None:
         """A non-ok reset must not forget a namespace the worker still holds."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -866,6 +881,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reset_clears_init_companion(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
         try:
@@ -901,6 +917,7 @@ class TestFormulaPoolSupervisor:
         assert "traceback" not in body
         assert "Traceback" not in body.get("error", "")
 
+    @pytest.mark.nightly
     def test_evicted_idle_worker_removed_from_idle_during_kill(self) -> None:
         """Evicted workers leave the idle set. The next execute respawns the cold slot."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15, idle_worker_ttl_sec=3600.0))
@@ -935,6 +952,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_evict_idle_worker_holds_lease_during_kill(self) -> None:
         """An evicted idle slot stays in _leased while its reap runs so leases cannot cold-claim and respawn it."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, idle_worker_ttl_sec=3600.0))
@@ -1021,6 +1039,7 @@ class TestFormulaPoolSupervisor:
             w0.kill = real_kill  # type: ignore[method-assign]
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_active_session_routes_to_mapped_worker(self) -> None:
         """Shared session execution routes to _active_sessions[sid] if already mapped."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=3, default_timeout_sec=15))
@@ -1081,6 +1100,7 @@ class TestFormulaPoolSupervisor:
         assert spent.left() < 0
         assert spent.usable() is None
 
+    @pytest.mark.nightly
     @pytest.mark.skipif(sys.platform == "win32", reason="uses SIGKILL")
     def test_shared_session_dies_with_its_process(self) -> None:
         """Killing the pid drops the session. A respawn is not the same workbook."""
@@ -1105,6 +1125,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_sigkill_drops_every_session_on_the_pid(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
         try:
@@ -1121,6 +1142,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     @pytest.mark.skipif(sys.platform == "win32", reason="the in-child cell timeout uses signal.alarm; Windows falls back to the host kill")
     def test_timeout_does_not_sigkill_healthy_shared_kernel(self) -> None:
         """A sleep past the cell budget returns an error frame and keeps the pid.
@@ -1148,6 +1170,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_isolated_leases_session_process_when_all_workers_have_sessions(self) -> None:
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
         try:
@@ -1164,6 +1187,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     @pytest.mark.skipif(sys.platform == "win32", reason="uses SIGKILL")
     def test_reap_dead_worker_does_not_respawn(self) -> None:
         """An exited pid is marked lost. Reaping it must not lease and respawn."""
@@ -1189,6 +1213,7 @@ class TestFormulaPoolSupervisor:
             pool.shutdown()
 
 
+    @pytest.mark.nightly
     def test_shared_session_balances_across_least_loaded_worker(self) -> None:
         """New shared sessions must be assigned to the worker holding the fewest active sessions."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
@@ -1210,6 +1235,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_isolated_worker_lease_prefers_session_free_worker(self) -> None:
         """Isolated workload lease must prefer idle workers that host zero shared sessions."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
@@ -1229,6 +1255,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_isolated_worker_lease_falls_back_when_all_workers_have_sessions(self) -> None:
         """When all idle workers hold shared sessions, _pick_idle_worker picks the fewest-session worker."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
@@ -1252,6 +1279,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_subsecond_budget_does_not_sigkill_worker(self) -> None:
         """A deadline under one second is refused. It does not lease or SIGKILL."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=30))
@@ -1275,6 +1303,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     @pytest.mark.skipif(sys.platform == "win32", reason="uses SIGKILL")
     def test_shared_session_loss_reports_session_reset(self) -> None:
         """After SIGKILL, next call on the same session_id lands on fresh kernel and returns session_reset: True."""
@@ -1306,6 +1335,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_payload_too_large_keeps_session_reset(self) -> None:
         """A frame that never reaches the child must not consume session_reset."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1332,6 +1362,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_lease_miss_keeps_session_reset(self) -> None:
         """A lease failure preserves the session binding so a later call still reports session_reset."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1362,6 +1393,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_concurrent_first_calls_same_session(self) -> None:
         """Concurrent first calls for the same session_id must reserve and route to the same worker."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=2, default_timeout_sec=15))
@@ -1403,6 +1435,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_concurrent_first_calls_gate_prevents_split_placement(self) -> None:
         """Per-session gate ensures concurrent first calls do not pick different workers."""
 
@@ -1454,6 +1487,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_explicit_reset_does_not_mark_session_lost(self) -> None:
         """Explicit reset_session clears session without marking it lost (no session_reset on next call)."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1474,6 +1508,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_session_locks_refcounted_and_pruned(self) -> None:
         """Verify per-session locks are refcounted, shared by concurrent callers, and pruned on exit."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1539,6 +1574,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_session_gate_timeout_returns_busy(self) -> None:
         """Shared execute and reset time out waiting for the session gate and return WORKER_POOL_BUSY."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1584,6 +1620,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_reaper_drops_stale_sessions_older_than_idle_ttl(self) -> None:
         """Stale session rows expire on idle_worker_ttl_sec; fresh stale and live rows stay."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, idle_worker_ttl_sec=60))
@@ -1624,6 +1661,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_idle_evicted_session_preserves_session_reset_across_reaper_passes(self) -> None:
         """A session whose worker was idle-evicted preserves its stale row across multiple reaper passes until TTL."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, idle_worker_ttl_sec=60.0))
@@ -1656,6 +1694,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_stale_session_row_dropped_after_ttl_elapses(self) -> None:
         """A stale session row is popped only after idle_worker_ttl_sec elapses since it became stale."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15, idle_worker_ttl_sec=60.0))
@@ -1702,6 +1741,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_post_lease_queue_timeout_drops_new_session(self) -> None:
         """When deadline expires right after leasing, new session reservation is dropped."""
 
@@ -1728,6 +1768,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_post_lease_queue_timeout_keeps_existing_session(self) -> None:
         """When deadline expires right after leasing, an existing session is preserved."""
 
@@ -1760,6 +1801,7 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    @pytest.mark.nightly
     def test_expired_lease_budget_does_not_execute(self) -> None:
         """Selecting a worker must not start the cell once the deadline has passed."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
@@ -1836,6 +1878,7 @@ class TestFormulaHttpEndpoint:
         assert body.get("status") == "ok"
         assert body.get("result") == 56
 
+    @pytest.mark.nightly
     def test_http_timeout_is_200_error_then_next_ok(self, formula_server: str) -> None:
         # Tip: warm a worker first. A cold spawn on a slow Windows runner can use up the
         # 1.5 s budget before the code runs, which is a 503 QUEUE_TIMEOUT, not this case.
@@ -1854,6 +1897,7 @@ class TestFormulaHttpEndpoint:
         assert status == 400
         assert body.get("code") == "CODE_TOO_LARGE"
 
+    @pytest.mark.nightly
     def test_http_eval_error_is_200(self, formula_server: str) -> None:
         status, body = self._post(formula_server, {"id": "div0", "code": "result = 1 / 0"}, headers={"Authorization": "Bearer formula-secret"})
         assert status == 200
@@ -1876,6 +1920,7 @@ class TestFormulaHttpEndpoint:
         assert status == 200
         assert body == {"id": "reset-unknown", "status": "ok"}
 
+    @pytest.mark.nightly
     def test_http_session_reset_clears_shared_state(self, formula_server: str) -> None:
         session_id = "session-reset-http"
         headers = {"Authorization": "Bearer formula-secret"}
@@ -1955,6 +2000,7 @@ def test_run_execution_alarm_budget(
         pool.shutdown()
 
 
+@pytest.mark.nightly
 def test_drain_timeout_then_pool_teardown_unblocks_inflight_formula(monkeypatch: pytest.MonkeyPatch) -> None:
     from plugin.framework import warm_child
 
@@ -2127,6 +2173,7 @@ def test_recycle_vs_new_shared_session_order_a(monkeypatch: pytest.MonkeyPatch) 
     assert other.killed == 0
 
 
+@pytest.mark.nightly
 def test_recycle_vs_new_shared_session_order_b() -> None:
     """The only worker is past max_tasks and has no row yet. Release kills it.
     The new session's execute respawns and then inserts."""
@@ -2154,6 +2201,7 @@ def test_recycle_vs_new_shared_session_order_b() -> None:
         pool.shutdown()
 
 
+@pytest.mark.nightly
 def test_session_created_before_should_recycle_prevents_mark() -> None:
     """A session created before should_recycle_worker prevents the mark."""
     pool = FormulaProcessPool(settings=ComputeSettings(workers=1, worker_max_tasks=1, idle_worker_ttl_sec=0))
@@ -2189,6 +2237,7 @@ def test_pending_exit_reserves_with_none_child_and_release_kills(monkeypatch: py
     assert "s-pending" not in pool._sessions
 
 
+@pytest.mark.nightly
 def test_new_session_spawn_failure_does_not_set_session_lost() -> None:
     pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
     try:
@@ -2223,6 +2272,7 @@ def test_new_session_spawn_failure_does_not_set_session_lost() -> None:
         pool.shutdown()
 
 
+@pytest.mark.nightly
 def test_cold_start_kill_after_cell_marks_session_lost() -> None:
     pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
     try:
@@ -2379,6 +2429,7 @@ def test_finalize_session_after_shutdown_leaves_sessions_empty(monkeypatch: pyte
         pool.shutdown()
 
 
+@pytest.mark.nightly
 def test_new_session_presend_timeout_does_not_insert_stale_row() -> None:
     """A pre-send EXECUTION_TIMEOUT on a brand-new session must not insert a stale child=None row."""
     pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))

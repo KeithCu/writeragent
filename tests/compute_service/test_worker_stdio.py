@@ -21,6 +21,7 @@ from plugin.scripting.venv.venv_sandbox import SESSIONS, reset_sandbox_session, 
 from tests.scripting.sandbox_support import refuse_sigalrm
 
 
+@pytest.mark.nightly
 def test_abandoned_script_thread_marks_the_reply_and_exits_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """A script thread left running after its time limit ends the worker: the reply says so, then the process exits."""
     fake_stdout = io.BytesIO()
