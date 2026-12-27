@@ -76,11 +76,6 @@ _CALC_SAVE_ACTIONS = frozenset({
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
     ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
     ("write_formatted_strings", "undo"): ("by_sheet.Sales.cells.E2.look.number_format:", "by_sheet.Sales.cells.E3.look.number_format:"),
-    ("insert_html_table", "save"): tuple(
-        f"[{fmt}] by_sheet.Sales.cells.{addr}.look.CharFontName:"
-        for fmt in (".ods", ".xlsx")
-        for addr in ("J3", "K3", "J4", "K4")
-    ),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
