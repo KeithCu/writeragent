@@ -53,6 +53,7 @@ from plugin.framework.client.model_fetcher import (
     set_native_vision_support,
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
+from plugin.chatbot.dialogs import query_text as read_query_text
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
@@ -494,12 +495,14 @@ class ToolCallingMixin:
         # _read_and_clear_query emptied Ask before this ran, and no user row
         # was stored so _close_turn_ui's awaiting_reply() guard will not close
         # or re-label the turn. Peer sends (skip_append_user=True) never read
-        # Ask and already wrote their user row.
-        if not skip_append_user and text:
+        # Ask and already wrote their user row; check skip_append_user rather
+        # than turn.stored_user_row() because Clear replaces the message list,
+        # making stored_user_row() return False and risking writing a peer body
+        # into Ask. Restore only when Ask is still empty so newer typing stays.
+        if not skip_append_user and not read_query_text(self._panel.query_control):
             self._panel._restore_query_text(text)
         if self._panel.stop_requested:
             assign_send_outcome(self._panel, "stopped")
-            self._panel._set_status(_("Stopped"))
 
     def _do_send_chat_with_tools(
         self,

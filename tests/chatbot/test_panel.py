@@ -3330,6 +3330,20 @@ class TestStopDuringSetup:
         listener._set_query = lambda text: ask.__setitem__("text", text)  # type: ignore[method-assign]
         return listener, ask, appended, status
 
+    @staticmethod
+    def _drain(listener: SendButtonListener, ask: dict[str, str], body: Any) -> None:
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener._run_turn_drain(
+                body=body,
+                on_close=lambda: listener._close_turn_ui(speak=True),
+                stop_before_body=True,
+            )
+
     def test_stop_before_chat_setup_restores_ask_and_shows_stopped(self) -> None:
         listener, ask, appended, status = self._make_panel_with_query("Summarize this doc")
         begin_send_turn(listener)
@@ -3342,19 +3356,28 @@ class TestStopDuringSetup:
             listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
             listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
 
-        with (
-            patch("plugin.framework.config.get_config", return_value=False),
-            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
-            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
-            patch("plugin.chatbot.panel.stop_tts"),
-        ):
-            listener._run_turn_drain(
-                body=_body,
-                on_close=lambda: listener._close_turn_ui(speak=True),
-                stop_before_body=True,
-            )
+        self._drain(listener, ask, _body)
 
         assert ask["text"] == "Summarize this doc"
+        assert status.getText() == "Stopped"
+        assert appended == []
+        assert len(listener.session.messages) == 1
+        assert listener.sidebar_state.send.has_text is True
+
+    def test_stop_before_chat_setup_keeps_newer_draft_in_ask(self) -> None:
+        listener, ask, appended, status = self._make_panel_with_query("Summarize this doc")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _body() -> None:
+            asked = listener._read_and_clear_query()
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            ask["text"] = "a newer draft"
+            listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
+
+        self._drain(listener, ask, _body)
+
+        assert ask["text"] == "a newer draft"
         assert status.getText() == "Stopped"
         assert appended == []
         assert len(listener.session.messages) == 1
@@ -3380,10 +3403,6 @@ class TestStopDuringSetup:
             )
 
         with (
-            patch("plugin.framework.config.get_config", return_value=False),
-            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
-            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
-            patch("plugin.chatbot.panel.stop_tts"),
             patch("plugin.chatbot.tool_loop.build_tool_execute_fn", return_value=MagicMock()),
             patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
             patch("plugin.chatbot.tool_loop.get_config", return_value=1024),
@@ -3391,11 +3410,7 @@ class TestStopDuringSetup:
             patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
             patch("plugin.chatbot.tool_loop._ensure_llm_client", side_effect=_stop_on_ensure),
         ):
-            listener._run_turn_drain(
-                body=_body,
-                on_close=lambda: listener._close_turn_ui(speak=True),
-                stop_before_body=True,
-            )
+            self._drain(listener, ask, _body)
 
         assert ask["text"] == "/summarize"
         assert status.getText() == "Stopped"
@@ -3415,17 +3430,7 @@ class TestStopDuringSetup:
                 "peer body", MagicMock(), "writer", skip_append_user=True
             )
 
-        with (
-            patch("plugin.framework.config.get_config", return_value=False),
-            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
-            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
-            patch("plugin.chatbot.panel.stop_tts"),
-        ):
-            listener._run_turn_drain(
-                body=_body,
-                on_close=lambda: listener._close_turn_ui(speak=True),
-                stop_before_body=True,
-            )
+        self._drain(listener, ask, _body)
 
         assert ask["text"] == "User draft"
         assert status.getText() == "Stopped"
@@ -3444,17 +3449,7 @@ class TestStopDuringSetup:
             listener.set_session(ChatSession("other mode"))
             listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
 
-        with (
-            patch("plugin.framework.config.get_config", return_value=False),
-            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
-            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
-            patch("plugin.chatbot.panel.stop_tts"),
-        ):
-            listener._run_turn_drain(
-                body=_body,
-                on_close=lambda: listener._close_turn_ui(speak=True),
-                stop_before_body=True,
-            )
+        self._drain(listener, ask, _body)
 
         assert ask["text"] == "Draft before switch"
         assert status.getText() == "Ready"
