@@ -480,7 +480,7 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
             # The token stops StarWriter from collapsing white space after a trailing space, so
             # that white space is removed here, unless an entity, a line break or a block tag
             # stands between, or the text is in <pre>.
-            before = _before_inline_tags(self._lookback_before(len(self._out)))
+            before = _before_inline_tags(self._lookback_before(len(self._out), limit=10000))
             in_pre = any(tag == "pre" for tag, _marks, _start in self._blocks)
             if before.endswith(" ") and not in_pre and (run := _COLLAPSED_SPACE_RE.match(data)):
                 data = data[run.end() :]
@@ -597,7 +597,10 @@ _RUN_START_RE = re.compile(
     re.IGNORECASE,
 )
 _EMPTY_ANCHOR_END_RE = re.compile(r"<a\b[^<>]*(?:/>|></a>)(?:<(?:span|b|strong|i|em|u|s|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
-_INLINE_TAGS_END_RE = re.compile(r"(?:</?(?:span|b|strong|i|em|u|s|a|font|sub|sup)\b[^<>]*>)*\Z", re.IGNORECASE)
+_INLINE_TAGS_END_RE = re.compile(
+    r"(?:</?(?:span|b|strong|i|em|u|s|a|font|sub|sup|code|del|ins|strike|small|big|cite|kbd|mark|q|label|abbr|tt|var|samp|dfn)\b[^<>]*>)*\Z",
+    re.IGNORECASE,
+)
 
 
 def _before_inline_tags(before: str) -> str:

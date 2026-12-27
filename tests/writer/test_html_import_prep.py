@@ -628,10 +628,21 @@ def test_tag_dropped_css_drops_only_white_space_that_import_collapses():
         ("\n\t\tb", "b"),
         ("\tb", "\tb"),
         (" <b> b</b>", "<b>b</b>"),
+        ("<code> b</code>", "<code>b</code>"),
+        ("<del> b</del>", "<del>b</del>"),
         ("</p><p> b", "</p><p> b"),
     ):
         assert tag_dropped_css(f"<p>{span}{after}</p>", "n1")[0] == f"<p>{span}{token}{expected}</p>", after
     assert tag_dropped_css(f"<pre>{span} b</pre>", "n1")[0] == f"<pre>{span}{token} b</pre>"
+    assert (
+        tag_dropped_css('<p>Z <code>x</code><span style="display:none"> b</span> y</p>', "n1")[0]
+        == '<p>Z <code>x</code><span style="display:none"> b</span>[[WA-ESC:n1:h:2]] y</p>'
+    )
+    long_href = "http://x.org/?" + "q" * 1000
+    assert (
+        tag_dropped_css(f'<p>{span}<a href="{long_href}"> b</a></p>', "n1")[0]
+        == f'<p>{span}{token}<a href="{long_href}">b</a></p>'
+    )
 
 
 def test_hold_run_starts_marks_only_formatted_runs_that_start_with_a_space_or_punctuation():
