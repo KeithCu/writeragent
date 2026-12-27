@@ -8,11 +8,16 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from plugin.framework import config as cfg
+from plugin.framework.doc_type import DocumentType
+from plugin.scripting import document_scripts as ds
+from plugin.scripting import editor_host as eh
 from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
 from plugin.scripting.document_scripts import stale_document_message
 from plugin.scripting.editor_host import DeferredEditorResult
 from plugin.scripting.editor_ipc import target_from_load, target_identity_key
+from tests.scripting.test_document_scripts import DocWithUserDefinedProperties, UserDefinedProperties
 import pytest
 
 
@@ -294,7 +299,7 @@ def test_run_python_monaco_on_save_persists_and_executes():
                         assert enriched["ui"]["script_label"]
 
                         response = captured["on_save"]("result = 2", False, "A1:B2", "run")
-                        assert response.stored is True
+                        assert response.stored_name == "Prime Numbers"
                         mock_save.assert_called_with("Prime Numbers", "result = 2")
                         mock_execute.assert_not_called()
                         busy = captured["on_save"]("result = 9", False, None, "run")
@@ -1155,7 +1160,7 @@ def test_run_python_monaco_missing_sample_keeps_buffer_dirty(tmp_path):
 
         res = captured["on_save"]("edited = 2", False, None, "run")
         assert isinstance(res, DeferredEditorResult)
-        assert res.stored is False
+        assert res.stored_name == ""
         payload, _ = _complete_monaco_run(res, {"ok": True, "status_ok_text": "done"})
         assert payload == {
             "type": "saved",
@@ -1164,3 +1169,52 @@ def test_run_python_monaco_missing_sample_keeps_buffer_dirty(tmp_path):
             "status_ok_text": "done",
             "markers": [],
         }
+
+
+def test_run_python_monaco_stale_doc_run_keeps_config_and_user_scripts() -> None:
+    """Running an unchanged [Doc] script after Save As must not rewrite config or My Scripts."""
+    doc = DocWithUserDefinedProperties(UserDefinedProperties())
+    doc.RuntimeUID = "u-stale"
+    doc.getURL = MagicMock(return_value="file:///tmp/contract.odt")
+    store: dict[str, object] = {
+        "saved_python_scripts": {"mine": "MINE - precious"},
+        "last_python_script_name_writer": "[Doc] a",
+    }
+    captured: dict = {}
+
+    def _get(k: str, *_a: object) -> object:
+        return store.get(k, "")
+
+    with (
+        patch.object(cfg, "get_config", _get),
+        patch.object(cfg, "save", lambda d, *_a, **_k: store.update(d)),
+        patch.object(pr, "get_config", _get),
+        patch("plugin.framework.doc_type.get_document_type", return_value=DocumentType.WRITER),
+        patch("plugin.scripting.sample_scripts.get_document_type", side_effect=lambda d: DocumentType.WRITER if d is not None else None),
+        patch.object(pr, "launch_monaco_editor", side_effect=lambda _c, **k: captured.update(k) or True),
+    ):
+        assert ds.save_document_script(doc, "a", "A CODE") is None
+        assert pr._run_python_monaco(
+            MagicMock(), doc, initial_code="A CODE", selected_script_name="[Doc] a", exe="/venv/bin/python"
+        ) is True
+
+        pe = eh.PersistentEditor()
+        pe.executor = MagicMock()
+        pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+        pe.set_run_script_document(doc)
+        sent: list[dict[str, object]] = []
+        pe.send = lambda msg, session=None: sent.append(dict(msg))  # type: ignore[method-assign]
+        pe.register_session(eh.EditorSessionState("s", "run_script", {"resource": "run_script"}, on_save=captured["on_save"]))
+
+        doc.getURL = MagicMock(return_value="file:///tmp/contract-v2.odt")
+        with patch.object(
+            pr,
+            "start_native_script_run",
+            side_effect=lambda *_a, **k: k["on_complete"]({"ok": True, "status_ok_text": "done"}),
+        ):
+            for _idx in (1, 2):
+                sent.clear()
+                pe._dispatch_incoming({"type": "save", "session_id": "s", "code": "A CODE", "action": "run"})
+                assert [m["type"] for m in sent] == ["script_stored", "saved"]
+                assert store["last_python_script_name_writer"] == "[Doc] a"
+                assert store["saved_python_scripts"] == {"mine": "MINE - precious"}

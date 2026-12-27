@@ -57,7 +57,6 @@ from plugin.framework.worker_pool import StderrTail, quiet_close, run_in_backgro
 from plugin.scripting.config_limits import VENV_IPC_WRITE_TIMEOUT_SEC, python_exec_timeout
 from plugin.scripting.document_scripts import (
     SCRIPT_PICKER_MESSAGE_TYPES,
-    build_scripts_list_message,
     build_xdl_script_picker_state,
     document_scripts_identity,
     get_user_scripts,
@@ -368,24 +367,24 @@ class DeferredEditorResult:
     ``start(deliver)`` runs the venv wait off the UI-thread save path so the dialog stays
     responsive. ``deliver`` is called once with the same dict a synchronous ``on_save`` would have
     returned. ``stop`` cancels the run and is wired to the editor's Stop button for as long as the
-    result is pending. ``stored`` is True when the save wrote the script before the run starts, so
-    the host sends a fresh ``scripts_list`` right away.
+    result is pending. ``stored_name`` is the script whose stored text now matches what is being
+    run; empty when the Run stored nothing.
     """
 
     _start: _EditorStart
     stop: Callable[[], None] | None
-    stored: bool
+    stored_name: str
 
     def __init__(
         self,
         start: _EditorStart,
         *,
         stop: Callable[[], None] | None = None,
-        stored: bool = False,
+        stored_name: str = "",
     ) -> None:
         self._start = start
         self.stop = stop
-        self.stored = stored
+        self.stored_name = stored_name
 
     def start(self, deliver: _EditorDeliver) -> None:
         self._start(deliver)
@@ -900,20 +899,18 @@ class PersistentEditor:
                         except Exception:
                             log.exception("Editor run result could not be sent")
 
-                    if result.stored:
-                        # Refresh the picker's copy before the run starts: the user may switch
+                    if result.stored_name:
+                        # Update only this script before the run starts: the user may switch
                         # scripts while a long run is in flight, and a failed run still stored its text.
-                        # Log failures instead of aborting so result.start still runs and clears the run flag.
+                        # A full scripts_list would also write the remembered script and answer a pending
+                        # Save or Delete. Log failures so result.start still runs and clears the run flag.
                         try:
                             self.send(
-                                build_scripts_list_message(
-                                    session_doc=self.run_script_doc,
-                                    session_doc_url=self.run_script_doc_url,
-                                ),
+                                {"type": "script_stored", "name": result.stored_name, "code": code},
                                 session=captured,
                             )
                         except Exception:
-                            log.exception("Editor could not send scripts_list after Run save")
+                            log.exception("Editor could not send script_stored after Run save")
 
                     try:
                         result.start(deliver)
