@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import subprocess
+import sys
 from typing import Any
 
 from plugin.doc.compound_undo import unlocked_undo_manager
@@ -216,3 +220,25 @@ def test_resolve_live_master_returns_none_when_named_master_is_gone() -> None:
     doc._masters.items[:] = [m0, unnamed]
     unnamed_ref = capture_master_ref(doc, unnamed)
     assert resolve_live_master(doc, unnamed_ref) is unnamed
+
+
+def test_undo_helpers_imports_before_writer() -> None:
+    """Importing plugin.draw.undo_helpers first must not hit a cycle with plugin.writer."""
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = repo_root
+    # A fresh interpreter does not inherit the parent's headless uno/com.sun.star stubs.
+    code = (
+        "import sys; import tests.conftest; "
+        "import plugin.draw.undo_helpers; "
+        "assert 'plugin.writer' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

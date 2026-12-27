@@ -27,7 +27,6 @@ from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_st
 from plugin.draw.tree import find_shape_on_page, iter_shape_addresses
 from plugin.framework.errors import uno_read, uno_write
 from plugin.framework.uno_context import enum_has_more, uno_any, uno_same
-from plugin.writer.style_values import typed_property_value
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -384,6 +383,10 @@ def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
     if snap[0] == "plain":
         xtext.setString(snap[1])
         return
+
+    # Local import breaks a cycle: importing plugin.writer loads apply_document_content,
+    # which imports plugin.draw.undo_helpers.
+    from plugin.writer.style_values import typed_property_value
 
     char_names: tuple[str, ...] = snap[1]
     paras = snap[2]
