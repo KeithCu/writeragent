@@ -1272,7 +1272,7 @@ def test_loose_tail_or_br_before_heading_keeps_heading_uno(ctx: Any, doc: Any) -
     for prop in level0:
         if prop.Name == "NumberingType":
             prop.Value = 4  # ARABIC
-    rules.replaceByIndex(0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(level0)))
+    uno.invoke(rules, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(level0))))
     cases = (
         ({"target": "beginning"}, "<p>a</p>", ["a"], False),
         ({"target": "beginning"}, "<p>a</p>tail", ["a", "tail"], False),
