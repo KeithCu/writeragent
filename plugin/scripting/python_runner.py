@@ -723,7 +723,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 _monaco_run_in_flight.discard(doc_uid)
                 raise
 
-        return DeferredEditorResult(_start, stop=cancel.cancel)
+        return DeferredEditorResult(_start, stop=cancel.cancel, stored_name=last_name if persisted else "")
 
     load_msg: dict[str, Any] = {
         "type": "load",
