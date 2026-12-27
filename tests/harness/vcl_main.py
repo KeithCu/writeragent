@@ -37,6 +37,8 @@ _T = TypeVar("_T")
 _on_vcl_main = False
 _inside = threading.local()
 
+# Not plugin.draw.bridge._replace_annotations: an undo replays it while soffice holds SolarMutex
+# for the undo call, so the main thread would never get to the callback.
 _UNGUARDED_DRAW_HELPERS = (
     ("plugin.draw.tables", "_ensure_table_dims"),
     ("plugin.draw.tables", "edit_table_band"),
