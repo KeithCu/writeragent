@@ -4205,7 +4205,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
         docx_tbl = docx_doc.getTextTables().getByIndex(0)
         assert docx_tbl.getCellByName("B5").getString() == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
     assert (undo_titles(doc) or ()) == ()
@@ -4223,14 +4223,14 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
         docx_tbl = docx_doc.getTextTables().getByIndex(0)
         assert docx_tbl.getCellByName("B5").getString() == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
     assert (undo_titles(doc) or ()) == ()
-    _run_and_settle(ctx, um.redo)
+    um.redo()
     assert tbl.getCellByName("B2").getString() == "77"
     assert tbl.getCellByName("B5").getString() == "127"
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
 
@@ -4241,13 +4241,13 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert res_all["status"] == "ok", res_all
     assert tbl.getCellByName("B5").getString() == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
-    _run_and_settle(ctx, um.redo)
+    um.redo()
     assert tbl.getCellByName("B2").getString() == "77"
     assert tbl.getCellByName("B5").getString() == "127"
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
 
@@ -4256,7 +4256,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
         for kw in ({}, {"all_matches": True}):
             um.clear()
             tbl.getCellByName("A3").setString("Beta2")
-            _run_and_settle(ctx, um.undo)
+            um.undo()
             assert (undo_titles(doc) or ()) == ()
             assert um.isRedoPossible() is True
             res_noop = ApplyDocumentContent().execute(
@@ -4277,7 +4277,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     res_sel = ApplyDocumentContent().execute(tool_ctx, target="selection", content="50")
     assert res_sel["status"] == "ok", res_sel
     assert tbl.getCellByName("B5").getString() == "90"
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B3").getString() == "20"
     assert tbl.getCellByName("B5").getString() == "60"
 
@@ -4287,7 +4287,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     )
     assert res_anchor["status"] == "ok", res_anchor
     assert tbl.getCellByName("B5").getString() == "70"
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B4").getString() == "30"
     assert tbl.getCellByName("B5").getString() == "60"
 
@@ -4491,13 +4491,13 @@ def test_table_formula_recording_and_later_undo_redlines_uno(ctx, doc):
         assert tbl2.getCellByName("B5").getString() == "127"
 
         with recording_as(doc, ctx, "Bob"):
-            _run_and_settle(ctx, um.undo)
+            um.undo()
             assert tbl2.getCellByName("B2").getString() == "10"
             assert tbl2.getCellByName("B5").getString() == "60"
             assert len(list_redlines(doc)) == 0
             assert is_recording_changes(doc) is True
 
-            _run_and_settle(ctx, um.redo)
+            um.redo()
             assert tbl2.getCellByName("B2").getString() == "77"
             assert tbl2.getCellByName("B5").getString() == "127"
             assert len(list_redlines(doc)) == 0
@@ -4539,10 +4539,10 @@ def test_table_formula_selection_number_cell_updates_total_and_odt_uno(ctx, doc)
         assert odt_tbl.getCellByName("B2").getString() == "77"
         assert odt_tbl.getCellByName("B5").getString() == "127"
 
-    _run_and_settle(ctx, um.undo)
+    um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
     assert tbl.getCellByName("B5").getString() == "60"
-    _run_and_settle(ctx, um.redo)
+    um.redo()
     assert tbl.getCellByName("B2").getString() == "77"
     assert tbl.getCellByName("B5").getString() == "127"
 
@@ -4658,7 +4658,7 @@ def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, do
     def _prime_redo() -> None:
         um.clear()
         tbl.getCellByName("A3").setString("Beta2")
-        _run_and_settle(ctx, um.undo)
+        um.undo()
         assert (undo_titles(doc) or ()) == ()
         assert um.isRedoPossible() is True
 
@@ -4902,9 +4902,9 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
         assert word_res["status"] == "ok", word_res
         # After reopen the Writer formula is a TableFormula field; the repaired total is 50.
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
-        word_um.undo()
+        _run_and_settle(ctx, word_um.undo)
         assert word_tbl.getCellByName("B5").getString() == "60", word_tbl.getCellByName("B5").getString()
-        word_um.redo()
+        _run_and_settle(ctx, word_um.redo)
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
         with reloaded_as_docx(ctx, word_doc) as saved:
             saved_tbl = saved.getTextTables().getByIndex(0)
@@ -5529,7 +5529,10 @@ def _fill_tax_total_table(tbl) -> None:
 
 
 def _run_and_settle(ctx, undo_or_redo) -> None:
-    """Writer shows the restored table total only after its next idle layout, and a busy machine delays that."""
+    """Undo of a row or column delete leaves the total stale until Writer's idle job lays out the table
+    and recalculates its fields (DocumentTimerManager::DoIdleJobs, sw/source/core/doc/DocumentTimerManager.cxx),
+    so wait for idle before reading it.
+    """
     undo_or_redo()
     process_events_to_idle(ctx, force=True)
 
@@ -5621,7 +5624,7 @@ def test_table_row_delete_word_total_row_and_broken_undo_uno(ctx):
         warnings = res.get("warnings") or []
         assert len(warnings) == 1, res
         assert "now 0" in warnings[0] and "error" not in warnings[0], res
-        only.getUndoManager().undo()
+        _run_and_settle(ctx, only.getUndoManager().undo)
         assert tbl.getCellByName("B3").getString() == "10", tbl.getCellByName("B3").getString()
     finally:
         TestingFactory.close_doc(only)
