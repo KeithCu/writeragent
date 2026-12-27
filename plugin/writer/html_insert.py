@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     iter_elements,
     live_insert_range,
+    reset_direct_char_formatting,
 )
 from plugin.framework.errors import ToolExecutionError, uno_read
 from plugin.framework.i18n import _
@@ -31,6 +32,54 @@ from .bookmark_restore import bookmarks_in_range, extend_recorded_bookmarks, rec
 from .edit_locks import open_edge_paragraph
 from .nbsp_normalize import char_before_range, normalize_nbsp_text
 from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
+
+
+def _insert_block_at_cursor(
+    model: Any,
+    ctx: Any,
+    cursor: Any,
+    content: str,
+    *,
+    apply_styles: bool = True,
+    exit_list: bool = False,
+) -> write_report.WriteReport:
+    """Import block *content* at *cursor*, isolating a paragraph that starts with styled text.
+
+    When *cursor* is collapsed at offset 0 of a non-empty paragraph starting with bold or a
+    character style, open a fresh empty paragraph before it and keep only the direct character
+    formatting shared by the whole host paragraph (without its bold or character style), so the
+    new blocks match the surrounding paragraph look without inheriting the lead-in's bold or
+    character style. The original paragraph (with its runs, links, and bookmarks) is untouched,
+    and the opened paragraph is dropped afterward (or joined forward when nothing was added).
+    """
+    if html_import.starts_with_char_formatting(cursor):
+        text_obj = cursor.getText()
+        host = text_obj.createTextCursorByRange(cursor.getStart())
+        host.gotoEndOfParagraph(True)
+        keep = {
+            name: value
+            for name, value in html_import.uniform_direct_char_props(host).items()
+            if not name.startswith("CharWeight") and name != "CharStyleName"
+        }
+        text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.gotoPreviousParagraph(False)
+        reset_direct_char_formatting(cursor, keep)
+        leftover = text_obj.createTextCursorByRange(cursor.getStart())
+        report = html_import.insert_mixed_or_plain_html(
+            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+        )
+        if report.added_content:
+            html_import.drop_leftover_paragraph(
+                leftover,
+                merge_forward_after_table="<table" in content.lower(),
+                model=model,
+            )
+        elif leftover.goRight(1, True) and leftover.getString() in html_import.PARAGRAPH_BREAKS:
+            leftover.setString("")
+        return report
+    return html_import.insert_mixed_or_plain_html(
+        model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
+    )
 
 
 def insert_html_at_cursor(
@@ -48,7 +97,7 @@ def insert_html_at_cursor(
         TablesKeptApart(model, unescaped_content),
         image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content,
     ):
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
         )
 
@@ -261,8 +310,8 @@ def _insert_at_caret(
       where importing at the start of an empty paragraph neither merges nor splits.
     - Inline content (no block markup and no real newline): insert inline via
       ``insert_inline_at_cursor`` so the host paragraph is not split by ``<p>`` wrapping.
-    - Block content at paragraph start: ``insert_mixed_or_plain_html`` already places new
-      blocks before the paragraph without merging.
+    - Block content at paragraph start: ``_insert_block_at_cursor`` places new blocks
+      before the paragraph without merging and isolates a bold or character-styled start.
     - Block content mid-paragraph or at paragraph end: move to after the paragraph via
       ``insert_html_after_paragraph``, marking ``snapped_to_paragraph`` when the caret
       was mid-paragraph.
@@ -272,7 +321,7 @@ def _insert_at_caret(
     if not html_import_styles.content_is_block(content):
         return insert_inline_at_cursor(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
-        return html_import.insert_mixed_or_plain_html(
+        return _insert_block_at_cursor(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=html_import.cursor_in_list(cursor)
         )
     snapped = not cursor.isEndOfParagraph()
@@ -369,7 +418,7 @@ def _insert_at_beginning(
         return html_block_replace.insert_into_empty_paragraph(
             model, ctx, cursor, content, apply_styles=True, recording=recording
         )
-    return html_import.insert_mixed_or_plain_html(
+    return _insert_block_at_cursor(
         model, ctx, cursor, content, apply_styles=True, exit_list=html_import.cursor_in_list(cursor)
     )
 

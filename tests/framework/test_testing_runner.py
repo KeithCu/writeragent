@@ -699,30 +699,102 @@ def test_progress_appends_timestamp_only_to_suite_and_test_lines(
     assert lines[2] == "BOOTSTRAP stripped venv dir"
 
 
-def test_typo_filter_fails_the_run(monkeypatch, tmp_path) -> None:
+def _run_filter_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    suite_names: tuple[str, ...],
+    filters: list[str],
+    *,
+    shard: int = 0,
+) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"
-    plugin_dir.mkdir()
-    tests_dir.mkdir()
-    (tests_dir / "test_ok_uno.py").write_text(
-        "def test_unrelated(ctx):\n    pass\n",
-        encoding="utf-8",
-    )
+    plugin_dir.mkdir(exist_ok=True)
+    tests_dir.mkdir(exist_ok=True)
+    for name in suite_names:
+        (tests_dir / name).write_text(
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_ok(ctx):\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
 
-    monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
-    monkeypatch.setattr(tr.current_office().options, "filters", ["no_such_test_zzz"])
-    monkeypatch.setattr(tr.current_office().options, "soak_repeat", 1)
+    opts = tr.current_office().options
+    monkeypatch.setattr(opts, "use_user_profile", False)
+    monkeypatch.setattr(opts, "filters", list(filters))
+    monkeypatch.setattr(opts, "soak_repeat", 1)
+    monkeypatch.setattr(opts, "shard", shard)
     monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
     monkeypatch.setattr("plugin.framework.uno_context.set_fallback_ctx", lambda _ctx: None)
     monkeypatch.setattr("plugin.framework.config.init_config", lambda _ctx=None: "")
     monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
     monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
 
-    summary = json.loads(tr.run_all_tests(object()))
+    mod_names = [f"plugin.tests.{name[:-3]}" for name in suite_names]
+    try:
+        ctx = types.SimpleNamespace(getServiceManager=lambda: object())
+        return json.loads(tr.run_all_tests(ctx))
+    finally:
+        for mod_name in mod_names:
+            sys.modules.pop(mod_name, None)
+
+
+def test_typo_filter_fails_the_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    summary = _run_filter_discovery(monkeypatch, tmp_path, ("test_ok_uno.py",), ["no_such_test_zzz"])
     assert summary.get("total_failed") == 1
     discovery_suites = [s for s in summary["suites"] if s["name"] == "discovery"]
     assert len(discovery_suites) == 1
     assert discovery_suites[0]["failed"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        "tests/test_typo_uno.py",
+        "tests/test_typo_uno.test_missing",
+        "test_typo_uno",
+    ],
+)
+def test_unmatched_path_filter_beside_matching_suite_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_filter: str
+) -> None:
+    ok_suite = tmp_path / "tests" / "test_ok_uno.py"
+    summary = _run_filter_discovery(
+        monkeypatch, tmp_path, ("test_ok_uno.py",), [str(ok_suite), bad_filter]
+    )
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 0
+    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    msg = summary["suites"][0]["log"][0]
+    assert bad_filter in msg
+    assert "path/test_file.test_name" in msg
+
+
+def test_sharded_path_filters_run_each_shards_file_and_fail_on_typo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suite_names = ("test_a_uno.py", "test_b_uno.py")
+    rels = [f"tests/{name}" for name in suite_names]
+    shard_files = {shard: tr._select_shard_paths(rels, shard) for shard in (1, 2)}
+    assert all(len(paths) == 1 for paths in shard_files.values())
+
+    for shard, expected in shard_files.items():
+        summary = _run_filter_discovery(monkeypatch, tmp_path, suite_names, rels, shard=shard)
+        assert summary.get("total_failed", 0) == 0
+        assert summary.get("total_passed") == 1
+        assert [s["name"] for s in summary["suites"]] == [Path(expected[0]).stem]
+
+    typo = "tests/typo_uno.py"
+    summary = _run_filter_discovery(
+        monkeypatch, tmp_path, suite_names, [*rels, typo], shard=1
+    )
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 0
+    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    msg = summary["suites"][0]["log"][0]
+    assert typo in msg
+    assert all(rel not in msg for rel in rels)
 
 
 def test_missing_tests_tree_fails_the_run(monkeypatch, tmp_path) -> None:

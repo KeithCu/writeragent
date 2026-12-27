@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from plugin.framework import async_drain_guard
 from plugin.framework.queue_executor import Policy, main
+from plugin.framework.send_cancellation import send_scope
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import get_toolkit
 
@@ -96,14 +97,20 @@ class focus_preserved:  # Named like a function: callers write ``with focus_pres
 
 
 def pump_vcl_events(toolkit: Any) -> bool:
-    """Call toolkit.processEventsToIdle(); only used from approved pump entry points."""
+    """Call toolkit.processEventsToIdle(); only used from approved pump entry points.
+
+    Events handled in the pump run outside any send (``send_scope(None)``),
+    because ``VCLXToolkit::processEventsToIdle`` dispatches queued VCL events
+    synchronously on the caller's stack (toolkit/source/awt/vclxtoolkit.cxx).
+    """
     global _vcl_pump_depth
     if toolkit is not None:
         try:
             with _vcl_pump_lock:
                 _vcl_pump_depth += 1
             try:
-                toolkit.processEventsToIdle()
+                with send_scope(None):
+                    toolkit.processEventsToIdle()
                 return True
             finally:
                 with _vcl_pump_lock:
