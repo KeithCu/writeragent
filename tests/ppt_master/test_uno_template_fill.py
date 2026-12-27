@@ -263,15 +263,8 @@ def test_apply_fill_plan_captures_anchor_before_placeholder_scan() -> None:
                 return detached
             return shape
 
-    class _DetachPages(_FakePages):
-        def insertNewByIndex(self, idx: int) -> _FakeSlide:
-            slide = _DetachOnRefetchSlide(self._master)
-            pos = min(len(self.slides) - 1, idx) + 1 if self.slides else 0
-            self.slides.insert(pos, slide)
-            return slide
-
     doc = _FakeImpressDoc()
-    doc._pages = _DetachPages([_FakeSlide(doc._master, name="Original")], doc._master)
+    doc._pages.slides[0] = _DetachOnRefetchSlide(doc._master, name="Original")
     plan = {"slides": [{"replacements": {"title": "Cover", "subtitle": "Sub"}}]}
 
     res = apply_fill_plan_to_doc(doc, plan)

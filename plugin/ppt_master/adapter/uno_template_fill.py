@@ -86,15 +86,16 @@ def _apply_slide_specs(
     try:
         for offset, (lid, replacements) in enumerate(specs):
             page, _landed = bridge.create_slide(offset, switch=False)
+            # Track the page before the layout step, so rollback removes it if that step raises.
             tracked_pages.append((page, None))
             if impress_doc:
                 inherit_master_from_neighbor(bridge.get_pages(), page, offset)
                 apply_slide_layout(page, lid)
-            # Capture the anchor before find_placeholder scans and drops shape proxies.
-            # Fetching a fresh wrapper while an async ~SvxShape destructor runs clears the
-            # new wrapper's SdrObject (svx/source/unodraw/unoshape.cxx:194-199 ->
-            # svx/source/svdraw/svdobj.cxx:2983-2988, 3009-3015), so anchor.getParent()
-            # returns None on undo and deletes the wrong slide after a fallback exchange.
+            # Hold the first shape from here on, so later getByIndex(0) calls return this same wrapper.
+            # Over URP a dropped wrapper is destroyed on another thread, and a late ~SvxShape detaches
+            # the wrapper that replaced it (svx/source/unodraw/unoshape.cxx:194-199,
+            # SdrObject::setUnoShape in svx/source/svdraw/svdobj.cxx). getParent() is then None, and
+            # undo falls back to `page`, which holds the user's slide after a fallback exchange.
             if uno_read(lambda: int(page.getCount()), 0) > 0:
                 tracked_pages[-1] = (page, page.getByIndex(0))
             if isinstance(replacements, dict):
