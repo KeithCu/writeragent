@@ -23,11 +23,13 @@ from tests.harness.compute_mix import (
     encode_real_dep_data,
     eval_real_cell,
     format_failure,
+    format_summary,
     make_real_cell_code,
     make_shared_cell_code,
     replay_record,
     run_mix,
 )
+from tests.harness.compute_raw_client import ROUGH_KINDS
 from tests.harness.compute_sim import ClientCell, SheetClient, plain_run, planted
 
 
@@ -612,3 +614,159 @@ def test_real_service_mix_10s(tmp_path: Path) -> None:
     assert summary.http_503_count >= 1
     assert "kill" in summary.trouble_per_kind
     assert "reset" in summary.trouble_per_kind
+
+
+def test_check_record_rough_catches_bad_complete_and_cross_id_and_probe(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {"kind": "req", "req_id": "polite-1", "workbook": "wb-0", "route": "/v1/execute", "timeout_sec": 5.0, "body": {"code": "result=1"}},
+        {"kind": "reply", "req_id": "polite-1", "workbook": "wb-0", "route": "/v1/execute", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "result": 1}},
+        # Pipelined replies returned out of order.
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "pipelined",
+            "complete": True,
+            "requests": [
+                {"req_id": "r1", "route": "/v1/execute", "expects_id": True},
+                {"req_id": "r2", "route": "/v1/execute", "expects_id": True},
+            ],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 200, "json_status": "ok", "id": "r2", "body_len": 30, "error": None},
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 200, "json_status": "ok", "id": "r1", "body_len": 30, "error": None},
+            ],
+        },
+        # Incomplete request got another client's id.
+        {
+            "kind": "rough",
+            "thread": 1,
+            "action": "bad_content_length",
+            "complete": False,
+            "requests": [{"req_id": "r3", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 400, "json_status": "error", "id": "polite-1", "body_len": 40, "error": None},
+            ],
+        },
+        # Post-rough probe lost a reply.
+        {
+            "kind": "rough_probe",
+            "results": [
+                {"req_id": f"rough-probe-{idx}", "status": 200 if idx < 7 else 503, "duration_sec": 0.05, "id": f"rough-probe-{idx}", "ok": idx < 7}
+                for idx in range(8)
+            ],
+        },
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    checks = {f.check for f in failures}
+    assert "check_rough_complete" in checks
+    assert "check_rough_incomplete" in checks
+    assert "check_rough_probe" in checks
+
+
+def test_check_record_rough_incomplete_rejects_ok_reply(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "bad_content_length",
+            "complete": False,
+            "requests": [{"req_id": "r1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 200, "json_status": "ok", "id": "r1", "body_len": 25, "error": None},
+            ],
+        },
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_rough_incomplete" and "expected error or closed" in f.message for f in failures)
+
+
+@pytest.mark.parametrize("status", [500, 503])
+def test_check_record_rough_killed_large_read_passes(tmp_path: Path, status: int) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "slow_large_read",
+            "complete": True,
+            "requests": [{"req_id": "large-1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": status, "json_status": "error", "id": "large-1", "body_len": 124, "error": None},
+            ],
+        },
+    ]
+    assert check_record(_write_record(tmp_path, lines)) == []
+
+
+def test_check_record_rough_incomplete_rejects_garbage_refused_burst_and_failed_poll_sync(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "bad_content_length",
+            "complete": False,
+            "requests": [{"req_id": "r1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": False, "closed": False, "http_version": "", "status": 0, "json_status": None, "id": None, "body_len": 0, "error": "IndexError: list index out of range"},
+            ],
+        },
+        {
+            "kind": "rough",
+            "thread": 1,
+            "action": "silent_burst",
+            "complete": False,
+            "opened": 0,
+            "errors": 50,
+            "requests": [],
+            "replies": [],
+        },
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "poll_hangup",
+            "complete": False,
+            "sync_status": 503,
+            "requests": [{"req_id": "p1", "route": "/v1/session/results", "expects_id": True}],
+            "replies": [],
+        },
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert len(failures) == 3
+    assert all(f.check == "check_rough_incomplete" for f in failures)
+
+
+def test_check_record_rough_complete_rejects_4xx(tmp_path: Path) -> None:
+    lines: list[dict[str, Any]] = [
+        {"kind": "header", "seed": 1},
+        {
+            "kind": "rough",
+            "thread": 0,
+            "action": "fragmented",
+            "complete": True,
+            "requests": [{"req_id": "f1", "route": "/v1/execute", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 400, "json_status": "error", "id": "f1", "body_len": 80, "error": None},
+            ],
+        },
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_rough_complete" and "HTTP 400" in f.message for f in failures)
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+@pytest.mark.timeout(120)
+def test_real_service_mix_10s_rough(tmp_path: Path) -> None:
+    summary = run_mix(
+        seconds=10.0,
+        workbooks=4,
+        seed=7,
+        out_dir=tmp_path,
+        trouble_wait_sec=(0.4, 1.2),
+        rough=True,
+        rough_idle_wait_sec=35.0,
+    )
+    assert summary.failures == [], format_summary(summary)
+    assert set(summary.rough_per_kind) == set(ROUGH_KINDS)

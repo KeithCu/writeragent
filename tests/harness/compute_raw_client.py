@@ -137,6 +137,8 @@ class RawReply:
     headers: dict[str, str] | None = None
     body: bytes = b""
     closed: bool = False
+    # True when no full reply arrived in time and the server did not close.
+    timed_out: bool = False
     well_formed: bool = False
     error: str | None = None
 
@@ -208,6 +210,8 @@ def read_raw_reply(
             bite_size=bite_size,
             pause_sec=pause_sec,
         )
+    except TimeoutError as exc:
+        return RawReply(timed_out=True, error=f"{type(exc).__name__}: {exc}")
     except OSError as exc:
         return RawReply(closed=True, error=f"{type(exc).__name__}: {exc}")
     except (ValueError, IndexError) as exc:
@@ -349,19 +353,6 @@ def build_route_request(
     elif route == "/v1/vision":
         content_type, body = encode_multipart_vision({"id": encoded_id, "helper": "extract_text"})
         target = "/v1/vision"
-        cl = len(body) if content_length_override is None else content_length_override
-        raw = build_http_request(
-            "POST",
-            target,
-            host,
-            port,
-            body=body,
-            content_type=content_type,
-            content_length=cl,
-            connection=connection,
-        )
-        # With ocr_workers=0 (default), server.py replies 501 before reading the body or id.
-        return raw, encoded_id, False
     else:
         raise ValueError(f"Unsupported route: {route!r}")
 
@@ -376,7 +367,8 @@ def build_route_request(
         content_length=cl,
         connection=connection,
     )
-    return raw, encoded_id, True
+    # With ocr_workers=0 (default), /v1/vision replies 501 before reading the body or id.
+    return raw, encoded_id, route != "/v1/vision"
 
 
 def _connect(host: str, port: int, timeout: float = 5.0) -> socket.socket:
@@ -590,9 +582,10 @@ def run_rough_action(
             reply = read_raw_reply(reader, timeout=reply_timeout_sec)
             rec["replies"] = [reply.to_record()]
             if mode == "smaller" and not reply.closed:
-                # Extra body bytes stayed on the kept-alive socket; confirm no stray reply follows.
+                # Extra body bytes stayed on the kept-alive socket; the server normally keeps
+                # the connection open waiting for more bytes, so a timeout means no stray reply.
                 extra = read_raw_reply(reader, timeout=0.5)
-                if not extra.closed:
+                if not (extra.closed or extra.timed_out):
                     rec["replies"].append(extra.to_record())
         except OSError as exc:
             rec["replies"] = [RawReply(closed=True, error=f"{type(exc).__name__}: {exc}").to_record()]
