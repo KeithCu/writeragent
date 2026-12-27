@@ -1728,3 +1728,49 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         assert f"<body><p>{marker}</p>\n{body}" in res
     else:
         assert res is None
+
+
+def test_mark_link_styles_tags_only_non_default_styled_links() -> None:
+    html_in = (
+        '<p>'
+        '<a href="http://example.org/a" class="text-Plain_20_Link">one</a> '
+        '<a href="http://example.org/b" class="text-Internet_20_link">two</a> '
+        '<a href="http://example.org/c">three</a> '
+        '<a href="http://example.org/d" class="text-Index_20_Link" target="_blank">four</a>'
+        '</p>'
+    )
+    out, marks = html_import._mark_link_styles(html_in)
+
+    assert len(marks) == 2
+    by_suffix = {mark.style_suffix: (marker, mark.old_target) for marker, mark in marks.items()}
+    assert set(by_suffix) == {"Plain_20_Link", "Index_20_Link"}
+
+    plain_marker, plain_old = by_suffix["Plain_20_Link"]
+    index_marker, index_old = by_suffix["Index_20_Link"]
+    assert plain_old == ""
+    assert index_old == "_blank"
+    assert plain_marker.startswith("WA-LINK-")
+    assert index_marker.startswith("WA-LINK-")
+    assert plain_marker != index_marker
+
+    assert f'<a href="http://example.org/a" class="text-Plain_20_Link" target="{plain_marker}">one</a>' in out
+    assert '<a href="http://example.org/b" class="text-Internet_20_link">two</a>' in out
+    assert '<a href="http://example.org/c">three</a>' in out
+    assert f'<a href="http://example.org/d" class="text-Index_20_Link" target="{index_marker}">four</a>' in out
+    assert 'target="_blank"' not in out
+
+
+def test_mark_link_styles_handles_out_of_range_hex_and_gt_in_href() -> None:
+    html_in = (
+        '<p>'
+        '<a href="http://e/" class="text-foo_facade_bar">one</a> '
+        '<a class="text-Plain" href="http://e/?q=a>b">two</a>'
+        '</p>'
+    )
+    out, marks = html_import._mark_link_styles(html_in)
+
+    assert len(marks) == 2
+    by_suffix = {mark.style_suffix: marker for marker, mark in marks.items()}
+    assert set(by_suffix) == {"foo_facade_bar", "Plain"}
+    assert f'<a href="http://e/" class="text-foo_facade_bar" target="{by_suffix["foo_facade_bar"]}">one</a>' in out
+    assert f'<a class="text-Plain" href="http://e/?q=a>b" target="{by_suffix["Plain"]}">two</a>' in out
