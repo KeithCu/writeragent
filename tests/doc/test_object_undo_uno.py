@@ -615,3 +615,68 @@ def test_undo_restores_connector_spacing_uno(ctx, doc):
         assert [conn.getPropertyValue(prop) for prop in props] == [283] * 4, tool
         um.redo()
         assert [conn.getPropertyValue(prop) for prop in props] == after, tool
+
+
+def _points_state(shape: Any) -> tuple[int, ...]:
+    pos, size = shape.getPosition(), shape.getSize()
+    points = [n for poly in shape.getPropertyValue("PolyPolygon") for p in poly for n in (p.X, p.Y)]
+    return (pos.X, pos.Y, size.Width, size.Height, *points)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_line_and_polygon_resize_undo_redo_uno(ctx, doc):
+    """A new size or new points undo and redo in place, not from the page corner."""
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": "L1", "shape_type": "line", "x": 1000, "y": 9000, "width": 4000, "height": 2000})
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": "P1", "shape_type": "polygon", "points": [[2000, 2000], [6000, 2000], [4000, 5000]]})
+    um = doc.getUndoManager()
+    for name, change in (
+        ("L1", {"width": 8000}),
+        ("L1", {"x": 3000, "width": 6000}),
+        ("P1", {"points": [[3000, 3000], [9000, 3000], [5000, 8000]]}),
+    ):
+        um.clear()
+        before = _points_state(_writer_shape(doc, name))
+        _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": name, **change})
+        after = _points_state(_writer_shape(doc, name))
+        assert after != before, change
+        assert len(undo_titles(doc) or ()) == 1, change
+        for step, wanted in ((um.undo, before), (um.redo, after), (um.undo, before)):
+            step()
+            got = _points_state(_writer_shape(doc, name))
+            assert len(got) == len(wanted) and all(abs(a - b) <= 2 for a, b in zip(got, wanted)), (change, got, wanted)
+
+
+def _check_gradient_undo(ctx: Any, doc: Any, doc_type: str) -> None:
+    _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": "R1", "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 4000, "height": 3000})
+    _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": "R1", "gradient": ["#FF0000", "#0000FF"], "gradient_angle": 90})
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    um = doc.getUndoManager()
+
+    def state() -> tuple[Any, ...]:
+        # By name: a new Impress slide already holds placeholders.
+        shape = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == "R1")
+        grad = shape.getPropertyValue("FillGradient")
+        stops = tuple((s.StopColor.Red, s.StopColor.Green, s.StopColor.Blue) for s in grad.ColorStops)
+        return (shape.getPropertyValue("FillStyle").value, grad.StartColor, grad.EndColor, grad.Angle, stops)
+
+    before = state()
+    assert before[:4] == ("GRADIENT", 0xFF0000, 0x0000FF, 900)
+    for change in ({"fill_color": "#00FF00"}, {"fill_style": "none"}):
+        um.clear()
+        _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": "R1", **change})
+        assert len(undo_titles(doc) or ()) == 1, change
+        um.undo()
+        assert state() == before, change
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_replaced_gradient_undo_uno(ctx, doc):
+    _check_gradient_undo(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_replaced_gradient_undo_uno(ctx, doc):
+    _check_gradient_undo(ctx, doc, "impress")

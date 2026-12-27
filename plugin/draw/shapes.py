@@ -1469,7 +1469,9 @@ class UpsertShape(_AnyDocumentShapeTool):
 
 
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("fill_style", ("FillStyle",)),
+    # LibreOffice drops the gradient's colors when the style stops being a gradient, so Undo
+    # writes FillGradient back after FillStyle.
+    ("fill_style", ("FillStyle", "FillGradient")),
     ("gradient", ("FillGradient", "FillStyle")),
     ("transparency", ("FillTransparence",)),
     ("line_color", ("LineColor", "LineComplexColor", "LineStyle")),
@@ -1508,7 +1510,7 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
         add("Name")
     if kwargs.get("fill_color") not in (None, ""):
         # fill_color="none" writes FillStyle on line shapes too.
-        add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle")
+        add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle", "FillGradient")
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
             add(*names)
@@ -1916,8 +1918,11 @@ def _run_upsert_shape(
             ):
                 before_text = snapshot_edit_text(shape)
 
+        # Writer records its own undo steps for _write_points (the move to 0, 0 and PolyPolygon).
+        # Run beside the step recorded below, they move the shape again, so edits lock them out.
         if "points" in kwargs:
-            _write_points(shape, kwargs["points"], doc=ctx.doc)
+            with UndoLock(ctx.doc):
+                _write_points(shape, kwargs["points"], doc=ctx.doc)
         cur_size = shape.getSize() if has_size else None
         target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
         target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
@@ -1930,7 +1935,8 @@ def _run_upsert_shape(
 
         if has_size:
             if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                with UndoLock(ctx.doc):
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
             else:
                 if has_pos or box_x != target_x or box_y != target_y:
                     shape.setPosition(Point(box_x, box_y))
@@ -1957,7 +1963,8 @@ def _run_upsert_shape(
             taken_names.add(new_name)
         if "text" in kwargs and has_size:
             if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                with UndoLock(ctx.doc):
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
             else:
                 shape.setSize(Size(target_w, target_h))
         if turned is not None:
