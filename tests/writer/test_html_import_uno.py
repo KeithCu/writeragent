@@ -8459,3 +8459,69 @@ def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     assert para.getPropertyValue("ParaRightMargin") == 300
     assert para.getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
     assert para.getPropertyValue("ParaFirstLineIndent") == 1270
+
+    # Insert at end after a paragraph with deliberate direct zero indents keeps them on the new paragraph.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "First", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Last host", False)
+    paras = body_paragraphs(body)
+    for p in paras:
+        p.setPropertyValue("ParaStyleName", "Text body")
+    paras[1].setPropertyValue("ParaLeftMargin", 0)
+    paras[1].setPropertyValue("ParaFirstLineIndent", 0)
+    args = {"target": "end", "content": "<p>New</p>"}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    new_para = body_paragraphs(body)[2]
+    assert new_para.getPropertyValue("ParaStyleName") == "Text body"
+    assert new_para.getPropertyState("ParaLeftMargin").value == "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaLeftMargin") == 0
+    assert new_para.getPropertyState("ParaFirstLineIndent").value == "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaFirstLineIndent") == 0
+    assert new_para.getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaRightMargin") == 300
+
+    # List items in Text body with styled spans keep non-direct indents through full_document.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "Plain item", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Item word", False)
+    for p in body_paragraphs(body):
+        p.setPropertyValue("ParaStyleName", "Text body")
+        p.setPropertyValue("NumberingStyleName", "List 1")
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    html = html.replace("Item word", '<span style="font-weight:bold">Item</span> word', 1)
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    item_para = body_paragraphs(body)[1]
+    assert item_para.getPropertyValue("NumberingStyleName") == "List 1"
+    for prop in indent_props:
+        assert item_para.getPropertyState(prop).value != "DIRECT_VALUE", prop
+
+    # Mid-paragraph three-block insert pairs records[1:] so the second block keeps margin-left:0.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "Original text here", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Next para", False)
+    for p in body_paragraphs(body):
+        p.setPropertyValue("ParaStyleName", "Text body")
+    args = {
+        "target": "search",
+        "old_content": "text",
+        "content": (
+            '<p>AAA</p><p style="margin-left:0; font-weight:bold">ZERO</p>'
+            '<p><span style="font-weight:bold">x</span> CCC</p>'
+        ),
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    paras = body_paragraphs(body)
+    assert paras[1].getString() == "ZERO"
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
+    assert paras[1].getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("ParaRightMargin") == 300
+    assert paras[1].getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("ParaFirstLineIndent") == 1270
+    assert_style_indents(paras[2], "mid-paragraph third block")

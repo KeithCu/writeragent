@@ -1320,7 +1320,7 @@ def replace_xtext_with_html(
             with record_changes.record_changes(model, False):
                 html_import.drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
         html_import.clear_html_paragraph_space(
-            model, text_obj, text_obj.getStart(), leftover, records=extracted.records
+            model, text_obj, text_obj.getStart(), leftover, extracted.records, frozenset()
         )
         if stamped:
             html_import.clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)

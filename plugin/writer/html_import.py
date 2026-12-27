@@ -1083,11 +1083,24 @@ def _clear_one_html_paragraph_space(
 
 
 _HTML_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+# The paragraph styles that <h1> to <h6> arrive in.
 _HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
+# Styles whose direct zero indents the HTML import writes; Text body is the style <p> and <li> arrive in.
 _HTML_INDENT_STYLES = _HTML_HEADING_STYLES | {"Text body"}
 
 
-def _reset_zero_indents(para: Any, skip: frozenset[str] = frozenset()) -> None:
+def _zero_direct_indents(para: Any, props: Sequence[str]) -> frozenset[str]:
+    """Return the names in *props* set directly to ``0`` on *para*."""
+    states = para.getPropertyStates(props)
+    vals = para.getPropertyValues(props)
+    return frozenset(
+        name
+        for name, state, val in zip(props, states, vals)
+        if state.value == "DIRECT_VALUE" and val == 0
+    )
+
+
+def _reset_zero_indents(para: Any, skip: frozenset[str]) -> None:
     """Reset direct zero indents that StarWriter writes onto headings and ``Text body``.
 
     ``SwHTMLParser::InsertAttrs`` (``sw/source/filter/html/htmlctxt.cxx:611-675``) writes all
@@ -1096,19 +1109,14 @@ def _reset_zero_indents(para: Any, skip: frozenset[str] = frozenset()) -> None:
     (``sw/source/filter/html/swhtml.cxx:4858-4895``) does the same when a style's indents differ
     from those defaults. For ``<p>`` without ``class``, ``NewPara``
     (``sw/source/filter/html/swhtml.cxx:4013-4044``) passes no context, so ``Text body``'s
-    indents are never loaded. Indents named in *skip* (from inline ``style``) are kept;
-    ``data-lo-para`` indents are written afterwards and still win.
+    indents are never loaded. Indents named in *skip* (from inline ``style`` or the import
+    target paragraph's own direct zeros) are kept; ``data-lo-para`` indents are written
+    afterwards and still win.
     """
     props = tuple(name for name in _HTML_INDENT_PROPS if name not in skip)
     if not props:
         return
-    states = para.getPropertyStates(props)
-    vals = para.getPropertyValues(props)
-    zero = [
-        name
-        for name, state, val in zip(props, states, vals)
-        if state.value == "DIRECT_VALUE" and val == 0
-    ]
+    zero = _zero_direct_indents(para, props)
     if zero:
         reset_properties_to_default(para, zero)
 
@@ -1118,7 +1126,8 @@ def clear_html_paragraph_space(
     text_obj: Any,
     start: Any,
     end: Any | None,
-    records: Sequence[html_import_styles.BlockRecord] | None = None,
+    records: Sequence[html_import_styles.BlockRecord],
+    first_skip: frozenset[str],
 ) -> None:
     """Reset the 0.5 cm bottom margin and zero indents that LibreOffice's HTML import adds.
 
@@ -1127,8 +1136,10 @@ def clear_html_paragraph_space(
     show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin also reads 499
     and is reset. A direct top margin that differs from the style is kept. For styles in
     ``_HTML_INDENT_STYLES`` (``Heading 1``–``Heading 6`` and ``Text body``), direct zero left,
-    right, and first-line indents not declared in *records*' ``inline_para_props`` are reset too.
-    ``data-lo-para`` margins and host restores are written afterwards and win.
+    right, and first-line indents not declared in *records*' ``inline_para_props`` (nor in
+    *first_skip* for the first walked paragraph, carrying the target paragraph's own direct
+    zeros) are reset too. ``data-lo-para`` margins and host restores are written afterwards and
+    win.
     """
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
@@ -1148,11 +1159,9 @@ def clear_html_paragraph_space(
             if is_parspace:
                 _clear_one_html_paragraph_space(fam, element_names, para)
             if is_indent_style:
-                skip = (
-                    records[idx].inline_para_props
-                    if records is not None and idx < len(records)
-                    else frozenset()
-                )
+                skip = records[idx].inline_para_props if idx < len(records) else frozenset()
+                if idx == 0:
+                    skip = skip | first_skip
                 _reset_zero_indents(para, skip)
 
 
@@ -2009,6 +2018,13 @@ def insert_mixed_or_plain_html(
     guard_first_block = bool(
         extracted.records and extracted.records[0].filled and extracted.records[0].inline_para_props
     )
+    # Read before the import so direct zero indents on the target survive on the first new block.
+    target_para = paragraph_at(text_obj, cursor)
+    host_zero_indents = (
+        _zero_direct_indents(target_para, _HTML_INDENT_PROPS)
+        if target_para is not None
+        else frozenset()
+    )
     stamp_source, stamped, imported_end, missing_pictures = import_at_unstyled_target(
         model,
         text_obj,
@@ -2061,7 +2077,8 @@ def insert_mixed_or_plain_html(
                 text_obj,
                 space_start,
                 tail,
-                records=extracted.records if at_para_start else extracted.records[1:],
+                extracted.records if at_para_start else extracted.records[1:],
+                host_zero_indents if at_para_start else frozenset(),
             )
         if stamped:
             clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
