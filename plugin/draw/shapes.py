@@ -657,10 +657,28 @@ def _turn(dx: float, dy: float, degrees: float) -> tuple[float, float]:
     return c * dx + s * dy, -s * dx + c * dy
 
 
-def _shift(shape: Any, dx: float, dy: float) -> None:
-    # setPosition moves a rotated shape by the exact delta in both Draw and Writer.
+def _is_flipped_custom_shape(shape: Any) -> bool:
+    geom = custom_shape_geometry(shape)
+    return geom.get("MirroredX") is True or geom.get("MirroredY") is True
+
+
+def _shift(shape: Any, dx: float, dy: float, *, writer: bool = False) -> None:
+    rx, ry = round(dx), round(dy)
+    if rx == 0 and ry == 0:
+        return
     pos = shape.getPosition()
-    shape.setPosition(Point(round(pos.X + dx), round(pos.Y + dy)))
+    target_x, target_y = pos.X + rx, pos.Y + ry
+    shape.setPosition(Point(target_x, target_y))
+    if not writer and _is_flipped_custom_shape(shape):
+        # SvxCustomShape::getPosition (svx/source/unodraw/unoshap2.cxx:1626-1705)
+        # returns the unmirrored rect's top-left when MirroredX/MirroredY is set,
+        # whereas inherited SvxShape::setPosition (svx/source/unodraw/unoshape.cxx:1033-1055)
+        # moves relative to GetLogicRect().TopLeft(). That offset is constant under Move,
+        # so subtracting the overshoot after the first call lands on the exact delta.
+        after = shape.getPosition()
+        err_x, err_y = after.X - target_x, after.Y - target_y
+        if err_x or err_y:
+            shape.setPosition(Point(target_x - err_x, target_y - err_y))
 
 
 def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, ...]) -> None:
@@ -716,8 +734,7 @@ def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str |
             code="INVALID_PARAM",
             parameter="rotation_origin",
         )
-    geom = custom_shape_geometry(shape)
-    if kwargs.get("flip_h") or geom.get("MirroredX") is True or kwargs.get("flip_v") or geom.get("MirroredY") is True:
+    if kwargs.get("flip_h") or kwargs.get("flip_v") or _is_flipped_custom_shape(shape):
         return make_tool_error(
             "Flipped custom shapes mirror their stored angle in LibreOffice; use rotation_origin='center'.",
             code="INVALID_PARAM",
@@ -1984,11 +2001,16 @@ def _run_upsert_shape(
             )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        turned = shape_geometry(shape) if cur_pos is not None else None
-        if turned is not None and "rotation_angle" not in turned:
-            turned = None
-        cur_x = turned["x"] if turned is not None else (cur_pos.X if cur_pos is not None else 0)
-        cur_y = turned["y"] if turned is not None else (cur_pos.Y if cur_pos is not None else 0)
+        # Rotated shapes and flipped custom shapes (MirroredY rotates maGeo by 180 deg even
+        # when RotateAngle reads 0, svx/source/unodraw/unoshap2.cxx:1773-1780) can shift
+        # their unrotated top-left across setSize/setPosition, so realign after geometry writes.
+        realign = shape_geometry(shape) if cur_pos is not None else None
+        if realign is not None and "rotation_angle" not in realign and (
+            not _is_flipped_custom_shape(shape) or shape_is_as_character(shape)
+        ):
+            realign = None
+        cur_x = realign["x"] if realign is not None else (cur_pos.X if cur_pos is not None else 0)
+        cur_y = realign["y"] if realign is not None else (cur_pos.Y if cur_pos is not None else 0)
         new_x = "x" in kwargs and cur_pos is not None and kwargs["x"] != cur_x
         # A negative width shifts a box's x left (normalize_negative_span); a line only changes direction.
         negative_width = not is_line and kwargs.get("width", 0) < 0
@@ -2076,10 +2098,10 @@ def _run_upsert_shape(
                     _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
                 else:
                     shape.setSize(Size(target_w, target_h))
-            if turned is not None:
+            if realign is not None:
                 g = shape_geometry(shape)
                 if g is not None:
-                    _shift(shape, box_x - g["x"], box_y - g["y"])
+                    _shift(shape, box_x - g["x"], box_y - g["y"], writer=writer)
             _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:

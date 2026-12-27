@@ -2903,6 +2903,51 @@ def test_rotated_summary_and_edit_draw_uno(ctx, doc):
     _assert_rotated_summary_and_edit(ctx, doc, "draw")
 
 
+def _assert_flipped_rotated_size_edit(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    cases = [
+        ("fh_r30", {"flip_h": True, "rotation_angle": 30}),
+        ("fv_r30", {"flip_v": True, "rotation_angle": 30}),
+        ("fhv_r30", {"flip_h": True, "flip_v": True, "rotation_angle": 30}),
+        ("fv_r0", {"flip_v": True}),
+    ]
+    for name, extra in cases:
+        created = UpsertShape().execute(
+            tctx,
+            action="create",
+            shape_type="right-triangle",
+            name=name,
+            x=5000,
+            y=5000,
+            width=4000,
+            height=2000,
+            **extra,
+        )
+        assert created["status"] == "ok", (doc_type, name, created)
+        resized = UpsertShape().execute(tctx, action="edit", name=name, width=5000, height=3000)
+        assert resized["status"] == "ok", (doc_type, name, resized)
+        row = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(row["x"] - 5000) <= 3 and abs(row["y"] - 5000) <= 3, (doc_type, name, row)
+        assert abs(row["width"] - 5000) <= 3 and abs(row["height"] - 3000) <= 3, (doc_type, name, row)
+
+    moved = UpsertShape().execute(tctx, action="edit", name="fhv_r30", x=8000, y=7000)
+    assert moved["status"] == "ok", (doc_type, moved)
+    row_moved = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(row_moved["x"] - 8000) <= 3 and abs(row_moved["y"] - 7000) <= 3, (doc_type, row_moved)
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_flipped_rotated_size_edit_draw_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_flipped_rotated_size_edit_calc_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "calc")
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
