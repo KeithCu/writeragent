@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import queue
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,10 @@ from plugin.chatbot.panel_voice import PanelVoiceController, stop_tts
 from plugin.chatbot.record_gesture import RecordGesture
 from plugin.chatbot.send_state import SendButtonState, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
+from plugin.framework.async_stream import DrainOutcome, defer_until_drain_done
+from plugin.framework.send_cancellation import SendCancellation
+from plugin.framework.stream_batch import StreamQueueKind
+from tests.framework.stream_test_helpers import _RecordingRearm, _clear_event_drain, _start_event_drain
 
 
 class DummyPanel:
@@ -546,3 +551,162 @@ def test_speak_reply_callbacks_noop_when_panel_gone():
         fn(*args)
     panel._set_status.assert_not_called()
     assert stop_model.Enabled is True
+
+
+def test_start_stt_worker_finish_does_not_defer_parked_close_onto_other_drain(tmp_path):
+    wav = tmp_path / "fallback_cross_doc.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel = DummyPanel()
+    panel.audio_wav_path = str(wav)
+    panel._stt_inflight = False
+    panel._append_response = MagicMock()
+    panel._send_cancellation = SendCancellation()
+
+    posted: list[Any] = []
+    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    workers: list[Any] = []
+    events: list[str] = []
+    panel._stt_pending_close = lambda _err: events.append("a-close")
+
+    q_b: queue.Queue[Any] = queue.Queue()
+    rearm_b = _RecordingRearm()
+    outcome_b = DrainOutcome()
+
+    ctrl = PanelVoiceController(panel)
+    _clear_event_drain()
+    try:
+        with (
+            patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+            patch("plugin.audio.stt_service.transcribe", return_value="words"),
+            patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+        ):
+            assert ctrl.start_stt_worker(str(wav), "whisper-1", lambda *_a: None) is True
+            _start_event_drain(q_b, rearm_b, outcome_b, [])
+            defer_until_drain_done(lambda: events.append("b-done"))
+
+            workers[0]()
+            posted[0]()
+
+        assert events == ["a-close"]
+        q_b.put((StreamQueueKind.STREAM_DONE, "b"))
+        rearm_b.pump()
+        assert events == ["a-close", "b-done"]
+    finally:
+        _clear_event_drain()
+
+
+def _make_async_stt_panel(wav_path: str) -> tuple[DummyPanel, SendCancellation, list[Any]]:
+    panel = DummyPanel()
+    panel.audio_wav_path = wav_path
+    panel._stt_inflight = False
+    panel._stt_defer_close = False
+    panel._stt_pending_close = None
+    panel._orphan_send_outcome = None
+    panel._turn = None
+    panel.query_control = None
+    panel._append_response = MagicMock()
+    panel._restore_query_text = MagicMock()
+    panel.sync_has_text_from_query = MagicMock()
+    scope = SendCancellation()
+    panel._send_cancellation = scope
+    panel.queue_executor.is_marshal_ready = lambda: True
+    posted: list[Any] = []
+    panel.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    return panel, scope, posted
+
+
+def test_async_stt_finish_does_not_defer_close_onto_other_drain(tmp_path):
+    wav = tmp_path / "async_cross_doc.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel, scope, posted = _make_async_stt_panel(str(wav))
+    workers: list[Any] = []
+    events: list[str] = []
+
+    q_b: queue.Queue[Any] = queue.Queue()
+    rearm_b = _RecordingRearm()
+    outcome_b = DrainOutcome()
+
+    ctrl = PanelVoiceController(panel)
+    _clear_event_drain()
+    try:
+        with (
+            patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+            patch("plugin.audio.stt_service.transcribe", return_value="hello"),
+            patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+            patch("plugin.framework.client.model_fetcher.get_text_model", return_value="chat"),
+            patch("plugin.framework.client.model_fetcher.get_stt_model", return_value="whisper-1"),
+            patch("plugin.framework.config.get_current_endpoint", return_value="https://example"),
+        ):
+            assert ctrl.try_start_async_stt("", on_resolved=lambda _q: events.append("resolved")) is True
+            panel._stt_pending_close = lambda _err=None: events.append("a-close")
+            scope.cancel()
+
+            _start_event_drain(q_b, rearm_b, outcome_b, [])
+            defer_until_drain_done(lambda: events.append("b-done"))
+
+            workers[0]()
+            posted[0]()
+
+        assert events == ["a-close"]
+        q_b.put((StreamQueueKind.STREAM_DONE, "b"))
+        rearm_b.pump()
+        assert events == ["a-close", "b-done"]
+    finally:
+        _clear_event_drain()
+
+
+def test_async_stt_finish_still_defers_close_onto_own_started_drain(tmp_path):
+    wav = tmp_path / "async_own_drain.wav"
+    wav.write_bytes(b"RIFF")
+
+    panel, _scope, posted = _make_async_stt_panel(str(wav))
+    workers: list[Any] = []
+    events: list[str] = []
+
+    q_a: queue.Queue[Any] = queue.Queue()
+    rearm_a = _RecordingRearm()
+    outcome_a = DrainOutcome()
+    q_b: queue.Queue[Any] = queue.Queue()
+    rearm_b = _RecordingRearm()
+    outcome_b = DrainOutcome()
+
+    ctrl = PanelVoiceController(panel)
+    _clear_event_drain()
+    try:
+        with (
+            patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: workers.append(fn)),
+            patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+            patch("plugin.audio.stt_service.transcribe", return_value="hello"),
+            patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+            patch("plugin.framework.client.model_fetcher.get_text_model", return_value="chat"),
+            patch("plugin.framework.client.model_fetcher.get_stt_model", return_value="whisper-1"),
+            patch("plugin.framework.config.get_current_endpoint", return_value="https://example"),
+        ):
+            assert (
+                ctrl.try_start_async_stt(
+                    "",
+                    on_resolved=lambda _q: _start_event_drain(q_a, rearm_a, outcome_a, []),
+                )
+                is True
+            )
+            panel._stt_pending_close = lambda _err=None: events.append("a-close")
+
+            _start_event_drain(q_b, rearm_b, outcome_b, [])
+            defer_until_drain_done(lambda: events.append("b-done"))
+
+            workers[0]()
+            posted[0]()
+
+        assert events == []
+        q_b.put((StreamQueueKind.STREAM_DONE, "b"))
+        rearm_b.pump()
+        assert events == ["b-done"]
+        q_a.put((StreamQueueKind.STREAM_DONE, "a"))
+        rearm_a.pump()
+        assert events == ["b-done", "a-close"]
+    finally:
+        _clear_event_drain()

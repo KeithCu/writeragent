@@ -17,7 +17,7 @@ from plugin.chatbot.record_gesture import (
 from plugin.chatbot.dialogs import query_text, set_model_enabled
 from plugin.chatbot.history_db import AUDIO_ATTACHED_PLACEHOLDER
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
-from plugin.framework.async_stream import defer_until_drain_done
+from plugin.framework.async_stream import clear_drain_capture, defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
@@ -571,8 +571,10 @@ class PanelVoiceController:
         ``send_scope(cancel_scope)`` because it is still a callback of this
         send. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
-        still applies. After ``on_done``, ``_finish`` runs any turn close that
-        a drain parked while STT was in flight.
+        still applies. ``_finish`` calls ``clear_drain_capture()`` before
+        ``on_done`` so any ``defer_until_drain_done`` in ``on_done`` or the
+        parked turn close attaches only to a drain started during this
+        callback, never to another document's open drain.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
@@ -580,6 +582,10 @@ class PanelVoiceController:
         cancel_scope, _call = prepared
 
         def _finish(transcript: str, err: Exception | None) -> None:
+            # Drop any other document's open drain from the capture slot so
+            # defer_until_drain_done below (and in on_done) attaches only to a
+            # drain started during this callback.
+            clear_drain_capture()
             self._cleanup_stt(wav_path)
             try:
                 # The post is unscoped so Stop cannot drop cleanup, but on_done
