@@ -21,19 +21,24 @@ Run kinds:
 
 Checks:
 - Check 1: Shared sessions keep all names since the last loss and never see foreign names;
-  isolated calls see nothing.
+  isolated calls see nothing. An ``ok`` ``reset_session`` strictly between two calls on
+  a session must leave the later call's table empty.
 - Check 2: Any loss reports ``session_reset: true``, unless an ``ok`` ``reset_session``
   overlapped the interval between the previous and current call or idle cleanup is on
   and the session sat idle for at least ``idle_worker_ttl_sec``.
-- Check 3: With no faults and no idle cleanup, only ``reset_session`` loses names.
+- Check 3: With no faults and no idle cleanup, only ``reset_session`` loses names, and
+  no execute reply reports ``session_reset: true`` (checked after the history loop so
+  missing-reset losses fail Check 3 first).
 - Check 4: Outside ``shutdown()``, calls answering ``WORKER_POOL_BUSY``, ``QUEUE_TIMEOUT``,
   ``WORKER_SPAWN_FAILED``, or ``WORKER_PIPE_BROKEN`` never appear in the worker history,
-  and no call appears twice.
-- Check 5: With no faults (and no mid-run shutdown), 30 s calls never answer
-  ``WORKER_POOL_BUSY`` or ``QUEUE_TIMEOUT``.
-- Check 6: Once clients finish and idle-eviction leases drain (up to 5 virtual seconds),
-  no session gates, leases, or recycling marks remain and every live worker is idle.
-  After ``shutdown()`` all threads end (mid-run shutdown may leave a recycling mark).
+  and no call appears twice (including ``died`` records for crashed/timed-out cells,
+  which Checks 1–3 skip).
+- Check 5: With no faults (and no mid-run shutdown), 30 s ``execute`` and ``reset_session``
+  calls never answer ``WORKER_POOL_BUSY`` or ``QUEUE_TIMEOUT``.
+- Check 6: Once clients finish and idle-eviction leases drain (up to 5 virtual seconds,
+  checked under the same ``_cond`` hold as the asserts), no session gates, leases, or
+  recycling marks remain and every live worker is idle. After ``shutdown()`` all threads
+  end (mid-run shutdown may leave a recycling mark).
 """
 
 from __future__ import annotations
@@ -65,8 +70,8 @@ from tests.harness.thread_scheduler import Scheduler, random_chooser
 RunMode = Literal["healthy", "recycling", "faults", "idle", "shutdown", "line_trace"]
 
 _DEFAULT_ORDERS = 200
-_LINE_TRACE_ORDERS = 20
 _SPAWN_DELAY_SEC = 0.020
+_KILL_DELAY_SEC = 0.005
 _IDLE_TTL_SEC = 0.3
 _IDLE_DRAIN_SEC = 5.0
 _SHORT_DEADLINE_SEC = 0.120
@@ -131,7 +136,9 @@ class _ResetCall:
     session: str
     start: float
     end: float
+    budget_sec: float
     status: str | None
+    code: str | None
 
 
 def _reply_session_reset(reply: dict[str, Any]) -> bool:
@@ -185,6 +192,11 @@ def _check_history_and_replies(
                 assert call.code not in (ec.WORKER_POOL_BUSY, ec.QUEUE_TIMEOUT), (
                     f"30s call {call.name} answered {call.code}: {call.reply!r}"
                 )
+        for reset in reset_calls:
+            if reset.budget_sec >= _LONG_DEADLINE_SEC:
+                assert reset.code not in (ec.WORKER_POOL_BUSY, ec.QUEUE_TIMEOUT), (
+                    f"30s reset_session({reset.session!r}) answered {reset.code}"
+                )
 
     # Checks 1, 2, 3: namespace preservation, reset reporting, and justified losses.
     defined_on: dict[str, set[str]] = {}
@@ -192,6 +204,8 @@ def _check_history_and_replies(
     prev_end: dict[str, float] = {}
 
     for rec in history:
+        if rec.died:
+            continue
         if rec.session is None:
             assert not rec.seen, f"Isolated call {rec.name} saw names {sorted(rec.seen)}"
             continue
@@ -202,6 +216,14 @@ def _check_history_and_replies(
 
         foreign = rec.seen - all_defined
         assert not foreign, f"Call {rec.name} on session {sid!r} saw foreign names {sorted(foreign)}"
+
+        if sid in prev_end and any(
+            r.session == sid and r.status == "ok" and r.start >= prev_end[sid] and r.end <= rec.start
+            for r in reset_calls
+        ):
+            assert not rec.seen, (
+                f"Session {sid!r} still had names {sorted(rec.seen)} in {rec.name} after ok reset_session"
+            )
 
         missing = expected - rec.seen
         if missing:
@@ -236,6 +258,13 @@ def _check_history_and_replies(
         expected.add(rec.name)
         all_defined.add(rec.name)
         prev_end[sid] = rec.end
+
+    # Checked after the loop so missing-reset losses report Check 3 first.
+    if not faults_on and idle_ttl == 0.0:
+        for call in execute_calls:
+            assert not _reply_session_reset(call.reply), (
+                f"{call.name} reports session_reset with nothing lost"
+            )
 
 
 def _run_pool_order_scenario(
@@ -292,6 +321,7 @@ def _run_pool_order_scenario(
                 wid,
                 fault_picker=pick_fault,
                 spawn_delay_sec=_SPAWN_DELAY_SEC,
+                kill_delay_sec=_KILL_DELAY_SEC,
                 history=history,
             )
 
@@ -326,7 +356,9 @@ def _run_pool_order_scenario(
                         t0 = sched.now
                         reply = pool.reset_session(sid, deadline=deadline)
                         t1 = sched.now
-                        reset_calls.append(_ResetCall(sid, t0, t1, reply.get("status")))
+                        raw_code = reply.get("code")
+                        reset_code = raw_code if isinstance(raw_code, str) else None
+                        reset_calls.append(_ResetCall(sid, t0, t1, budget_sec, reply.get("status"), reset_code))
                         run.record(
                             f"t={t1:.3f} c{client_idx}.{call_idx} reset({sid}, {budget_sec:.3f}s) "
                             f"-> {reply.get('status')} code={reply.get('code')}"
@@ -365,15 +397,11 @@ def _run_pool_order_scenario(
                     shutdown_handle.join()
 
                 if not shutdown_during_run:
-                    if idle_ttl > 0.0:
-                        drain_end = sched.now + _IDLE_DRAIN_SEC
-                        while sched.now < drain_end:
-                            with pool._cond:
-                                if not pool._leased:
-                                    break
-                            sched.sleep(0.02)
-                    # Check 6 (before shutdown): nothing left held and every live worker is idle.
+                    # Check 6 (before shutdown): drain idle-reaper leases and assert under one hold.
+                    drain_end = sched.now + _IDLE_DRAIN_SEC
                     with pool._cond:
+                        while idle_ttl > 0.0 and pool._leased and sched.now < drain_end:
+                            pool._cond.wait(0.02)
                         assert not pool._session_locks, f"Session gates left: {pool._session_locks!r}"
                         assert not pool._leased, f"Leases left: {pool._leased!r}"
                         assert not pool._recycling, f"Recycling marks left: {pool._recycling!r}"
@@ -423,7 +451,7 @@ def test_pool_orders_shutdown() -> None:
 
 
 def test_pool_orders_line_trace() -> None:
-    run_orders(lambda run: _run_pool_order_scenario(run, mode="line_trace"), _LINE_TRACE_ORDERS)
+    run_orders(lambda run: _run_pool_order_scenario(run, mode="line_trace"), _DEFAULT_ORDERS)
 
 
 def test_planted_session_gate_broken() -> None:
@@ -498,11 +526,6 @@ def test_planted_release_missing_notify_all() -> None:
 
 
 def test_planted_recycle_drops_lease_before_kill() -> None:
-    # Scheduler does not yield on Lock.release() or Condition.notify_all(), and
-    # FakeWorker.kill() does not sleep, so time.sleep(0.005) models preemption or
-    # reap latency between _drop_lease and _reap. Waiters wake while is_alive() is
-    # still True, skip the slot (lease_any/lease_specific require not is_alive()),
-    # and miss the kill because _reap never calls notify_all().
     with planted(
         BaseProcessPool,
         "release_worker",
@@ -511,7 +534,6 @@ def test_planted_recycle_drops_lease_before_kill() -> None:
         "            self._clear_recycling_mark(worker)\n"
         "        self._drop_lease(worker)",
         "        self._drop_lease(worker)\n"
-        "        time.sleep(0.005)\n"
         '        if self._reap(worker, "recycle"):\n'
         "            worker.pending_exit = False\n"
         "            self._clear_recycling_mark(worker)",
