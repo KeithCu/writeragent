@@ -1211,9 +1211,9 @@ class SendButtonListener(BaseActionListener):
                     assign_send_outcome(self, "stopped")
                     finalize_sidebar_assistant_response(self, allow_rerender=False)
                 terminal = send_outcome_terminal_display(self)
+                if speak:
+                    clear_pending_audio_wav(self)
                 if terminal == "Error":
-                    if speak:
-                        clear_pending_audio_wav(self)
                     self.dispatch(SendEvent(SendEventKind.ERROR_OCCURRED))
                 else:
                     self.dispatch(SendEvent(SendEventKind.SEND_COMPLETED))

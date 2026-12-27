@@ -271,6 +271,7 @@ class _EqualWrapper:
 def test_set_page_style_properties_writes_first_is_shared():
     doc = MagicMock()
     families, page_styles, style = MagicMock(), MagicMock(), MagicMock()
+    style.getPropertyValue.side_effect = lambda prop: True if prop == "HeaderIsOn" else MagicMock()
     doc.getStyleFamilies.return_value = families
     families.getByName.return_value = page_styles
     page_styles.hasByName.return_value = True
@@ -1797,3 +1798,76 @@ def test_page_set_header_footer_text_error_keeps_reason_and_details() -> None:
     assert res_domain["details"] == {"x": 1}
     assert res_domain["message"] == "refused"
     assert res_domain["warning"] == expected
+
+
+def test_page_set_style_properties_skips_equal_values() -> None:
+    doc = MagicMock()
+    doc.RecordChanges = True
+    style = MagicMock()
+    # 2499 hmm is 25 mm rounded to Writer's internal twips (1417 twips).
+    props = {"LeftMargin": 2499, "IsLandscape": False, "Width": 21000, "Height": 29700}
+    style.getPropertyValue.side_effect = props.__getitem__
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ("Typing",)]
+    ctx = SimpleNamespace(doc=doc)
+
+    res = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25, is_landscape=False)
+    assert res["status"] == "ok"
+    assert res["updated"] == []
+    assert "style_unreviewed" not in res
+    assert "warning" not in res
+    style.setPropertyValue.assert_not_called()
+
+    # A change that moves to the next twip still writes.
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_changed = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25.02)
+    assert res_changed["status"] == "ok"
+    assert res_changed["updated"] == ["left_margin"]
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 2502)
+
+
+def test_page_set_style_properties_refuses_header_footer_props_when_off() -> None:
+    doc = MagicMock()
+    style = MagicMock()
+    props: dict[str, object] = {"HeaderIsOn": False, "FooterIsOn": False}
+    style.getPropertyValue.side_effect = props.get
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = SimpleNamespace(doc=doc)
+
+    res_hdr = PageSetStyleProperties().execute(ctx, style="Standard", header_height_mm=25)
+    assert res_hdr["status"] == "error"
+    assert "header_height_mm" in res_hdr["message"]
+    assert "header_is_on=true" in res_hdr["message"]
+
+    res_ftr = PageSetStyleProperties().execute(ctx, style="Standard", footer_is_shared=False)
+    assert res_ftr["status"] == "error"
+    assert "footer_is_shared" in res_ftr["message"]
+
+    res_first = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first["status"] == "error"
+    assert "first_is_shared" in res_first["message"]
+
+    style.setPropertyValue.assert_not_called()
+
+    # Mixed call: valid settings still apply, and skipped ones come back in warnings (not warning).
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_mixed = PageSetStyleProperties().execute(
+        ctx, style="Standard", left_margin_mm=30, header_is_on=False, header_height_mm=0
+    )
+    assert res_mixed["status"] == "ok"
+    assert res_mixed["updated"] == ["left_margin"]
+    assert "header_height_mm" in " ".join(res_mixed["warnings"])
+    assert "Nothing was changed" not in " ".join(res_mixed["warnings"])
+    assert "warning" in res_mixed
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 3000)
+
+    # Allowed when enabling the region in the same call.
+    res_enable = PageSetStyleProperties().execute(ctx, style="Standard", header_is_on=True, header_height_mm=25)
+    assert res_enable["status"] == "ok"
+    assert res_enable["updated"] == ["header_is_on", "header_height"]
+
+    # first_is_shared is allowed when either region is on.
+    props["FooterIsOn"] = True
+    res_first_ok = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first_ok["status"] == "ok"
+    assert res_first_ok["updated"] == ["first_is_shared"]

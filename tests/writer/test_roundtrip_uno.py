@@ -1195,7 +1195,7 @@ _RUBY_OKURIGANA = Xfail(
 )
 _CJK_EMPHASIS_LANG = Xfail(
     "SCRIPTS-04: CJK emphasis mark and Asian run language are dropped on read/write",
-    "runs[0][1][30]: 1 -> 0",
+    "runs[0][1][31]: 1 -> 0",
 )
 _OLD_NOT_FOUND = Xfail(
     "ADDRESSING-12: a range read of a paragraph with footnotes appends the note bodies as paragraphs, so the read sent back as old_content is not found",
@@ -1275,7 +1275,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("frame_as_and_at_char", "search"): _SHAPE_ZORDER,
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): _LISTS_01,
-    ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][9]: -1 ->"),
+    ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][10]: -1 ->"),
     ("word_bidi_docx", "edit3"): _BIDI_SLOTS,
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
     ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),

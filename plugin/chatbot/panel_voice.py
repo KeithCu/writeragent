@@ -17,7 +17,7 @@ from plugin.chatbot.record_gesture import (
 from plugin.chatbot.dialogs import query_text, set_model_enabled
 from plugin.chatbot.history_db import AUDIO_ATTACHED_PLACEHOLDER
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
-from plugin.framework.async_stream import defer_until_drain_done
+from plugin.framework.async_stream import clear_drain_capture, defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
@@ -147,9 +147,9 @@ def _check_stt_eligibility() -> _SttEligibility:
     )
 
 
-def _format_transcription_error(err: Exception) -> str:
+def format_transcription_error(err: Exception) -> str:
     """Format the sidebar banner for a failed transcription."""
-    return "\n" + _("[Transcription error: {0}]").format(str(err)) + "\n"
+    return _("[Transcription error: {0}]").format(str(err))
 
 
 class PanelVoiceController:
@@ -341,10 +341,14 @@ class PanelVoiceController:
         self._panel._wait_for_take = False
         self._panel.audio_wav_path = path
 
+        # Neither branch below runs a send drain, so nothing else clears the
+        # scope StartSendEffect armed. Clear it before _close_turn_ui so the
+        # peer kick in that function sees is_busy() as False.
         if path is None:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
             clear_pending_audio_wav(self._panel)
             assign_send_outcome(self._panel, "stopped")
+            self._panel._send_cancellation = None
             self._panel._close_turn_ui(speak=False)
             return
 
@@ -354,6 +358,7 @@ class PanelVoiceController:
                 self._reap_stopped_take_into_ask()
             finally:
                 clear_pending_audio_wav(self._panel)
+                self._panel._send_cancellation = None
                 self._panel._close_turn_ui(speak=False)
             return
 
@@ -502,7 +507,7 @@ class PanelVoiceController:
                 transcript_text = run_blocking_in_thread(self._panel.ctx, _call)
             except Exception as e:
                 log.exception("Transcription error in transcribe_audio")
-                self._panel._append_response(_format_transcription_error(e))
+                self._panel._append_response("\n%s\n" % format_transcription_error(e))
                 raise
             if is_cancelled(cancel_scope):
                 log.info("Speech-to-text finished after Stop; preserving transcript for query box")
@@ -548,7 +553,7 @@ class PanelVoiceController:
 
     def _record_stt_error(self, e: Exception, query_text: str, *, append_ui: bool) -> None:
         if append_ui:
-            self._panel._append_response(_format_transcription_error(e))
+            self._panel._append_response("\n%s\n" % format_transcription_error(e))
         if isinstance(e, NetworkError):
             log.exception("NetworkError during STT fallback")
         else:
@@ -571,8 +576,9 @@ class PanelVoiceController:
         ``send_scope(cancel_scope)`` because it is still a callback of this
         send. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
-        still applies. After ``on_done``, ``_finish`` runs any turn close that
-        a drain parked while STT was in flight.
+        still applies. ``_finish`` clears the drain capture slot first (see
+        the comment there). After ``on_done``, ``_finish`` runs any turn close
+        that a drain parked while STT was in flight.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
@@ -580,6 +586,13 @@ class PanelVoiceController:
         cancel_scope, _call = prepared
 
         def _finish(transcript: str, err: Exception | None) -> None:
+            # Forget the drain in the capture slot so defer_until_drain_done
+            # below (and in on_done) attaches only to a drain started during
+            # this callback. With another document streaming, the parked turn
+            # close would otherwise wait on that stream, and this sidebar would
+            # stay on "Stopping…" and refuse Send and Record until the other
+            # document finishes.
+            clear_drain_capture()
             self._cleanup_stt(wav_path)
             try:
                 # The post is unscoped so Stop cannot drop cleanup, but on_done

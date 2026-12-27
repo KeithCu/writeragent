@@ -12,7 +12,9 @@ from unittest.mock import patch
 from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import DrawBridge, _is_slide_sorter, _settle_view_switch
+from plugin.framework.uno_context import execute_dispatch
+from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from tests.draw.draw_tool_helpers import exec_tool, settled_shapes
@@ -246,3 +248,38 @@ def test_slide_duplicate_gives_pictures_unique_names_uno(ctx: Any, doc: Any) -> 
 def test_slide_duplicate_fallback_gives_pictures_unique_names_uno(ctx: Any, doc: Any) -> None:
     with patch.object(DrawBridge, "duplicate_slide_with_undo", return_value=None):
         _duplicate_slide_with_pictures(ctx, doc)
+
+
+@native_test
+@with_native_doc("impress", hidden=False)
+def test_slide_delete_in_slide_sorter_uno(ctx: Any, doc: Any) -> None:
+    """slide_delete in Impress Slide Sorter stays safe when the last slide is current."""
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount() - 1)
+    for idx, name in enumerate(("A", "B", "C")):
+        pages.getByIndex(idx).Name = name
+    controller = doc.getCurrentController()
+    try:
+        execute_dispatch(ctx, controller, ".uno:DiaMode")
+        assert _settle_view_switch(ctx, controller, want_sorter=True)
+        assert _is_slide_sorter(controller)
+
+        controller.setCurrentPage(pages.getByIndex(2))
+        res = exec_tool(doc, ctx, "slide_delete", {"page": 2})
+        assert res.get("status") == "ok", res
+        assert res.get("active_page_index") == 1, res
+        assert pages.getCount() == 2
+        assert controller.getCurrentPage().Name == "B"
+
+        pages.insertNewByIndex(pages.getCount() - 1)
+        pages.getByIndex(2).Name = "D"
+        controller.setCurrentPage(pages.getByIndex(2))
+        res = exec_tool(doc, ctx, "slide_delete", {"page": 0})
+        assert res.get("status") == "ok", res
+        assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["B", "D"]
+        assert controller.getCurrentPage().Name == "D"
+    finally:
+        execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
+        _settle_view_switch(ctx, controller, want_sorter=False)
+        process_events_to_idle(ctx, rounds=2, force=True)

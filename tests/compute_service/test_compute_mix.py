@@ -30,7 +30,8 @@ from tests.harness.compute_mix import (
     run_mix,
 )
 from tests.harness.compute_raw_client import ROUGH_KINDS
-from tests.harness.compute_sim import ClientCell, SheetClient, plain_run, planted
+from tests.harness.compute_sim import ClientCell, SheetClient, plain_run
+from tests.harness.order_runs import planted
 
 
 def _write_record(tmp_path: Path, lines: list[dict[str, Any]], name: str = "record.jsonl") -> Path:

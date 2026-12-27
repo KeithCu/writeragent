@@ -40,9 +40,7 @@ _LIMIT = "exceeded the maximum execution time"
 
 
 def _executor(**kwargs: Any) -> SandboxExecutor:
-    executor = SandboxExecutor(additional_authorized_imports=[], **kwargs)
-    executor.send_tools({})
-    return executor
+    return SandboxExecutor(additional_authorized_imports=[], **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -372,8 +370,7 @@ def test_class_body_annotations_reach_the_base() -> None:
 )
 def test_frame_and_code_objects_never_enter(make: Any, code: str) -> None:
     value = make()
-    executor = _executor()
-    executor.send_tools({"get": lambda: value, "run": lambda function: function(value), "run_named": lambda function: function(k=value)})
+    executor = _executor(additional_functions={"get": lambda: value, "run": lambda function: function(value), "run_named": lambda function: function(k=value)})
     executor.send_variables({"box": [value, value], "holder": types.SimpleNamespace(item=value)})
     with pytest.raises(InterpreterError, match="Forbidden access to (frame|code) object"):
         executor(code)
@@ -418,8 +415,7 @@ def test_verdict_is_not_shared_by_name_between_objects() -> None:
 
 
 def test_tool_result_is_checked_when_c_code_calls_the_tool() -> None:
-    executor = _executor()
-    executor.send_tools({"get": lambda _unused: sys.modules["os"]})
+    executor = _executor(additional_functions={"get": lambda _unused: sys.modules["os"]})
     with pytest.raises(InterpreterError, match="Forbidden access to module: os"):
         executor("list(map(get, [1]))")
 
@@ -488,7 +484,6 @@ def test_a_new_process_checks_from_the_first_use(module: str, code: str) -> None
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
 executor = SandboxExecutor(additional_authorized_imports=["*"])
-executor.send_tools({{}})
 try:
     executor({code!r})
 except InterpreterError as error:
@@ -632,8 +627,7 @@ def test_script_cannot_change_its_alarm(call: str) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_time_limit_holds_without_the_alarm() -> None:
-    executor = _executor(timeout_seconds=1)
-    executor.send_tools({"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
+    executor = _executor(timeout_seconds=1, additional_functions={"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("lose_alarm()\nwhile True: pass")
     assert executor("1 + 1").output == 2
@@ -664,7 +658,7 @@ def test_time_limit_holds_for_a_cell_that_loads_a_library(monkeypatch: pytest.Mo
         refuse_sigalrm(monkeypatch)
     executor = _executor(timeout_seconds=1)
     assert isinstance(executor, SandboxExecutor)
-    executor.send_tools({"load": lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")})
+    executor.static_tools["load"] = lambda: executor.evaluate(library, {"__name__": "library"}, "<library>")
     with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
         executor("import time\nwhile True:\n    try:\n        load()\n        time.sleep(0.05)\n    finally:\n        continue")
     assert executor.runner.still_running() is False
@@ -727,8 +721,7 @@ def test_thread_a_script_started_stops_at_the_deadline() -> None:
 def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
     refuse_sigalrm(monkeypatch)
     release = threading.Event()
-    executor = _executor(timeout_seconds=1, runner=Runner(drain_on_timeout=False))
-    executor.send_tools({"wait": release.wait})
+    executor = _executor(timeout_seconds=1, runner=Runner(drain_on_timeout=False), additional_functions={"wait": release.wait})
     try:
         with pytest.raises(ExecutionTimeoutError, match=_LIMIT):
             executor("print('old')\nwait()")
@@ -743,11 +736,11 @@ def test_script_left_running_on_its_thread_blocks_the_next_one(monkeypatch: pyte
 
 
 def test_two_threads_with_their_own_runners_keep_their_own_deadlines() -> None:
-    slow, quick = _executor(timeout_seconds=60), _executor(timeout_seconds=5)
     entered, release = threading.Event(), threading.Event()
-    slow.send_tools({"wait": lambda: entered.set() or release.wait(30)})
+    slow = _executor(timeout_seconds=60, additional_functions={"wait": lambda: entered.set() or release.wait(30)})
+    quick = _executor(timeout_seconds=5)
     deadlines: list[float | None] = []
-    quick.send_tools({"note": lambda: deadlines.append(quick.runner.deadline)})
+    quick.static_tools["note"] = lambda: deadlines.append(quick.runner.deadline)
     outputs: list[Any] = []
     thread = threading.Thread(target=lambda: outputs.append(slow("wait()\n'slow'").output))
     thread.start()
@@ -779,7 +772,7 @@ def test_second_thread_on_a_busy_runner_is_refused() -> None:
         thread.start()
         thread.join()
 
-    executor.send_tools({"run_intruder": run_intruder})
+    executor.static_tools["run_intruder"] = run_intruder
     cell = executor("value = 'cell'\nprint('mine')\nrun_intruder()\nvalue")
     assert (cell.output, cell.logs) == ("cell", "mine\n")
     assert len(errors) == 1
@@ -789,8 +782,7 @@ def test_second_thread_on_a_busy_runner_is_refused() -> None:
 @pytest.mark.nightly
 @pytest.mark.skipif(sys.platform == "win32", reason="No SIGALRM")
 def test_watchdog_ends_with_its_deadline_and_the_next_run_gets_one() -> None:
-    executor = _executor(timeout_seconds=1)
-    executor.send_tools({"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
+    executor = _executor(timeout_seconds=1, additional_functions={"lose_alarm": lambda: signal.setitimer(signal.ITIMER_REAL, 0) and None})
     assert executor("1").output == 1
     watchdog = executor.runner._watchdog
     assert watchdog is not None
@@ -805,8 +797,7 @@ def test_watchdog_ends_with_its_deadline_and_the_next_run_gets_one() -> None:
 def test_fallback_thread_sees_the_callers_context(monkeypatch: pytest.MonkeyPatch) -> None:
     refuse_sigalrm(monkeypatch)
     session: ContextVar[str] = ContextVar("session", default="none")
-    executor = _executor()
-    executor.send_tools({"session": session.get})
+    executor = _executor(additional_functions={"session": session.get})
     token = session.set("calc:1")
     try:
         assert executor("session()").output == "calc:1"
@@ -832,8 +823,7 @@ def test_host_stop_passes_a_suppressing_manager() -> None:
     def stop() -> None:
         raise HostStop
 
-    executor = _executor()
-    executor.send_tools({"stop": stop})
+    executor = _executor(additional_functions={"stop": stop})
     with pytest.raises(HostStop):
         executor("class C:\n    def __enter__(self): pass\n    def __exit__(self, *exc): return True\nwith C(): stop()")
 
@@ -859,8 +849,7 @@ def test_context_manager_learns_how_its_block_ended(body: str, error: type[BaseE
             raise
         log.append("commit")
 
-    executor = _executor(timeout_seconds=1)
-    executor.send_tools({"tx": tx})
+    executor = _executor(timeout_seconds=1, additional_functions={"tx": tx})
     with pytest.raises(error) if error else contextlib.nullcontext():
         executor(f"with tx():\n    {body}")
     assert log == [end]
@@ -1039,7 +1028,7 @@ def test_indexer_does_not_keep_its_frame_until_the_run_ends(use: str) -> None:
         frames.add(made)
         return made
 
-    executor.send_tools({"frame": frame, "alive": lambda: len(frames)})
+    executor.static_tools.update({"frame": frame, "alive": lambda: len(frames)})
     assert executor(f"for _i in range(5): frame().{use}\nalive()").output == 0
 
 
@@ -1048,7 +1037,7 @@ def test_verdicts_of_one_run_are_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
         monkeypatch.setattr(module, "_MAX_VERDICTS", 50)
     executor = _executor()
     noted: list[int] = []
-    executor.send_tools({"count": lambda: noted.append(len(executor.runner._verdicts))})
+    executor.static_tools["count"] = lambda: noted.append(len(executor.runner._verdicts))
     assert executor("def make(i):\n    class A:\n        def me(self): return i\n    return A()\nt = 0\n"
                     "for i in range(200):\n    t += make(i).me()\n    count()\nt").output == sum(range(200))
     assert 0 < max(noted) <= 50
@@ -1067,7 +1056,7 @@ def test_replacements_hold_while_old_verdicts_are_dropped(monkeypatch: pytest.Mo
         guards = next(reversed(executor.runner._guard_sets.values()))
         kept.append(weakref.ref(value, lambda _ref: seen.append(guards.table["check"](str.format))))
 
-    executor.send_tools({"watch": watch})
+    executor.static_tools["watch"] = watch
     executor("import functools\nwatch(functools.partial(abs, 0))\nmany = [functools.partial(abs, i) for i in range(100)]")
     assert len(seen) == 1
     assert seen[0] is not str.format
@@ -1077,7 +1066,7 @@ def test_no_script_code_runs_when_verdicts_are_dropped() -> None:
     """A set of types calls the ``__hash__`` of their metaclass."""
     executor = _executor()
     calls: list[str] = []
-    executor.send_tools({"note": calls.append})
+    executor.static_tools["note"] = calls.append
     executor(
         "class M(type):\n    def __hash__(cls):\n        note('hash')\n        return 1\n"
         "class A(metaclass=M):\n    def me(self): return self\n[A()][0].me()\nnote('end')"
@@ -1217,7 +1206,6 @@ def test_codetype_and_starred_call_args_are_guarded(tmp_path: Any) -> None:
 
     # Starred argument expansion checks elements even when calling a direct tool like list().
     ex = SandboxExecutor(additional_authorized_imports=[])
-    ex.send_tools({})
     ex.state["smuggled"] = [donor]
     with pytest.raises(InterpreterError, match="Forbidden access to code object"):
         ex("tuple(*smuggled)")
@@ -1379,7 +1367,6 @@ def test_sys_internals_and_import_star_super(monkeypatch: Any, tmp_path: Any) ->
     monkeypatch.delitem(sys.modules, "_star_super_mod", raising=False)
     try:
         ex = SandboxExecutor(additional_authorized_imports=[])
-        ex.send_tools({})
         calls = 0
         orig_eval_import = _gates.evaluate_import
 
@@ -1429,6 +1416,7 @@ def test_dangerous_sys_function_is_refused(func_name: str, monkeypatch: pytest.M
         ("gc", "get_objects", "gc"),
         ("gc", "get_referrers", "gc"),
         ("gc", "get_referents", "gc"),
+        ("gc", "set_debug", "gc"),
         ("threading", "settrace", "sys"),
         ("threading", "setprofile", "sys"),
         ("threading", "settrace_all_threads", "sys"),
@@ -1448,9 +1436,49 @@ def test_object_scans_and_thread_hooks_need_an_extra_module(module: str, func_na
 
 
 def test_gc_collect_is_allowed() -> None:
-    res = sandbox_run("import gc\nresult = gc.collect() >= 0")
+    res = sandbox_run("import gc\nresult = (gc.collect() >= 0, isinstance(gc.get_debug(), int))")
     assert res["status"] == "ok", res
-    assert res["result"] is True
+    assert res["result"] == [True, True]
+
+
+def test_gc_callbacks_and_set_debug_leave_worker_clean() -> None:
+    prior_callbacks = list(gc.callbacks)
+    prior_debug = gc.get_debug()
+    try:
+        callback_attempts = (
+            "import gc\ngc.callbacks.append(lambda phase, info: None)",
+            "from gc import callbacks\ncallbacks.append(lambda phase, info: None)",
+            "import gc, weakref\nweakref.proxy(gc).callbacks",
+            "import gc, inspect\nlist(map(inspect.getattr_static, [gc], ['callbacks']))",
+        )
+        for code in callback_attempts:
+            res = sandbox_run(code)
+            assert res["status"] == "error", (code, res)
+            assert "Forbidden access to gc.callbacks" in res["message"]
+            assert gc.callbacks == prior_callbacks
+
+        debug_res = sandbox_run("import gc\ngc.set_debug(gc.DEBUG_SAVEALL)")
+        assert debug_res["status"] == "error", debug_res
+        assert "Forbidden access to function: set_debug" in debug_res["message"]
+        assert gc.get_debug() == prior_debug
+
+        ex = Executor(policy=Policy(imports=Allow("*")))
+        with pytest.raises(CodeError, match="Forbidden access to gc.callbacks"):
+            ex.run("import gc\ngc.callbacks.append(lambda phase, info: None)")
+        with pytest.raises(CodeError, match="Forbidden access to function: set_debug"):
+            ex.run("import gc\ngc.set_debug(gc.DEBUG_SAVEALL)")
+        assert gc.callbacks == prior_callbacks
+        assert gc.get_debug() == prior_debug
+
+        opened = sandbox_run(
+            "import gc\nresult = isinstance(gc.callbacks, list)",
+            sandbox_policy={"extra_modules": "gc"},
+        )
+        assert opened["status"] == "ok", opened
+        assert opened["result"] is True
+    finally:
+        gc.callbacks[:] = prior_callbacks
+        gc.set_debug(prior_debug)
 
 
 @pytest.mark.nightly
@@ -1477,8 +1505,7 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
     # Post-timeout tail neither calls host tools nor overwrites restored result.
     tool_calls: list[str] = []
     with patch.object(signal, "signal", side_effect=no_sigalrm):
-        ex2 = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1)
-        ex2.send_tools({"host_tool": lambda msg: tool_calls.append(msg)})
+        ex2 = SandboxExecutor(additional_authorized_imports=[], timeout_seconds=1, additional_functions={"host_tool": lambda msg: tool_calls.append(msg)})
         with pytest.raises(engine.ExecutionTimeoutError):
             ex2("import time\ntime.sleep(1.3)\nhost_tool('late')\nleaked = 999")
         assert tool_calls == []
@@ -1497,14 +1524,12 @@ def test_abandoned_checked_before_mutation_and_tail_stops() -> None:
 
 def test_exception_with_raising_str_returns_interpreter_error() -> None:
     ex = SandboxExecutor(additional_authorized_imports=[])
-    ex.send_tools({})
     with pytest.raises(InterpreterError, match="<exception str\\(\\) failed>"):
         ex("class E(Exception):\n    def __str__(self): raise ZeroDivisionError('boom')\nraise E()")
 
 
 def test_time_limited_zero_does_not_release_expired_run() -> None:
     ex = SandboxExecutor(additional_authorized_imports=[])
-    ex.send_tools({})
     ex("def spin():\n    while True:\n        pass\n")
     ex.runner.expire()
     try:
@@ -1528,7 +1553,6 @@ def test_failed_at_and_line_node_guards() -> None:
 
 def test_name_error_hint_for_enclosing_parameter() -> None:
     ex = SandboxExecutor(additional_authorized_imports=[])
-    ex.send_tools({})
     with pytest.raises(InterpreterError, match="nonlocal x"):
         ex("x = 100\ndef outer(x):\n    def inner():\n        x += 1\n    inner()\nouter(1)")
 

@@ -200,16 +200,15 @@ class DeleteSlide(_SlideMutationTool):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = DrawBridge(ctx.doc)
-        page, _idx = bridge.resolve_page(kwargs["page"])
+        _page, idx = bridge.resolve_page(kwargs["page"])
         # A one-page Draw or Impress document keeps its only slide. An
         # in-range index is not enough to remove the page.
         # SlideCommandEngine._delete_slide already refuses that case
         # before it touches the document. Return the same error and skip
         # the removal when one page remains.
-        pages = bridge.get_pages()
-        if pages.getCount() <= 1:
+        if bridge.get_pages().getCount() <= 1:
             return self._tool_error("Cannot delete the only slide")
-        pages.remove(page)
+        bridge.delete_slide(idx)
 
         return {"status": "ok", "message": "Slide deleted", "active_page_index": bridge.get_active_page_index()}
 

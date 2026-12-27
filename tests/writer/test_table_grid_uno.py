@@ -290,3 +290,95 @@ def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
                 assert um.isRedoPossible(), (label, "pending Redo was dropped")
         finally:
             TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_column_delete_updates_totals_on_main_thread_uno(ctx):
+    """Reading a Word TableFormula column sum right after delete, Undo, or Redo on the VCL main thread is current."""
+    rows = [
+        ["Item", "a", "b", "c", "Total"],
+        ["Cost", "10", "20", "30", word_field("=SUM(B2:D2)", "60")],
+    ]
+    for idx, expected_deleted in ((1, "50"), (2, "40")):
+        wdoc = load_word_docx(ctx, rows)
+        try:
+            tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+            tbl = wdoc.getTextTables().getByIndex(0)
+            um = wdoc.getUndoManager()
+            um.clear()
+
+            def _delete_and_read(table=tbl, col_idx=idx) -> tuple[dict, str]:
+                out = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name=table.getName(), index=col_idx)
+                return out, table.getCellByName("D2").getString()
+
+            def _undo_and_read(table=tbl) -> str:
+                um.undo()
+                return table.getCellByName("E2").getString()
+
+            def _redo_and_read(table=tbl) -> str:
+                um.redo()
+                return table.getCellByName("D2").getString()
+
+            res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
+            assert res["status"] == "ok", res
+            assert after_delete == expected_deleted, (idx, after_delete)
+            after_undo = run_on_vcl_main(ctx, _undo_and_read)
+            assert after_undo == "60", (idx, after_undo)
+            after_redo = run_on_vcl_main(ctx, _redo_and_read)
+            assert after_redo == expected_deleted, (idx, after_redo)
+        finally:
+            TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
+    """Formulas in another table update immediately on band delete, Undo, and Redo on the VCL main thread."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    src = insert_named_table(
+        doc,
+        "SrcRows",
+        5,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30", "A5": "Total"},
+    )
+    src.getCellByName("B5").setFormula("sum <B2:B4>")
+    other_rows = insert_named_table(doc, "OtherRows", 1, 1)
+    other_rows.getCellByName("A1").setFormula("sum <SrcRows.B2:B4>")
+
+    cols = insert_named_table(doc, "SrcCols", 2, 5, {"A1": "Item", "B1": "a", "C1": "b", "D1": "c", "E1": "Total"})
+    for cell_name, val in (("B2", 10), ("C2", 20), ("D2", 30)):
+        cols.getCellByName(cell_name).setValue(val)
+    cols.getCellByName("E2").setFormula("sum <B2:D2>")
+    other_cols = insert_named_table(doc, "OtherCols", 1, 1)
+    other_cols.getCellByName("A1").setFormula("sum <SrcCols.B2:D2>")
+    # Naming a newly inserted table leaves other tables' formulas out of date until fields
+    # are recalculated; a row delete would then not shrink them.
+    doc.getTextFields().refresh()
+
+    um = doc.getUndoManager()
+    for axis, name, src_tbl, src_before, src_after, other_tbl in (
+        ("row", "SrcRows", src, "B5", "B4", other_rows),
+        ("column", "SrcCols", cols, "E2", "D2", other_cols),
+    ):
+        um.clear()
+
+        def _del(ax=axis, nm=name, tbl=src_tbl, cell=src_after, ref=other_tbl) -> tuple[dict, str, str]:
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis=ax, name=nm, index=2)
+            return out, tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        def _undo(tbl=src_tbl, cell=src_before, ref=other_tbl) -> tuple[str, str]:
+            um.undo()
+            return tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        def _redo(tbl=src_tbl, cell=src_after, ref=other_tbl) -> tuple[str, str]:
+            um.redo()
+            return tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        res, after_src, after_other = run_on_vcl_main(ctx, _del)
+        assert res["status"] == "ok", (axis, res)
+        assert (after_src, after_other) == ("40", "40"), (axis, after_src, after_other)
+        after_undo = run_on_vcl_main(ctx, _undo)
+        assert after_undo == ("60", "60"), (axis, after_undo)
+        after_redo = run_on_vcl_main(ctx, _redo)
+        assert after_redo == ("40", "40"), (axis, after_redo)

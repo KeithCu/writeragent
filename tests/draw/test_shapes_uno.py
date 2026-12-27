@@ -4879,6 +4879,55 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_without_picture_uno(ctx, doc):
+    """Editing text on a Writer text box holding only a table keeps the table and warns about cell text."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("cell text")
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert "New words" in shape.getString()
+    assert doc.getTextTables().getCount() == 1
+    assert cell.getString() == "cell text"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_chart_object_frame_and_shape_uno(ctx, doc):
+    """Editing text on a Writer text box keeps inline charts, embedded objects, nested frames, and shapes."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    for name, clsid in (
+        ("BoxChart", "12dcae26-281f-416f-a234-c3086127382e"),
+        ("BoxMath", "078B7ABA-54FC-457F-8551-6147E776A997"),
+    ):
+        obj = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+        obj.setName(name)
+        obj.setPropertyValue("CLSID", clsid)
+        obj.setPropertyValue("AnchorType", AS_CHARACTER)
+        text.insertTextContent(text.getStart(), obj, False)
+    nested = doc.createInstance("com.sun.star.text.TextFrame")
+    nested.setName("BoxFrame")
+    nested.setSize(Size(1000, 500))
+    nested.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), nested, False)
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.Name = "BoxRect"
+    rect.setSize(Size(800, 400))
+    rect.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), rect, False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getEmbeddedObjects().hasByName("BoxChart")
+    assert doc.getEmbeddedObjects().hasByName("BoxMath")
+    assert doc.getTextFrames().hasByName("BoxFrame")
+    assert [s.Name for _i, s in _named_draw_shapes(doc, "BoxRect")] == ["BoxRect"]
+
+
 def _assert_text_box_refused(doc, res, boxes, undo_before, count):
     """The call named every box, added no undo step and left the page's shapes as they were."""
     assert res["status"] == "error", res
@@ -5338,6 +5387,55 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert res["status"] == "error", res
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_geometry_and_align_on_picture_point_to_image_set_properties_uno(ctx, doc):
+    """shape_upsert geometry edits, shape_align, and shape_distribute on a Writer picture point to image_set_properties."""
+    text = doc.getText()
+    _anchor_picture(doc, text, "PicPara", AT_PARAGRAPH)
+    _anchor_picture(doc, text, "PicInline", AS_CHARACTER)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect1", x=1000, y=1000, width=2000, height=2000)["status"] == "ok"
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect2", x=4000, y=1000, width=2000, height=2000)["status"] == "ok"
+
+    for geom_kwargs in ({"x": 2000}, {"width": 5000}):
+        res = UpsertShape().execute(tctx, action="edit", name="PicPara", **geom_kwargs)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert "move or resize" in res["message"], res
+        assert "image_set_properties" in res["message"], res
+        assert "rotated" not in res["message"], res
+
+    for pic_name, alignment in (("PicPara", "left"), ("PicPara", "top"), ("PicInline", "left"), ("PicInline", "top")):
+        res = AlignShapes().execute(tctx, indices=[pic_name, "Rect1"], alignment=alignment)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert pic_name in res["message"], res
+        assert "image_set_properties" in res["message"], res
+        assert res["details"]["parameter"] == "indices", res
+
+    res_both = AlignShapes().execute(tctx, indices=["PicPara", "PicInline", "Rect1"], alignment="top")
+    assert res_both["status"] == "error", res_both
+    assert res_both["code"] == "TEXT_GRAPHIC_OBJECT", res_both
+    assert "PicPara" in res_both["message"] and "PicInline" in res_both["message"], res_both
+    assert "image_set_properties" in res_both["message"], res_both
+    assert res_both["details"]["parameter"] == "indices", res_both
+
+    res_dist = DistributeShapes().execute(tctx, indices=["PicPara", "Rect1", "Rect2"], axis="horizontal")
+    assert res_dist["status"] == "error", res_dist
+    assert res_dist["code"] == "TEXT_GRAPHIC_OBJECT", res_dist
+    assert "PicPara" in res_dist["message"], res_dist
+    assert "image_set_properties" in res_dist["message"], res_dist
+    assert res_dist["details"]["parameter"] == "indices", res_dist
+
+    pic_idx = next(
+        i for i in range(doc.getDrawPage().getCount()) if doc.getDrawPage().getByIndex(i).getName() == "PicPara"
+    )
+    rename_res = UpsertShape().execute(tctx, action="edit", index=pic_idx, name="PicRenamed", rotation_angle=0)
+    assert rename_res["status"] == "ok", rename_res
+    assert doc.getGraphicObjects().hasByName("PicRenamed")
 
 
 def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:

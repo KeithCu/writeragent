@@ -6,7 +6,8 @@
 """Pure state machine and effect definitions for the tool-calling loop.
 
 ``next_state`` contains only pure state transitions and effect descriptions:
-no UNO calls, no I/O, no UI formatting, and no JSON parsing. ``as_dict`` and
+no UNO calls, no I/O, no UI formatting, and only a strict JSON check for
+cut-off tool arguments. ``as_dict`` and
 ``format_running_tool_line`` are helpers for callers (the latter lives here to
 avoid a cycle between ``tool_loop_actions`` and ``memory``). Other UI
 formatting and side effects are performed by the action interpreter in
@@ -197,6 +198,7 @@ class SpawnToolWorkerEffect:
     func_args: Dict[str, Any]
     is_async: bool
     stream_thinking: bool = False
+    cut_off: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -445,6 +447,24 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # deduplicate ids here before the assistant message and the
                 # pending list are built from them.
                 tool_calls = with_tool_call_ids(tool_calls, state.round_num)
+                last_cut_off = False
+                if finish_reason in _TRUNCATION_BANNERS:
+                    # Only the last call can be cut mid-arguments when the reply is cut off
+                    # by the token limit or a content filter. The check is strict because the
+                    # lenient parser repairs truncated JSON and cannot tell a cut call from a
+                    # complete one; a complete call in non-standard JSON that ends exactly at
+                    # the cut-off is refused on purpose.
+                    last_tc = object_dict_or_empty(tool_calls[-1])
+                    last_func = object_dict_or_empty(last_tc.get("function"))
+                    raw_args = last_func.get("arguments")
+                    if type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict:
+                        last_cut_off = True
+                        # Store "{}" so providers keep this call and its TOOL_CALL_CUT_OFF
+                        # error on the next round instead of dropping the pair on invalid JSON
+                        # (anthropic_shim.py omits non-JSON tool_use blocks). "{}" is paired
+                        # with an explicit error result, so the shim's rule against
+                        # substituting "{}" for bad JSON stays unchanged.
+                        tool_calls[-1] = {**last_tc, "function": {**last_func, "arguments": "{}"}}
                 effects.append(
                     AddMessageEffect(
                         role=MessageRole.ASSISTANT,
@@ -472,6 +492,8 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                     else {"parsed_args": parsed, "concurrent_ok": ok}
                     for tc, parsed, ok in zip(tool_calls, raw_parsed, raw_concurrent)
                 ]
+                if last_cut_off:
+                    parsed_tools[-1]["cut_off"] = True
                 new_pending_tools = list(state.pending_tools) + parsed_tools
                 effects.append(TriggerNextToolEffect())
                 return FsmTransition(dataclasses.replace(state, pending_tools=new_pending_tools), effects)
@@ -549,6 +571,7 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                             func_args=func_args,
                             is_async=is_async,
                             stream_thinking=is_async and index == 0,
+                            cut_off=tc_dict.get("cut_off") is True,
                         )
                     )
 

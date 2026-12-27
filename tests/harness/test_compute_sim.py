@@ -21,20 +21,22 @@ from compute_service.json_forward import CellsResultsReply, CellsResultsRequest,
 from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
-    COMPUTE_ORDERS_ENV,
-    COMPUTE_SEED_ENV,
     DIRECT_VAR_PREFIX,
     RETIRE_AFTER_RUN,
     SOFT_EXECUTION_TIMEOUT,
     FakeWorker,
-    OrderFailure,
-    OrderRun,
     SheetClient,
     eval_fake_cell,
+    simulated_service,
+)
+from tests.harness.order_runs import (
+    COMPUTE_ORDERS_ENV,
+    COMPUTE_SEED_ENV,
+    OrderFailure,
+    OrderRun,
     planted,
     resolve_seeds,
     run_orders,
-    simulated_service,
 )
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 

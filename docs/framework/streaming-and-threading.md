@@ -119,7 +119,7 @@ So **one** tool call is spread across **many** chunks. The client must:
 
 - Maintain a buffer per `index` (or `id` when present): `id`, `type`, `function.name`, `function.arguments`.
 - For each chunk, **merge** `delta.tool_calls[i]` into the buffer for that index (e.g. append `function.arguments`).
-- When the stream ends (`finish_reason` set or `[DONE]`), parse the accumulated `function.arguments` as JSON and run the tools.
+- When the stream ends (`finish_reason` set or `[DONE]`), parse the accumulated `function.arguments` as JSON and run the tools. If `finish_reason` is `"length"` or `"content_filter"` and the last call's arguments are not a complete JSON object, that call is not run and instead returns a `TOOL_CALL_CUT_OFF` error telling the model to split it into smaller calls.
 
 Order of appearance in the stream is typically: optional reasoning deltas, optional content deltas, then tool_calls deltas (often after content/reasoning). The exact order is provider-dependent.
 
@@ -247,6 +247,7 @@ We chose the **lightweight, dependency-free** approach:
 - We copied **[`accumulate_delta`](https://github.com/openai/openai-python/blob/main/src/openai/lib/streaming/_deltas.py)** from the OpenAI Python SDK into **`plugin/framework/stream_delta.py`**.
 - This function handles the complex logic of merging partial tool call arguments (which can be split across many chunks) and concatenating content strings.
 - Entries without `index` (Google's OpenAI-compatible Gemini stream) merge with the earlier entry that has the same non-empty `id`, or are appended; `coalesce_split_tool_calls` then re-indexes the calls from 0.
+- Indexed `tool_calls` entries (`_merge_indexed_tool_call`) intentionally diverge from the OpenAI SDK because some OpenAI-compatible servers repeat `id` and `name` in every fragment, give parallel calls the same `index`, or start numbering above 0: they match by `index` value (not list position), preferring an entry with the same `id` and otherwise the newest one; a different `id` arriving with a `name` starts a new call; and a repeated `id` or equal `name` is not concatenated.
 - logic: `accumulate_delta(snapshot, delta)` -> updates snapshot in place.
 
 The worker starts from `on_drain_started` after the drain is armed; `get_toolkit` may be `None` on the event-driven path.
@@ -338,7 +339,7 @@ Smolagents (`ToolCallingAgent.process_tool_calls`) uses the same rule: multiple 
 - **Crash / abort:** An exception propagates out of the `with agent_session()` body. `agent_session` calls `scope.cancel()` once if not already cancelled (closes HTTP, wakes blocked `main.call` waiters).
 - **Success:** Normal return (including handled errors that record a send outcome and do not raise). **No cancel.**
 
-On the main thread, the current send context variable does not outlive the callback that set it. `agent_session` sets it for the rest of the callback that opens the session. After that, `send_scope` sets it for each `_EventDrain` slice or arm failure (the scope that was current when the drain started), each `MainThread.process_queue` item (the scope it was queued under), and `start_stt_worker`'s `on_done` (the send's captured scope), and restores the previous value when the callback returns. Drain idle callbacks run under `send_scope(None)`: work they post (the next selection task, a peer kick) must not be bound to the finishing send, or stopping that send would drop it. A worker started with `run_in_background` keeps the copy taken at submit for its whole run.
+On the main thread, the current send context variable does not outlive the callback that set it. `agent_session` sets it for the rest of the callback that opens the session. After that, `send_scope` sets it for each `_EventDrain` slice or arm failure (the scope that was current when the drain started), each `MainThread.process_queue` item (the scope it was queued under), and `start_stt_worker`'s `on_done` (the send's captured scope), and restores the previous value when the callback returns. Drain idle callbacks run under `send_scope(None)`: work they post (the next selection task, a peer kick) must not be bound to the finishing send, or stopping that send would drop it. `pump_vcl_events` clears it with `send_scope(None)` around `toolkit.processEventsToIdle()` so events dispatched inside the pump run outside any send. A worker started with `run_in_background` keeps the copy taken at submit for its whole run.
 
 #### Why the first implementation looked fixed but was not
 
