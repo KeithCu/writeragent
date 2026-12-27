@@ -8390,3 +8390,72 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
         assert words_at(8, skip, length).getPropertyValue("CharUnderline") == expected, (skip, length, html)
     assert words_at(9, 0, 18).getString() == "Terms & Conditions", html
     assert words_at(9, 0, 6).getPropertyValue("CharUnderline") == 2, html
+
+
+@native_test
+@with_native_doc("writer")
+def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
+    text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
+    text_body.setPropertyValue("ParaLeftMargin", 600)
+    text_body.setPropertyValue("ParaRightMargin", 300)
+    text_body.setPropertyValue("ParaFirstLineIndent", 1270)
+    body = doc.getText()
+    indent_props = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+
+    def seed_text_body(text_value):
+        body.setString("")
+        cur = body.createTextCursor()
+        body.insertString(cur, text_value, False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        return cur
+
+    def assert_style_indents(para, label):
+        assert para.getPropertyValue("ParaStyleName") == "Text body", label
+        for prop, expected in zip(indent_props, (600, 300, 1270)):
+            assert para.getPropertyState(prop).value != "DIRECT_VALUE", (label, prop)
+            assert para.getPropertyValue(prop) == expected, (label, prop)
+
+    # Round-trip full_document with an inline styled span.
+    cur = seed_text_body("Original text here")
+    cur.collapseToStart()
+    cur.goRight(9, False)
+    cur.goRight(4, True)
+    cur.setPropertyValue("CharWeight", 150.0)
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "full_document span")
+
+    # Search replace writing <p> with an inline styled span into Text body.
+    seed_text_body("Original text here")
+    args = {
+        "target": "search",
+        "old_content": "Original text here",
+        "content": '<p><span style="font-weight:bold">Updated</span> text</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "search span")
+
+    # data-lo-para text formatting moved to inline CSS by extract_block_lo_styles.
+    args = {
+        "target": "full_document",
+        "content": '<p data-lo-style="Textbody" data-lo-para="font-weight:bold">Bold para</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "data-lo-para")
+
+    # Explicit inline margin-left:0 stays 0 while sibling indents keep the style's values.
+    args = {
+        "target": "full_document",
+        "content": '<p style="margin-left:0; font-weight:bold">Flush left</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    para = body_paragraphs(body)[0]
+    assert para.getPropertyValue("ParaStyleName") == "Text body"
+    assert para.getPropertyValue("ParaLeftMargin") == 0
+    assert para.getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert para.getPropertyValue("ParaRightMargin") == 300
+    assert para.getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
+    assert para.getPropertyValue("ParaFirstLineIndent") == 1270

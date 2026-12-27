@@ -1082,37 +1082,53 @@ def _clear_one_html_paragraph_space(
     )
 
 
-_HEADING_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+_HTML_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+_HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
+_HTML_INDENT_STYLES = _HTML_HEADING_STYLES | {"Text body"}
 
 
-def _reset_zero_heading_indents(para: Any) -> None:
-    """Reset direct zero indents that StarWriter writes onto ``<h1>``–``<h6>`` with inline CSS.
+def _reset_zero_indents(para: Any, skip: frozenset[str] = frozenset()) -> None:
+    """Reset direct zero indents that StarWriter writes onto headings and ``Text body``.
 
-    ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4858-4895``) sets all
-    three indent items directly to ``0`` whenever their defaults differ from the heading style's,
-    hiding the style's indents. Indents asked for by ``data-lo-para`` or inline ``style`` are
-    written afterwards and still win.
+    ``SwHTMLParser::InsertAttrs`` (``sw/source/filter/html/htmlctxt.cxx:611-675``) writes all
+    three indent items directly from the HTML context stack (``0, 0, 0`` when no context indent
+    is set) for any inline ``style`` attribute, and ``SwHTMLParser::SetTextCollAttrs``
+    (``sw/source/filter/html/swhtml.cxx:4858-4895``) does the same when a style's indents differ
+    from those defaults. For ``<p>`` without ``class``, ``NewPara``
+    (``sw/source/filter/html/swhtml.cxx:4013-4044``) passes no context, so ``Text body``'s
+    indents are never loaded. Indents named in *skip* (from inline ``style``) are kept;
+    ``data-lo-para`` indents are written afterwards and still win.
     """
-    states = para.getPropertyStates(_HEADING_INDENT_PROPS)
-    vals = para.getPropertyValues(_HEADING_INDENT_PROPS)
+    props = tuple(name for name in _HTML_INDENT_PROPS if name not in skip)
+    if not props:
+        return
+    states = para.getPropertyStates(props)
+    vals = para.getPropertyValues(props)
     zero = [
         name
-        for name, state, val in zip(_HEADING_INDENT_PROPS, states, vals)
+        for name, state, val in zip(props, states, vals)
         if state.value == "DIRECT_VALUE" and val == 0
     ]
     if zero:
         reset_properties_to_default(para, zero)
 
 
-def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
-    """Reset the 0.5 cm bottom margin and zero heading indents that LibreOffice's HTML import adds.
+def clear_html_paragraph_space(
+    model: Any,
+    text_obj: Any,
+    start: Any,
+    end: Any | None,
+    records: Sequence[html_import_styles.BlockRecord] | None = None,
+) -> None:
+    """Reset the 0.5 cm bottom margin and zero indents that LibreOffice's HTML import adds.
 
     LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
     ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
     show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin also reads 499
-    and is reset. A direct top margin that differs from the style is kept. For headings in
-    ``_HTML_HEADING_STYLES``, direct zero left, right, and first-line indents are reset too.
-    ``data-lo-para``, inline ``style`` margins and host restores are written afterwards and win.
+    and is reset. A direct top margin that differs from the style is kept. For styles in
+    ``_HTML_INDENT_STYLES`` (``Heading 1``–``Heading 6`` and ``Text body``), direct zero left,
+    right, and first-line indents not declared in *records*' ``inline_para_props`` are reset too.
+    ``data-lo-para`` margins and host restores are written afterwards and win.
     """
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
@@ -1121,18 +1137,23 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
     if not element_names:
         return
     with record_changes.record_changes(model, False):
-        for walk_cur in _paragraph_starts(text_obj, start, end):
+        for idx, walk_cur in enumerate(_paragraph_starts(text_obj, start, end)):
             is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
-            is_heading = walk_cur.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
-            if not is_parspace and not is_heading:
+            is_indent_style = walk_cur.getPropertyValue("ParaStyleName") in _HTML_INDENT_STYLES
+            if not is_parspace and not is_indent_style:
                 continue
             para = paragraph_at(text_obj, walk_cur)
             if para is None:
                 continue
             if is_parspace:
                 _clear_one_html_paragraph_space(fam, element_names, para)
-            if is_heading:
-                _reset_zero_heading_indents(para)
+            if is_indent_style:
+                skip = (
+                    records[idx].inline_para_props
+                    if records is not None and idx < len(records)
+                    else frozenset()
+                )
+                _reset_zero_indents(para, skip)
 
 
 def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
@@ -1227,8 +1248,6 @@ def clear_stamped_style_attrs(
 
 
 _CHAR_HEIGHT_NAMES = ("CharHeight", "CharHeightAsian", "CharHeightComplex")
-# The paragraph styles that <h1> to <h6> arrive in.
-_HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
 
 
 def reset_copied_heading_size(
@@ -2034,12 +2053,16 @@ def insert_mixed_or_plain_html(
         # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
         # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
         space_start = text_obj.createTextCursorByRange(imported_start.getStart())
-        walk_space = (
-            uno_read(lambda: space_start.isStartOfParagraph(), True)
-            or uno_read(lambda: space_start.gotoNextParagraph(False), False)
-        )
+        at_para_start = uno_read(lambda: space_start.isStartOfParagraph(), True)
+        walk_space = at_para_start or uno_read(lambda: space_start.gotoNextParagraph(False), False)
         if walk_space:
-            clear_html_paragraph_space(model, text_obj, space_start, tail)
+            clear_html_paragraph_space(
+                model,
+                text_obj,
+                space_start,
+                tail,
+                records=extracted.records if at_para_start else extracted.records[1:],
+            )
         if stamped:
             clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
 
