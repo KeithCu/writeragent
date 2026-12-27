@@ -974,6 +974,24 @@ def test_shape_edit_all_matches_reports_skipped_shapes():
     assert b2() == "dup two"
 
 
+@pytest.mark.parametrize("position", ["before", "after"])
+def test_insert_next_to_shape_only_match_leaves_shape_text_unchanged(position):
+    ctx = _edit_ctx()
+    shape, text = _fake_writer_shape("Box1", "one dup two")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.edit_text_with_undo", side_effect=lambda _d, _t, _r, fn: fn()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", position=position
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "SHAPE_TEXT_NEEDS_DELEGATION"
+    assert text() == "one dup two"
+
+
 def test_all_matches_failure_keeps_a_code_and_reraises_disposed():
     ctx = _edit_ctx()
     r1, r2 = MagicMock(), MagicMock()

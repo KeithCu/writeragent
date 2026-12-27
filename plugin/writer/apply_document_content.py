@@ -1075,9 +1075,11 @@ class ApplyDocumentContent(ToolBase):
         matches = shape_text_search.matching_draw_shapes(
             doc, params.pattern,
             use_regex=params.regex, case_sensitive=shape_cs)
-        # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
-        # Both fall through to the delegation response naming the matching shape.
-        if matches and not params.track_reviewable:
+        # Only a replace edits shape text here. Review mode cannot track a shape edit, and
+        # before/after would overwrite the match instead of inserting beside it, so both get the
+        # delegation response naming the matching shape. A failed shape replace is rolled back
+        # and gets the same response.
+        if matches and params.position == "replace" and not params.track_reviewable:
             if params.all_matches:
                 targets = [(shape, 0) for shape, _count in matches]
             else:
