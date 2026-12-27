@@ -446,7 +446,7 @@ def _emit_operator(node: OperatorNode, state: _CodegenState) -> str:
             cell = left if blank_sides[0] else right
             return f"calc.is_empty({cell})" if op == "=" else f"(not calc.is_empty({cell}))"
         left, right = _wrap_error_spelled_text(left, node.left), _wrap_error_spelled_text(right, node.right)
-        # Calc compares a blank as 0 or "" and text without case; NumPy sees None or NaN.
+        # Calc compares a blank as 0 or "", text without case, and any number as less than any text; NumPy sees None or NaN, and Python raises for 5 < "X".
         return f"calc.{_COMPARE_HELPERS[op]}({left}, {right})"
     if op == "=":
         return f"({left} == {right})"
