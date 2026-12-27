@@ -8,7 +8,6 @@
 #
 """Tests for enhanced chart tools in Calc, Writer, and Impress."""
 
-
 from plugin.testing_runner import current_office, native_test
 from tests.testing_utils import TestingFactory, with_native_doc
 
