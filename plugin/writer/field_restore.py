@@ -84,6 +84,7 @@ _TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
 _FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + _TAG_BODY + r'>', re.IGNORECASE)
 _SPAN_TAG_RE = re.compile(r'<span\b' + _TAG_BODY + r'>|</span\s*>', re.IGNORECASE)
 _ATTR_RE = re.compile(r'([\w:.-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _FIELD_TOKEN_RE = re.compile(
     r"\[\[WA-FIELD:([a-zA-Z0-9]+):([a-z-]+)(?:\|([^\]]+))?\]\]",
     re.IGNORECASE,
@@ -153,6 +154,8 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                     props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
                 else:
                     dt_raw = raw.strip()
+                    if _DATE_ONLY_RE.fullmatch(dt_raw):
+                        dt_raw = f"{dt_raw}T00:00:00"
                     if UNO_DATETIME_RE.fullmatch(dt_raw):
                         props.append(f"{prop.token_key}={dt_raw}")
                     elif dt_raw:
