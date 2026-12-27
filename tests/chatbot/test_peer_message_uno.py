@@ -1,4 +1,4 @@
-"""UNO tests for A1 peer messaging: addressing, missing deck, inject/queue."""
+"""UNO tests for A1 peer messaging: addressing, missing deck, queue/start."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ from plugin.tests.testing_utils import (
 class _Listener:
     def __init__(self):
         self.session = _Session()
-        self.injected = []
         self.started = []
         self.sidebar_state = _SendState()
 
@@ -42,15 +41,8 @@ class _Listener:
     def in_chat_mode(self) -> bool:
         return True
 
-    def inject_user_turn(self, text: str) -> bool:
-        if self.session is None:
-            return False
-        self.session.add_user_message(text)
-        self.injected.append(text)
-        return True
-
-    def start_extracted_peer_send(self, query_text, *, already_appended):
-        self.started.append((query_text, already_appended))
+    def start_extracted_peer_send(self, query_text):
+        self.started.append(query_text)
         return True
 
 
@@ -303,9 +295,11 @@ def _assert_send_opens_deck(ctx, prepare_peer_sidebar) -> None:
                 drain_owner_scope("stream"),
             ):
                 result = SendPeerWork().execute(_tool_ctx(ctx, writer), document_url=get_runtime_uid(other), message="Compute Q4")
+                assert pm.peer_queue.pending(listener) == 1
+                assert listener.started == []
+                assert listener.session.messages == []
                 assert not check_focus or _wait_until(refocused.is_set)
             assert result["status"] == "ok", result
-            assert listener.injected
             assert not check_focus or _wait_until(lambda: uno_same(toolkit.getActiveTopWindow(), caller_window))
             assert _deck_active(other, "WriterAgentDeck")
         finally:
@@ -329,7 +323,7 @@ def test_peer_send_switches_sidebar_from_another_deck(ctx):
     _assert_send_opens_deck(ctx, _show_properties)
 
 
-def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:
+def _assert_peer_defers_and_kicks(ctx, writer, target_uid: str, message: str) -> None:
     listener = _Listener()
     panel = type("P", (), {"send_listener": listener})()
     register_live_panel(target_uid, panel)
@@ -340,18 +334,18 @@ def _assert_inject_defers_and_kicks(ctx, writer, target_uid: str, message: str) 
             assert result["status"] == "ok"
             assert result["accepted"] is True
             assert listener.started == []
-            assert listener.session.messages
-            assert "[Peer work from:" in listener.session.messages[0]["content"]
+            assert listener.session.messages == []
+            assert pm.peer_queue.pending(listener) == 1
         kick_pending_peer_starts()
         assert listener.started
-        assert listener.started[0][1] is True
+        assert "[Peer work from:" in listener.started[0]
     finally:
         drop_listener_queue(listener)
         unregister_live_panel(target_uid, panel)
 
 
 @native_test
-def test_peer_inject_defers_until_drain_idle(ctx):
+def test_peer_defers_until_drain_idle(ctx):
     with _fresh_peer_queue():
         reset_sentry_state()
         writer = None
@@ -360,7 +354,7 @@ def test_peer_inject_defers_until_drain_idle(ctx):
             writer = _load(ctx, "private:factory/swriter")
             other = _load(ctx, "private:factory/swriter")
             other_uid = get_runtime_uid(other)
-            _assert_inject_defers_and_kicks(ctx, writer, other_uid, "Compute Q4")
+            _assert_peer_defers_and_kicks(ctx, writer, other_uid, "Compute Q4")
         finally:
             _close(other)
             _close(writer)
@@ -443,7 +437,7 @@ def test_peer_unique_name_and_self_reject(ctx):
 
 @native_test
 def test_peer_impress_resolves_as_v1_peer(ctx):
-    """Writer can resolve a live Impress model and inject a queued turn."""
+    """Writer can resolve a live Impress model and queue a turn."""
     with _fresh_peer_queue():
         from plugin.doc.peer_message import v1_peer_type_label
 
@@ -461,7 +455,7 @@ def test_peer_impress_resolves_as_v1_peer(ctx):
             assert model is not None
             assert get_runtime_uid(model) == impress_uid
             assert v1_peer_type_label(model) == "impress"
-            _assert_inject_defers_and_kicks(ctx, writer, impress_uid, "Add a title slide")
+            _assert_peer_defers_and_kicks(ctx, writer, impress_uid, "Add a title slide")
         finally:
             writer, impress = _teardown_peer_pair(writer, impress, ctx)
             reset_sentry_state()

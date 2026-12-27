@@ -25,10 +25,7 @@ import unicodedata
 import weakref
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from typing import Any, ClassVar, Protocol
 
 from plugin.framework.doc_type import (
     DOCUMENT_SERVICES,
@@ -99,30 +96,23 @@ PEER_ACCEPTED_FINISH_HINT = (
 )
 
 
-@dataclass(eq=False)
+@dataclass
 class PeerPendingTurn:
-    """One queued extracted send on a listener.
-
-    Turns compare by identity (eq=False). The queue removes turns by identity
-    so value equality does not inadvertently drop a different equal turn during
-    the busy re-queue path, mutating already_appended after enqueue.
-    """
+    """One queued extracted send on a listener."""
 
     wrapped_text: str
-    already_appended: bool
 
 
 class PeerListener(Protocol):
     """What a sidebar panel provides so this module can queue and start a peer turn on it.
 
     SendButtonListener (plugin/chatbot/panel.py) implements this; the unit and
-    UNO fakes implement the same four methods. Listeners must be weak-referenceable.
+    UNO fakes implement the same three methods. Listeners must be weak-referenceable.
     """
 
     def is_busy(self) -> bool: ...
     def in_chat_mode(self) -> bool: ...
-    def inject_user_turn(self, text: str) -> bool: ...
-    def start_extracted_peer_send(self, query_text: str, *, already_appended: bool) -> bool: ...
+    def start_extracted_peer_send(self, query_text: str) -> bool: ...
 
 
 class PeerQueue:
@@ -153,22 +143,15 @@ class PeerQueue:
                 return listener, turn
         return None
 
-    def _keep(self, pred: Callable[[Any, PeerPendingTurn], bool]) -> None:
+    def drop_listener(self, listener: object) -> None:
+        """Drop all turns for listener; also purges dead listener references."""
         kept: list[tuple[weakref.ref[Any], PeerPendingTurn]] = []
         for ref, turn in self._items:
-            listener = ref()
-            if listener is not None and pred(listener, turn):
+            listener_obj = ref()
+            if listener_obj is not None and listener_obj is not listener:
                 kept.append((ref, turn))
         self._items.clear()
         self._items.extend(kept)
-
-    def remove(self, turn: PeerPendingTurn) -> None:
-        """Drop turn by identity; also purges dead listener references."""
-        self._keep(lambda listener, item_turn: item_turn is not turn)
-
-    def drop_listener(self, listener: object) -> None:
-        """Drop all turns for listener; also purges dead listener references."""
-        self._keep(lambda listener_obj, turn: listener_obj is not listener)
 
 
 peer_queue: PeerQueue = PeerQueue()
@@ -359,7 +342,7 @@ def enqueue_peer_turn(listener: PeerListener, turn: PeerPendingTurn) -> str | No
 
 
 def drop_listener_queue(listener: PeerListener | None) -> None:
-    """Stop / dispose: drop that listener's pending injects only."""
+    """Stop / dispose: drop that listener's pending peer turns only."""
     if listener is None:
         return
     assert_main_thread("peer_message.drop_listener_queue")
@@ -384,13 +367,11 @@ def kick_pending_peer_starts() -> None:
         # The turn is already popped from peer_queue so a nested kick after
         # this send's drain does not start it twice. send_state refuses
         # EXTRACTED_SEND while the hands-free mic records and start returns
-        # False. Ignoring that would lose the turn and leave an already-appended
-        # user message unanswered. start_extracted_peer_send has no side effects
-        # on False, so put the turn back like the busy case above.
+        # False. Ignoring that would lose the turn. start_extracted_peer_send
+        # has no side effects on False, so put the turn back like the busy case
+        # above.
         try:
-            res = listener.start_extracted_peer_send(
-                turn.wrapped_text, already_appended=turn.already_appended
-            )
+            res = listener.start_extracted_peer_send(turn.wrapped_text)
         except Exception:
             log.exception("kick_pending_peer_starts: start_extracted_peer_send raised")
             # If the send took the turn (listener busy or live drain owner),
@@ -434,21 +415,15 @@ add_drain_idle_callback(_on_drain_idle)
 
 
 def schedule_peer_turn(listener: PeerListener, turn: PeerPendingTurn) -> str | None:
-    """Enqueue, inject on idle listener, and kick if drain owner is unset.
+    """Enqueue *turn*, and kick pending starts if the drain owner is unset and the listener is idle.
 
-    enqueue_peer_turn enforces the queue cap before any transcript write.
-    already_appended tracks whether the session write completed.
-    kick is last so an immediate start sees already_appended.
+    The user row is written when the turn starts, not here: a row stored while
+    another turn is still ahead would sit before that turn's answer, and this
+    turn's request would end with an assistant message.
     """
     err = enqueue_peer_turn(listener, turn)
     if err:
         return err
-    if not listener.is_busy():
-        try:
-            turn.already_appended = listener.inject_user_turn(turn.wrapped_text)
-        except Exception:
-            peer_queue.remove(turn)
-            raise
     if get_drain_owner() is None and not listener.is_busy():
         kick_pending_peer_starts()
     return None
@@ -653,7 +628,7 @@ _PEER_PARAMETERS = {
 
 
 class _SendPeerBase(ToolBase):
-    """Shared inject/queue/Ready path for work and result peer sends."""
+    """Shared queue/Ready path for work and result peer sends."""
 
     name: str | None = ""  # subclasses set
     description: str = ""
@@ -720,11 +695,7 @@ class _SendPeerBase(ToolBase):
             kind=self.envelope_kind,
         )
 
-        # The slot is reserved inside schedule_peer_turn before the transcript write.
-        turn = PeerPendingTurn(
-            wrapped_text=wrapped,
-            already_appended=False,
-        )
+        turn = PeerPendingTurn(wrapped_text=wrapped)
         overflow = schedule_peer_turn(listener, turn)
         if overflow:
             return self._tool_error(

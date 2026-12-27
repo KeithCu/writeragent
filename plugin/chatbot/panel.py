@@ -1441,22 +1441,8 @@ class SendButtonListener(BaseActionListener):
         """Peer turns land only in Chat mode (not Librarian, Image, or a sub-agent)."""
         return self._selector_mode() == CHAT_MODE_CHAT
 
-    def inject_user_turn(self, text: str) -> bool:
-        """Write a peer envelope as a user row and repaint. True when the session took it.
-
-        Called only while idle, so there is no live turn to fold into: the paint goes
-        through render_session_messages. The extracted send appends the row itself
-        when this returns False.
-        """
-        session = self.session
-        if session is None:
-            return False
-        session.add_user_message(text)
-        self.render_session_messages(session)
-        return True
-
-    def start_extracted_peer_send(self, query_text: str, *, already_appended: bool) -> bool:
-        """Start a peer-injected turn. Caller must not hold a drain owner.
+    def start_extracted_peer_send(self, query_text: str) -> bool:
+        """Start a queued peer turn. Caller must not hold a drain owner.
 
         Does not read/clear Ask, setFocus, or route librarian/image.
         """
@@ -1483,30 +1469,42 @@ class SendButtonListener(BaseActionListener):
         self._send_cancellation = SendCancellation()
 
         self._run_turn_drain(
-            body=lambda: self._do_send_extracted_peer(query_text, already_appended=already_appended),
+            body=lambda: self._do_send_extracted_peer(query_text),
             on_close=lambda: self._close_turn_ui(speak=False),
             stop_before_body=False,
         )
         return True
 
-    def _do_send_extracted_peer(self, query_text: str, *, already_appended: bool) -> None:
-        """Force chat-with-tools. No Ask read/clear, no setFocus, no librarian/image."""
+    def _show_unrun_peer_text(self, text: str) -> None:
+        """Show a peer message whose turn did not run.
+
+        Not a user row: the next turn would send it to the model as an unanswered
+        request. Finish the stream stripper first: nothing flushes it on this exit,
+        and it would hold back everything after a "<" as in "A1<B1".
+        """
+        turn = current_turn(self)
+        if turn is not None:
+            turn.take_stripper_tail()
+        self._append_response(text)
+
+    def _do_send_extracted_peer(self, query_text: str) -> None:
+        """Append the peer turn and force chat-with-tools. No Ask read/clear, no setFocus, no librarian/image."""
         from plugin.framework.i18n import _
 
         doc_info = self._begin_send()
         if not doc_info:
+            self._show_unrun_peer_text(query_text + "\n")
             return
         model, doc_type_label = doc_info
         sidebar_mode = self._selector_mode()
         if sidebar_mode != CHAT_MODE_CHAT:
-            self._append_response(
-                "\n" + _("[Peer send requires Chat mode on this sidebar.]") + "\n"
+            self._show_unrun_peer_text(
+                "\n" + _("[Peer send requires Chat mode on this sidebar.]") + "\n" + query_text + "\n"
             )
             assign_send_outcome(self, "error")
             return
-        if not already_appended:
-            self.session.add_user_message(query_text)
-            self._append_response(query_text, role="user")
+        self.session.add_user_message(query_text)
+        self._append_response(query_text, role="user")
         self._tool_calling._do_send_chat_with_tools(
             query_text, model, doc_type_label, skip_append_user=True
         )
