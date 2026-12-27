@@ -345,6 +345,7 @@ class PanelVoiceController:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
             clear_pending_audio_wav(self._panel)
             assign_send_outcome(self._panel, "stopped")
+            self._panel._send_cancellation = None
             self._panel._close_turn_ui(speak=False)
             return
 
@@ -354,6 +355,7 @@ class PanelVoiceController:
                 self._reap_stopped_take_into_ask()
             finally:
                 clear_pending_audio_wav(self._panel)
+                self._panel._send_cancellation = None
                 self._panel._close_turn_ui(speak=False)
             return
 
