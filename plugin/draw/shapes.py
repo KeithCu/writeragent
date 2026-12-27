@@ -1481,7 +1481,8 @@ class UpsertShape(_AnyDocumentShapeTool):
 
 # The property holding each fill style's own data. LibreOffice clears it when FillStyle changes
 # (CleanupFillProperties, svx/source/sdr/properties/properties.cxx), so Undo writes it back
-# after FillStyle.
+# after FillStyle. Not FILL_STYLE_PROPS: that table also decides what shape cloning copies,
+# and it leaves pictures out.
 _FILL_DATA_PROPS = {"gradient": "FillGradient", "hatch": "FillHatch", "bitmap": "FillBitmap"}
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fill_style", ("FillStyle",)),
@@ -1594,6 +1595,11 @@ def _record_shape_edit_undo(
                 continue
         elif prop == "LineComplexColor":
             if not _complex_color_changed(old, new, "LineColor" in changed_names):
+                continue
+        elif prop == "FillBitmap":
+            # Each read is a new object that compares unequal. The picture is lost only when
+            # FillStyle changes, so FillStyle decides.
+            if "FillStyle" not in changed_names:
                 continue
         elif new == old:
             continue

@@ -836,6 +836,11 @@ def _check_pattern_fill_undo(ctx: Any, doc: Any, doc_type: str) -> None:
                 um.redo()
                 assert state() == after, (style, change, state(), after)
                 um.undo()
+            # An unknown colour leaves the fill alone, so it records no undo step.
+            um.clear()
+            _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": style, "fill_color": "notacolor"})
+            assert undo_titles(doc) == (), style
+            assert state() == before, style
 
 
 @native_test
