@@ -2408,16 +2408,17 @@ def run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
 
 
 def open_print_preview(ctx: Any) -> Any:
-    """Open a new Writer document in Print Preview; the caller closes it.
+    """Open a new Writer document and switch it to Print Preview; the caller closes it.
 
-    ``.uno:PrintPreview`` only posts the switch to the main thread, so a call right after the
-    dispatch can still find the normal view.
+    ``.uno:PrintPreview`` only posts the switch (``SwDocShell::Execute``, sw/source/uibase/app/docsh2.cxx),
+    so a busy soffice can still show the normal view when the dispatch returns.
     """
-    from plugin.framework.uno_context import create_property_value, get_desktop
+    from plugin.framework.uno_context import execute_dispatch, get_desktop
 
-    return get_desktop(ctx).loadComponentFromURL(
-        "private:factory/swriter",
-        "_blank",
-        0,
-        (create_property_value("ViewId", 7),),  # Writer's Print Preview
-    )
+    doc = get_desktop(ctx).loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    execute_dispatch(ctx, doc.getCurrentController(), ".uno:PrintPreview")
+    deadline = time.monotonic() + 10
+    while hasattr(doc.getCurrentController(), "getViewCursor"):
+        assert time.monotonic() < deadline, "Print Preview did not open"
+        time.sleep(0.05)
+    return doc
