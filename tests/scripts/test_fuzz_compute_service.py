@@ -11,6 +11,7 @@ import json
 import multiprocessing
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -182,16 +183,18 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
     assert key_a != key_diff_check
 
 
+def test_replay_command_quotes_a_path_with_spaces(tmp_path: Path) -> None:
+    path = tmp_path / "fuzz results" / "a.json"
+    assert shlex.split(fuzzer._replay_command_for(path)) == ["make", "compute-fuzz", f"REPLAY={path}"]
+
+
 def test_format_report_caps_printed_kinds_at_ten(tmp_path: Path) -> None:
     failures: dict[fuzzer.FailureKey, fuzzer.FailureRecord] = {}
     for idx in range(12):
         key = (fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", f"failure kind {chr(ord('a') + idx)}")
         failures[key] = fuzzer.FailureRecord(
-            key=key,
             scenario=fuzzer.SCENARIO_POOL_ORDERS,
-            check="AssertionError",
             message=f"failure kind {chr(ord('a') + idx)}",
-            path=tmp_path / f"f-{idx}.json",
             replay=f"make compute-fuzz REPLAY=f-{idx}.json",
             count=1,
         )
@@ -299,6 +302,46 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
     assert "pair (run, other_crash)" in proc.stdout, proc.stdout
 
 
+def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) -> None:
+    spec = {
+        "owner": "scripts:fuzz_compute_service",
+        "method": "_run_one_order",
+        "old": "    ovr = overrides or {}\n",
+        "new": (
+            "    globals()['_N'] = n = globals().get('_N', 0) + 1\n"
+            "    while n == 2:\n"
+            "        pass\n"
+            "    if n == 1:\n"
+            "        return {'scenario': scenario, 'mode_config': mode_config, 'seed': seed, 'line_trace': False,\n"
+            "                'overrides': {}, 'check': 'AssertionError', 'message': 'first order failed',\n"
+            "                'events': [], 'trace': []}\n"
+            "    ovr = overrides or {}\n"
+        ),
+    }
+    driver = (
+        "import json, sys; from pathlib import Path; "
+        "from scripts import fuzz_compute_service as f; "
+        "f._build_pair_tasks = lambda: []; "
+        "f._JOIN_GRACE_SEC = 0.5; "
+        f"spec = json.loads({json.dumps(json.dumps(spec))}); "
+        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=1, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0); "
+        "print(report); sys.exit(rc)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", driver],
+        cwd=PROJECT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "1 kind of failure" in proc.stdout, proc.stdout
+    assert "terminated" in proc.stdout, proc.stdout
+    saved = list(tmp_path.glob("*.json"))
+    assert len(saved) == 1, f"Expected 1 saved failure file, got {saved}\n{proc.stdout}"
+
+
 def test_planted_option_is_hidden_from_help() -> None:
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), "--help"],
@@ -379,33 +422,33 @@ def test_shrunk_payload_has_overrides_and_replays(tmp_path: Path) -> None:
 
 
 def test_pair_sweep_continues_past_first_failing_step() -> None:
+    failures: list[dict[str, Any]] = []
     with planted(
         GeometricSessionManager,
         "_run_pass",
         'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
         "if False:",
     ):
-        steps_run, failures = fuzzer._run_event_pair_sweep("run", "other_crash", lambda: False)
+        steps_run = fuzzer._run_event_pair_sweep("run", "other_crash", lambda: False, failures.append)
     assert steps_run > 22, f"Expected sweep to continue past step 21, ran {steps_run} steps"
-    assert failures
-    total_failures = sum(count for _payload, count in failures)
-    assert total_failures > 1, failures
-    first_payload = failures[0][0]
+    assert len(failures) > 1, failures
+    first_payload = failures[0]
     assert first_payload["events"]
     assert first_payload["trace"]
 
 
 def test_pair_sweep_stops_when_event_a_is_broken() -> None:
+    failures: list[dict[str, Any]] = []
     with planted(
         GeometricSessionManager,
         "sync",
         "        session.cond.notify_all()",
         "        pass",
     ):
-        steps_run, failures = fuzzer._run_event_pair_sweep("edit_code", "edit_data", lambda: False)
+        steps_run = fuzzer._run_event_pair_sweep("edit_code", "edit_data", lambda: False, failures.append)
     assert steps_run == 1, f"Expected bound failure to stop sweep at 1 step, ran {steps_run}"
     assert len(failures) == 1
-    assert "not quiet within" in str(failures[0][0]["message"])
+    assert "not quiet within" in str(failures[0]["message"])
 
 
 def test_pair_failure_carries_order_run() -> None:

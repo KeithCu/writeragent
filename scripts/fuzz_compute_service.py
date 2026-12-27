@@ -34,6 +34,7 @@ from pathlib import Path
 import queue
 import random
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -95,18 +96,14 @@ _BRACKET_LIST_RE = re.compile(r"\[[^\[\]]*\]")
 _REPEATED_ITEM_RE = re.compile(r"(?<!\S)([^\s,]+)(?:, \1)+(?![^\s,])")
 
 FailureKey = tuple[str, str, str]
-FailureCount = tuple[dict[str, Any], int]
 
 
 @dataclass
 class FailureRecord:
     """One deduplicated failure kind tracked by the coordinator."""
 
-    key: FailureKey
     scenario: str
-    check: str
     message: str
-    path: Path
     replay: str
     count: int = 1
 
@@ -205,7 +202,7 @@ def _display_path(path: Path) -> str:
 
 
 def _replay_command_for(path: Path) -> str:
-    return f"make compute-fuzz REPLAY={_display_path(path)}"
+    return f"make compute-fuzz REPLAY={shlex.quote(_display_path(path))}"
 
 
 def _write_artifact(path: Path, payload: dict[str, Any]) -> None:
@@ -319,28 +316,18 @@ def _run_one_order(
     return None
 
 
-def _group_failure(by_key: dict[FailureKey, FailureCount], payload: dict[str, Any]) -> None:
-    key = failure_key(str(payload["scenario"]), str(payload["check"]), str(payload["message"]))
-    existing = by_key.get(key)
-    if existing is not None:
-        by_key[key] = (existing[0], existing[1] + 1)
-    else:
-        by_key[key] = (payload, 1)
-
-
 def _run_event_pair_sweep(
     event_a: str,
     event_b: str,
     should_stop: Callable[[], bool],
-) -> tuple[int, list[FailureCount]]:
+    report_failure: Callable[[dict[str, Any]], None],
+) -> int:
     """Sweep one non-excluded ``(event_a, event_b)`` pair across all steps of ``event_a``."""
-    by_key: dict[FailureKey, FailureCount] = {}
 
     def _on_failure(step: int, exc: test_event_pairs.PairFailure) -> None:
         cause = exc.__cause__ if exc.__cause__ is not None else exc
         events, trace = _extract_run_logs(exc.order_run)
-        _group_failure(
-            by_key,
+        report_failure(
             {
                 "scenario": SCENARIO_EVENT_PAIRS,
                 "event_a": event_a,
@@ -353,7 +340,7 @@ def _run_event_pair_sweep(
                 "message": str(cause),
                 "events": events,
                 "trace": trace,
-            },
+            }
         )
 
     row = test_event_pairs.sweep_event_pair(
@@ -363,7 +350,7 @@ def _run_event_pair_sweep(
         stop_check=should_stop,
         on_failure=_on_failure,
     )
-    return row.steps_tried, list(by_key.values())
+    return row.steps_tried
 
 
 def _shrink_failure(
@@ -459,25 +446,26 @@ def _worker_main(
     def _should_stop() -> bool:
         return stop_event.is_set() or time.monotonic() >= deadline or not _parent_alive()
 
+    def _report_failure(payload: dict[str, Any]) -> None:
+        # Sent before the task goes on, so a later hang or crash in the same task cannot lose it.
+        result_queue.put(("failure", payload))
+
     with _planted_context(planted_spec):
         while not _should_stop():
             try:
                 task = task_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
-            if task is None:
-                return
             kind = task[0]
             if kind == "pair":
                 _unused, event_a, event_b = task
                 _set_current_item(current_slot, f"pair ({event_a}, {event_b})")
-                steps_run, failures = _run_event_pair_sweep(event_a, event_b, _should_stop)
+                steps_run = _run_event_pair_sweep(event_a, event_b, _should_stop, _report_failure)
                 _set_current_item(current_slot, "")
-                result_queue.put(("batch_done", {SCENARIO_EVENT_PAIRS: steps_run}, failures))
+                result_queue.put(("batch_done", {SCENARIO_EVENT_PAIRS: steps_run}))
             elif kind == "batch":
                 _unused, items = task
                 counts: dict[str, int] = {}
-                by_key: dict[FailureKey, FailureCount] = {}
                 for scenario, mode_config, seed, use_line_trace in items:
                     if _should_stop():
                         break
@@ -488,9 +476,9 @@ def _worker_main(
                     counts[scenario] = counts.get(scenario, 0) + 1
                     failure = _run_one_order(scenario, mode_config, seed, use_line_trace=use_line_trace)
                     if failure is not None:
-                        _group_failure(by_key, failure)
+                        _report_failure(failure)
                 _set_current_item(current_slot, "")
-                result_queue.put(("batch_done", counts, list(by_key.values())))
+                result_queue.put(("batch_done", counts))
             elif kind == "shrink":
                 _unused, path_str, payload, max_sec = task
                 _set_current_item(current_slot, f"shrink {payload.get('scenario')} seed={payload.get('seed')}")
@@ -587,14 +575,13 @@ def format_report(
     return "\n".join(lines)
 
 
-def _save_new_failure(
-    out_dir: Path,
+def _save_failure(
+    path: Path,
     payload: dict[str, Any],
     *,
     commit: str,
     planted_spec: dict[str, str] | None,
-) -> tuple[Path, dict[str, Any], str]:
-    path = _allocate_artifact_path(out_dir, payload)
+) -> str:
     replay = _replay_command_for(path)
     full_payload = {
         **payload,
@@ -604,7 +591,7 @@ def _save_new_failure(
         "planted": planted_spec,
     }
     _write_artifact(path, full_payload)
-    return path, full_payload, replay
+    return replay
 
 
 def _wind_down_workers(
@@ -685,7 +672,6 @@ def run_fuzz(
     failures: dict[FailureKey, FailureRecord] = {}
     worker_errors: list[str] = []
     reported_workers: set[str] = set()
-    meta_by_path: dict[str, tuple[str, str, dict[str, str] | None]] = {}
 
     ctx = multiprocessing.get_context("spawn")
     task_queue: Queue[Any] = ctx.Queue()
@@ -702,7 +688,7 @@ def run_fuzz(
     rng = random.Random(seed_box[0])
     inflight = 0
 
-    def _next_task() -> Any | None:
+    def _next_task() -> Any:
         nonlocal pair_cursor, round_tasks, round_idx
         if pair_cursor < len(pair_tasks):
             task = pair_tasks[pair_cursor]
@@ -737,13 +723,10 @@ def run_fuzz(
     def _fill_queue(alive_workers: int) -> None:
         nonlocal inflight
         while inflight < alive_workers and not stop_event.is_set() and time.monotonic() < deadline:
-            task = _next_task()
-            if task is None:
-                return
-            task_queue.put(task)
+            task_queue.put(_next_task())
             inflight += 1
 
-    def _record_failure(payload: dict[str, Any], count: int) -> None:
+    def _record_failure(payload: dict[str, Any]) -> None:
         nonlocal inflight
         scenario = str(payload["scenario"])
         check = str(payload["check"])
@@ -751,46 +734,34 @@ def run_fuzz(
         key = failure_key(scenario, check, message)
         existing = failures.get(key)
         if existing is not None:
-            existing.count += count
+            existing.count += 1
             return
-        path, full_payload, replay = _save_new_failure(out_dir, payload, commit=commit, planted_spec=planted_spec)
+        path = _allocate_artifact_path(out_dir, payload)
+        replay = _save_failure(path, payload, commit=commit, planted_spec=planted_spec)
         failures[key] = FailureRecord(
-            key=key,
             scenario=scenario,
-            check=check,
             message=message,
-            path=path,
             replay=replay,
-            count=count,
         )
         if scenario != SCENARIO_EVENT_PAIRS and shrink_sec > 0.0 and not stop_event.is_set() and time.monotonic() < deadline:
-            meta_by_path[str(path)] = (commit, replay, planted_spec)
-            task_queue.put(("shrink", str(path), full_payload, shrink_sec))
+            task_queue.put(("shrink", str(path), payload, shrink_sec))
             inflight += 1
 
     def _handle_result(msg: Any) -> None:
         nonlocal inflight
         kind = msg[0]
+        if kind == "failure":
+            # The task that found it is still running, so it stays counted in ``inflight``.
+            _record_failure(msg[1])
+            return
         inflight = max(0, inflight - 1)
         if kind == "batch_done":
-            _unused, counts, batch_failures = msg
+            _unused, counts = msg
             for scenario_name, delta in counts.items():
                 orders[scenario_name] = orders.get(scenario_name, 0) + int(delta)
-            for payload, count in batch_failures:
-                _record_failure(payload, int(count))
         elif kind == "shrink_done":
             _unused, path_str, shrunk = msg
-            meta = meta_by_path.pop(path_str, None)
-            if meta is not None:
-                saved_commit, replay, saved_planted = meta
-                full_payload = {
-                    **shrunk,
-                    "normalized_message": normalize_failure_message(str(shrunk["message"])),
-                    "commit": saved_commit,
-                    "replay": replay,
-                    "planted": saved_planted,
-                }
-                _write_artifact(Path(path_str), full_payload)
+            _save_failure(Path(path_str), shrunk, commit=commit, planted_spec=planted_spec)
 
     try:
         for idx in range(jobs):
