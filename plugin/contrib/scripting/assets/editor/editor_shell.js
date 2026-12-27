@@ -470,10 +470,6 @@
     lastRunSnapshot = null;
   }
 
-  function shownScriptName() {
-    return window.waShownScript ? window.waShownScript() : null;
-  }
-
   document.getElementById("btn-run").addEventListener("click", function () {
     if (runInFlight) {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_stop_run) {
@@ -489,7 +485,7 @@
       lastRunSnapshot = captureSnapshot(code);
       runCode = code;
       runBufferReplaced = false;
-      window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget, shownScriptName());
+      window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget, window.waShownScript());
       setRunButtonRunning(true);
       setStatus(t("running", "Running…"), "");
     }
@@ -501,7 +497,7 @@
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
         forgetRunSnapshot();
         lastSaveSnapshot = captureSnapshot(code);
-        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, shownScriptName());
+        window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget, window.waShownScript());
         lockForRequestedSave();
         setStatus(t("saving", "Saving…"), "");
         return;

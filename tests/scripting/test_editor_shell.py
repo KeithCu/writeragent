@@ -95,6 +95,7 @@ const backend = {{
 const win = {{
   WaEditorBackends: {{ monaco: backend }},
   WA_EDITOR_BACKEND: "monaco",
+  waShownScript: () => "",
   addEventListener() {{}},
   pywebview: {{
     api: {{
@@ -1439,3 +1440,31 @@ def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
     runs_d = [m for m in switched_refused_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
     assert runs_d == [{"type": "run", "code": "MINE", "scriptName": "mine"}]
     assert switched_refused_out["selectValue"] == "mine"
+
+    # Scenario E: picking the Save As target again loads its stored text, so a late refusal keeps that name.
+    sections_other = [
+        {"id": "user", "title": "My Scripts", "scripts": {"mine": "MINE", "other": "OTHER"}},
+        {"id": "document", "title": "This Document", "scripts": {"[Doc] a": "a0"}},
+    ]
+    returned_refused_out = _run_shell_scenario(
+        f"""
+        backend.focus = () => {{}};
+        ctx.confirm = () => true;
+        win.pywebview.api.notify_run = (code, _sid, _mode, _target, scriptName) => sent.push({{type: "run", code, scriptName}});
+        await deliver({{type: "load", mode: "run_script", code: "MINE", selected_script_name: "mine", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_other)}, selected_script_name: "mine", document_available: true}});
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "a";
+        el("new-script-attach-check").checked = true;
+        el("btn-new-script-create").click();
+        el("script-select").value = "other";
+        el("script-select").trigger("change");
+        el("script-select").value = "[Doc] a";
+        el("script-select").trigger("change");
+        await deliver({json.dumps(stale_msg)});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    runs_e = [m for m in returned_refused_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
+    assert runs_e == [{"type": "run", "code": "a0", "scriptName": "[Doc] a"}]

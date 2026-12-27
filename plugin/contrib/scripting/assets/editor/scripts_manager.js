@@ -230,8 +230,9 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
-    // A refused Save As returns to the script it came from, unless the window has moved to another
-    // script since. A list that has the new name ends the wait; any other list keeps waiting.
+    // A refused Save As returns to the script it came from. Picking a script or a load clears saveAsFrom,
+    // so the name differs from key only while a delete is in flight. A list that has the new name ends
+    // the wait; any other list keeps waiting.
     if (saveAsFrom !== null && (msg.status_error_text || scriptIndex[currentSelectedName])) {
       if (msg.status_error_text && currentSelectedName === saveAsFrom.key) {
         currentSelectedName = saveAsFrom.name;
@@ -553,6 +554,7 @@
     var select = getSelectEl();
     var name = select.value;
     currentSelectedName = name;
+    saveAsFrom = null;
     var selectedOpt = select.options[select.selectedIndex];
     if (name && scriptIndex[name]) {
       currentOrigin = scriptIndex[name].origin;
