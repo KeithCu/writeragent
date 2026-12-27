@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -247,6 +247,7 @@ help:
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
 	@echo "  make test-uno FILTER=…      Same; explicit FILTER=path or test_* name skips incremental selection"
 	@echo "  make test-uno-full          Full UNO suite via testing_runner (serial live soffice)"
+	@echo "  make test-uno-shard         Run one CI shard across parallel isolated workers (SHARD=N WORKERS=W TIER=pr)"
 	@echo "  make test-roundtrip         Full Writer read-then-write fixture matrix (WRITERAGENT_ROUNDTRIP_FULL=1)"
 	@echo "  make test-uno-soak          Repeat Draw UNO (or FILTER=/PAIR=) in one soffice; REPEAT=20"
 	@echo "  make test-mock-sidebar      Packet F+B+C+D+E+G+O+P+K+T+R mock-LLM sidebar (visible soffice, your user profile)"
@@ -763,6 +764,15 @@ test-uno-full: proxy-stubs _check-lo-python
 	# Release runs this from a /tmp tree with no .venv. The spill UNO test
 	# needs the checkout interpreter (matplotlib); VIRTUAL_ENV is stripped below.
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+
+SHARD ?=
+WORKERS ?=
+TIER ?= all
+
+# Run one CI shard split across isolated parallel LibreOffice workers (no lo-kill).
+test-uno-shard: proxy-stubs _check-lo-python
+	@if [ -z "$(strip $(SHARD))" ]; then echo "error: SHARD is required (e.g. make test-uno-shard SHARD=1 WORKERS=2 TIER=pr)" >&2; exit 2; fi
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --shard "$(SHARD)" --tier "$(TIER)" $(if $(strip $(WORKERS)),--workers "$(WORKERS)")
 
 # Default CI skips the identity matrix; this target runs every Case.
 test-roundtrip:
