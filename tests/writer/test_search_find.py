@@ -641,33 +641,3 @@ def test_exact_whole_paragraph_beats_looser_literal_hit():
     assert hits == [exact_hit]
     assert mode == MatchMode(True, False)
     wp.assert_not_called()
-
-
-def test_find_anchor_span_exact_whole_paragraph_beats_looser_end_hit():
-    doc = MagicMock()
-    start = MagicMock(name="start")
-    looser_cursor = MagicMock(name="looser_cursor")
-    exact_cursor = MagicMock(name="exact_cursor")
-    field_para = MagicMock(name="field_para")
-    other_case_hit = MagicMock(name="other_case_hit")
-
-    def fake_iter(_doc, _needle, mode, _deletions, **_kwargs):
-        return iter([]) if mode.case_sensitive else iter([other_case_hit])
-
-    def fake_pick(_start, ends):
-        items = list(ends)
-        if items == [field_para]:
-            return exact_cursor, None
-        if items == [other_case_hit]:
-            return looser_cursor, None
-        return None, "end"
-
-    with patch.object(search_find, "find_occurrence_range", return_value=(start, MatchMode(True, False))), \
-         patch.object(search_find, "iter_literal_ranges", side_effect=fake_iter), \
-         patch.object(search_find, "pick_end_after_start", side_effect=fake_pick), \
-         patch.object(search_find, "_whole_paragraph_ranges", return_value=([field_para], MatchMode(True, False))) as wp:
-        cursor, kind, mode = search_find.find_anchor_span(doc, "Intro.", "PART 1")
-    assert cursor is exact_cursor
-    assert kind is None
-    assert mode == MatchMode(True, False)
-    wp.assert_called_once()

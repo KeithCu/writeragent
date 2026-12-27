@@ -664,6 +664,37 @@ def _whole_paragraph_ranges(
     return [], None
 
 
+def _tighter_whole_paragraph_ranges(
+    doc: Any,
+    candidate: str,
+    case_sensitive: bool | None,
+    modes: list[MatchMode],
+    winning_mode: MatchMode,
+    deletions: TrackedDeletions,
+    *,
+    limit: int,
+    keep: Callable[[Any], bool] | None = None,
+    after: Any = None,
+) -> tuple[list[Any], MatchMode | None]:
+    """Whole-paragraph hits matching *candidate* in a mode tighter than *winning_mode*.
+
+    LibreOffice search cannot see across a field or footnote (see ``_whole_paragraph_ranges``),
+    so a tighter whole-paragraph match beats a looser literal hit elsewhere. Needles with an edge
+    space mark a piece of a longer sentence, not a whole paragraph, and needles with a formula
+    drop the formula before comparing, so neither counts as tighter here.
+    """
+    if winning_mode is modes[0]:
+        return [], None
+    if candidate != candidate.strip(" ") or html_fragment_contains_mixed_math(candidate):
+        return [], None
+    whole_hits, whole_mode = _whole_paragraph_ranges(
+        doc, candidate, case_sensitive, deletions, limit=limit, keep=keep, after=after
+    )
+    if whole_mode is not None and whole_mode in modes[: modes.index(winning_mode)]:
+        return whole_hits, whole_mode
+    return [], None
+
+
 def find_literal_ranges(
     doc: Any,
     search_string: str,
@@ -680,8 +711,9 @@ def find_literal_ranges(
     copied from get_content such as ``R&amp;D`` or ``&lt;u&gt;``) and with NFC/NFD
     decomposition alternations. Overlapping or repeated hits keep only the leftmost.
     When every literal pass misses, a needle equal to a whole body paragraph's visible
-    text matches that paragraph; when a looser pass hits, an exact whole body paragraph
-    still wins. On a total miss, returns ([], modes[-1]).
+    text matches that paragraph; when a looser pass hits, a tighter whole body paragraph
+    still wins unless the needle has an edge space or a formula. On a total miss, returns
+    ([], modes[-1]).
     """
     deletions = TrackedDeletions(doc)
     last_mode = match_modes(search_string, case_sensitive)[-1]
@@ -694,15 +726,13 @@ def find_literal_ranges(
                 hits_iter = filter(keep, hits_iter)
             hits = list(islice(_skip_overlapping(hits_iter), limit))
             if hits:
-                if mode is not modes[0]:
-                    # LibreOffice search can't see across a field, so an exact paragraph beats a looser hit elsewhere.
-                    exact, exact_mode = _whole_paragraph_ranges(
-                        doc, candidate, True, deletions, limit=limit, keep=keep
+                exact, exact_mode = _tighter_whole_paragraph_ranges(
+                    doc, candidate, case_sensitive, modes, mode, deletions, limit=limit, keep=keep
+                )
+                if exact_mode is not None:
+                    return exact, MatchMode(
+                        exact_mode.case_sensitive, exact_mode.folded, decoded_entities=is_decoded
                     )
-                    if exact_mode is not None and exact_mode.case_sensitive and not exact_mode.folded:
-                        return exact, MatchMode(
-                            exact_mode.case_sensitive, exact_mode.folded, decoded_entities=is_decoded
-                        )
                 return hits, MatchMode(mode.case_sensitive, mode.folded, decoded_entities=is_decoded)
     hits, whole_mode = _whole_paragraph_ranges(
         doc, search_string, case_sensitive, deletions, limit=limit, keep=keep
@@ -990,10 +1020,10 @@ def find_anchor_span(
     to a later occurrence; when both anchors match the exact same span, the search advances to
     the next occurrence after ``start.getEnd()``. An end anchor ending strictly inside *start*
     returns ``'overlap'``. When every literal pass misses *end_string*, an end anchor equal to
-    a whole body paragraph's visible text matches that paragraph; when a looser pass hits, an
-    exact whole body paragraph still wins. An end anchor whose only whole-paragraph match is
-    the start's own span moves on to the next match mode. If *occurrence*
-    is out of range, ``OccurrenceOutOfRange`` propagates.
+    a whole body paragraph's visible text matches that paragraph; when a looser pass hits, a
+    tighter whole body paragraph still wins unless the needle has an edge space or a formula.
+    An end anchor whose only whole-paragraph match is the start's own span moves on to the next
+    match mode. If *occurrence* is out of range, ``OccurrenceOutOfRange`` propagates.
     Returns ``(cursor, None, mode)`` or ``(None, 'start' | 'end' | 'different_text' | 'overlap', mode)``.
     """
     # Start/end anchor ranges keep index hits so an anchor inside a TOC reaches
@@ -1027,21 +1057,21 @@ def find_anchor_span(
             )
             cursor, kind = pick_end_after_start(start, ends)
             if cursor is not None or kind == "overlap":
-                if mode is not end_modes[0]:
-                    # LibreOffice search can't see across a field, so an exact paragraph beats a looser hit elsewhere.
-                    exact_ends, exact_mode = _whole_paragraph_ranges(
-                        doc,
-                        candidate,
-                        True,
-                        deletions,
-                        limit=MAX_SEARCH_REPLACEMENTS,
-                        after=start.getStart(),
-                        keep=_not_start,
-                    )
-                    if exact_mode is not None and exact_mode.case_sensitive and not exact_mode.folded:
-                        exact_cursor, exact_kind = pick_end_after_start(start, exact_ends)
-                        if exact_cursor is not None or exact_kind == "overlap":
-                            cursor, kind, mode = exact_cursor, exact_kind, exact_mode
+                exact_ends, exact_mode = _tighter_whole_paragraph_ranges(
+                    doc,
+                    candidate,
+                    case_sensitive,
+                    end_modes,
+                    mode,
+                    deletions,
+                    limit=MAX_SEARCH_REPLACEMENTS,
+                    after=start.getStart(),
+                    keep=_not_start,
+                )
+                if exact_mode is not None:
+                    exact_cursor, exact_kind = pick_end_after_start(start, exact_ends)
+                    if exact_cursor is not None or exact_kind == "overlap":
+                        cursor, kind, mode = exact_cursor, exact_kind, exact_mode
                 combined = MatchMode(
                     start_mode.case_sensitive and mode.case_sensitive,
                     start_mode.folded or mode.folded,
