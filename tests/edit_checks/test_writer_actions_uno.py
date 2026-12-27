@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import random
 from typing import Any
 
@@ -22,11 +23,20 @@ from tests.edit_checks.recipes import Part, Recipe, build
 from tests.edit_checks.writer import (
     WRITER_APP,
     basic_document,
+    prepare_writer_document,
     writer_differences,
     writer_prepare_view,
     writer_snapshot,
 )
-from tests.edit_checks.writer_catalog import ACTIONS_BY_NAME, CI_ACTIONS, CI_FRESH_DOC, CI_SAVE_SKIP, KNOWN_FAILURES
+from tests.edit_checks.writer_catalog import (
+    ACTIONS_BY_NAME,
+    CI_ACTIONS,
+    CI_FRESH_DOC,
+    CI_SAVE_SKIP,
+    FIXTURE_KEYS,
+    KNOWN_FAILURES,
+    PART_CI_ACTIONS,
+)
 from tests.testing_utils import logo_32_path
 from tests.writer.doc_builders import (
     body_paragraphs,
@@ -133,6 +143,44 @@ def test_writer_fresh_doc_style_actions_uno(ctx: Any) -> None:
             all_failures.extend(act_failures)
 
     _classify_ci_run(ran_names, skipped_actions, all_failures)
+
+
+# One page, note, section or comment action per tool, without the save check; the other
+# actions and every save check are left to the runner.
+@native_test(timeout=300)
+def test_writer_part_actions_uno(ctx: Any) -> None:
+    """One action for each page, note, section and comment tool passes the checks or stands in KNOWN_FAILURES."""
+    known = {key: why for key, why in KNOWN_FAILURES.items() if key[1] != "save"}
+    all_failures: list[Failure] = []
+    ran_names: list[str] = []
+    skipped_actions: list[str] = []
+
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as shared:
+        basic_document(shared)
+        base_open = WRITER_APP.snapshot(shared)
+        for action in PART_CI_ACTIONS:
+            # Rebuilding a document leaves page style and note settings as the last edit set
+            # them, so the edits that change those get a document of their own.
+            own_doc = action.tool.startswith("page_") or action.tool == "footnote_update_settings"
+            with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) if own_doc else nullcontext(shared) as doc:
+                prepare_writer_document(doc, action.name)
+                act_failures, step_skipped = _run_ci_action(
+                    ctx,
+                    doc,
+                    action,
+                    initial_snapshot=None if own_doc or action.name in FIXTURE_KEYS else base_open,
+                    initial_saved=None,
+                    check_save=False,
+                )
+            if step_skipped:
+                skipped_actions.extend(step_skipped)
+            else:
+                ran_names.append(action.name)
+            all_failures.extend(act_failures)
+
+    assert not skipped_actions, f"actions returned None on their fixture: {skipped_actions!r}"
+    problems = classify_known_failures(ran_names, all_failures, known)
+    assert not problems, "writer action edit-check failures:\n" + "\n\n".join(problems)
 
 
 @native_test(timeout=60)

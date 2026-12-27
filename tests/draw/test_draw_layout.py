@@ -48,6 +48,17 @@ def test_distribute_vertical():
     assert out[1][1] == 100
 
 
+def test_distribute_vertical_overlapping_last_shorter():
+    # Middle box extends past the last box; first and last stay fixed with equal (negative) gaps.
+    boxes = [(0, 3131, 1000, 2020), (0, 7030, 1000, 3817), (0, 7138, 1000, 1673)]
+    out = distribute_boxes(boxes, "vertical")
+    assert out[0] == boxes[0]
+    assert out[2] == boxes[2]
+    gap_01 = out[1][1] - (out[0][1] + out[0][3])
+    gap_12 = out[2][1] - (out[1][1] + out[1][3])
+    assert abs(gap_01 - gap_12) <= 1
+
+
 def test_distribute_requires_three():
     with pytest.raises(ValueError):
         distribute_boxes([(0, 0, 10, 10), (20, 0, 10, 10)], "horizontal")

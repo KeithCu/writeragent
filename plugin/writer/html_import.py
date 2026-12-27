@@ -400,8 +400,8 @@ def place_formulas(
 ) -> list[dict[str, Any]]:
     """Replace ``[[WA-MATH:<nonce>:<i>]]`` placeholders in *text_obj* with Math formulas.
 
-    Must run after style/ruby application and after ``restore_style`` (a style
-    write resets a centred display-math paragraph).
+    Must run after style/ruby application and after ``restore_paragraph_format``,
+    which resets direct alignment before writing the saved one back.
     """
     if not formulas:
         return []
@@ -2284,6 +2284,7 @@ _NUMBERING_PROPS = (
     "ParaIsNumberingRestart",
     "NumberingStartValue",
 )
+_NUMBERING_FORMAT_KEYS = frozenset(("ListId", "NumberingIsNumber", *_NUMBERING_PROPS))
 
 _SKIP_DIRECT_CHAR_PROPS = frozenset({
     "CharAutoStyleName",
@@ -2408,26 +2409,29 @@ def restore_paragraph_format(model: Any, cursor: Any, fmt: dict[str, Any]) -> No
     # SetTextFormatColl (unoobj.cxx:259) resets whole-node direct char attributes; skip when unchanged.
     if cursor.getPropertyValue("ParaStyleName") != fmt["ParaStyleName"]:
         _set_para_style_preserving_direct_char(model, cursor, fmt["ParaStyleName"])
-    drop_absorb_paragraph_props(cursor, reset_style=False)
+    # Leave matching numbering untouched: clear_direct_numbering runs SwDoc::DelNumRules, which
+    # calls SetCountedInList(false) on outline-level paragraph styles (sw/source/core/doc/docnum.cxx:1488-1494),
+    # and UNO ignores NumberingIsNumber=True (sw/source/core/unocore/unoobj.cxx:506-512), so
+    # tearing down and restoring an unchanged list drops its label.
+    saved_num = {k: v for k, v in fmt.items() if k in _NUMBERING_FORMAT_KEYS}
+    same_numbering = numbering_format(cursor) == saved_num
+    drop_absorb_paragraph_props(cursor, reset_style=False, reset_numbering=not same_numbering)
     para = next(iter_elements(cursor.createEnumeration()), None)
     for name, value in fmt.items():
-        if (
-            name == "ParaStyleName"
-            or name == "ListId"
-            or name == "NumberingIsNumber"
-            or name in _NUMBERING_PROPS
-            or name.startswith("Char")
-        ):
+        if name == "ParaStyleName" or name in _NUMBERING_FORMAT_KEYS or name.startswith("Char"):
             continue
         if name == "ParaBackColor":
             if para is not None:
                 set_paragraph_background(para, value)
             continue
         set_para_props(cursor, {name: value})
-    restore_numbering(cursor, fmt)
+    if not same_numbering:
+        restore_numbering(cursor, fmt)
 
 
-def drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bool:
+def drop_absorb_paragraph_props(
+    cursor: Any, *, reset_style: bool = True, reset_numbering: bool = True
+) -> bool:
     """Drop direct paragraph formatting, direct numbering, and (by default) paragraph style on *cursor*.
 
     In LibreOffice's HTML parser (``SwHTMLParser::CallParser`` and ``SetTextCollAttrs``
@@ -2458,7 +2462,8 @@ def drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> boo
                 reset_properties_to_default(cursor, direct)
     else:
         reset_properties_to_default(cursor, ABSORB_PARA_PROPERTIES)
-    clear_direct_numbering(cursor)
+    if reset_numbering:
+        clear_direct_numbering(cursor)
     if reset_style and cursor.getPropertyValue("ParaStyleName") != "Standard":
         cursor.setPropertyValue("ParaStyleName", "Standard")
         return True

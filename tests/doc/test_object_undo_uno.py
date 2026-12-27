@@ -14,8 +14,10 @@ import os
 import tempfile
 from typing import Any
 
+import uno
 from com.sun.star.beans import PropertyValue
 from com.sun.star.chart.ChartDataRowSource import COLUMNS
+from com.sun.star.drawing import Hatch
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
@@ -494,6 +496,72 @@ def test_writer_group_undo_keeps_connectors_uno(ctx, doc):
     assert not _differences(before, _snapshot(doc, "writer"))
 
 
+def _series_state(chart: Any) -> list[Any]:
+    """The chart's ranges, and each chart type's series with their roles and ranges."""
+    out: list[Any] = [tuple((r.StartColumn, r.StartRow, r.EndColumn, r.EndRow) for r in chart.getRanges())]
+    for coord in chart.getEmbeddedObject().getFirstDiagram().getCoordinateSystems():
+        for ctype in coord.getChartTypes():
+            out.append((ctype.getChartType(), tuple(
+                tuple((seq.getValues().getPropertyValue("Role"), seq.getValues().getSourceRangeRepresentation()) for seq in series.getDataSequences())
+                for series in ctype.getDataSeries()
+            )))
+    return out
+
+
+def _make_stock(ctx: Any, model: Any) -> None:
+    """High, low, close in that column order, as an Excel stock chart has them."""
+    model.setDiagram(model.createInstance("com.sun.star.chart.StockDiagram"))
+    sequences = model.getFirstDiagram().getCoordinateSystems()[0].getChartTypes()[0].getDataSeries()[0].getDataSequences()
+    sequences[0].getValues().setPropertyValue("Role", "values-max")
+    sequences[1].getValues().setPropertyValue("Role", "values-min")
+
+
+def _make_column_and_area(ctx: Any, model: Any) -> None:
+    coord = model.getFirstDiagram().getCoordinateSystems()[0]
+    column = coord.getChartTypes()[0]
+    area = ctx.ServiceManager.createInstanceWithContext("com.sun.star.chart2.AreaChartType", ctx)
+    series = column.getDataSeries()
+    column.setDataSeries(series[:1])
+    area.setDataSeries(series[1:])
+    coord.addChartType(area)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_data_range_undo_keeps_series_uno(ctx, doc):
+    """Undo and Redo of a new data_range keep each series in its chart type and role."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:D4").setDataArray((("k", "a", "b", "c"), ("x", 9.0, 2.0, 5.0), ("y", 8.0, 3.0, 6.0), ("z", 7.0, 1.0, 4.0)))
+    um = doc.getUndoManager()
+    for name, data_range, build in (("Stock", "A1:D4", _make_stock), ("Mixed", "A1:C4", _make_column_and_area)):
+        _call(ctx, doc, "calc", "chart_upsert", {"chart_type": "column", "name": name, "data_range": data_range})
+        chart = sheet.getCharts().getByName(name)
+        build(ctx, chart.getEmbeddedObject())
+        um.clear()
+        before = _series_state(chart)
+
+        # The title and color make our redo write the diagram, after Calc rebuilt it from the range.
+        _call(ctx, doc, "calc", "chart_upsert", {"name": name, "data_range": data_range[:-1] + "3", "title": "T", "colors": ["#00FF00"]})
+        after = _series_state(chart)
+        assert after != before
+        um.undo()
+        assert _series_state(chart) == before, name
+        um.redo()
+        assert _series_state(chart) == after, name
+        um.undo()
+        assert _series_state(chart) == before, name
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_refused_data_range_adds_no_undo_step_uno(ctx, doc):
+    doc.getSheets().getByIndex(0).getCellRangeByName("A1:B3").setDataArray((("k", "a"), ("x", 1.0), ("y", 2.0)))
+    _call(ctx, doc, "calc", "chart_upsert", {"chart_type": "column", "name": "Ch1", "data_range": "A1:B3"})
+    doc.getUndoManager().clear()
+    _refused(ctx, doc, "calc", "chart_upsert", {"name": "Ch1", "data_range": "Nope.A1:B3"})
+    assert undo_titles(doc) == ()
+
+
 def _two_unnamed_boxes(ctx: Any, doc: Any) -> list[Any]:
     """Return the two shapes, which the caller keeps so an address lookup cannot return a detached one."""
     for text, x in (("A", 1000), ("B", 7000)):
@@ -615,3 +683,173 @@ def test_undo_restores_connector_spacing_uno(ctx, doc):
         assert [conn.getPropertyValue(prop) for prop in props] == [283] * 4, tool
         um.redo()
         assert [conn.getPropertyValue(prop) for prop in props] == after, tool
+
+
+def _points_state(shape: Any) -> tuple[int, ...]:
+    pos, size = shape.getPosition(), shape.getSize()
+    points = [n for poly in shape.getPropertyValue("PolyPolygon") for p in poly for n in (p.X, p.Y)]
+    return (pos.X, pos.Y, size.Width, size.Height, *points)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_line_and_polygon_resize_undo_redo_uno(ctx, doc):
+    """A new size or new points undo and redo in place, not from the page corner."""
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": "L1", "shape_type": "line", "x": 1000, "y": 9000, "width": 4000, "height": 2000})
+    _call(ctx, doc, "writer", "shape_upsert", {"action": "create", "name": "P1", "shape_type": "polygon", "points": [[2000, 2000], [6000, 2000], [4000, 5000]]})
+    um = doc.getUndoManager()
+    for name, change in (
+        ("L1", {"width": 8000}),
+        ("L1", {"x": 3000, "width": 6000}),
+        ("L1", {"x": 3000, "width": 6000, "rotation_angle": 30}),
+        ("P1", {"points": [[3000, 3000], [9000, 3000], [5000, 8000]]}),
+        ("P1", {"points": [[3000, 3000], [9000, 3000], [5000, 8000]], "rotation_angle": 30}),
+    ):
+        um.clear()
+        before = _points_state(_writer_shape(doc, name))
+        _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": name, **change})
+        after = _points_state(_writer_shape(doc, name))
+        assert after != before, change
+        assert len(undo_titles(doc) or ()) == 1, change
+        for step, wanted in ((um.undo, before), (um.redo, after), (um.undo, before)):
+            step()
+            got = _points_state(_writer_shape(doc, name))
+            assert len(got) == len(wanted) and all(abs(a - b) <= 2 for a, b in zip(got, wanted)), (change, got, wanted)
+
+
+def _box_state(shape: Any) -> tuple[int, ...]:
+    pos, size = shape.getPosition(), shape.getSize()
+    return (pos.X, pos.Y, size.Width, size.Height, shape.getPropertyValue("RotateAngle"))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_turned_and_connected_rectangle_undo_redo_uno(ctx, doc):
+    """Moving or sizing a turned or connected rectangle undoes and redoes in place."""
+    rect = {"action": "create", "shape_type": "rectangle", "width": 4000, "height": 2000}
+    _call(ctx, doc, "writer", "shape_upsert", {**rect, "name": "T1", "x": 1000, "y": 9000, "rotation_angle": 30})
+    _call(ctx, doc, "writer", "shape_upsert", {**rect, "name": "R1", "x": 1000, "y": 2000})
+    _writer_boxes(ctx, doc, (("R2", 10000, 14000),))
+    _call(ctx, doc, "writer", "shape_connect", {"start": "R1", "end": "R2"})
+    um = doc.getUndoManager()
+    for name, change in (("T1", {"x": 3000, "width": 6000}), ("R1", {"x": 3000, "rotation_angle": 30})):
+        um.clear()
+        before = _box_state(_writer_shape(doc, name))
+        _call(ctx, doc, "writer", "shape_upsert", {"action": "edit", "name": name, **change})
+        after = _box_state(_writer_shape(doc, name))
+        assert after != before, change
+        assert len(undo_titles(doc) or ()) == 1, change
+        for step, wanted in ((um.undo, before), (um.redo, after), (um.undo, before)):
+            step()
+            got = _box_state(_writer_shape(doc, name))
+            assert all(abs(a - b) <= 2 for a, b in zip(got, wanted)), (change, got, wanted)
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_rotated_polygon_undo_redo_uno(ctx, doc):
+    """Undo and Redo of a turn bring back the polygon's own outline, not a skewed one."""
+    _call(ctx, doc, "draw", "shape_upsert", {"action": "create", "name": "P1", "shape_type": "polygon", "points": [[2000, 2000], [6000, 2000], [2000, 5000]]})
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    um = doc.getUndoManager()
+    um.clear()
+    before = _points_state(page.getByIndex(0))
+    _call(ctx, doc, "draw", "shape_upsert", {"action": "edit", "name": "P1", "rotation_angle": 30})
+    after = _points_state(page.getByIndex(0))
+    assert after != before
+    for step, wanted in ((um.undo, before), (um.redo, after), (um.undo, before)):
+        step()
+        got = _points_state(page.getByIndex(0))
+        assert len(got) == len(wanted) and all(abs(a - b) <= 2 for a, b in zip(got, wanted)), (got, wanted)
+
+
+def _check_gradient_undo(ctx: Any, doc: Any, doc_type: str) -> None:
+    _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": "R1", "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 4000, "height": 3000})
+    _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": "R1", "gradient": ["#FF0000", "#0000FF"], "gradient_angle": 90})
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    um = doc.getUndoManager()
+
+    def state() -> tuple[Any, ...]:
+        # By name: a new Impress slide already holds placeholders.
+        shape = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == "R1")
+        grad = shape.getPropertyValue("FillGradient")
+        stops = tuple((s.StopColor.Red, s.StopColor.Green, s.StopColor.Blue) for s in grad.ColorStops)
+        return (shape.getPropertyValue("FillStyle").value, grad.StartColor, grad.EndColor, grad.Angle, stops)
+
+    before = state()
+    assert before[:4] == ("GRADIENT", 0xFF0000, 0x0000FF, 900)
+    for change in ({"fill_color": "#00FF00"}, {"fill_style": "none"}):
+        um.clear()
+        _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": "R1", **change})
+        after = state()
+        assert len(undo_titles(doc) or ()) == 1, change
+        um.undo()
+        assert state() == before, change
+        um.redo()
+        assert state() == after, change
+        um.undo()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_replaced_gradient_undo_uno(ctx, doc):
+    _check_gradient_undo(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("impress", reuse=False)
+def test_impress_replaced_gradient_undo_uno(ctx, doc):
+    _check_gradient_undo(ctx, doc, "impress")
+
+
+def _check_pattern_fill_undo(ctx: Any, doc: Any, doc_type: str) -> None:
+    """Undo brings back the hatch or picture of a fill that an edit replaced."""
+    um = doc.getUndoManager()
+    with tempfile.TemporaryDirectory() as directory:
+        picture = uno.systemPathToFileUrl(_picture(directory, "fill.png", 40, 20))
+        for style, prop, value in (
+            ("HATCH", "FillHatch", Hatch(uno.Enum("com.sun.star.drawing.HatchStyle", "SINGLE"), 0xFF0000, 200, 450)),
+            ("BITMAP", "FillBitmapURL", picture),
+        ):
+            _call(ctx, doc, doc_type, "shape_upsert", {"action": "create", "name": style, "shape_type": "rectangle", "x": 1000, "y": 1000, "width": 4000, "height": 3000})
+            page = DrawBridge(doc).get_pages().getByIndex(0)
+            shape = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == style)
+            shape.setPropertyValue(prop, value)
+            shape.setPropertyValue("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", style))
+
+            def state() -> tuple[Any, ...]:
+                found = next(s for s in (page.getByIndex(i) for i in range(page.getCount())) if s.Name == style)
+                hatch = found.getPropertyValue("FillHatch")
+                bitmap = found.getPropertyValue("FillBitmap")
+                size = None if bitmap is None else (bitmap.getSize().Width, bitmap.getSize().Height)
+                return (found.getPropertyValue("FillStyle").value, hatch.Color, hatch.Distance, hatch.Angle, size)
+
+            before = state()
+            assert before[0] == style
+            for change in ({"fill_color": "#00FF00"}, {"fill_style": "none"}, {"gradient": ["#FF0000", "#0000FF"]}):
+                um.clear()
+                _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": style, **change})
+                after = state()
+                assert len(undo_titles(doc) or ()) == 1, (style, change)
+                um.undo()
+                assert state() == before, (style, change, state(), before)
+                um.redo()
+                assert state() == after, (style, change, state(), after)
+                um.undo()
+            # An unknown colour leaves the fill alone, so it records no undo step.
+            um.clear()
+            _call(ctx, doc, doc_type, "shape_upsert", {"action": "edit", "name": style, "fill_color": "notacolor"})
+            assert undo_titles(doc) == (), style
+            assert state() == before, style
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_replaced_pattern_fill_undo_uno(ctx, doc):
+    _check_pattern_fill_undo(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_replaced_pattern_fill_undo_uno(ctx, doc):
+    _check_pattern_fill_undo(ctx, doc, "draw")

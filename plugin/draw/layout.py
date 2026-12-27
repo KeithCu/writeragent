@@ -71,7 +71,7 @@ def distribute_boxes(boxes: Sequence[Box], axis: str) -> list[Box]:
     first_i, first = indexed[0]
     last_i, last = indexed[-1]
     span_start = first[start_idx]
-    span_end = max(b[start_idx] + b[extent_idx] for _unused, b in indexed)
+    span_end = last[start_idx] + last[extent_idx]
     gap = (span_end - span_start - sum(b[extent_idx] for _unused, b in indexed)) / (len(indexed) - 1)
     placed: dict[int, Box] = {
         first_i: _with_start(first, start_idx, span_start),

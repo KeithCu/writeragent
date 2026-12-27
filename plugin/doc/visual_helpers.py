@@ -234,6 +234,23 @@ def clear_complex_color(target: Any, prop_name: str, *, doc: Any = None) -> None
     )
 
 
+def flush_writer_layout(doc: Any) -> None:
+    """Run ``SwEditShell::CalcLayout()`` synchronously via ``PageCount``.
+
+    ``unlockControllers()`` runs ``SwLayAction`` with ``SetComplete(false)``
+    (``sw/source/core/view/viewsh.cxx:344-349``), which shortcuts pages outside
+    ``VisArea()`` (``sw/source/core/layout/layact.cxx:577, 1094-1104``) — always
+    true on hidden 0x0 windows and off-screen pages — leaving layout to async
+    ``SwLayIdle``. Reading ``PageCount`` runs ``CalcLayout()`` synchronously
+    (``sw/source/uibase/uno/unotxvw.cxx:752-766``,
+    ``sw/source/core/edit/edws.cxx:86-98``) so ``AnchorPosition`` and
+    ``FrameRect`` reflect laid-out shapes.
+    """
+    ctrl = doc.getCurrentController()
+    if ctrl is not None:
+        uno_read(lambda: ctrl.getPropertyValue("PageCount"), None)
+
+
 def safe_set_property(obj: Any, name: str, value: Any) -> bool:
     if not has_uno_property(obj, name):
         return False

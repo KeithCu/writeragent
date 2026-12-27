@@ -8,8 +8,16 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import os
+import re
+import tempfile
 import unittest
+import zipfile
 
+import uno
+
+from plugin.doc.compound_undo import undo_titles
+from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import current_office, native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
@@ -20,6 +28,12 @@ from plugin.tests.testing_utils import (
 from com.sun.star.awt import Size
 from com.sun.star.table import CellAddress
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE
+
+
+def _execute_writer(ctx, doc, tool, **kwargs):
+    from plugin.app import get_tools
+
+    return get_tools().execute(tool, pinned_writer_tool_context(doc, ctx), **kwargs)
 
 
 @native_test
@@ -396,3 +410,87 @@ def test_writer_chart_insert_is_one_undo_step_uno(ctx, doc):
 
     assert len(doc.getEmbeddedObjects().getElementNames()) == 0
     assert doc.getText().getString() == "Alpha one."
+
+
+def _word_chart_file(ctx, doc, folder):
+    """Save a .docx holding one chart whose frame is 0.01 mm larger than the chart."""
+    res = _execute_writer(ctx, doc, "chart_upsert", chart_type="column", headers=["k", "a"], rows=[["x", 1], ["y", 2]])
+    assert res.get("status") == "ok", res
+    written = os.path.join(folder, "written.docx")
+    doc.storeToURL(uno.systemPathToFileUrl(written), (create_property_value("FilterName", "MS Word 2007 XML"),))
+    word_file = os.path.join(folder, "word.docx")
+    # 4399280 x 2651760 EMU is 12220 x 7366 as a frame and 12219 x 7365 as a chart.
+    with zipfile.ZipFile(written) as source, zipfile.ZipFile(word_file, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "word/document.xml":
+                data, count = re.subn(rb'extent cx="\d+" cy="\d+"', b'extent cx="4399280" cy="2651760"', data)
+                assert count == 1, count
+            target.writestr(name, data)
+    return word_file
+
+
+def _load_hidden(ctx, path, *props):
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    return desktop.loadComponentFromURL(uno.systemPathToFileUrl(path), "_blank", 0, (create_property_value("Hidden", True), *props))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_reading_a_word_chart_keeps_undo_working_uno(ctx, doc):
+    """A .docx chart 0.01 mm off its frame made every save add "Change style" steps after chart_list."""
+    with tempfile.TemporaryDirectory() as folder:
+        loaded = _load_hidden(ctx, _word_chart_file(ctx, doc, folder))
+        try:
+            # The extension runs a tool on LibreOffice's main thread, where no idle layout runs until it
+            # returns. Over the test's pipe one can run between calls, so the lock holds layout back.
+            loaded.lockControllers()
+            try:
+                listed = _execute_writer(ctx, loaded, "chart_list")
+            finally:
+                loaded.unlockControllers()
+            assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
+            assert not loaded.isModified(), "chart_list marked the document as changed"
+            assert undo_titles(loaded) == (), undo_titles(loaded)
+
+            text = loaded.getText()
+            text.insertString(text.getEnd(), "NEWPARA", False)
+            saved = os.path.join(folder, "saved.odt")
+            loaded.storeToURL(uno.systemPathToFileUrl(saved), (create_property_value("FilterName", "writer8"),))
+            loaded.getUndoManager().undo()
+            assert "NEWPARA" not in text.getString()
+            assert undo_titles(loaded) == (), undo_titles(loaded)
+        finally:
+            TestingFactory.close_doc(loaded)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_chart_list_works_in_print_preview_uno(ctx, doc):
+    """Print Preview's controller has neither a view cursor nor a page count."""
+    with tempfile.TemporaryDirectory() as folder:
+        # View 7 is Writer's Print Preview.
+        loaded = _load_hidden(ctx, _word_chart_file(ctx, doc, folder), create_property_value("ViewId", 7))
+        try:
+            listed = _execute_writer(ctx, loaded, "chart_list")
+            assert listed.get("status") == "ok" and len(listed["charts"]) == 1, listed
+        finally:
+            TestingFactory.close_doc(loaded)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_cleared_chart_title_is_switched_off_uno(ctx, doc):
+    """An empty title or subtitle switches it off, so a reload cannot fill in a placeholder."""
+    doc.getSheets().getByIndex(0).getCellRangeByName("A1:B3").setDataArray((("k", "a"), ("x", 1.0), ("y", 2.0)))
+    _execute_calc_tool(doc, ctx, "chart_upsert", {"chart_type": "column", "name": "Ch", "data_range": "A1:B3"})
+    model = doc.getSheets().getByIndex(0).getCharts().getByName("Ch").getEmbeddedObject()
+
+    res = _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "", "subtitle": ""})
+    assert res["status"] == "ok", res
+    assert (model.HasMainTitle, model.HasSubTitle) == (False, False)
+
+    _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "T", "subtitle": "S"})
+    res = _execute_calc_tool(doc, ctx, "chart_upsert", {"name": "Ch", "title": "", "subtitle": ""})
+    assert res["status"] == "ok", res
+    assert (model.HasMainTitle, model.HasSubTitle) == (False, False)
