@@ -286,6 +286,7 @@ def _commit_form_batch(
     what: str,
     rollback_msg: str,
     page_cursors: _PageCursors | None,
+    record_inserts: bool,
 ) -> dict[str, Any] | None:
     """Run *mutate* as one undo step and return its error payload, or None on success.
 
@@ -294,9 +295,10 @@ def _commit_form_batch(
     ``UndoLock``, because ``SvxDrawPage::add`` records nothing and
     ``SvxDrawPage::remove`` records a delete (``svx/source/unodraw/unopage.cxx``),
     and then the group undo removes the default form
-    ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text.
-    A Draw/Impress batch that succeeds adds one insert entry per new shape, inside
-    the same step. Calc adds none (see :data:`_CALC_BATCH_UNDO_WARNING`).
+    ``FmFormPageImpl::getDefaultForm`` recorded and any Calc cell text
+    written by ``form_generate``. When *record_inserts* is true, a batch
+    that succeeds adds one insert entry per new shape inside the same step.
+    Calc ``form_generate`` leaves it false (see :data:`_CALC_BATCH_UNDO_WARNING`).
     """
     doc = ctx.doc
     if page_cursors is None:
@@ -314,7 +316,7 @@ def _commit_form_batch(
             raise
         if err is not None:
             page_cursors.remove_added(doc)
-        elif is_draw(doc):
+        elif record_inserts:
             um = doc.getUndoManager()
             for shape in page_cursors.added_shapes():
                 add_shape_insert_undo(um, title, shape)
@@ -323,8 +325,8 @@ def _commit_form_batch(
     return commit_or_rollback_mutation(doc, title, all_or_nothing, what, rollback_msg)
 
 
-# A Calc batch records no insert entry for its controls: undoing the group would replay the
-# label cells' undo, which turns recording back on and can crash LibreOffice (_create_control).
+# Calc form_generate records no insert entry for its controls: undoing the group would replay
+# the label cells' undo, which turns recording back on and can crash LibreOffice (_create_control).
 _CALC_BATCH_UNDO_WARNING = N_("Undo does not remove the form controls this call added in Calc. Tell the user.")
 
 # XCell.getType() members that can take setString without dropping a number or formula.
@@ -348,13 +350,11 @@ def _append_text_to_calc_active_area(doc: Any, text: str) -> None:
 
     ``getString()`` + ``setString()`` stores the displayed characters
     as text. A formula or number in the active cell becomes a
-    literal, plus the form label or the space inserted after each
-    control. ``FormCreate._insert_space`` and
-    ``FormGenerate._insert_text`` both call this for spreadsheet
-    documents. VALUE and FORMULA cells are left unchanged. EMPTY and
-    TEXT cells still take the append, which is where a Calc form
-    label belongs. An unknown type is left unchanged too — guessing
-    would risk the same rewrite.
+    literal, plus the form label. ``FormGenerate._insert_text`` calls
+    this for spreadsheet documents. VALUE and FORMULA cells are left
+    unchanged. EMPTY and TEXT cells still take the append, which is
+    where a Calc form label belongs. An unknown type is left unchanged
+    too — guessing would risk the same rewrite.
     """
     controller = doc.getCurrentController()
     sheet = controller.ActiveSheet
@@ -578,8 +578,8 @@ def _create_control(
         if is_calc(doc) or is_draw(doc):
             # The name is set with undo recording locked. In Draw and Impress a recorded Name
             # would be a second undo step beside the insert. In Calc, if the name step
-            # were recorded, undoing a form_create / form_generate group would run it after
-            # the label cell's undo, whose ScSimpleUndo::EndUndo (sc/source/ui/undo/undobase.cxx)
+            # were recorded, undoing a form_generate group would run it after the label
+            # cell's undo, whose ScSimpleUndo::EndUndo (sc/source/ui/undo/undobase.cxx)
             # turns recording back on via DisableUndoGuard. SdrUndoObjStrAttr::Undo ->
             # SdrObject::SetName (svx/source/svdraw/svdundo.cxx, svdobj.cxx) would then record
             # a new step whose redo-clear deletes the running group (SfxUndoManager::ImplClearRedo,
@@ -712,23 +712,20 @@ class FormCreate(ToolWriterFormBase):
             "this form creation",
             "Could not create the form fields; the change was rolled back",
             page_cursors,
+            record_inserts=True,
         )
         if batch_err is not None:
             return batch_err
 
         result: dict[str, Any] = {"status": "ok", "message": f"Processed {len(fields)} form fields", "results": results}
-        if is_calc(doc):
-            result["warnings"] = [_(_CALC_BATCH_UNDO_WARNING)]
         if any(r.get("tracked") for r in results):
             flag_tracked(result)
         return result
 
     def _insert_space(self, ctx: Any) -> None:
         doc = ctx.doc
-        if is_calc(doc):
-            _append_text_to_calc_active_area(doc, " ")
-            return
-        if is_draw(doc):
+        if is_calc(doc) or is_draw(doc):
+            # The space separates inline controls in Writer text; Calc and Draw controls float on the page.
             return
         rng = require_selection_range(ctx)
         rng.getText().insertString(rng, " ", False)
@@ -846,6 +843,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             "this form generation",
             "Could not generate the form; the change was rolled back",
             page_cursors,
+            record_inserts=is_draw(doc),
         )
         if batch_err is not None:
             return batch_err

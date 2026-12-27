@@ -348,6 +348,7 @@ def _setup(ctx: Any, doc: Any, doc_type: str, directory: str) -> list[tuple[str,
         row("form items", "form_edit_control", name="List1", items=["p", "q"], text="q")
         row("form text", "form_edit_control", name="Text1", text="typed")
         row("form check", "form_edit_control", name="Check1", state=1)
+    if doc_type != "writer":
         row("form create batch", "form_create", fields=[{"control": "button", "name": "B1"}, {"control": "checkbox", "name": "B2"}])
     return rows
 
@@ -447,13 +448,6 @@ def test_picture_edit_that_changes_nothing_adds_no_step_uno(ctx, doc):
     doc.getUndoManager().clear()
     _call(ctx, doc, "draw", "image_set_properties", {"name": name, "crop_left_mm": 0})
     assert undo_titles(doc) == ()
-
-
-@native_test
-@with_native_doc("calc", reuse=False)
-def test_calc_form_batch_says_undo_keeps_the_controls_uno(ctx, doc):
-    result = _call(ctx, doc, "calc", "form_create", {"fields": [{"control": "button", "name": "B1"}]})
-    assert result["warnings"]
 
 
 @native_test
