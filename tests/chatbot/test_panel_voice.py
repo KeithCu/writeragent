@@ -852,3 +852,60 @@ def test_close_turn_ui_clears_audio_wav_when_stopped(tmp_path):
 
     assert listener.audio_wav_path is None
     assert not wav.exists()
+
+
+class _AskBox:
+    def __init__(self, text: str = "") -> None:
+        self._text = text
+
+    def getText(self) -> str:
+        return self._text
+
+    def setText(self, text: str) -> None:
+        self._text = text
+
+    def getModel(self) -> Any:
+        return self
+
+    @property
+    def Text(self) -> str:
+        return self._text
+
+    @Text.setter
+    def Text(self, text: str) -> None:
+        self._text = text
+
+
+def _listener_with_ask(text: str) -> tuple[Any, _AskBox]:
+    listener = _make_send_listener()
+    box = _AskBox(text)
+    listener.query_control = box
+    listener._append_response = MagicMock()
+    return listener, box
+
+
+def test_apply_stt_transcript_sends_before_plus_transcript_and_leaves_ask() -> None:
+    listener, box = _listener_with_ask("after")
+    query, should_exit = listener._voice._apply_stt_transcript("V", "before")
+    assert query == "before\nV"
+    assert should_exit is False
+    assert box.getText() == "after"
+
+    empty_query, empty_exit = listener._voice._apply_stt_transcript("", "before")
+    assert empty_query == "before"
+    assert empty_exit is False
+    assert box.getText() == "after"
+
+
+def test_stop_during_transcription_puts_before_transcript_and_after_in_ask() -> None:
+    listener, box = _listener_with_ask("after")
+    assign_send_outcome(listener, "stopped")
+    listener._voice._apply_stt_transcript("V", "before")
+    assert box.getText() == "before\nV\nafter"
+
+
+def test_transcription_error_keeps_text_typed_during_stt() -> None:
+    listener, box = _listener_with_ask("after")
+    listener._voice._record_stt_error(RuntimeError("stt failed"), "before", append_ui=False)
+    assert "after" in box.getText()
+    assert box.getText().startswith("before")

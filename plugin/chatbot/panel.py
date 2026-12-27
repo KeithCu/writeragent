@@ -1215,6 +1215,9 @@ class SendButtonListener(BaseActionListener):
                     clear_pending_audio_wav(self)
                 if terminal == "Error":
                     self.dispatch(SendEvent(SendEventKind.ERROR_OCCURRED))
+                    # ERROR_OCCURRED keeps has_text, so an emptied Ask box would
+                    # otherwise leave the button on Send.
+                    self.sync_has_text_from_query()
                 else:
                     self.dispatch(SendEvent(SendEventKind.SEND_COMPLETED))
                     self.sync_has_text_from_query()
@@ -1266,9 +1269,17 @@ class SendButtonListener(BaseActionListener):
     def _restore_query_text(self, text: str) -> None:
         """Put text back in the Ask box after a send returns early (Stop, STT error).
 
-        _do_send clears the Ask box before transcription, so every early return
-        must hand the typed text (plus any transcript) back or it is lost.
+        _do_send clears the Ask box before transcription, so restored text goes
+        in front of anything typed since. The same string already in the box is
+        left alone so a second restore does not duplicate it.
         """
+        current = read_query_text(self.query_control)
+        if current == text:
+            return
+        if text and current:
+            text = (text + "\n" + current).strip()
+        elif current:
+            text = current
         self._set_query(text)
 
     def _fail_send(
