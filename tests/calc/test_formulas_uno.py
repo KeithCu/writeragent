@@ -289,9 +289,23 @@ def test_evaluate_formula(ctx, doc):
     assert "error_code" in res_err, f"Expected error_code in response: {res_err}"
     assert "#DIV/0!" in res_err.get("message", ""), f"Expected division by zero message, got {res_err.get('message')}"
 
+    # Cross-sheet formula on the active sheet must keep pointing at its source sheet on the copy.
+    # With Src(0)=20, Decoy(1)=2000, active(2) copied to 3 (+1), an unrestored =Src.A1 shifts to Decoy.A1.
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Src", 0)
+    sheets.insertNewByName("Decoy", 1)
+    sheets.getByName("Src").getCellByPosition(0, 0).setValue(20.0)
+    sheets.getByName("Decoy").getCellByPosition(0, 0).setValue(2000.0)
+    active_sheet.getCellByPosition(3, 0).setFormula("=Src.A1")  # D1
+    assert active_sheet.getCellByPosition(3, 0).getValue() == 20.0
+
     um = doc.getUndoManager() if hasattr(doc, "getUndoManager") else None
     titles_before = list(um.getAllUndoActionTitles()) if um else []
     was_modified = doc.isModified() if hasattr(doc, "isModified") else False
+
+    res_cross = eval_tool.execute(tctx, formula="=D1", cell="E1")
+    assert res_cross.get("status") == "ok", f"evaluate_formula cross-sheet failed: {res_cross}"
+    assert res_cross.get("result") == 20.0, f"Expected 20.0, got {res_cross.get('result')}"
 
     # Numeric zero formula evaluation
     res_zero = eval_tool.execute(tctx, formula="=1-1", cell="A1")
