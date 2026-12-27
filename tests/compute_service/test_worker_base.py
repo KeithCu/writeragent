@@ -493,16 +493,16 @@ def test_run_worker_stdio_loop_oversized_result_recovers(monkeypatch: pytest.Mon
 
 
 def test_run_worker_stdio_loop_oversized_result_preserves_session_reset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """RESULT_TOO_LARGE copies session_reset=True from the dropped result and omits it otherwise."""
+    """RESULT_TOO_LARGE copies session_reset=True and namespace_created=True from the dropped result and omits them otherwise."""
     import io
     import types
     from compute_service.worker_stdio import run_worker_stdio_loop
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
 
     reqs = [
-        {"id": "req-reset-true", "session_reset": True},
+        {"id": "req-reset-true", "session_reset": True, "namespace_created": True},
         {"id": "req-reset-absent"},
-        {"id": "req-reset-false", "session_reset": False},
+        {"id": "req-reset-false", "session_reset": False, "namespace_created": False},
     ]
     fake_stdin = io.BytesIO(b"".join(pack_pickle_frame(r) for r in reqs))
     fake_stdout = io.BytesIO()
@@ -514,6 +514,8 @@ def test_run_worker_stdio_loop_oversized_result_preserves_session_reset(monkeypa
         out = {"id": req["id"], "status": "ok", "big": b"x" * 2000}
         if "session_reset" in req:
             out["session_reset"] = req["session_reset"]
+        if "namespace_created" in req:
+            out["namespace_created"] = req["namespace_created"]
         return out
 
     assert run_worker_stdio_loop(handler, max_payload_bytes=1024) == 0
@@ -527,18 +529,21 @@ def test_run_worker_stdio_loop_oversized_result_preserves_session_reset(monkeypa
     assert res_true["id"] == "req-reset-true"
     assert res_true["code"] == "RESULT_TOO_LARGE"
     assert res_true["session_reset"] is True
+    assert res_true["namespace_created"] is True
 
     res_absent = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
     assert isinstance(res_absent, dict)
     assert res_absent["id"] == "req-reset-absent"
     assert res_absent["code"] == "RESULT_TOO_LARGE"
     assert "session_reset" not in res_absent
+    assert "namespace_created" not in res_absent
 
     res_false = read_pickle_frame(fake_stdout, max_payload_bytes=1024)
     assert isinstance(res_false, dict)
     assert res_false["id"] == "req-reset-false"
     assert res_false["code"] == "RESULT_TOO_LARGE"
     assert "session_reset" not in res_false
+    assert "namespace_created" not in res_false
 
 
 def test_run_worker_stdio_loop_catches_base_exception(monkeypatch: pytest.MonkeyPatch) -> None:
