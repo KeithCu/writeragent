@@ -27,9 +27,8 @@ import uno
 
 from plugin.doc.text_helpers import iter_elements
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory
 from tests.writer.roundtrip import block_span_for, content_str, differences, snapshot, visible
-from tests.writer.test_corpus_uno import _opened
+from tests.writer.test_corpus_uno import _opened, _tool
 
 _PARAGRAPHS_PER_FILE = 8
 
@@ -57,10 +56,6 @@ def _one_of_each_kind(snap: dict[str, Any]) -> list[tuple[str, str]]:
         kind = (place, para["ParaStyleName"], bool(para["ListLabelString"]), para["ParaAdjust"], runs, looks, "\t" in text)
         picked.setdefault(kind, (place, text))
     return list(picked.values())[:_PARAGRAPHS_PER_FILE]
-
-
-def _tool(ctx: Any, doc: Any, name: str, **args: Any) -> dict[str, Any]:
-    return TestingFactory.execute_tool(doc, ctx, name, args, doc_type="writer")
 
 
 @contextmanager
