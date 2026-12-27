@@ -4879,6 +4879,54 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_without_picture_uno(ctx, doc):
+    """Editing text on a Writer text box holding only a table keeps the table and warns about cell text."""
+    _shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("cell text")
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert doc.getTextTables().getCount() == 1
+    assert cell.getString() == "cell text"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_chart_object_frame_and_shape_uno(ctx, doc):
+    """Editing text on a Writer text box keeps inline charts, embedded objects, nested frames, and shapes."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    for name, clsid in (
+        ("BoxChart", "12dcae26-281f-416f-a234-c3086127382e"),
+        ("BoxMath", "078B7ABA-54FC-457F-8551-6147E776A997"),
+    ):
+        obj = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+        obj.setName(name)
+        obj.setPropertyValue("CLSID", clsid)
+        obj.setPropertyValue("AnchorType", AS_CHARACTER)
+        text.insertTextContent(text.getStart(), obj, False)
+    nested = doc.createInstance("com.sun.star.text.TextFrame")
+    nested.setName("BoxFrame")
+    nested.setSize(Size(1000, 500))
+    nested.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), nested, False)
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.Name = "BoxRect"
+    rect.setSize(Size(800, 400))
+    rect.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), rect, False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getEmbeddedObjects().hasByName("BoxChart")
+    assert doc.getEmbeddedObjects().hasByName("BoxMath")
+    assert doc.getTextFrames().hasByName("BoxFrame")
+    assert [s.Name for _i, s in _named_draw_shapes(doc, "BoxRect")] == ["BoxRect"]
+
+
 def _assert_text_box_refused(doc, res, boxes, undo_before, count):
     """The call named every box, added no undo step and left the page's shapes as they were."""
     assert res["status"] == "error", res
