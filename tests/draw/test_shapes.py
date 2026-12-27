@@ -1943,6 +1943,41 @@ def test_apply_rotation_records_failure_when_position_unreadable():
     shape.setPropertyValue.assert_not_called()
 
 
+def test_shift_compensates_large_position_offset():
+    from types import SimpleNamespace
+
+    from plugin.draw.shapes import _shift
+
+    def _make_shape(offset: tuple[int, int]):
+        logic = [4268, 6634]
+        calls: list[tuple[int, int]] = []
+        shape = MagicMock()
+        shape.getPosition.side_effect = lambda: SimpleNamespace(X=logic[0] + offset[0], Y=logic[1] + offset[1])
+
+        def _set_pos(pt):
+            calls.append((pt.X, pt.Y))
+            logic[0], logic[1] = pt.X, pt.Y
+
+        shape.setPosition.side_effect = _set_pos
+        return shape, calls
+
+    shape, calls = _make_shape((1500, -2500))
+    _shift(shape, 0, 0)
+    assert calls == []
+
+    before = shape.getPosition()
+    _shift(shape, 300, -400)
+    after = shape.getPosition()
+    assert (after.X - before.X, after.Y - before.Y) == (300, -400)
+    assert len(calls) == 2
+
+    # Misses within one twip (0 or 1 unit) do not trigger a second write.
+    for small_offset in ((0, 0), (1, -1)):
+        shape, calls = _make_shape(small_offset)
+        _shift(shape, 50, 60)
+        assert len(calls) == 1
+
+
 def test_shape_align_and_distribute_refuse_inline_page_shapes():
     from types import SimpleNamespace
 
