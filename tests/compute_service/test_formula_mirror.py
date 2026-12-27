@@ -1747,8 +1747,8 @@ def test_restarted_pass_keeps_unseen_dependency_wait() -> None:
         mirror.shutdown()
 
 
-@pytest.mark.parametrize("oversized", [False, True])
-def test_lost_kernel_mid_pass_reruns_pass_once(oversized: bool) -> None:
+@pytest.mark.parametrize("case", ["normal", "oversized_session_reset", "oversized_namespace_created"])
+def test_lost_kernel_mid_pass_reruns_pass_once(case: str) -> None:
     b_calls = 0
 
     def _exec(**kw: Any) -> dict[str, Any]:
@@ -1756,8 +1756,10 @@ def test_lost_kernel_mid_pass_reruns_pass_once(oversized: bool) -> None:
         if kw["code"] == "B":
             b_calls += 1
             if b_calls == 1:
-                if oversized:
+                if case == "oversized_session_reset":
                     return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "session_reset": True}
+                if case == "oversized_namespace_created":
+                    return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_created": True}
                 env = _ok_env(kw["code"])
                 env["session_reset"] = True
                 return env
@@ -1767,7 +1769,7 @@ def test_lost_kernel_mid_pass_reruns_pass_once(oversized: bool) -> None:
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
     mirror = _make_mirror(pool, settings)
     app = create_wsgi_app(settings, mirror=mirror)
-    sid = f"lost-kernel-{oversized}"
+    sid = f"lost-kernel-{case}"
     try:
         _post_json(
             app,

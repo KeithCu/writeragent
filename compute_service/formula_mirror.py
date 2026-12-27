@@ -871,7 +871,7 @@ class GeometricSessionManager:
 
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
             # A host error with no result_json means the worker died or was killed, so this cell
-            # left no live namespace for later cells to lose on session_reset.
+            # left no live namespace for later cells to lose.
             cell_ran = has_worker_reply and (
                 bool(envelope.get("namespace_created")) or bool(envelope.get("session_reset")) or (bool(code) and err_code != ec.MISSING_CODE)
             )
@@ -887,9 +887,9 @@ class GeometricSessionManager:
                     return
                 pass_obj.running_cell = None
                 if (envelope.get("session_reset") or envelope.get("namespace_created")) and pass_obj.ran_cell and not pass_obj.kernel_restarted:
-                    # The worker built a fresh namespace after an earlier cell of this pass ran (from a lost worker or
-                    # an explicit reset); re-run the pass once from cell 0 and re-arm reset_to_init so the rerun does
-                    # not see names the resetting cell left in the new namespace.
+                    # session_reset is the pool's documented lost-worker signal; an explicit reset drops the pool's
+                    # session row so the next reply carries namespace_created without session_reset. Re-run the pass
+                    # once from cell 0 and re-arm reset_to_init so the rerun does not see names the resetting cell left.
                     pass_obj.kernel_restarted = True
                     pass_obj.ran_cell = False
                     pass_obj.next_index = 0
