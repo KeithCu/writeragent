@@ -15,7 +15,6 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.doc.text_helpers import normalize_linebreaks
-from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
@@ -29,6 +28,7 @@ from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.style_apply import ApplyStyle
+from tests.draw.draw_tool_helpers import settled_text
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -7991,15 +7991,11 @@ def test_rewrite_after_contents_list_and_table_styles_the_new_paragraph_uno(ctx)
 
 
 def _shape_runs(xtext):
-    runs = []
-    penum = xtext.createEnumeration()
-    while enum_has_more(penum):
-        para = penum.nextElement()
-        renum = para.createEnumeration()
-        while enum_has_more(renum):
-            port = renum.nextElement()
-            runs.append((port.getString(), float(port.getPropertyValue("CharWeight"))))
-    return runs
+    return [
+        (port.getString(), float(port.getPropertyValue("CharWeight")))
+        for _para, portions in settled_text(xtext)
+        for port in portions
+    ]
 
 
 def _add_writer_rect_shape(doc, name, *, is_text_box=False):

@@ -9,18 +9,14 @@ from com.sun.star.style.ParagraphAdjust import CENTER
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 import uno
 
-from plugin.framework.uno_context import enum_has_more, uno_any
+from plugin.framework.uno_context import uno_any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool, settled_shapes
+from tests.draw.draw_tool_helpers import exec_tool, settled_shapes, settled_text
 
 
 def _paragraphs(shape):
-    penum = shape.getText().createEnumeration()
-    paras = []
-    while enum_has_more(penum):
-        paras.append(penum.nextElement())
-    return paras
+    return [para for para, _portions in settled_text(shape.getText())]
 
 
 def _look(shape):
