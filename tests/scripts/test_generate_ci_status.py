@@ -461,15 +461,6 @@ def test_collect_status_uses_cached_hints_and_stops_early() -> None:
                 "run_id": 33788378302,
             },
             {
-                "suite": "Typecheck & Packaging",
-                "os": "ubuntu-26.04",
-                "conclusion": "success",
-                "sha": "85f7a76",
-                "when": "2026-09-03T15:20:00Z",
-                "run_url": "url",
-                "run_id": 33788378302,
-            },
-            {
                 "suite": "Mock LLM Sidebar",
                 "os": "ubuntu-26.04",
                 "conclusion": "success",
