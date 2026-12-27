@@ -194,6 +194,20 @@ class WorkbookState:
             return True
         return scheduled in self.prior_keys
 
+    def _detach_listeners(self) -> None:
+        """Remove registered SheetModifyDispatcher listeners from their sheets."""
+        with _LOCK:
+            items = list(self.listeners.items())
+            self.listeners.clear()
+        for name, listener in items:
+
+            def _detach(target: Any = listener.doc, sheet_name: str = name, disp: Any = listener) -> None:
+                sheets = target.getSheets()
+                if sheets.hasByName(sheet_name):
+                    sheets.getByName(sheet_name).removeModifyListener(disp)
+
+            best_effort(_detach, "detach sheet modify listener")
+
     def clear(self) -> None:
         """Drop this workbook's spills, listeners, and debounce timers."""
         self.spills.clear()
@@ -219,11 +233,11 @@ class WorkbookState:
 
     @classmethod
     def forget_key(cls, key: str) -> None:
-        """Drop the cached state for an unloaded workbook."""
+        """Drop the cached state for an unloaded workbook and detach its sheet listeners."""
         if not key:
             return
+        to_clear: list[WorkbookState] = []
         with _LOCK:
-            to_clear: list[WorkbookState] = []
             for obj, st in list(_STATES.items()):
                 if st.scheduled_key_matches(key):
                     _STATES.pop(obj, None)
@@ -232,8 +246,9 @@ class WorkbookState:
                 if entry[0].scheduled_key_matches(key):
                     _STATE_BY_DOC_ID.pop(doc_id, None)
                     to_clear.append(entry[0])
-            for st in to_clear:
-                st.clear()
+        for st in to_clear:
+            st._detach_listeners()
+            st.clear()
 
     @classmethod
     def by_key(cls, key: str) -> WorkbookState | None:

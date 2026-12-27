@@ -131,8 +131,10 @@ def test_unload_drops_lifecycle_keyed_listener():
     sheet = doc.getSheets().getByName("Sheet1")
     ensure_sheet_modify_listener("ctx", doc, sheet)
     assert ("uid-unload", "Sheet1") in SHEET_MODIFY_LISTENERS
+    assert len(sheet._modify_listeners) == 1
     WorkbookState.forget_key("uid-unload")
     assert ("uid-unload", "Sheet1") not in SHEET_MODIFY_LISTENERS
+    assert sheet._modify_listeners == []
 
 
 def test_rename_migrates_spill_registry_and_listener(monkeypatch):
