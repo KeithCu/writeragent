@@ -775,7 +775,7 @@ TIER ?= all
 
 # Run one CI shard split across isolated parallel LibreOffice workers (no lo-kill).
 test-uno-shard: proxy-stubs _check-lo-python
-	@if [ -z "$(strip $(SHARD))" ]; then echo "error: SHARD is required (e.g. make test-uno-shard SHARD=1 WORKERS=4 TIER=pr)" >&2; exit 2; fi
+	@if [ -z "$(strip $(SHARD))" ]; then echo "error: SHARD is required (e.g. make test-uno-shard SHARD=1 WORKERS=3 TIER=pr)" >&2; exit 2; fi
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --shard "$(SHARD)" --tier "$(TIER)" $(if $(strip $(WORKERS)),--workers "$(WORKERS)")
 
 # The nightly tier (docs/tests/ci-test-tiers.md) across parallel isolated LibreOffice workers.
