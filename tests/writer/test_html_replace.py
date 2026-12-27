@@ -336,6 +336,9 @@ def test_trailing_paragraph_still_deleted_when_walk_is_empty_text():
         def createEnumeration(self):
             return FakeUnoEnum(self._walk)
 
+        def createContentEnumeration(self, _service):
+            return FakeUnoEnum([])
+
         def getEnd(self):
             return object()
 
@@ -849,3 +852,53 @@ def test_apply_table_look_full_grid_vs_partial_borders() -> None:
     html_replace._apply_table_look(MagicMock(), new_sep, html_replace._snapshot_table_look(old_sep))
     assert _last_border_width(new_sep, "A1", "BottomBorder") == 2
     assert _last_border_width(new_sep, "A2", "TopBorder") == 53
+
+
+@pytest.mark.parametrize(
+    ("prev_text", "prev_at_para", "last_at_para", "should_delete"),
+    [
+        ("", True, False, False),
+        ("Intro", False, True, False),
+        ("Intro", True, False, True),
+        ("", False, False, True),
+    ],
+)
+def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
+    prev_text: str, prev_at_para: bool, last_at_para: bool, should_delete: bool
+) -> None:
+    """Trailing empty paragraph cleanup skips deleting FLY_AT_PARA frames on prev (when empty) or last."""
+
+    def _make_para(content: str, at_para: bool) -> MagicMock:
+        para = MagicMock()
+        para.getString.return_value = content
+        para.supportsService.return_value = False
+        para.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([object()] if at_para else [])
+        para.createEnumeration.side_effect = lambda: FakeUnoEnum([])
+        return para
+
+    prev = _make_para(prev_text, prev_at_para)
+    last = _make_para("", last_at_para)
+    text = MagicMock()
+    text.getString.return_value = ""
+    text.createEnumeration.side_effect = lambda: FakeUnoEnum([prev, last])
+    del_cursor = MagicMock()
+    text.createTextCursorByRange.return_value = del_cursor
+
+    with (
+        patch("plugin.writer.html_replace._uncarried_shapes", return_value=[]),
+        patch("plugin.writer.html_replace.bookmarks_in_range", return_value=[]),
+        patch("plugin.writer.html_replace.image_placeholders.capture_region_images", return_value=("<p>x</p>", [])),
+        patch("plugin.writer.html_replace.image_placeholders.restore_region_images"),
+        patch("plugin.writer.html_replace.html_import.insert_html_fragment_at_cursor", return_value=[]),
+        patch("plugin.writer.html_replace.html_import.clear_html_paragraph_space"),
+        patch("plugin.writer.html_replace.html_import.paragraph_has_non_text_portion", return_value=False),
+        patch("plugin.writer.html_replace.host_para_props.hosts_have_props", return_value=False),
+    ):
+        html_replace.replace_xtext_with_html(text, "<p>x</p>", model=_undo_model())
+
+    if should_delete:
+        text.createTextCursorByRange.assert_called_once_with(prev)
+        del_cursor.setString.assert_called_once_with("")
+    else:
+        text.createTextCursorByRange.assert_not_called()
+        del_cursor.setString.assert_not_called()

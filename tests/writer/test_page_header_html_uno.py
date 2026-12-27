@@ -3583,3 +3583,20 @@ def test_header_table_rewrite_refuses_shape_or_count_change_uno(ctx, doc):
     assert int(_header_tables(doc)[0].getCellByName("A1").getPropertyValue("BottomBorder").OuterLineWidth) == 18
     assert _set(doc, ctx, "header", "")["status"] == "ok"
     assert _header_tables(doc) == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_align_left_right_keeps_table_uno(ctx, doc):
+    """Rewriting an unformatted header table with align='left' or 'right' keeps the floating table."""
+    for align in ("left", "right"):
+        assert _set(doc, ctx, "header", "<table><tr><td>Old A</td><td>Old B</td></tr></table>")["status"] == "ok"
+        res = _set(doc, ctx, "header", f'<table align="{align}"><tr><td>New A</td><td>New B</td></tr></table>')
+        assert res["status"] == "ok", (align, res)
+        tables = doc.getTextTables()
+        assert tables.getCount() == 1, (align, list(tables.getElementNames()))
+        tbl = tables.getByIndex(0)
+        assert [tbl.getCellByName(c).getString() for c in ("A1", "B1")] == ["New A", "New B"], align
+        assert doc.getTextFrames().getCount() == 1, align
+        assert _set(doc, ctx, "header", "")["status"] == "ok"
+        assert doc.getTextTables().getCount() == 0

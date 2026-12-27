@@ -37,7 +37,7 @@ from plugin.doc.text_helpers import (
     uniform_language,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_any, uno_same
+from plugin.framework.uno_context import enum_has_more, supports_service, uno_any, uno_same
 from . import (
     field_restore,
     host_para_props,
@@ -550,6 +550,18 @@ def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
         if text_obj.compareRegionStarts(el.getEnd(), bound) <= 0:
             break
     return elems
+
+
+def _has_at_para_content(para: Any) -> bool:
+    """True when *para* anchors any AT_PARAGRAPH frame, graphic, or shape.
+
+    ``SwXTextPortionEnumeration`` lists only ``FLY_AT_CHAR`` and inline objects
+    (``sw/source/core/unocore/unoportenum.cxx:328``), so ``paragraph_has_non_text_portion``
+    misses ``AT_PARAGRAPH`` anchors such as the frame StarWriter wraps around
+    ``<table align='left'>`` or ``<table align='right'>``
+    (``sw/source/filter/html/htmltab.cxx:3297``).
+    """
+    return enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent"))
 
 
 def _uncarried_shapes(model: Any, text_obj: Any) -> list[tuple[Any, str]]:
@@ -1402,7 +1414,14 @@ def replace_xtext_with_html(
             if count > 1 and last is not None and not supports_service(prev, "com.sun.star.text.TextTable"):
                 if not last.getString():
                     # A kept shape anchored here moves to the previous paragraph; imported pictures are inline.
-                    if not html_import.paragraph_has_non_text_portion(last, ignore_at_char_frames=bool(uncarried)):
+                    # Deleting from end of *prev* to end of *last* spans [prev@0, last@0] when *prev* is empty,
+                    # which deletes FLY_AT_PARA frames on *prev* or *last*
+                    # (sw/source/core/doc/DocumentContentOperationsManager.cxx:2356-2375).
+                    if (
+                        not html_import.paragraph_has_non_text_portion(last, ignore_at_char_frames=bool(uncarried))
+                        and not _has_at_para_content(last)
+                        and (prev.getString() or not _has_at_para_content(prev))
+                    ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
                         c = text_obj.createTextCursorByRange(prev)
