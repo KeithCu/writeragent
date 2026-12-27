@@ -1966,22 +1966,21 @@ def _run_upsert_shape(
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
 
-        if (
-            (has_pos or has_size or kwargs.get("rotation_angle") is not None)
-            and shape.getShapeType() == "FrameShape"
-            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
-        ):
+        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape.getShapeType() == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
-            # (sw/source/core/unocore/unoframe.cxx:3123-3126); Writer text frames are resized
-            # and positioned through frame_set_properties rather than draw-shape geometry.
-            frame_label = old_name or str(shape_idx)
-            return make_tool_error(
-                f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
-                "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
-                "Its position is set only through its anchor and orientation, and it cannot be rotated.",
-                code="TEXT_FRAME_OBJECT",
-                frame_name=old_name or None,
-            )
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame and SwXTextGraphicObject
+            # inherit SwXFrame and are edited through their own tools rather than draw-shape geometry.
+            if uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False):
+                frame_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
+                    "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
+                    "Its position is set only through its anchor and orientation, and it cannot be rotated.",
+                    code="TEXT_FRAME_OBJECT",
+                    frame_name=old_name or None,
+                )
+            if _is_writer_graphic(shape):
+                return _writer_picture_error(shape_idx, old_name, tool="shape_upsert", action="move, resize, or rotate")
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
         turned = shape_geometry(shape) if cur_pos is not None else None
@@ -2446,7 +2445,20 @@ def _apply_box(shape: Any, box: tuple[int, int, int, int]) -> None:
         shape.setPosition(Point(x, y))
 
 
-def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, min_count: int, too_few: str, moves_x: bool, layout_fn: Any, ok_message: str, page_kwargs: dict[str, Any]) -> dict[str, Any]:
+def _writer_picture_error(addr: int | str, name: str, *, tool: str, action: str) -> dict[str, Any]:
+    """Return a tool error pointing to ``image_set_properties`` for a Writer ``TextGraphicObject``."""
+    label = name or str(addr)
+    extra = " It cannot be rotated." if "rotate" in action else ""
+    return make_tool_error(
+        f"'{label}' is a Writer picture, not a drawing shape, so {tool} cannot {action} it. "
+        "Edit it with image_set_properties (images toolset; width_mm/height_mm in millimetres, "
+        f"anchor_type, hori_orient, vert_orient).{extra}",
+        code="TEXT_GRAPHIC_OBJECT",
+        image_name=name or None,
+    )
+
+
+def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, min_count: int, too_few: str, moves_x: bool, layout_fn: Any, ok_message: str, tool: str, action: str, page_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Shared align/distribute tail. Do not catch: disposal and a bad index must reach execute_safe."""
     if len(indices) < min_count:
         return make_tool_error(too_few)
@@ -2463,6 +2475,10 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     dup_err = _reject_duplicate_shapes(resolved_indices)
     if dup_err is not None:
         return dup_err
+    # Check Writer pictures before _x_follows_text so inline pictures also point to image_set_properties.
+    for addr, shape in zip(resolved_indices, shapes):
+        if shape.getShapeType() == "FrameShape" and _is_writer_graphic(shape):
+            return _writer_picture_error(addr, _child_name(shape), tool=tool, action=action)
     # An inline shape's X reads 0, not its place on the page, so it would also give the other shapes a wrong edge: refuse before moving any.
     inline = [addr for addr, shape in zip(resolved_indices, shapes) if _x_follows_text(addr, shape)] if moves_x else []
     if inline:
@@ -2531,7 +2547,7 @@ class AlignShapes(_AnyDocumentShapeTool):
         indices = kwargs["indices"]
         # Schema requires alignment and rejects values outside the enum, including "".
         alignment = kwargs["alignment"]
-        return _layout_on_page(ctx, indices, alignment, min_count=2, too_few="At least two shape indices are required to align.", moves_x=alignment in layout.HORIZONTAL_ALIGNMENTS, layout_fn=layout.align_boxes, ok_message="Shapes aligned", page_kwargs=kwargs)
+        return _layout_on_page(ctx, indices, alignment, min_count=2, too_few="At least two shape indices are required to align.", moves_x=alignment in layout.HORIZONTAL_ALIGNMENTS, layout_fn=layout.align_boxes, ok_message="Shapes aligned", tool="shape_align", action="align", page_kwargs=kwargs)
 
 
 class DistributeShapes(_AnyDocumentShapeTool):
@@ -2552,7 +2568,7 @@ class DistributeShapes(_AnyDocumentShapeTool):
         indices = kwargs["indices"]
         # Schema requires axis and rejects values outside the enum, including "".
         axis = kwargs["axis"]
-        return _layout_on_page(ctx, indices, axis, min_count=3, too_few="At least three shape indices are required to distribute.", moves_x=axis == "horizontal", layout_fn=layout.distribute_boxes, ok_message="Shapes distributed", page_kwargs=kwargs)
+        return _layout_on_page(ctx, indices, axis, min_count=3, too_few="At least three shape indices are required to distribute.", moves_x=axis == "horizontal", layout_fn=layout.distribute_boxes, ok_message="Shapes distributed", tool="shape_distribute", action="distribute", page_kwargs=kwargs)
 
 
 class CreateDiagram(_AnyDocumentShapeTool):

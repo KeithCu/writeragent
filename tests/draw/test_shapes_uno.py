@@ -5340,6 +5340,35 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert "frame_set_properties" in res["message"]
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_geometry_and_align_on_picture_point_to_image_set_properties_uno(ctx, doc):
+    """shape_upsert geometry edits, shape_align, and shape_distribute on a Writer picture point to image_set_properties."""
+    text = doc.getText()
+    _anchor_picture(doc, text, "PicPara", AT_PARAGRAPH)
+    _anchor_picture(doc, text, "PicInline", AS_CHARACTER)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect1", x=1000, y=1000, width=2000, height=2000)["status"] == "ok"
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect2", x=4000, y=1000, width=2000, height=2000)["status"] == "ok"
+
+    for geom_kwargs in ({"x": 2000}, {"width": 5000}, {"rotation_angle": 45}):
+        res = UpsertShape().execute(tctx, action="edit", name="PicPara", **geom_kwargs)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert "image_set_properties" in res["message"], res
+
+    for pic_name, alignment in (("PicPara", "left"), ("PicPara", "top"), ("PicInline", "left"), ("PicInline", "top")):
+        res = AlignShapes().execute(tctx, indices=[pic_name, "Rect1"], alignment=alignment)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert "image_set_properties" in res["message"], res
+
+    res_dist = DistributeShapes().execute(tctx, indices=["PicPara", "Rect1", "Rect2"], axis="horizontal")
+    assert res_dist["status"] == "error", res_dist
+    assert res_dist["code"] == "TEXT_GRAPHIC_OBJECT", res_dist
+    assert "image_set_properties" in res_dist["message"], res_dist
+
+
 def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:
     upsert = UpsertShape()
     empty_res = upsert.execute(tctx, action="edit", index=shape_idx, text="")
