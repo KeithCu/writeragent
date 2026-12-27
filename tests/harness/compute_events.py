@@ -210,15 +210,18 @@ def _trigger_main_timeout(env: EventEnv, fault_code: str, label: str) -> None:
     token, _rid = env.next_ext_id("fault")
     env.main_faults.append((token, fault_code))
     env.run.record(f"t={env.sched.now:.3f} {label}(armed)")
-    # Wait for an already-running pass to consume the fault or finish before starting a new run;
+
+    def armed() -> bool:
+        return any(tok == token for tok, _code in env.main_faults) and not env.client.shutdown_started
+
+    # Wait for an already-running pass to take the fault or finish before starting a new run;
     # calling run_all() unconditionally would cancel the in-flight pass and only ever fault cell 0.
-    while (
-        any(tok == token for tok, _code in env.main_faults)
-        and not env.client.shutdown_started
-        and env.is_pass_running()
-    ):
-        env.sched.sleep(env.settings.results_poll_sec)
-    if any(tok == token for tok, _code in env.main_faults) and not env.client.shutdown_started:
+    # The wait is a real poll, not a sleep: in a chain this thread is the only poller, and a pass
+    # waiting for a dependent's resend (GeometricSessionManager._wait_cell_unlocked) only moves on
+    # when a poll applies its results and resends the dependents.
+    while armed() and env.is_pass_running():
+        env.client.poll_once()
+    if armed():
         env.client.run_all()
 
 

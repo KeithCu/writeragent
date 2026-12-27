@@ -485,7 +485,7 @@ def test_event_chains_20() -> None:
 
 
 def test_event_chains_50() -> None:
-    run_orders(lambda run: _run_event_chain(run, 50), 10)
+    run_orders(lambda run: _run_event_chain(run, 50), 20)
 
 
 def test_planted_no_restart_on_lost_namespace_pair() -> None:

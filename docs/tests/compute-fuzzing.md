@@ -95,7 +95,7 @@ def test_planted_my_bug() -> None:
 
 ## Event-Pair Sweeps & Chains
 
-[`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) starts from a quiet 3-cell dependency chain on one worker (`worker_max_tasks=4`, `idle_worker_ttl_sec=0.5`, `mirror_idle_sec=0.5`, `results_poll_sec=0.05`), runs event A on the client thread, and lands event B on its own thread after `k` scheduler steps. In CI it runs every non-excluded pair once at a step hashed from the pair's name, plus full step sweeps of `(run, reset_session)` and `(run, other_crash)`, and 60/10/10 chains of lengths 10/20/50.
+[`tests/compute_service/test_event_pairs.py`](../../tests/compute_service/test_event_pairs.py) starts from a quiet 3-cell dependency chain on one worker (`worker_max_tasks=4`, `idle_worker_ttl_sec=0.5`, `mirror_idle_sec=0.5`, `results_poll_sec=0.05`), runs event A on the client thread, and lands event B on its own thread after `k` scheduler steps. In CI it runs every non-excluded pair once at a step hashed from the pair's name, plus full step sweeps of `(run, reset_session)` and `(run, other_crash)`, and 60/10/20 chains of lengths 10/20/50.
 
 ### Replaying One Pair or Running the Full Sweep
 
