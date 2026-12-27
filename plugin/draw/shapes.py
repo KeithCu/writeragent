@@ -79,6 +79,7 @@ from .tree import (
     shape_is_as_character,
 )
 
+from .shape_clone import fill_style_kind
 from .undo_helpers import (
     capture_shape_ref,
     resolve_live_page,
@@ -1494,6 +1495,11 @@ class UpsertShape(_AnyDocumentShapeTool):
             return _execute_upsert_shape(ctx, **kwargs)
 
 
+# The property holding each fill style's own data. LibreOffice clears it when FillStyle changes
+# (CleanupFillProperties, svx/source/sdr/properties/properties.cxx), so Undo writes it back
+# after FillStyle. Not FILL_STYLE_PROPS: that table also decides what shape cloning copies,
+# and it leaves pictures out.
+_FILL_DATA_PROPS = {"gradient": "FillGradient", "hatch": "FillHatch", "bitmap": "FillBitmap"}
 _EDIT_KWARG_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fill_style", ("FillStyle",)),
     ("gradient", ("FillGradient", "FillStyle")),
@@ -1538,13 +1544,18 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
             add(*names)
+    if "FillStyle" in props:
+        fill_data = _FILL_DATA_PROPS.get(fill_style_kind(_read_undo_prop(shape, "FillStyle")))
+        if fill_data is not None:
+            add(fill_data)
     if kwargs.get("corner_radius") is not None:
         add("CustomShapeGeometry" if custom_shape_geometry(shape).get("Type") in ("rectangle", "round-rectangle") else "CornerRadius")
     if "flip_h" in kwargs or "flip_v" in kwargs:
         add("CustomShapeGeometry")
     if any(k in kwargs for k in (*_GEOM_EDIT_KEYS, "text")):
         if _is_point_shape(shape.getShapeType()) and any(k in kwargs for k in _GEOM_EDIT_KEYS):
-            add("PolyPolygon")
+            # The angle goes before the points, because writing it turns them.
+            add("RotateAngle", "PolyPolygon")
         # Writing Transformation back re-routes no connector, and in Writer it leaves the anchor
         # offsets where they were, so the box goes through XShape. A turn moves the box, so the
         # angle is written first.
@@ -1600,6 +1611,11 @@ def _record_shape_edit_undo(
                 continue
         elif prop == "LineComplexColor":
             if not _complex_color_changed(old, new, "LineColor" in changed_names):
+                continue
+        elif prop == "FillBitmap":
+            # Each read is a new object that compares unequal. The picture is lost only when
+            # FillStyle changes, so FillStyle decides.
+            if "FillStyle" not in changed_names:
                 continue
         elif new == old:
             continue
@@ -1942,27 +1958,32 @@ def _run_upsert_shape(
             ):
                 before_text = snapshot_edit_text(shape)
 
-        if "points" in kwargs:
-            _write_points(shape, kwargs["points"], doc=ctx.doc)
-        cur_size = shape.getSize() if has_size else None
-        target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
-        target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
-        target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
-        target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
-        if has_size and not is_line:
-            box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
-        else:
-            box_x, box_y = target_x, target_y
-
-        if has_size:
-            if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+        # Writer records some position, size, angle and point writes as undo steps of its own.
+        # Run beside the step recorded below, they move the shape again or drop Redo, so the
+        # geometry writes of an edit are locked out. Text-box text is not locked: only Writer
+        # records it.
+        with UndoLock(ctx.doc):
+            if "points" in kwargs:
+                _write_points(shape, kwargs["points"], doc=ctx.doc)
+            cur_size = shape.getSize() if has_size else None
+            target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
+            target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
+            target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
+            target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
+            if has_size and not is_line:
+                box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
             else:
-                if has_pos or box_x != target_x or box_y != target_y:
-                    shape.setPosition(Point(box_x, box_y))
-                shape.setSize(Size(target_w, target_h))
-        elif has_pos:
-            shape.setPosition(Point(box_x, box_y))
+                box_x, box_y = target_x, target_y
+
+            if has_size:
+                if is_line:
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                else:
+                    if has_pos or box_x != target_x or box_y != target_y:
+                        shape.setPosition(Point(box_x, box_y))
+                    shape.setSize(Size(target_w, target_h))
+            elif has_pos:
+                shape.setPosition(Point(box_x, box_y))
 
         writer = is_writer(ctx.doc)
         tb_frame = (
@@ -1981,16 +2002,17 @@ def _run_upsert_shape(
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
             taken_names.add(new_name)
-        if "text" in kwargs and has_size:
-            if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
-            else:
-                shape.setSize(Size(target_w, target_h))
-        if turned is not None:
-            g = shape_geometry(shape)
-            if g is not None:
-                _shift(shape, box_x - g["x"], box_y - g["y"])
-        _apply_rotation(shape, kwargs, failed_props)
+        with UndoLock(ctx.doc):
+            if "text" in kwargs and has_size:
+                if is_line:
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                else:
+                    shape.setSize(Size(target_w, target_h))
+            if turned is not None:
+                g = shape_geometry(shape)
+                if g is not None:
+                    _shift(shape, box_x - g["x"], box_y - g["y"])
+            _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
             new_slot = _apply_z(shape, kwargs["z"])
