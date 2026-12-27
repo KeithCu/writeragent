@@ -1599,6 +1599,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _struck_spans: list[int]  # len(_open) at each open span whose style strikes through
     _span_underlines: list[tuple[int, bool]]  # (len(_open), underlined) at each open span whose style sets or clears underline
     _in_link: bool
+    _link_start: int
     _link_underline: bool | None  # what the open link's style says about underline, None if nothing
     _colored_paras: Collection[str]
     _autostyle_parents: dict[str, str]
@@ -1688,6 +1689,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._struck_spans = []
         self._span_underlines = []
         self._in_link = False
+        self._link_start = 0
         self._link_underline = None
         self._colored_paras = colored_paras
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
@@ -2043,7 +2045,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
         return raw
 
     def _classes_underline(self, classes: Iterable[str]) -> bool | None:
-        """True when the classes' style underlines, False when it turns underline off, None when it says neither."""
+        """True when the classes' style underlines, False when it turns underline off, None when it says neither.
+
+        ``odf2xhtml`` writes the same ``text-decoration:none ! important`` for overline off
+        (``filter/source/xslt/odf2xhtml/export/common/styles/style_mapping_css.xsl:207-219``).
+        """
         for cls in classes:
             m = _TEXT_DECORATION_DECL_RE.search(self._raw.get(cls, ""))
             value = m.group(3).lower() if m else ""
@@ -2059,14 +2065,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if not text_names:
             return raw
         in_struck_scope = bool(self._struck_spans) or any(b.struck for b in self._block_stack)
-        # Writer lets the link's style win over character styles inside it, then the innermost
-        # character style, then the paragraph.
-        enclosing_underline = self._link_underline
+        enclosing_underline = self._span_underlines[-1][1] if self._span_underlines else self._link_underline
         if enclosing_underline is None:
-            enclosing_underline = (
-                self._span_underlines[-1][1] if self._span_underlines
-                else any(b.underlined for b in self._block_stack)
-            )
+            enclosing_underline = any(b.underlined for b in self._block_stack)
         css_parts: list[str] = []
         is_struck = False
         underline = self._classes_underline(text_names)
@@ -2101,6 +2102,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if is_struck:
             self._struck_spans.append(len(self._open))
         if underline is not None:
+            # Of a link and a character style, Writer applies the one that starts later, and the link
+            # when both cover the same text (CompareSwpHtStart, sw/source/core/txtnode/ndhints.cxx).
+            # A style that starts with the link but ends before it also wins in Writer; that end is
+            # not known here, so the link is used.
+            if self._link_underline is not None and not visible_html_text("".join(self._out[self._link_start:])):
+                underline = self._link_underline
             self._span_underlines.append((len(self._open), underline))
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
@@ -2354,6 +2361,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             tag_html = self._rewrite_span(raw, attrs)
         elif t == "a":
             self._in_link = bool(_attr_value(attrs, "href"))
+            self._link_start = len(self._out)
             self._link_underline = self._classes_underline(_attr_value(attrs, "class").split())
             tag_html = self._rewrite_anchor(raw, attrs)
         else:

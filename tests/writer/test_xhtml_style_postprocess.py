@@ -2292,6 +2292,8 @@ def test_fodt_no_line_through_respects_underline_reset():
         '<span class="text-Struck"><span class="text-T1">plain link</span></span></a></p>'
         '<p><a href="https://example.com/" class="text-Under"><span class="text-Clear">'
         '<span class="text-Struck"><span class="text-T1">link</span></span></span></a></p>'
+        '<p><a href="https://example.com/" class="text-Under">see '
+        '<span class="text-Clear"><span class="text-Struck"><span class="text-T1">part</span></span></span></a></p>'
         "</body></html>"
     )
     out = xhtml_to_semantic_html(
@@ -2306,6 +2308,7 @@ def test_fodt_no_line_through_respects_underline_reset():
     assert restated + "over</span>" in out, out
     assert '<span style="text-decoration:none">plain link</span>' in out, out
     assert restated + "link</span>" in out, out
+    assert '<span style="text-decoration:none">part</span>' in out, out
 
 
 def test_fodt_paragraph_background_vs_text_highlight():

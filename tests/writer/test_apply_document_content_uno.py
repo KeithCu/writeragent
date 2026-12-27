@@ -7739,12 +7739,14 @@ def test_strike_turned_off_inside_a_struck_character_style_uno(ctx, doc):
 @with_native_doc("writer")
 def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
     """Turning off strikethrough inside a struck character style preserves the effective enclosing underline (or absence of one)."""
-    for para_style, char_style, url, underline in (
-        (None, "StruckUnder", "", 1),
-        (None, "Struck", "https://example.com/", 1),
-        ("UnderPara", "Struck", "", 1),
-        ("UnderPara", "StruckNoUnder", "", 0),
-        (None, "StruckNoUnder", "https://example.com/", 1),
+    for para_style, char_style, link, link_ul, underline in (
+        (None, "StruckUnder", None, None, 1),
+        (None, "Struck", (14, 15), None, 1),
+        ("UnderPara", "Struck", None, None, 1),
+        ("UnderPara", "StruckNoUnder", None, None, 0),
+        (None, "StruckNoUnder", (14, 15), None, 1),
+        (None, "StruckNoUnder", (6, 28), None, 0),
+        (None, "StruckUnder", (6, 28), 0, 1),
     ):
         _clear_body(doc)
         families = doc.getStyleFamilies()
@@ -7762,29 +7764,47 @@ def test_strike_turned_off_keeps_enclosing_underline_uno(ctx, doc):
                     st.setPropertyValue("CharStrikeout", 1)
                 if ul is not None:
                     st.setPropertyValue("CharUnderline", ul)
-        body = doc.getText()
-        body.setString("Options under any equity plan are out.")
-        words = body.createTextCursor()
-        words.gotoStart(False)
-        words.goRight(14, False)
-        words.goRight(15, True)
-        if para_style:
-            words.setPropertyValue("ParaStyleName", para_style)
-        if url:
-            words.setPropertyValue("HyperLinkURL", url)
-        words.setPropertyValue("CharStyleName", char_style)
-        words.setPropertyValue("CharStrikeout", 0)
+        internet_link = families.getByName("CharacterStyles").getByName("Internet link")
+        saved_link_ul = internet_link.getPropertyValue("CharUnderline")
+        try:
+            if link_ul is not None:
+                internet_link.setPropertyValue("CharUnderline", link_ul)
+            body = doc.getText()
+            body.setString("Options under any equity plan are out.")
+            words = body.createTextCursor()
+            words.gotoStart(False)
+            words.goRight(14, False)
+            words.goRight(15, True)
+            if para_style:
+                words.setPropertyValue("ParaStyleName", para_style)
+            if link is not None:
+                link_cur = body.createTextCursor()
+                link_cur.gotoStart(False)
+                link_cur.goRight(link[0], False)
+                link_cur.goRight(link[1], True)
+                link_cur.setPropertyValue("HyperLinkURL", "https://example.com/")
+            words.setPropertyValue("CharStyleName", char_style)
+            words.setPropertyValue("CharStrikeout", 0)
 
-        html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
-        args = {"target": "full_document", "content": html}
-        assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+            before = body.createTextCursor()
+            before.gotoStart(False)
+            before.goRight(20, False)
+            before.goRight(3, True)
+            assert before.getPropertyValue("CharUnderline") == underline, (para_style, char_style, link, link_ul)
+
+            html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+            args = {"target": "full_document", "content": html}
+            assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+        finally:
+            if link_ul is not None:
+                internet_link.setPropertyValue("CharUnderline", saved_link_ul)
 
         check = body.createTextCursor()
         check.gotoStart(False)
         check.goRight(20, False)
         check.goRight(3, True)
-        assert check.getPropertyValue("CharStrikeout") == 0, (para_style, char_style, url, html)
-        assert check.getPropertyValue("CharUnderline") == underline, (para_style, char_style, url, html)
+        assert check.getPropertyValue("CharStrikeout") == 0, (para_style, char_style, link, link_ul, html)
+        assert check.getPropertyValue("CharUnderline") == underline, (para_style, char_style, link, link_ul, html)
 
 
 @native_test
