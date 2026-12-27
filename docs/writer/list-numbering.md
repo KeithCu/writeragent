@@ -124,7 +124,11 @@ project does not turn it on for these tests.
   whose source block is not inside `<ol>`/`<ul>`/`<li>`, so appending `<p>`, plain
   text, or headings after a list does not number them while headings keep their
   paragraph style's own numbering (style-linked `NumberingStyleName` or `Outline`
-  chapter numbering).
+  chapter numbering). Both block and inline HTML inserts at the start of a non-empty
+  paragraph also keep that paragraph's numbering restart, start value, uncounted flag,
+  and direct `ParaKeepTogether` / `ParaSplit` overrides on the target paragraph
+  instead of letting `SwHTMLParser::CallParser`'s split move or clear them (skipped
+  while Track Changes is recording).
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.
