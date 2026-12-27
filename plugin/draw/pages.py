@@ -20,7 +20,8 @@ from functools import partial
 import logging
 from typing import Any, Literal
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_action
+from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE
 from plugin.framework.doc_type import is_impress
 from plugin.draw.bridge import (
     DrawBridge,
@@ -35,12 +36,13 @@ from plugin.draw.layouts import apply_slide_layout, layout_id, layout_name, unkn
 from plugin.draw.masters import iter_masters
 from plugin.draw.placeholders import slide_title
 from plugin.draw.tables import table_cells_for_shape, table_matrix_to_tsv
-from plugin.draw.tree import is_group, iter_shape_addresses
+from plugin.draw.tree import is_group, iter_shape_addresses, restore_shape_names, shape_names
 from plugin.framework.errors import append_warnings, is_disposal, uno_read
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
+from plugin.writer.images.image_tools import store_picture_names
 from plugin.writer.search_options import (
     DEFAULT_SEARCH_RESULTS,
     MAX_SEARCH_HITS,
@@ -446,6 +448,19 @@ class SetActivePage(ToolBase):
         return {"status": "ok", "message": "Active page changed to %d" % idx, "active_page_index": idx}
 
 
+def _name_copied_shapes(doc: Any, page: Any, names: list[str]) -> None:
+    """Give a duplicated slide's shapes the source's *names*, except named pictures.
+
+    Image tools look a picture up by name across all slides, so each named picture on the copy
+    gets an unused ``Picture N`` instead.
+    """
+    restore_shape_names(page, names)
+    pictures = [shape for _path, shape, _parent in iter_shape_addresses(page) if shape.Name and shape.supportsService(DRAW_GRAPHIC_SERVICE)]
+    for picture in pictures:
+        picture.Name = ""
+    store_picture_names(doc, pictures)
+
+
 class DuplicateSlide(_SlideMutationTool):
     name: str | None = "slide_duplicate"
     description: str = "Duplicates the slide at page. The copy is inserted immediately after the source slide."
@@ -455,16 +470,21 @@ class DuplicateSlide(_SlideMutationTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page_idx = kwargs["page"]
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
-        bridge.resolve_page(page_idx)  # range check only
+        source, _idx = bridge.resolve_page(page_idx)
+        names = shape_names(source)
         switch_view = kwargs["activate"]
-        if bridge.duplicate_slide_with_undo(page_idx) is not None:
-            if switch_view:
-                bridge.set_current_page_index(page_idx + 1)
-        else:
-            # XDrawPageDuplicator.duplicate does not record the page creation itself, so
-            # lock undo to avoid leaving stray annotation-rename steps behind.
-            with UndoLock(ctx.doc):
-                bridge.duplicate_slide(page_idx, switch=switch_view)
+        # One group, so the shape renames below undo together with the new slide.
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Duplicate slide")):
+            new_page = bridge.duplicate_slide_with_undo(page_idx)
+            if new_page is not None:
+                _name_copied_shapes(ctx.doc, new_page, names)
+                if switch_view:
+                    bridge.set_current_page_index(page_idx + 1)
+            else:
+                # XDrawPageDuplicator.duplicate does not record the page creation itself, so
+                # lock undo to avoid leaving stray rename steps behind.
+                with UndoLock(ctx.doc):
+                    _name_copied_shapes(ctx.doc, bridge.duplicate_slide(page_idx, switch=switch_view), names)
         # The copy sits right after the source, so with switch the active index is page_idx + 1; without it, read the controller.
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
         return {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}

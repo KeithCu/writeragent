@@ -45,7 +45,7 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, remove_shapes
+from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
@@ -242,23 +242,9 @@ def _try_writer_invalidate_and_pump(doc: Any) -> None:
 
 
 _CONNECTOR_SHAPE_TYPE = "com.sun.star.drawing.ConnectorShape"
-
-
-def _flush_writer_layout(doc: Any) -> None:
-    """Run ``SwEditShell::CalcLayout()`` synchronously via ``PageCount``.
-
-    ``unlockControllers()`` runs ``SwLayAction`` with ``SetComplete(false)``
-    (``sw/source/core/view/viewsh.cxx:344-349``), which shortcuts pages outside
-    ``VisArea()`` (``sw/source/core/layout/layact.cxx:577, 1094-1104``) — always
-    true on hidden 0x0 windows and off-screen pages — leaving layout to async
-    ``SwLayIdle``. Reading ``PageCount`` runs ``CalcLayout()`` synchronously
-    (``sw/source/uibase/uno/unotxvw.cxx:752-766``,
-    ``sw/source/core/edit/edws.cxx:86-98``) so ``AnchorPosition`` and
-    ``FrameRect`` reflect laid-out shapes.
-    """
-    ctrl = doc.getCurrentController()
-    if ctrl is not None:
-        uno_read(lambda: ctrl.getPropertyValue("PageCount"), None)
+# How far, in 1/100 mm, a route may stray sideways and still count as straight up and down:
+# shape centres that round to different twips leave a jog of a few units.
+_UPRIGHT_SLACK = 10
 
 
 def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end_shape: Any) -> None:
@@ -294,11 +280,21 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
                     _("Edit shape"),
                     [(conn, (prop,))],
                     partial(conn.setPropertyValue, prop, limit_twips),
-                    after_write=partial(_sync_writer_connector, doc, conn, clamp=False),
+                    after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
                 )
 
 
-def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bool = True) -> None:
+def _runs_upright(conn: Any) -> bool:
+    """True when the connector's routed track is one straight line up or down."""
+    poly = conn.getPropertyValue("PolyPolygonBezier")
+    if poly is None or not poly.Coordinates:
+        return False
+    xs = [p.X for p in poly.Coordinates[0]]
+    ys = [p.Y for p in poly.Coordinates[0]]
+    return max(xs) - min(xs) <= _UPRIGHT_SLACK < max(ys) - min(ys)
+
+
+def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, restyle: bool = True) -> None:
     """Sync a Writer ``ConnectorShape``'s logic rect and frame-format position to its routed track.
 
     ``SdrEdgeObj::ImpRecalcEdgeTrack`` (``svx/source/svdraw/svdoedge.cxx:574``)
@@ -312,11 +308,11 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bo
     auto-route. For ``AT_PAGE`` connectors, ``HoriOrientRelation`` and
     ``VertOrientRelation`` are set to ``PAGE_FRAME`` (7) with positions
     ``FrameRect - AnchorPosition`` (from the paper corner) so live display,
-    ``.odt`` and ``.docx`` agree. With *clamp* False the connector's node
-    spacing is left alone.
+    ``.odt`` and ``.docx`` agree. With *restyle* False (Undo and Redo) the
+    connector's node spacing and ``EdgeKind`` are left alone.
     """
     if flush:
-        _flush_writer_layout(doc)
+        flush_writer_layout(doc)
 
     start_shape = conn.getPropertyValue("StartShape")
     end_shape = conn.getPropertyValue("EndShape")
@@ -330,11 +326,25 @@ def _sync_writer_connector(doc: Any, conn: Any, *, flush: bool = True, clamp: bo
         )
         _try_writer_at_page_shape_finalize(conn, max(1, page_no) - 1, _ORIGIN_RELATION["page"])
 
-    if clamp and start_shape is not None and end_shape is not None:
+    if restyle and start_shape is not None and end_shape is not None:
         _clamp_writer_connector_node_dist(doc, conn, start_shape, end_shape)
 
     # Force ImpRecalcEdgeTrack before reading the routed track and FrameRect.
     conn.getPropertyValue("BoundRect")
+    # ShapeExport::WriteConnectorShape (oox/source/export/shapes.cxx) turns an upright standard
+    # connector by 90 or 270 degrees, and DocxSdrExport::writeDMLDrawing does not turn the extent
+    # or position to match, so it reopens from .docx lying level. An upright standard route has no
+    # bends, so LINE looks the same; CURVE and LINES routes can differ and keep their kind.
+    if restyle and conn.getPropertyValue("EdgeKind") == _drawing_enum("ConnectorType", "STANDARD") and _runs_upright(conn):
+        line = _drawing_enum("ConnectorType", "LINE")
+        edit_with_property_undo(
+            doc,
+            _("Edit shape"),
+            [(conn, ("EdgeKind",))],
+            partial(conn.setPropertyValue, "EdgeKind", line),
+            after_write=partial(_sync_writer_connector, doc, conn, restyle=False),
+        )
+        conn.getPropertyValue("BoundRect")
     poly = conn.getPropertyValue("PolyPolygonBezier")
     if poly is not None and poly.Coordinates:
         conn.setPropertyValue("PolyPolygonBezier", poly)
@@ -365,7 +375,7 @@ def _edit_moves_shape(kwargs: dict[str, Any]) -> bool:
     return any(kwargs.get(key) is not None for key in ("x", "y", "width", "height", "points", "rotation_angle"))
 
 
-def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, clamp: bool = True) -> None:
+def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[Any], *, restyle: bool = True) -> None:
     """Re-sync any Writer connectors on *page* attached to one of *moved_shapes* or a shape inside a moved group."""
     if not moved_shapes or not is_writer(doc) or doc.hasControllersLocked() is True:
         return
@@ -386,10 +396,10 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
             connectors.append(candidate)
     if not connectors:
         return
-    _flush_writer_layout(doc)
+    flush_writer_layout(doc)
     for conn in connectors:
         try:
-            _sync_writer_connector(doc, conn, flush=False, clamp=clamp)
+            _sync_writer_connector(doc, conn, flush=False, restyle=restyle)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -1510,6 +1520,7 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
         add("Name")
     if kwargs.get("fill_color") not in (None, ""):
         # fill_color="none" writes FillStyle on line shapes too.
+        # A solid or empty fill drops the gradient (see _EDIT_KWARG_PROPS).
         add(*(("LineColor", "LineComplexColor") if _fill_color_paints_line(shape) else ("FillColor", "FillComplexColor")), "FillStyle", "FillGradient")
     for key, names in _EDIT_KWARG_PROPS:
         if key in kwargs and (key == "text" or kwargs[key] not in (None, "")):
@@ -1520,7 +1531,8 @@ def _edit_undo_props(kwargs: dict[str, Any], shape: Any) -> tuple[str, ...]:
         add("CustomShapeGeometry")
     if any(k in kwargs for k in (*_GEOM_EDIT_KEYS, "text")):
         if _is_point_shape(shape.getShapeType()) and any(k in kwargs for k in _GEOM_EDIT_KEYS):
-            add("PolyPolygon")
+            # The angle goes before the points, because writing it turns them.
+            add("RotateAngle", "PolyPolygon")
         # Writing Transformation back re-routes no connector, and in Writer it leaves the anchor
         # offsets where they were, so the box goes through XShape. A turn moves the box, so the
         # angle is written first.
@@ -1623,7 +1635,7 @@ def _record_shape_edit_undo(
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
         if geo_pairs:
-            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], clamp=False)
+            _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
     add_undo_action(
         um,
@@ -1918,31 +1930,32 @@ def _run_upsert_shape(
             ):
                 before_text = snapshot_edit_text(shape)
 
-        # Writer records its own undo steps for _write_points (the move to 0, 0 and PolyPolygon).
-        # Run beside the step recorded below, they move the shape again, so edits lock them out.
-        if "points" in kwargs:
-            with UndoLock(ctx.doc):
+        # Writer records some position, size, angle and point writes as undo steps of its own.
+        # Run beside the step recorded below, they move the shape again or drop Redo, so the
+        # geometry writes of an edit are locked out. Text-box text is not locked: only Writer
+        # records it.
+        with UndoLock(ctx.doc):
+            if "points" in kwargs:
                 _write_points(shape, kwargs["points"], doc=ctx.doc)
-        cur_size = shape.getSize() if has_size else None
-        target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
-        target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
-        target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
-        target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
-        if has_size and not is_line:
-            box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
-        else:
-            box_x, box_y = target_x, target_y
-
-        if has_size:
-            if is_line:
-                with UndoLock(ctx.doc):
-                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+            cur_size = shape.getSize() if has_size else None
+            target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
+            target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
+            target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
+            target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
+            if has_size and not is_line:
+                box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
             else:
-                if has_pos or box_x != target_x or box_y != target_y:
-                    shape.setPosition(Point(box_x, box_y))
-                shape.setSize(Size(target_w, target_h))
-        elif has_pos:
-            shape.setPosition(Point(box_x, box_y))
+                box_x, box_y = target_x, target_y
+
+            if has_size:
+                if is_line:
+                    _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
+                else:
+                    if has_pos or box_x != target_x or box_y != target_y:
+                        shape.setPosition(Point(box_x, box_y))
+                    shape.setSize(Size(target_w, target_h))
+            elif has_pos:
+                shape.setPosition(Point(box_x, box_y))
 
         writer = is_writer(ctx.doc)
         tb_frame = (
@@ -1961,17 +1974,17 @@ def _run_upsert_shape(
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
             taken_names.add(new_name)
-        if "text" in kwargs and has_size:
-            if is_line:
-                with UndoLock(ctx.doc):
+        with UndoLock(ctx.doc):
+            if "text" in kwargs and has_size:
+                if is_line:
                     _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
-            else:
-                shape.setSize(Size(target_w, target_h))
-        if turned is not None:
-            g = shape_geometry(shape)
-            if g is not None:
-                _shift(shape, box_x - g["x"], box_y - g["y"])
-        _apply_rotation(shape, kwargs, failed_props)
+                else:
+                    shape.setSize(Size(target_w, target_h))
+            if turned is not None:
+                g = shape_geometry(shape)
+                if g is not None:
+                    _shift(shape, box_x - g["x"], box_y - g["y"])
+            _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
             new_slot = _apply_z(shape, kwargs["z"])
@@ -2242,7 +2255,7 @@ class GroupShapes(_AnyDocumentShapeTool):
         if um is not None:
             # Writer's own Undo of a group can leave a connector on a member mis-routed. Undo runs
             # a step's entries last first, so this one is added before the group to run after it.
-            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes, clamp=False)
+            resync_members = partial(_resync_writer_connectors_for, ctx.doc, page, resolved_shapes, restyle=False)
             add_undo_action(um, _("WriterAgent: Group shapes"), resync_members, lambda: None)
 
         # page.group is the first page mutation; failure propagates to execute_safe.
@@ -2272,7 +2285,7 @@ class GroupShapes(_AnyDocumentShapeTool):
 
         if um is not None:
             # Writer's own Redo of a group leaves a connector on a member mis-routed too.
-            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group], clamp=False))
+            add_undo_action(um, _("WriterAgent: Group shapes"), lambda: None, partial(_resync_writer_connectors_for, ctx.doc, page, [group], restyle=False))
 
         grouped = group.getCount()
         if grouped < len(resolved_shapes):
@@ -2345,7 +2358,7 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
         resync = partial(_resync_writer_connectors_for, ctx.doc, page, shapes)
-        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, clamp=False))
+        edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move, after_write=partial(resync, restyle=False))
         resync()
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
@@ -2539,7 +2552,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                 conn_entries = tracked[len(created):]
                 if writer:
                     if conn_entries:
-                        _flush_writer_layout(ctx.doc)
+                        flush_writer_layout(ctx.doc)
                         for conn_shape, conn_name in conn_entries:
                             live_conn = _live_shape(page, conn_shape, conn_name)
                             _sync_writer_connector(ctx.doc, live_conn, flush=False)
@@ -2837,7 +2850,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
             writer = is_writer(ctx.doc)
             if writer:
                 if created_shapes and failed_result is None:
-                    _flush_writer_layout(ctx.doc)
+                    flush_writer_layout(ctx.doc)
                     # Invalidate once after unlock so Writer paints the whole batch in one pass.
                     _try_writer_invalidate_and_pump(ctx.doc)
                 if edited_shapes:

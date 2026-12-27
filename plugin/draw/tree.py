@@ -640,6 +640,23 @@ def page_shape_names(page: Any) -> list[str]:
     return names
 
 
+def shape_names(page: Any) -> list[str]:
+    """Name of every shape on *page*, in :func:`iter_shape_addresses` order, blanks included."""
+    return [shape.Name for _path, shape, _parent in iter_shape_addresses(page)]
+
+
+def restore_shape_names(page: Any, names: list[str]) -> None:
+    """Give the shapes of *page* the *names* that :func:`shape_names` read from the same shapes.
+
+    LibreOffice renames a shape whose name is also used elsewhere when a page is
+    inserted again, as on a sheet move or a slide duplicate
+    (``SdrObject::MakeNameUnique``, ``svx/source/svdraw/svdobj.cxx``).
+    """
+    for (_path, shape, _parent), name in zip(iter_shape_addresses(page), names):
+        if shape.Name != name:
+            shape.Name = name
+
+
 def ensure_shape_name(page: Any, shape: Any, *, names: Iterable[str] | None = None) -> str:
     """Return *shape*'s Name, assigning ``Shape<n>`` if it is empty.
 

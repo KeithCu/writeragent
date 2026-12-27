@@ -117,7 +117,7 @@ def _copy_math_or_text(
 _COPIED_CHAR_PROPERTIES = (
     "CharStyleName", "CharFontName", "CharHeight", "CharWeight", "CharPosture",
     "CharUnderline", "CharStrikeout", "CharColor", "CharBackColor", "CharHighlight",
-    "CharCaseMap", "CharEscapement", "CharEscapementHeight", "CharHidden",
+    "CharCaseMap", "CharEscapement", "CharEscapementHeight", "CharHidden", "CharKerning",
     "HyperLinkURL", "HyperLinkName", "HyperLinkTarget",
 )
 # Every UNO property that html_import_styles._para_writers() sets must be listed
@@ -143,7 +143,7 @@ _COPIED_PARA_PROPERTIES = (
 # does not report them on the paragraph.
 _PARA_LEVEL_CHAR_PROPERTIES: tuple[str, ...] = (
     "CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor",
-    "CharBackColor", "CharHighlight",
+    "CharBackColor", "CharHighlight", "CharUnderline", "CharKerning",
 )
 _RUN_ONLY_CHAR_PROPERTIES: tuple[str, ...] = tuple(
     n for n in _COPIED_CHAR_PROPERTIES if n not in _PARA_LEVEL_CHAR_PROPERTIES
