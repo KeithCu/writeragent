@@ -148,6 +148,7 @@ def test_is_worker_error() -> None:
 
 
 def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind() -> None:
+    suite = fuzzer.ComputeSuite()
     msg_a = "Sheet not quiet within 4.0s after last edit (elapsed=4.012s, running=True, after=3)"
     msg_b = "Sheet not quiet within 4.0s after last edit (elapsed=5.901s, running=True, after=17)"
     msg_hex_a = "Cell (0, 0, 0) value mismatch: got 'f9357da76459ed42', expected '5f701a2b3c4d5e6f'"
@@ -161,19 +162,22 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
     msg_dict = "call c1 answered QUEUE_TIMEOUT: {'status': 'error', 'code': 'QUEUE_TIMEOUT', 'error': 'x'}"
     msg_other = "Cell (0, 1, 0) ended with status='error'"
 
-    key_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_a)
-    key_b = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_b)
-    key_hex_a = fuzzer.failure_key(fuzzer.SCENARIO_EVENT_PAIRS, "AssertionError", msg_hex_a)
-    key_hex_b = fuzzer.failure_key(fuzzer.SCENARIO_EVENT_PAIRS, "AssertionError", msg_hex_b)
-    key_list_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_a)
-    key_list_b = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_b)
-    key_cells_a = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_a)
-    key_cells_b = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_b)
-    key_deadlock_a = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_a)
-    key_deadlock_b = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_b)
-    key_other = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_other)
-    key_diff_scenario = fuzzer.failure_key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_a)
-    key_diff_check = fuzzer.failure_key(fuzzer.SCENARIO_POOL_ORDERS, "RuntimeError", msg_a)
+    def _key(scenario: str, check: str, message: str) -> fuzzer.FailureKey:
+        return fuzzer.failure_key(suite, {"scenario": scenario, "check": check, "message": message})
+
+    key_a = _key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_a)
+    key_b = _key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_b)
+    key_hex_a = _key(fuzzer.SCENARIO_EVENT_PAIRS, "AssertionError", msg_hex_a)
+    key_hex_b = _key(fuzzer.SCENARIO_EVENT_PAIRS, "AssertionError", msg_hex_b)
+    key_list_a = _key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_a)
+    key_list_b = _key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_list_b)
+    key_cells_a = _key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_a)
+    key_cells_b = _key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_cells_b)
+    key_deadlock_a = _key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_a)
+    key_deadlock_b = _key(fuzzer.SCENARIO_POOL_ORDERS, "Deadlock", msg_deadlock_b)
+    key_other = _key(fuzzer.SCENARIO_POOL_ORDERS, "AssertionError", msg_other)
+    key_diff_scenario = _key(fuzzer.SCENARIO_PASS_ORDERS, "AssertionError", msg_a)
+    key_diff_check = _key(fuzzer.SCENARIO_POOL_ORDERS, "RuntimeError", msg_a)
 
     assert key_a == key_b
     assert key_hex_a == key_hex_b
@@ -394,6 +398,7 @@ def test_run_one_order_each_round_scenario(scenario: str, mode_config: dict[str,
 
 
 def test_planted_value_mismatch_two_seeds_give_one_key() -> None:
+    suite = fuzzer.ComputeSuite()
     keys: set[fuzzer.FailureKey] = set()
     hits = 0
     with planted(
@@ -403,10 +408,10 @@ def test_planted_value_mismatch_two_seeds_give_one_key() -> None:
         "need_reset_to_init = False",
     ):
         for seed in range(40):
-            res = fuzzer.ComputeSuite().run_one(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
+            res = suite.run_one(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
             if res is None:
                 continue
-            keys.add(fuzzer.failure_key(str(res["scenario"]), str(res["check"]), str(res["message"])))
+            keys.add(fuzzer.failure_key(suite, res))
             hits += 1
             if hits >= 2:
                 break
@@ -623,21 +628,38 @@ def test_chat_quoted_assertions_count_as_one_kind() -> None:
     painted_b = "piece 'B9.9 ' painted twice"
     edit_a = "Edit Selection 1 task 'hi' applied 'a' != sent 'ab'"
     edit_b = "Edit Selection 1 task 'hi' applied 'abcdef' != sent 'abcdefgh'"
-    other_check_a = "piece 'A2.2 ' painted twice"
-    other_check_b = "piece 'B9.9 ' painted twice"
+    stored_once = "stopped send 1 stored piece 'A1.1 ' more than once"
     lo_a = "exception reached LibreOffice: AttributeError(\"'NoneType' object has no attribute 'cancel'\")"
     lo_b = "exception reached LibreOffice: AttributeError(\"'SendCancellation' object has no attribute 'turn'\")"
     attr_a = "AttributeError(\"'NoneType' object has no attribute 'cancel'\")"
     attr_b = "AttributeError(\"'SendCancellation' object has no attribute 'turn'\")"
+    errored_a = (
+        "Edit Selection 1 task 'As1t0' errored unexpectedly "
+        "(idx=0, other_chat_busy=False, error=\"'NoneType' object has no attribute 'cancel'\")"
+    )
+    errored_b = (
+        "Edit Selection 1 task 'As1t0' errored unexpectedly "
+        "(idx=0, other_chat_busy=False, error=\"'SendCancellation' object has no attribute 'turn'\")"
+    )
+    image_a = (
+        'image send 1 produced neither an answer nor a chosen tool failure '
+        '(got "[image_generate: Tool execution failed: \'NoneType\' object has no attribute \'cancel\']")'
+    )
+    image_b = (
+        'image send 1 produced neither an answer nor a chosen tool failure '
+        '(got "[image_generate: Tool execution failed: \'SendCancellation\' object has no attribute \'turn\']")'
+    )
 
     def _key(check: str, message: str) -> fuzzer.FailureKey:
-        return ("one", check, suite.normalize_message(check, message))
+        return fuzzer.failure_key(suite, {"scenario": "one", "check": check, "message": message})
 
     assert _key("AssertionError", painted_a) == _key("AssertionError", painted_b)
     assert _key("AssertionError", edit_a) == _key("AssertionError", edit_b)
-    assert _key("AssertionError", other_check_a) != _key("RuntimeError", other_check_b)
+    assert _key("AssertionError", painted_a) != _key("AssertionError", stored_once)
     assert _key("AssertionError", lo_a) != _key("AssertionError", lo_b)
     assert _key("AttributeError", attr_a) != _key("AttributeError", attr_b)
+    assert _key("AssertionError", errored_a) != _key("AssertionError", errored_b)
+    assert _key("AssertionError", image_a) != _key("AssertionError", image_b)
 
 
 def test_chat_line_and_early_jump_shares() -> None:

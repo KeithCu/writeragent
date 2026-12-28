@@ -107,6 +107,13 @@ _WS_RE = re.compile(r"\s+")
 _BRACKET_LIST_RE = re.compile(r"\[[^\[\]]*\]")
 _REPEATED_ITEM_RE = re.compile(r"(?<!\S)([^\s,]+)(?:, \1)+(?![^\s,])")
 _QUOTED_RE = re.compile(r"'[^']*'")
+# These assertions quote a real product error; collapsing quotes or brackets would merge distinct crashes.
+_CHAT_KEEP_QUOTED_ERROR_MARKERS = (
+    "errored unexpectedly",
+    "neither an answer",
+    "unexpectedly raised",
+    "got wrong error",
+)
 
 FailureKey = tuple[str, str, str]
 
@@ -178,13 +185,18 @@ class FuzzSuite(Protocol):
     def normalize_message(self, check: str, message: str) -> str: ...
 
 
-def normalize_failure_message(message: str) -> str:
-    """Strip hex digests, numbers, bracketed lists, and repeated items so one bug counts once."""
+def _strip_hex_numbers_and_spaces(message: str) -> str:
+    """Keep the first line and drop hex digests, numbers, and extra spaces."""
     first_line = message.splitlines()[0] if message else ""
     # Cell values are 16-char hex digests whose letters differ across seeds.
     stripped = _HEX_DIGEST_RE.sub("", first_line)
     stripped = _NUMBER_RE.sub("", stripped)
-    collapsed = _WS_RE.sub(" ", stripped).strip()
+    return _WS_RE.sub(" ", stripped).strip()
+
+
+def normalize_failure_message(message: str) -> str:
+    """Strip hex digests, numbers, bracketed lists, and repeated items so one bug counts once."""
+    collapsed = _strip_hex_numbers_and_spaces(message)
     return _REPEATED_ITEM_RE.sub(r"\1", _BRACKET_LIST_RE.sub("[…]", collapsed))
 
 
@@ -209,9 +221,10 @@ def _format_worker_error(name: str, detail: str, slot: Any) -> str:
     return f"worker {name} {detail}"
 
 
-def failure_key(scenario: str, check: str, message: str) -> FailureKey:
-    """Return the compute-suite deduplication key for a failure."""
-    return (scenario, check, normalize_failure_message(message))
+def failure_key(suite: FuzzSuite, payload: dict[str, Any]) -> FailureKey:
+    """Return the suite's deduplication key: scenario, check, and normalized message."""
+    check = str(payload["check"])
+    return (str(payload["scenario"]), check, suite.normalize_message(check, str(payload["message"])))
 
 
 def format_duration(seconds: float) -> str:
@@ -548,10 +561,7 @@ class ComputeSuite:
     ) -> dict[str, Any]:
         """Try fewer events, then fewer threads, keeping the same failure key."""
         scenario = str(payload["scenario"])
-        if scenario == SCENARIO_EVENT_PAIRS:
-            return payload
-
-        target_key = (scenario, str(payload["check"]), self.normalize_message(str(payload["check"]), str(payload["message"])))
+        target_key = failure_key(self, payload)
         shrink_end = min(deadline, time.monotonic() + max_sec)
         mode_config = dict(payload["mode_config"])
         seed = int(payload["seed"])
@@ -572,8 +582,7 @@ class ComputeSuite:
             )
             if res is None:
                 return False
-            res_key = (scenario, str(res["check"]), self.normalize_message(str(res["check"]), str(res["message"])))
-            if res_key != target_key:
+            if failure_key(self, res) != target_key:
                 return False
             best_ovr = dict(candidate)
             best_payload = res
@@ -766,11 +775,15 @@ class ChatSuite:
     def normalize_message(self, check: str, message: str) -> str:
         """Group chat assertions that differ only in quoted simulator text.
 
-        Exception text is quoted too, so ``exception reached LibreOffice`` and
-        non-assertion checks keep their quoted names and stay distinct kinds.
+        Some assertions quote a real product error, and image answers look like
+        ``[image_generate: …]``, so those keep quotes and brackets and stay
+        distinct kinds. ``exception reached LibreOffice`` and non-assertion
+        checks keep their quoted names for the same reason.
         """
-        normalized = normalize_failure_message(message)
         first_line = message.splitlines()[0] if message else ""
+        if check == "AssertionError" and any(marker in first_line for marker in _CHAT_KEEP_QUOTED_ERROR_MARKERS):
+            return _strip_hex_numbers_and_spaces(message)
+        normalized = normalize_failure_message(message)
         if check == "AssertionError" and not first_line.startswith("exception reached LibreOffice"):
             return _QUOTED_RE.sub("'…'", normalized)
         return normalized
@@ -1015,8 +1028,8 @@ def run_fuzz(
     workers: list[SpawnProcess] = []
     current_by_name: dict[str, Any] = {}
 
-    pair_tasks = suite.warmup_tasks()
-    pair_cursor = 0
+    warmup_tasks = suite.warmup_tasks()
+    warmup_cursor = 0
     round_tasks: list[Any] = []
     round_idx = 0
     start_seed = seed if seed is not None else random.SystemRandom().randrange(0, 2**30)
@@ -1025,10 +1038,10 @@ def run_fuzz(
     inflight = 0
 
     def _next_task() -> Any:
-        nonlocal pair_cursor, round_tasks, round_idx
-        if pair_cursor < len(pair_tasks):
-            task = pair_tasks[pair_cursor]
-            pair_cursor += 1
+        nonlocal warmup_cursor, round_tasks, round_idx
+        if warmup_cursor < len(warmup_tasks):
+            task = warmup_tasks[warmup_cursor]
+            warmup_cursor += 1
             return task
         if not round_tasks:
             round_tasks = list(suite.make_round_tasks(rng, seeds, round_idx))
@@ -1065,9 +1078,8 @@ def run_fuzz(
     def _record_failure(payload: dict[str, Any]) -> None:
         nonlocal inflight
         scenario = str(payload["scenario"])
-        check = str(payload["check"])
         message = str(payload["message"])
-        key = (scenario, check, suite.normalize_message(check, message))
+        key = failure_key(suite, payload)
         existing = failures.get(key)
         if existing is not None:
             existing.count += 1
